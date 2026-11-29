@@ -64,7 +64,9 @@ use the primary filter. This does not change projection jitter.
 Tone controls include `contrast`
 (positive, default 1), `low_density_brightness` (nonnegative, default 0.24),
 and `vibrancy` (default 1, quantized and clamped by Java’s 256-step rule).
-These controls do not change the raw raster.
+These controls do not change the raw raster. The loader accepts explicit
+`smooth_gradient="0"`, `saturation="1.0"`, and `estimator_enabled="0"`;
+non-default values remain unsupported.
 
 `background="r g b"` sets one solid color (black by default). Values are
 scaled by 255, rounded, and clamped. `background_type="GRADIENT_2X2"`
