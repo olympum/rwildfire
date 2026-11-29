@@ -9,6 +9,7 @@ pub struct Scene {
     pub pitch_degrees: f64,
     pub yaw_degrees: f64,
     pub perspective: f64,
+    pub(crate) camera_position: [f64; 3],
     pub center: [f64; 2],
     pub brightness: f64,
     pub(crate) white_level: f64,
@@ -242,6 +243,9 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
             "cam_dof_fade",
             "cam_persp",
             "cam_perspective",
+            "cam_pos_x",
+            "cam_pos_y",
+            "cam_pos_z",
         ],
     )?;
     for key in ["smooth_gradient", "estimator_enabled"] {
@@ -404,6 +408,11 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
         pitch_degrees,
         yaw_degrees,
         perspective,
+        camera_position: [
+            number(n, "cam_pos_x", 0.0)?,
+            number(n, "cam_pos_y", 0.0)?,
+            number(n, "cam_pos_z", 0.0)?,
+        ],
         center,
         brightness,
         white_level,
