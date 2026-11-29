@@ -229,6 +229,17 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
             "cam_zoom",
             "cam_pitch",
             "cam_yaw",
+            "cam_dof",
+            "cam_dof_shape",
+            "new_dof",
+            "cam_xfocus",
+            "cam_yfocus",
+            "cam_zfocus",
+            "cam_dof_area",
+            "cam_dof_exponent",
+            "cam_dof_scale",
+            "cam_dof_rotate",
+            "cam_dof_fade",
             "cam_persp",
             "cam_perspective",
         ],
@@ -272,6 +283,29 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
     };
     let [width, height] = vector::<usize, 2>(n, "size")?;
     let center = vector::<f64, 2>(n, "center")?;
+    if number(n, "cam_dof", 0.0)? != 0.0 {
+        return Err("active camera depth of field is unsupported".into());
+    }
+    if n.attribute("cam_dof_shape").is_some_and(|v| v != "BUBBLE") {
+        return Err("unsupported cam_dof_shape".into());
+    }
+    if n.attribute("new_dof")
+        .is_some_and(|v| !matches!(v, "0" | "1"))
+    {
+        return Err("unsupported new_dof value".into());
+    }
+    for key in [
+        "cam_xfocus",
+        "cam_yfocus",
+        "cam_zfocus",
+        "cam_dof_area",
+        "cam_dof_exponent",
+        "cam_dof_scale",
+        "cam_dof_rotate",
+        "cam_dof_fade",
+    ] {
+        number(n, key, 0.0)?;
+    }
     let ppu = finite(&required(n, "scale")?, "scale")?;
     let zoom = number(n, "cam_zoom", 1.)?;
     let roll_degrees = number(n, "rotate", 0.)?;

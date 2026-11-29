@@ -2,6 +2,18 @@ mod support;
 use rwildfire_cpu::{render, scene::parse, RenderRequest, PREVIEW_SEED};
 
 #[test]
+fn inactive_dof_configuration_does_not_enable_blur() {
+    let fixture = include_str!("../../../fixtures/inactive-dof.flame");
+    assert!(parse(fixture).is_ok());
+    for strength in ["0.2", "-0.2"] {
+        let active = fixture.replace("cam_dof=\"0\"", &format!("cam_dof=\"{strength}\""));
+        assert!(
+            matches!(parse(&active), Err(message) if message == "active camera depth of field is unsupported")
+        );
+    }
+}
+
+#[test]
 fn explicit_neutral_fields_load_but_active_values_do_not() {
     let source = include_str!("../../../fixtures/neutral-fields.flame");
     assert!(parse(source).is_ok());
