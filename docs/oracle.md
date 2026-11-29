@@ -16,7 +16,7 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
-## Production CPU stills: whole-render-v16
+## Production CPU stills: whole-render-v17
 
 After preparing the pinned source, run `python3 tools/check_whole_render.py`
 (or append the path to a clean pinned checkout). The standard gate also runs it.
@@ -41,7 +41,8 @@ and exercises rounding up from a fractional sample budget. The
 `zero-radius-gaussian` fixture verifies exact unfiltered production output
 even when the document explicitly selects Gaussian and smoothing thresholds.
 The `inactive-dof` fixture compares disabled camera blur in legacy and new
-modes with omitted settings; enabling blur must change both the raster and RGB.
+modes with omitted settings, including an explicit legacy focal depth. With
+legacy blur active, changing focal depth must change the raster and RGB.
 The `camera-translation` and `translation-only` fixtures cover camera position
 with perspective and as the sole 3D activation, respectively. Removing each
 position axis independently must change both raster and RGB.
@@ -49,7 +50,9 @@ The `neutral-fields` fixture compares explicitly neutral settings against
 omitted defaults in Java, then against Rust. The white-level control compares
 150 with Java’s default 220 and requires identical bins but different RGB. The 2×
 `adaptive-mitchell` fixture also compares with a fixed Mitchell Smooth Java
-control: the entire raster must stay identical while reconstructed RGB changes. `tone-controls`
+control: the entire raster must stay identical while reconstructed RGB changes.
+The same fixture checks omitted versus disabled filter indicators and omitted
+versus legacy color oversampling (`1` and `3`). Enabling the indicator changes RGB only. `tone-controls`
 compares the opaque-black output with nondefault contrast, vibrancy, and
 low-density brightness. Three Java controls reset one setting at a time;
 each must preserve the raw raster and change the decoded image. The

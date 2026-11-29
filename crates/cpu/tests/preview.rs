@@ -14,6 +14,7 @@ fn inactive_dof_configuration_requires_valid_inactive_settings() {
             "unsupported new_dof value",
         ),
         ("cam_zfocus=\"0.28\"", "cam_zfocus=\"inf\"", "cam_zfocus"),
+        ("cam_zpos=\"0.9\"", "cam_zpos=\"inf\"", "cam_zpos"),
     ] {
         let invalid = fixture.replace(old, new);
         assert!(matches!(parse(&invalid), Err(message) if message.contains(expected)));
@@ -22,6 +23,30 @@ fn inactive_dof_configuration_requires_valid_inactive_settings() {
         let active = fixture.replace("cam_dof=\"0\"", &format!("cam_dof=\"{strength}\""));
         assert!(
             matches!(parse(&active), Err(message) if message == "active camera depth of field is unsupported")
+        );
+    }
+}
+
+#[test]
+fn legacy_filter_fields_accept_only_supported_values() {
+    let fixture = include_str!("../../../fixtures/adaptive-mitchell.flame");
+    assert!(parse(fixture).is_ok());
+    assert!(parse(&fixture.replace("color_oversample=\"3\"", "color_oversample=\"1\"")).is_ok());
+    for (from, to, expected) in [
+        (
+            "color_oversample=\"3\"",
+            "color_oversample=\"2\"",
+            "unsupported legacy color_oversample",
+        ),
+        (
+            "filter_indicator=\"0\"",
+            "filter_indicator=\"1\"",
+            "unsupported non-default filter_indicator",
+        ),
+    ] {
+        assert!(
+            matches!(parse(&fixture.replace(from, to)), Err(message) if message == expected),
+            "{to}"
         );
     }
 }
