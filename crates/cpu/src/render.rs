@@ -859,7 +859,7 @@ fn shade(
         raster_height,
         ..
     } = settings;
-    const WHITE_LEVEL: f64 = 220.0;
+    let white_level = scene.white_level;
     let area = (width * height) as f64 / (ppu * ppu);
     let k1 = scene.contrast * 2.0 * scene.brightness / oversample as f64;
     let k2 = 1.0 / (scene.contrast * area * quality as f64);
@@ -871,7 +871,7 @@ fn shade(
     let threshold_scale = threshold.powf(gamma - 1.0);
     let log_scale = |count: u32| {
         let count = f64::from(count);
-        (k1 * (1.0 + count * k2).log10() + glow / (count + 1.0)) / (WHITE_LEVEL * count)
+        (k1 * (1.0 + count * k2).log10() + glow / (count + 1.0)) / (white_level * count)
     };
     let scales: [f64; 513] = std::array::from_fn(|i| log_scale(i as u32));
     let smoothing = Kernel::gaussian(oversample);
@@ -914,7 +914,7 @@ fn shade(
                 Some((config, low, soft, detail)) => match sample((sx, sy, 1.0)) {
                     None => (filter, true),
                     Some((_, scale, bin))
-                        if scale * f64::from(bin.count) * WHITE_LEVEL < config.low_density =>
+                        if scale * f64::from(bin.count) * white_level < config.low_density =>
                     {
                         (low, false)
                     }
@@ -935,7 +935,7 @@ fn shade(
                             for (channel, sum) in rgb.iter_mut().zip(bin.rgb) {
                                 *channel += scale * f64::from(sum);
                             }
-                            intensity += scale * f64::from(bin.count) * WHITE_LEVEL;
+                            intensity += scale * f64::from(bin.count) * white_level;
                         }
                     }
                 }
@@ -952,7 +952,7 @@ fn shade(
                     .taps(sx, sy, border)
                     .filter_map(sample)
                     .map(|(weight, scale, bin)| {
-                        (weight * WHITE_LEVEL) * (scale * f64::from(bin.count))
+                        (weight * white_level) * (scale * f64::from(bin.count))
                     })
                     .sum::<f64>()
             };

@@ -11,6 +11,7 @@ pub struct Scene {
     pub perspective: f64,
     pub center: [f64; 2],
     pub brightness: f64,
+    pub(crate) white_level: f64,
     pub bg_transparency: bool,
     pub background: [u8; 3],
     pub(crate) background_image_path: Option<String>,
@@ -212,6 +213,7 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
             "bg_transparency",
             "fg_opacity",
             "brightness",
+            "white_level",
             "contrast",
             "vibrancy",
             "low_density_brightness",
@@ -283,6 +285,7 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
     };
     let foreground_opacity = number(n, "fg_opacity", 1.0)?;
     let brightness = number(n, "brightness", 4.)?;
+    let white_level = number(n, "white_level", 220.0)?;
     let contrast = number(n, "contrast", 1.0)?;
     let vibrancy = number(n, "vibrancy", 1.0)?;
     let low_density_brightness = number(n, "low_density_brightness", 0.24)?;
@@ -319,6 +322,7 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
         || ppu <= 0.
         || zoom <= 0.
         || brightness <= 0.
+        || white_level <= 0.
         || contrast <= 0.
         || low_density_brightness < 0.
         || gamma <= 0.
@@ -367,6 +371,7 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
         perspective,
         center,
         brightness,
+        white_level,
         bg_transparency,
         background,
         background_image_path: n
