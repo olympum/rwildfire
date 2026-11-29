@@ -237,7 +237,13 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
             "cam_yfocus",
             "cam_zfocus",
             "cam_zpos",
+            // These legacy fields have no reader in JWildfire 9.20.
             "color_oversample",
+            "shading_shading",
+            "sample_jittering",
+            "estimator_kernel",
+            "post_noise_filter",
+            "meta_info_uuid",
             "filter_indicator",
             "cam_dof_area",
             "cam_dof_exponent",
@@ -251,11 +257,6 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
             "cam_pos_z",
         ],
     )?;
-    if n.attribute("color_oversample")
-        .is_some_and(|v| !matches!(v, "1" | "3"))
-    {
-        return Err("unsupported legacy color_oversample".into());
-    }
     for key in ["smooth_gradient", "estimator_enabled", "filter_indicator"] {
         if n.attribute(key).is_some_and(|value| value != "0") {
             return Err(format!("unsupported non-default {key}"));
