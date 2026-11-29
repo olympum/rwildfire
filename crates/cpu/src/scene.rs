@@ -236,6 +236,9 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
             "cam_xfocus",
             "cam_yfocus",
             "cam_zfocus",
+            "cam_zpos",
+            "color_oversample",
+            "filter_indicator",
             "cam_dof_area",
             "cam_dof_exponent",
             "cam_dof_scale",
@@ -248,7 +251,12 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
             "cam_pos_z",
         ],
     )?;
-    for key in ["smooth_gradient", "estimator_enabled"] {
+    if n.attribute("color_oversample")
+        .is_some_and(|v| !matches!(v, "1" | "3"))
+    {
+        return Err("unsupported legacy color_oversample".into());
+    }
+    for key in ["smooth_gradient", "estimator_enabled", "filter_indicator"] {
         if n.attribute(key).is_some_and(|value| value != "0") {
             return Err(format!("unsupported non-default {key}"));
         }
@@ -302,6 +310,7 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
         "cam_xfocus",
         "cam_yfocus",
         "cam_zfocus",
+        "cam_zpos",
         "cam_dof_area",
         "cam_dof_exponent",
         "cam_dof_scale",

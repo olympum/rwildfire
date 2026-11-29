@@ -81,7 +81,7 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v16", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v17", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -156,9 +156,11 @@ def check(source):
         if name == "inactive-dof":
             text = scene.read_text(encoding="utf-8")
             for label, modified in (
-                ("omitted-dof", re.sub(r' (?:cam_[xyz]focus|cam_dof\w*|new_dof)="[^"]*"', "", text)),
+                ("omitted-dof", re.sub(r' (?:cam_[xyz]focus|cam_zpos|cam_dof\w*|new_dof)="[^"]*"', "", text)),
                 ("legacy-disabled-dof", text.replace('new_dof="1"', 'new_dof="0"')),
                 ("active-dof", text.replace('cam_dof="0"', 'cam_dof="0.2"')),
+                ("active-legacy-dof", text.replace('cam_dof="0"', 'cam_dof="0.2"').replace('new_dof="1"', 'new_dof="0"')),
+                ("active-legacy-default-depth", text.replace('cam_dof="0"', 'cam_dof="0.2"').replace('new_dof="1"', 'new_dof="0"').replace(' cam_zpos="0.9"', "")),
             ):
                 if modified == text:
                     raise oracle.OracleError(f"{label}: control did not modify the fixture")
@@ -166,11 +168,16 @@ def check(source):
                 path.write_text(modified, encoding="utf-8")
                 control = run(label, QUALITY, source_flame=path)
                 record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
-                if label != "active-dof":
+                if label == "active-legacy-dof":
+                    legacy_active = control
+                elif label == "active-legacy-default-depth":
+                    if legacy_active[0] == control[0] or legacy_active[1] == control[1]:
+                        raise oracle.OracleError("legacy focal depth must change bins and pixels with blur on")
+                elif label != "active-dof":
                     compare(a, control, label, channels)
                 elif a[0] == control[0] or a[1] == control[1]:
                     raise oracle.OracleError(f"{name}: active DOF must change bins and pixels")
-            print(f"{name}: disabled (legacy and new) and omitted DOF match; active DOF changes bins and pixels", flush=True)
+            print(f"{name}: disabled (legacy and new) and omitted DOF match; active DOF changes bins and pixels; legacy focal depth matters only with blur on", flush=True)
         if name == "perspective-alias":
             text = scene.read_text(encoding="utf-8")
             for label, attrs in (("legacy-spelling", 'cam_perspective="0.6"'),
@@ -235,6 +242,25 @@ def check(source):
         print(f"{name}: {bins:,} bins and {WIDTH * HEIGHT:,} {pixel_format.upper()} pixels match across JVMs "
               f"({a[2]:,} hits / {a[3]:,} budget)", flush=True)
         if name == "adaptive-mitchell":
+            text = scene.read_text(encoding="utf-8")
+            for label, old, new in (
+                ("default-indicator", ' filter_indicator="0"', ""),
+                ("active-indicator", 'filter_indicator="0"', 'filter_indicator="1"'),
+                ("omitted-color-oversample", ' color_oversample="3"', ""),
+                ("legacy-color-oversample-one", 'color_oversample="3"', 'color_oversample="1"'),
+            ):
+                if text.count(old) != 1:
+                    raise oracle.OracleError(f"{label}: expected one fixture attribute")
+                modified = text.replace(old, new)
+                path = work / f"{name}-{label}.flame"
+                path.write_text(modified, encoding="utf-8")
+                control = run(label, QUALITY, source_flame=path)
+                record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
+                if label != "active-indicator":
+                    compare(a, control, label, channels)
+                elif a[0] != control[0] or a[1] == control[1]:
+                    raise oracle.OracleError("active filter indicator must change RGB without changing bins")
+            print(f"{name}: legacy color oversampling is inert; active indicator changes only RGB", flush=True)
             fixed = work / "adaptive-fixed.flame"
             fixed.write_text(scene.read_text(encoding="utf-8").replace(
                 'filter_kernel="MITCHELL_SINEPOW" filter_type="ADAPTIVE"',

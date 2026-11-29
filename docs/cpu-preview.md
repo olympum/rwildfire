@@ -8,13 +8,16 @@ format. It supports RGB palettes, camera roll, weighted XY transforms, and the
 transforms. The camera supports pitch, yaw, roll, and perspective (`cam_persp` or `cam_perspective`; the latter wins when both are present), including near-plane clipping before pixel mapping. Legacy pitch and yaw are radians in XML; `rotate` is in degrees. The finite `cam_pos_x`, `cam_pos_y`, and `cam_pos_z` settings translate camera
 coordinates after rotation; `cam_pos_z` also shifts the perspective divisor.
 Camera bank, active depth of field, and solid rendering remain unsupported. With `cam_dof`
-zero or omitted, the loader accepts finite focus and blur parameters and the
+zero or omitted, the loader accepts finite focus and blur parameters (including
+legacy focal depth `cam_zpos`) and the
 `BUBBLE` blur shape with `new_dof` omitted, `0`, or `1`, without applying depth of field. The sine, cosine, and tangent ports use the pinned Java angle reduction. The parity gate compares those functions against Java across small and large arguments, including near tangent poles. Supported variations accumulate in the order JWildfire loads them from
 legacy XML. An explicit zero amount is still evaluated: a zero `blur` consumes
 random draws, and a zero `curl3D` at a singularity can produce NaN. The gate
 checks the singularity before projection, not as an image. The preview rejects
 `pdj_a` through `pdj_d` without a `pdj` variation on the same transform;
-JWildfire ignores those orphan attributes. Priority overrides and indexed variation names remain unsupported. The legacy XML `rotate` value is read in degrees, as in JWildfire.
+JWildfire ignores those orphan attributes. Priority overrides and indexed variation names remain unsupported.
+Legacy `color_oversample` values `1` and `3` are accepted (the Java reader no
+longer uses them). The adaptive filter visualizer must be off (`filter_indicator="0"` or omitted). The legacy XML `rotate` value is read in degrees, as in JWildfire.
 `julia3D` requires a nonzero explicit `julia3D_power`. The original TINA0014,
 TINA0019, and TINA0024 omit it, so the gate makes temporary copies pinning
 powers 2, −3, and 5 respectively. Java normally initializes omitted power
