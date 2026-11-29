@@ -217,6 +217,9 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
             "low_density_brightness",
             "gamma",
             "gamma_threshold",
+            "smooth_gradient",
+            "saturation",
+            "estimator_enabled",
             "estimator_radius",
             "estimator_minimum",
             "estimator_curve",
@@ -227,6 +230,14 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
             "cam_perspective",
         ],
     )?;
+    for key in ["smooth_gradient", "estimator_enabled"] {
+        if n.attribute(key).is_some_and(|value| value != "0") {
+            return Err(format!("unsupported non-default {key}"));
+        }
+    }
+    if number(n, "saturation", 1.0)? != 1.0 {
+        return Err("unsupported non-default saturation".into());
+    }
     let oversample = n
         .attribute("oversample")
         .unwrap_or("1")

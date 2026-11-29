@@ -2,6 +2,26 @@ mod support;
 use rwildfire_cpu::{render, scene::parse, RenderRequest, PREVIEW_SEED};
 
 #[test]
+fn explicit_neutral_fields_load_but_active_values_do_not() {
+    let source = include_str!("../../../fixtures/neutral-fields.flame");
+    assert!(parse(source).is_ok());
+    for (key, neutral, active) in [
+        ("smooth_gradient", "0", "1"),
+        ("estimator_enabled", "0", "1"),
+        ("saturation", "1.0", "0.5"),
+    ] {
+        let text = source.replace(
+            &format!("{key}=\"{neutral}\""),
+            &format!("{key}=\"{active}\""),
+        );
+        assert!(
+            matches!(parse(&text), Err(error) if error == format!("unsupported non-default {key}")),
+            "{key}"
+        );
+    }
+}
+
+#[test]
 fn unsupported_variation_is_not_silently_discarded() {
     let modified = support::flame(false).replacen("linear3D=", "swirl3D=", 1);
     let Err(error) = parse(&modified) else {
