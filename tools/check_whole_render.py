@@ -139,9 +139,29 @@ def check(source):
 
         a = run("a", QUALITY)
         if name == "neutral-fields":
-            omitted = run("omitted-defaults", QUALITY, source_flame=oracle.ROOT / "fixtures/oversample-3.flame")
+            text = scene.read_text(encoding="utf-8")
+            def field_control(label, modified):
+                if modified == text:
+                    raise oracle.OracleError(f"{label}: control did not modify the fixture")
+                path = work / f"{name}-{label}.flame"
+                path.write_text(modified, encoding="utf-8")
+                result = run(label, QUALITY, source_flame=path)
+                record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
+                return result
+
+            omitted = field_control("omitted-defaults", text.replace(
+                ' smooth_gradient="0" saturation="1.0" estimator_enabled="0"', ""))
             compare(a, omitted, f"{name} explicit versus omitted", channels)
             print(f"{name}: explicit and omitted defaults match exactly", flush=True)
+            saturated = field_control("active-saturation", text.replace('saturation="1.0"', 'saturation="0.5"'))
+            if saturated[0] != a[0] or saturated[1] == a[1]:
+                raise oracle.OracleError(f"{name}: active saturation must change only RGB")
+            smooth = field_control("active-gradient", text.replace('smooth_gradient="0"', 'smooth_gradient="1"'))
+            if smooth[0] == a[0]:
+                raise oracle.OracleError(f"{name}: smooth gradient must change the raster")
+            estimator = field_control("active-estimator-flag", text.replace('estimator_enabled="0"', 'estimator_enabled="1"'))
+            compare(a, estimator, f"{name} estimator flag under forced DE radius zero", channels)
+            print(f"{name}: active saturation changes RGB; smooth gradient changes bins; estimator flag has no effect under forced DE radius zero", flush=True)
         b = run("b", QUALITY)
         if a[0] != b[0]:
             raise oracle.OracleError(f"{name}: independent Java padded rasters differ")
