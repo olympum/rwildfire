@@ -279,6 +279,14 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
     let threshold = number(n, "gamma_threshold", 0.04)?;
     let filter_radius = number(n, "filter", 0.0)?;
     let adaptive_filter = match (n.attribute("filter_kernel"), n.attribute("filter_type")) {
+        (Some("GAUSSIAN" | "MITCHELL"), None | Some("GLOBAL_SMOOTHING" | "GLOBAL_SHARPENING"))
+            if n.attribute("filter").is_some() && filter_radius == 0.0 =>
+        {
+            // Java's FilterHolder is empty at radius zero regardless of these kernels.
+            number(n, "filter_sharpness", 4.0)?;
+            number(n, "filter_low_density", 0.025)?;
+            None
+        }
         (Some("MITCHELL_SINEPOW"), None | Some("ADAPTIVE")) => Some(AdaptiveFilter {
             sharpness: number(n, "filter_sharpness", 4.0)?,
             low_density: number(n, "filter_low_density", 0.025)?,

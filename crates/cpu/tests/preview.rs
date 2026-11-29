@@ -11,6 +11,21 @@ fn unsupported_variation_is_not_silently_discarded() {
 }
 
 #[test]
+fn zero_radius_kernel_requires_explicit_inactive_settings() {
+    let source = include_str!("../../../fixtures/zero-radius-gaussian.flame");
+    for modified in [
+        source.replace("filter=\"0.0\"", "filter=\"1.0\""),
+        source.replace(" filter=\"0.0\"", ""),
+        source.replace("GLOBAL_SMOOTHING", "ADAPTIVE"),
+    ] {
+        let Err(error) = parse(&modified) else {
+            panic!("unsupported reconstruction settings were accepted");
+        };
+        assert!(error.contains("unsupported filter kernel"), "{error}");
+    }
+}
+
+#[test]
 fn spherical_variation_changes_a_deterministic_preview() {
     let run = |spherical| render(&parse(&support::flame(spherical)).unwrap(), 80, 60, 16).unwrap();
     let linear = run(false);
