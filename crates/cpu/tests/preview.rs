@@ -2,9 +2,22 @@ mod support;
 use rwildfire_cpu::{render, scene::parse, RenderRequest, PREVIEW_SEED};
 
 #[test]
-fn inactive_dof_configuration_does_not_enable_blur() {
+fn inactive_dof_configuration_requires_valid_inactive_settings() {
     let fixture = include_str!("../../../fixtures/inactive-dof.flame");
     assert!(parse(fixture).is_ok());
+    assert!(parse(&fixture.replace("new_dof=\"1\"", "new_dof=\"0\"")).is_ok());
+    for (old, new, expected) in [
+        ("BUBBLE", "HEART", "unsupported cam_dof_shape"),
+        (
+            "new_dof=\"1\"",
+            "new_dof=\"2\"",
+            "unsupported new_dof value",
+        ),
+        ("cam_zfocus=\"0.28\"", "cam_zfocus=\"inf\"", "cam_zfocus"),
+    ] {
+        let invalid = fixture.replace(old, new);
+        assert!(matches!(parse(&invalid), Err(message) if message.contains(expected)));
+    }
     for strength in ["0.2", "-0.2"] {
         let active = fixture.replace("cam_dof=\"0\"", &format!("cam_dof=\"{strength}\""));
         assert!(

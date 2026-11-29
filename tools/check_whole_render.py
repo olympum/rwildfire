@@ -141,21 +141,22 @@ def check(source):
         a = run("a", QUALITY)
         if name == "inactive-dof":
             text = scene.read_text(encoding="utf-8")
-            for label, source in (
+            for label, modified in (
                 ("omitted-dof", re.sub(r' (?:cam_[xyz]focus|cam_dof\w*|new_dof)="[^"]*"', "", text)),
+                ("legacy-disabled-dof", text.replace('new_dof="1"', 'new_dof="0"')),
                 ("active-dof", text.replace('cam_dof="0"', 'cam_dof="0.2"')),
             ):
-                if source == text:
+                if modified == text:
                     raise oracle.OracleError(f"{label}: control did not modify the fixture")
                 path = work / f"{name}-{label}.flame"
-                path.write_text(source, encoding="utf-8")
+                path.write_text(modified, encoding="utf-8")
                 control = run(label, QUALITY, source_flame=path)
                 record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
-                if label == "omitted-dof":
+                if label != "active-dof":
                     compare(a, control, label, channels)
                 elif a[0] == control[0] or a[1] == control[1]:
                     raise oracle.OracleError(f"{name}: active DOF must change bins and pixels")
-            print(f"{name}: disabled and omitted DOF match; active DOF changes bins and pixels", flush=True)
+            print(f"{name}: disabled (legacy and new) and omitted DOF match; active DOF changes bins and pixels", flush=True)
         if name == "perspective-alias":
             text = scene.read_text(encoding="utf-8")
             for label, attrs in (("legacy-spelling", 'cam_perspective="0.6"'),
