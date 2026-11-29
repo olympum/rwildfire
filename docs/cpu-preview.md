@@ -67,8 +67,10 @@ scaled by 255, rounded, and clamped. `background_type="GRADIENT_2X2"`
 interpolates `background_ul`, `background_ur`, `background_ll`, and
 `background_lr` in output-pixel coordinates. `GRADIENT_2X2_C` also uses
 `background_cc` and JWildfire’s quadrant split. Omitted colors are black.
-`background_image` overrides the solid color or gradient with a local opaque
-RGB8 PNG (each axis 2–4096 pixels; no animation). The CLI resolves relative
+`background_image` overrides the solid color or gradient with a local RGB8 or RGBA8
+PNG (each axis 2–4096 pixels; no animation or tRNS). For RGBA8, Java’s
+8-bit alpha conversion changes the sampled RGB, but backdrop alpha is
+not used as output alpha. The CLI resolves relative
 paths beside the flame file and reports missing or unsupported assets. Library
 callers using XML-only parsing bind an image before resolving a render.
 `bg_transparency="1"` makes the CLI write a
