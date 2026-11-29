@@ -17,7 +17,7 @@ pub struct BackdropImage {
 }
 
 impl BackdropImage {
-    /// Decode an opaque RGB8 PNG. Other pixel formats are not yet supported.
+    /// Decode an RGB8 or RGBA8 PNG into the RGB bytes used by the backdrop.
     pub fn read_png(input: impl Read) -> Result<Self, Box<dyn Error>> {
         let mut reader = png::Decoder::new(input).read_info()?;
         let info = reader.info();
@@ -25,15 +25,28 @@ impl BackdropImage {
         if !(2..=MAX_AXIS).contains(&width) || !(2..=MAX_AXIS).contains(&height) {
             return Err("background PNG dimensions must be in 2..=4096".into());
         }
-        if info.color_type != png::ColorType::Rgb
+        let rgba = info.color_type == png::ColorType::Rgba;
+        if (!rgba && info.color_type != png::ColorType::Rgb)
             || info.bit_depth != png::BitDepth::Eight
             || info.trns.is_some()
             || info.animation_control.is_some()
         {
-            return Err("background PNG must be opaque RGB8 and not animated".into());
+            return Err("background PNG must be RGB8 or RGBA8, without tRNS or animation".into());
         }
         let mut rgb = vec![0; reader.output_buffer_size()];
         reader.next_frame(&mut rgb)?;
+        if rgba {
+            for i in 0..width * height {
+                let alpha = u32::from(rgb[i * 4 + 3]);
+                // Java2D draws into transparent ARGB, rounding on both sides of premultiplication.
+                let reciprocal = ((255 << 24) + alpha / 2).checked_div(alpha).unwrap_or(0);
+                for channel in 0..3 {
+                    let premultiplied = (u32::from(rgb[i * 4 + channel]) * alpha + 127) / 255;
+                    rgb[i * 3 + channel] = ((premultiplied * reciprocal + (1 << 23)) >> 24) as u8;
+                }
+            }
+            rgb.truncate(width * height * 3);
+        }
         Ok(Self { width, height, rgb })
     }
 

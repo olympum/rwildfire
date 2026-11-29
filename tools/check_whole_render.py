@@ -51,14 +51,14 @@ def compare(reference, candidate, label, channels=3):
             raise oracle.OracleError(f"{label}: {description} mismatch at ({x}, {y})")
 
 
-def write_backdrop(path, width, height):
+def write_backdrop(path, width, height, rgba=False):
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
     rows = b"".join(b"\0" + bytes(c for x in range(width) for c in (
-        (17 + 41 * x + 13 * y) % 256, (53 + 5 * x + 29 * y) % 256, (191 + 11 * x + 37 * y) % 256,
-    )) for y in range(height))
-    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        ((128 if rgba else 17) + 41 * x + 13 * y) % 256, (53 + 5 * x + 29 * y) % 256, (191 + 11 * x + 37 * y) % 256,
+    ) + (([22, 0, 1, 127, 255, 254][(x + y) % 6],) if rgba else ())) for y in range(height))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6 if rgba else 2, 0, 0, 0))
                      + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
@@ -80,7 +80,7 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v9", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v10", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -89,12 +89,16 @@ def check(source):
     scenes = {name: export / "resources/flames" / (name + ".flame") for name in SCENES}
     for name in ("chaos-transitions", "post-affine", "final-chain", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center"):
         scenes[name] = oracle.ROOT / "fixtures" / (name + ".flame")
-    for name, dimensions in (("image-backdrop-scaled", (7, 5)), ("image-backdrop-native", (WIDTH, HEIGHT))):
+    for name, dimensions, rgba in (
+        ("image-backdrop-scaled", (7, 5), False),
+        ("image-backdrop-native", (WIDTH, HEIGHT), False),
+        ("image-backdrop-rgba", (7, 5), True),
+    ):
         directory = work / name
         directory.mkdir()
         scene = directory / "input.flame"
         scene.write_bytes((oracle.ROOT / "fixtures/image-backdrop.flame").read_bytes())
-        write_backdrop(directory / "backdrop.png", *dimensions)
+        write_backdrop(directory / "backdrop.png", *dimensions, rgba=rgba)
         scenes[name] = scene
     for name, scene in scenes.items():
         layers = 3 if name == "layer-rounds" else 1
