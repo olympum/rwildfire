@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 import tarfile
@@ -64,7 +65,7 @@ def classify(reference, repeat, candidate):
     return 'exact', ''
 
 
-def audit(item, work, rust, java, cp):
+def audit(item, work, rust, java, cp, control_captures):
     corpus, name, data = item
     row = {'corpus': corpus, 'path': name, 'sha256': sha256(data).hexdigest()}
 
@@ -103,6 +104,8 @@ def audit(item, work, rust, java, cp):
                 return finish('java_error', run.stderr.decode(errors='replace').strip()[-2000:])
             references.append(capture(output))
         candidate = capture(target)
+        if corpus == "control":
+            control_captures[name] = (*references, candidate)
         for label, (raster, pixels, hits) in zip(('java', 'java_repeat', 'rust'), [*references, candidate]):
             row[label] = {'raster_sha256': sha256(raster).hexdigest(),
                           'pixels_sha256': sha256(pixels).hexdigest(), 'hits': hits}
@@ -118,24 +121,50 @@ def check(args):
     artifacts.mkdir(exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix='corpus-audit.', dir=artifacts))
     print(f'check-corpus: artifacts={work}', flush=True)
+    def git(*command):
+        return subprocess.check_output(['git', *command], cwd=root, env=oracle.git_environment())
+
+    head = git('rev-parse', 'HEAD').decode().strip()
+    dirty = bool(git('status', '--porcelain', '--untracked-files=all')) or any(
+        not row.startswith(b'H ') for row in git('ls-files', '-v', '-z').split(b'\0') if row
+    )
+    if args.require_goal and dirty:
+        raise oracle.OracleError('goal requires a clean tree')
+    build_root = root
+    if not dirty:
+        # Build from the recorded immutable commit, not a shared working tree or target.
+        build_root = work / 'source'
+        build_root.mkdir()
+        snapshot = work / 'source.tar'
+        with snapshot.open('wb') as out:
+            subprocess.run(['git', 'archive', head], cwd=root, env=oracle.git_environment(),
+                           stdout=out, check=True, timeout=120)
+        with tarfile.open(snapshot) as archive:
+            archive.extractall(build_root, filter='data')
+        snapshot.unlink()
     classes = work / 'classes'
     classes.mkdir()
-    probe = root / 'oracle/WholeRenderProbe.java'
+    probe = work / 'WholeRenderProbe.java'
+    shutil.copyfile(build_root / 'oracle/WholeRenderProbe.java', probe)
+    probe_digest = oracle.sha256_file(probe)
     jars = oracle.classpath(export)
     subprocess.run([jdk['javac'], '-encoding', 'ISO-8859-1', '-proc:none', '-cp', jars,
                     '-sourcepath', str(export / 'src'), '-d', str(classes), str(probe)], check=True, timeout=600)
     cp = os.pathsep.join((str(classes), str(export / 'src'), str(export / 'resources'), jars))
     build = subprocess.run(['cargo', 'build', '--quiet', '--locked', '--release', '-p', 'rwildfire-cpu',
                             '--example', 'capture_whole_render', '--message-format=json'],
-                           cwd=root, capture_output=True, text=True, check=True, timeout=600)
+                           cwd=build_root, capture_output=True, text=True, check=True, timeout=600)
     outputs = [record['executable'] for line in build.stdout.splitlines() if (record := json.loads(line)).get('executable')]
     if len(outputs) != 1:
         raise oracle.OracleError('expected one Rust capture executable')
-    rust = outputs[0]
+    rust = work / "capture_whole_render"
+    shutil.copy2(outputs[0], rust)
+    binary_digest = oracle.sha256_file(rust)
     counts, exact = defaultdict(Counter), defaultdict(set)
-    blockers, controls = Counter(), []
+    blockers, controls, unmeasured = Counter(), [], Counter()
+    control_captures = {}
     with (work / 'results.jsonl').open('w', encoding='utf-8') as out, ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        for row in pool.map(lambda item: audit(item, work, rust, jdk['java'], cp), sources(args.archives, export)):
+        for row in pool.map(lambda item: audit(item, work, rust, jdk['java'], cp, control_captures), sources(args.archives, export)):
             out.write(json.dumps(row, sort_keys=True) + '\n')
             corpus, status = row['corpus'], row['status']
             counts[corpus][status] += 1
@@ -145,18 +174,23 @@ def check(args):
                 exact[corpus].add(row['sha256'])
             elif status == 'rejected':
                 blockers[re.sub(r' at \d+:\d+$', '', row['detail'])] += 1
+            elif status == 'unmeasured':
+                unmeasured[row['detail']] += 1
     if len(controls) != 2 or any(r['status'] != 'exact' for r in controls):
         raise oracle.OracleError('expected two exact, nonempty TINA controls')
-    if any(controls[0]['java'][key] == controls[1]['rust'][key] for key in ('raster_sha256', 'pixels_sha256')):
+    reference, repeat, _ = control_captures['TINA0010']
+    _, _, wrong = control_captures['TINA0012']
+    if classify(reference, repeat, wrong) != ('different', 'raster and pixels'):
         raise oracle.OracleError('crossed TINA controls must differ in both raster and pixels')
     distinct = len(set().union(*exact.values()))
     report = {'counts': dict(counts), 'distinct_exact': distinct,
               'distinct_exact_by_corpus': {name: len(exact[name]) for name in (*ARCHIVES, 'upstream')},
               'top_first_rejections': blockers.most_common(20), 'archives': ARCHIVES, 'render_args': ARGS,
-              'upstream_commit': info['upstream_commit'], 'java_version': jdk['java_version'],
-              'rust_head': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip(),
-              'rust_tree_dirty': bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=root)),
-              'java_probe_sha256': oracle.sha256_file(probe), 'rust_binary_sha256': oracle.sha256_file(Path(rust))}
+              'upstream_commit': info['upstream_commit'], 'upstream_tree': info['source_tree'],
+              'upstream_digest': info['source_digest_sha256'], 'java_version': jdk['java_version'],
+              'javac_version': jdk['javac_version'], 'unmeasured_reasons': dict(unmeasured),
+              'rust_head': head, 'rust_tree_dirty': dirty,
+              'java_probe_sha256': probe_digest, 'rust_binary_sha256': binary_digest}
     (work / 'summary.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(report, indent=2))
     if args.require_goal and (report['rust_tree_dirty'] or distinct < 300 or any(len(exact[name]) < 25 for name in ARCHIVES)):

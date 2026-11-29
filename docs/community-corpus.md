@@ -8,6 +8,7 @@ With Cargo and JDK 8 available, from the repository root:
 mkdir -p artifacts/corpus-v1
 curl -fL https://codeload.github.com/snicker02/Myflames/tar.gz/e2301b13ba3b4c12c73bd25dead917917aa4475a -o artifacts/corpus-v1/myflames.tar.gz
 curl -fL https://codeload.github.com/chronologicaldot/FRACTALLOOT/tar.gz/c5917bae950980dcaa31bdf0c693b0333714b6de -o artifacts/corpus-v1/fractalloot.tar.gz
+python3 tools/oracle.py prepare
 python3 tools/check_corpus.py artifacts/corpus-v1
 ```
 
