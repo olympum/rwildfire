@@ -16,8 +16,9 @@ random draws, and a zero `curl3D` at a singularity can produce NaN. The gate
 checks the singularity before projection, not as an image. The preview rejects
 `pdj_a` through `pdj_d` without a `pdj` variation on the same transform;
 JWildfire ignores those orphan attributes. Priority overrides and indexed variation names remain unsupported.
-Legacy `color_oversample` values `1` and `3` are accepted (the Java reader no
-longer uses them). The adaptive filter visualizer must be off (`filter_indicator="0"` or omitted). The legacy XML `rotate` value is read in degrees, as in JWildfire.
+The pinned 9.20 reader ignores legacy `color_oversample`, `shading_shading`,
+`sample_jittering`, `estimator_kernel`, `post_noise_filter`, and `meta_info_uuid`;
+these fields are accepted without interpreting their values. The adaptive filter visualizer must be off (`filter_indicator="0"` or omitted). The legacy XML `rotate` value is read in degrees, as in JWildfire.
 `julia3D` requires a nonzero explicit `julia3D_power`. The original TINA0014,
 TINA0019, and TINA0024 omit it, so the gate makes temporary copies pinning
 powers 2, −3, and 5 respectively. Java normally initializes omitted power

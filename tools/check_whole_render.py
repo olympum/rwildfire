@@ -81,7 +81,7 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v17", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v18", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -244,6 +244,8 @@ def check(source):
         if name == "adaptive-mitchell":
             text = scene.read_text(encoding="utf-8")
             for label, old, new in (
+                ("omitted-obsolete-fields",
+                 ' shading_shading="PSEUDO3D" sample_jittering="1" estimator_kernel="GAUSSIAN" post_noise_filter="1" meta_info_uuid="12345678-1234-1234-1234-123456789abc"', ""),
                 ("default-indicator", ' filter_indicator="0"', ""),
                 ("active-indicator", 'filter_indicator="0"', 'filter_indicator="1"'),
                 ("omitted-color-oversample", ' color_oversample="3"', ""),
@@ -260,7 +262,7 @@ def check(source):
                     compare(a, control, label, channels)
                 elif a[0] != control[0] or a[1] == control[1]:
                     raise oracle.OracleError("active filter indicator must change RGB without changing bins")
-            print(f"{name}: legacy color oversampling is inert; active indicator changes only RGB", flush=True)
+            print(f"{name}: obsolete flame fields and color oversampling are inert; active indicator changes only RGB", flush=True)
             fixed = work / "adaptive-fixed.flame"
             fixed.write_text(scene.read_text(encoding="utf-8").replace(
                 'filter_kernel="MITCHELL_SINEPOW" filter_type="ADAPTIVE"',
