@@ -37,7 +37,9 @@ For oversample O, round quality × padded raster area / O, then round up to
 a complete layer round. The output stays 160×120. The oversample-2 fixture
 uses radius 1 with a 326×246 raster; oversample-3 uses radius 0 with a
 480×360 raster. The radius-1 oversample-3 fixture uses a 490×370 raster
-and exercises rounding up from a fractional sample budget. The 2×
+and exercises rounding up from a fractional sample budget. The
+`zero-radius-gaussian` fixture verifies exact unfiltered production output
+even when the document explicitly selects Gaussian and smoothing thresholds. The 2×
 `adaptive-mitchell` fixture also compares with a fixed Mitchell Smooth Java
 control: the entire raster must stay identical while reconstructed RGB changes. `tone-controls`
 compares the opaque-black output with nondefault contrast, vibrancy, and

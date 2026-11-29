@@ -49,7 +49,9 @@ keeps the prior unfiltered preview behavior; the missing-attribute case does
 not reproduce Java’s preference default. Spatial `oversample` accepts integers
 1 through 3 (default 1). It changes the subpixel raster, not the output image
 size. Explicit radius 0 also accepts Gaussian or Mitchell kernel declarations:
-JWildfire computes no filter taps for these settings. With filtering disabled,
+JWildfire computes no filter taps for these settings. The type may be omitted
+or set to `GLOBAL_SMOOTHING` or `GLOBAL_SHARPENING`; filter thresholds must
+be finite and are unused. With filtering disabled,
 reconstruction sums the tone-scaled subpixels;
 with filtering enabled, the kernels operate on the subpixel grid. Other radii,
 kernels and filter-indicator overlays are not supported. At radius 1,
