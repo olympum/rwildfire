@@ -28,22 +28,26 @@ public final class WholeRenderProbe {
     prefs.setTinaRandomNumberGenerator(RandomGeneratorType.MARSAGLIA);
     prefs.setTinaRasterType(RasterCreator.FLOAT_INT_RASTER);
     if (prefs.getTinaRenderThreads() != 1) throw new AssertionError("expected one worker");
-    Flame flame = new FlameReader(prefs).readFlames(args[0]).get(0);
+    boolean corpus = args.length == 9 && args[8].equals("--corpus");
+    java.util.List<Flame> flames = new FlameReader(prefs).readFlames(args[0]);
+    if (corpus && flames.size() != 1) throw new IllegalArgumentException("expected one scene");
+    Flame flame = flames.get(0);
+    if (corpus && !flame.getBGImageFilename().isEmpty()) throw new IllegalArgumentException("external backdrop");
     flame.setSampleDensity(quality);
     flame.setPixelsPerUnitScale((width / (double) flame.getWidth() + height / (double) flame.getHeight()) / 2.0);
     // Leave legacy density estimation out of this first still-render contract.
     flame.setDeRadius(0.0);
     flame.setAntialiasAmount(Double.parseDouble(args[6]));
     flame.setAntialiasRadius(Double.parseDouble(args[7]));
-    if (flame.getSpatialOversampling() != Integer.parseInt(args[9]) || flame.getSpatialFilterRadius() != Double.parseDouble(args[10]) || flame.getLayers().size() != Integer.parseInt(args[8])) {
+    if (!corpus && (flame.getSpatialOversampling() != Integer.parseInt(args[9]) || flame.getSpatialFilterRadius() != Double.parseDouble(args[10]) || flame.getLayers().size() != Integer.parseInt(args[8]))) {
       throw new AssertionError("unexpected layer count or oversampling");
     }
-    if (!flame.getSpatialFilterKernel().name().equals(args[11])) {
+    if (!corpus && !flame.getSpatialFilterKernel().name().equals(args[11])) {
       throw new AssertionError("unexpected filter kernel: " + flame.getSpatialFilterKernel());
     }
     // Renderer context and its only worker both obtain the cached MARSAGLIA#0 instance.
     RandomGeneratorFactory.getInstance(prefs, RandomGeneratorType.MARSAGLIA, 0).randomize(seed);
-    boolean withAlpha = Boolean.parseBoolean(args[12]);
+    boolean withAlpha = corpus ? flame.isBGTransparency() : Boolean.parseBoolean(args[12]);
     if (withAlpha && !flame.isBGTransparency()) throw new AssertionError("expected transparent flame");
     RenderInfo info = new RenderInfo(width, height, RenderMode.PRODUCTION);
     info.setStoreRaster(true);

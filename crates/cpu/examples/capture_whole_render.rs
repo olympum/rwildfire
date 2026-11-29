@@ -1,4 +1,4 @@
-use rwildfire_cpu::{backdrop::load_scene_file, Antialias, RenderRequest};
+use rwildfire_cpu::{backdrop::load_scene_file, scene, Antialias, RenderRequest};
 use std::{
     error::Error,
     fs,
@@ -8,10 +8,33 @@ use std::{
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [flame, prefix, width, height, quality, seed, amount, radius] = args.as_slice() else {
+    let (corpus, args) = match args.strip_suffix(&["--corpus".to_owned()]) {
+        Some(args) => (true, args),
+        None => (false, args.as_slice()),
+    };
+    let [flame, prefix, width, height, quality, seed, amount, radius] = args else {
         return Err("expected FLAME PREFIX WIDTH HEIGHT QUALITY SEED AMOUNT RADIUS".into());
     };
-    let scene = load_scene_file(Path::new(flame))?;
+    let scene = if corpus {
+        let bytes = fs::read(flame)?;
+        let scene = match std::str::from_utf8(&bytes)
+            .map_err(|err| err.to_string())
+            .and_then(scene::parse)
+        {
+            Ok(scene) => scene,
+            Err(err) => {
+                eprintln!("{err}");
+                std::process::exit(21);
+            }
+        };
+        if scene.background_image_path().is_some() {
+            eprintln!("external backdrop");
+            std::process::exit(22);
+        }
+        scene
+    } else {
+        load_scene_file(Path::new(flame))?
+    };
     let mut request = RenderRequest::new(
         width.parse()?,
         height.parse()?,
