@@ -250,9 +250,17 @@ const CAMERA_EPSILON: f64 = 1.0e-8;
 // FlameRendererView's matrix for the supported zero-bank camera, grouped
 // by output coordinate to match Java's dot products.
 fn camera_matrix(scene: &Scene) -> Option<[[f64; 3]; 3]> {
-    if ![scene.pitch_degrees, scene.yaw_degrees, scene.perspective]
-        .iter()
-        .any(|v| v.abs() > CAMERA_EPSILON)
+    let [x, y, z] = scene.camera_position;
+    if ![
+        scene.pitch_degrees,
+        scene.yaw_degrees,
+        scene.perspective,
+        x,
+        y,
+        z,
+    ]
+    .iter()
+    .any(|v| v.abs() > CAMERA_EPSILON)
     {
         return None;
     }
@@ -410,6 +418,7 @@ impl<'a> Orbit<'a> {
 
 struct View {
     perspective: f64,
+    camera_position: [f64; 3],
     size: [usize; 2],
     projection_offset: [f64; 2],
     camera_matrix: Option<[[f64; 3]; 3]>,
@@ -455,6 +464,7 @@ impl View {
         };
         Self {
             perspective: scene.perspective,
+            camera_position: scene.camera_position,
             size,
             projection_offset,
             camera_matrix,
@@ -469,7 +479,9 @@ impl View {
     fn project(&self, [x, y, z]: [f64; 3]) -> Option<[f64; 2]> {
         let [x, y] = if let Some(matrix) = self.camera_matrix {
             let [cx, cy, cz] = matrix.map(|[a, b, c]| a * x + b * y + c * z);
-            let depth = 1.0 - self.perspective * cz;
+            let [tx, ty, tz] = self.camera_position;
+            let (cx, cy, cz) = (cx + tx, cy + ty, cz + tz);
+            let depth = 1.0 - self.perspective * cz + tz;
             if depth < CAMERA_EPSILON {
                 return None;
             }
