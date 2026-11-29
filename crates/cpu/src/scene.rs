@@ -229,6 +229,7 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
             "cam_zoom",
             "cam_pitch",
             "cam_yaw",
+            "cam_persp",
             "cam_perspective",
         ],
     )?;
@@ -277,7 +278,7 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
     // Legacy pitch/yaw are radians in XML; Java stores them in degrees.
     let pitch_degrees = number(n, "cam_pitch", 0.)? * 180.0 / std::f64::consts::PI;
     let yaw_degrees = number(n, "cam_yaw", 0.)? * 180.0 / std::f64::consts::PI;
-    let perspective = number(n, "cam_perspective", 0.)?;
+    let perspective = number(n, "cam_perspective", number(n, "cam_persp", 0.)?)?;
     let bg_transparency = match n.attribute("bg_transparency") {
         None | Some("0") => false,
         Some("1") => true,

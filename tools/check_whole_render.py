@@ -80,14 +80,14 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v13", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v14", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
         "width": WIDTH, "height": HEIGHT, "quality": QUALITY, "scenes": {},
     }
     scenes = {name: export / "resources/flames" / (name + ".flame") for name in SCENES}
-    for name in ("chaos-transitions", "post-affine", "final-chain", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "neutral-fields", "white-level"):
+    for name in ("chaos-transitions", "post-affine", "final-chain", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "neutral-fields", "white-level", "perspective-alias"):
         scenes[name] = oracle.ROOT / "fixtures" / (name + ".flame")
     for name, dimensions, rgba in (
         ("image-backdrop-scaled", (7, 5), False),
@@ -102,7 +102,7 @@ def check(source):
         scenes[name] = scene
     for name, scene in scenes.items():
         layers = 3 if name == "layer-rounds" else 1
-        oversample, radius = {"oversample-2": (2, 1), "oversample-3": (3, 0), "neutral-fields": (3, 0), "white-level": (3, 0), "zero-radius-gaussian": (3, 0), "oversample-3-filtered": (3, 1), "adaptive-mitchell": (2, 1), "tone-controls": (2, 1)}.get(name, (1, 1))
+        oversample, radius = {"oversample-2": (2, 1), "oversample-3": (3, 0), "neutral-fields": (3, 0), "white-level": (3, 0), "perspective-alias": (3, 0), "zero-radius-gaussian": (3, 0), "oversample-3-filtered": (3, 1), "adaptive-mitchell": (2, 1), "tone-controls": (2, 1)}.get(name, (1, 1))
         record = {"input_sha256": oracle.sha256_file(scene), "layer_count": layers,
                   "oversample": oversample, "filter_radius": radius, "runs": {}}
 
@@ -138,6 +138,28 @@ def check(source):
             return raster, rgb, hits, budget
 
         a = run("a", QUALITY)
+        if name == "perspective-alias":
+            text = scene.read_text(encoding="utf-8")
+            for label, attrs in (("legacy-spelling", 'cam_perspective="0.6"'),
+                                 ("both-spellings", 'cam_perspective="0.6" cam_persp="0.15"')):
+                path = work / f"{name}-{label}.flame"
+                path.write_text(text.replace('cam_persp="0.6"', attrs), encoding="utf-8")
+                control = run(label, QUALITY, source_flame=path)
+                record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
+                compare(a, control, label, channels)
+                prefix = work / f"{name}-{label}-rust"
+                subprocess.run(["cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu",
+                                "--example", "capture_whole_render", "--", str(path), str(prefix),
+                                str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS)],
+                               check=True, timeout=600)
+                compare(control, read_capture(prefix, QUALITY, layers, oversample, radius, channels), label, channels)
+            alternate = work / f"{name}-alternate.flame"
+            alternate.write_text(text.replace('cam_persp="0.6"', 'cam_persp="0.15"'), encoding="utf-8")
+            control = run("alternate-perspective", QUALITY, source_flame=alternate)
+            record["runs"]["alternate-perspective"]["input_sha256"] = oracle.sha256_file(alternate)
+            if a[0] == control[0] or a[1] == control[1]:
+                raise oracle.OracleError(f"{name}: changing perspective must change raster and pixels")
+            print(f"{name}: both spellings and precedence match; alternate perspective changes bins and pixels", flush=True)
         if name == "white-level":
             path = work / "white-level-default.flame"
             text = scene.read_text(encoding="utf-8")
