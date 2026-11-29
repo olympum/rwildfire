@@ -16,7 +16,7 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
-## Production CPU stills: whole-render-v12
+## Production CPU stills: whole-render-v13
 
 After preparing the pinned source, run `python3 tools/check_whole_render.py`
 (or append the path to a clean pinned checkout). The standard gate also runs it.
@@ -41,7 +41,8 @@ and exercises rounding up from a fractional sample budget. The
 `zero-radius-gaussian` fixture verifies exact unfiltered production output
 even when the document explicitly selects Gaussian and smoothing thresholds.
 The `neutral-fields` fixture compares explicitly neutral settings against
-omitted defaults in Java, then against Rust. The 2×
+omitted defaults in Java, then against Rust. The white-level control compares
+150 with Java’s default 220 and requires identical bins but different RGB. The 2×
 `adaptive-mitchell` fixture also compares with a fixed Mitchell Smooth Java
 control: the entire raster must stay identical while reconstructed RGB changes. `tone-controls`
 compares the opaque-black output with nondefault contrast, vibrancy, and
