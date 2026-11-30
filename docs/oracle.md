@@ -54,7 +54,7 @@ and that active gamma, contrast, saturation and hue change raster colors and RGB
 `adaptive-mitchell` fixture also compares with a fixed Mitchell Smooth Java
 control: the entire raster must stay identical while reconstructed RGB changes.
 The neutral-fields fixture compares explicit `NONE` and its denoiser companion
-fields against omission with the Java import default pinned to `NONE`.
+fields against explicit `NONE` alone, without changing Java preferences.
 The adaptive fixture checks omitted versus disabled filter indicators and omitted
 versus legacy color oversampling (`1` and `3`). Removing obsolete shading,
 jittering, density kernel, post-noise and UUID attributes must preserve both

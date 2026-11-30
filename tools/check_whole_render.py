@@ -265,9 +265,10 @@ def check(source):
                 record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
                 return result
 
-            no_denoiser = field_control("omitted-denoiser", text.replace(' ai_post_denoiser="NONE" ai_post_denoiser_only_for_cpu="1" post_optix_denoiser_blend="0.11111"', ""))
-            compare(a, no_denoiser, f"{name} explicit NONE versus pinned denoiser default", channels)
-            print(f"{name}: disabled denoiser and companion fields match omission", flush=True)
+            none_only = field_control("denoiser-none-only", text.replace(
+                ' ai_post_denoiser_only_for_cpu="1" post_optix_denoiser_blend="0.11111"', ""))
+            compare(a, none_only, f"{name} disabled denoiser companion fields", channels)
+            print(f"{name}: disabled denoiser companion fields match omission", flush=True)
             omitted = field_control("omitted-defaults", text.replace(
                 ' smooth_gradient="0" saturation="1.0" estimator_enabled="0"', ""))
             compare(a, omitted, f"{name} explicit versus omitted", channels)

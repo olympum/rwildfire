@@ -41,6 +41,15 @@ fn denoiser_import_requires_explicit_none_for_companion_settings() {
             matches!(parse(&scene.replace("ai_post_denoiser=\"NONE\"", replacement)), Err(message) if message == "unsupported ai_post_denoiser settings")
         );
     }
+    let no_selector = scene.replace("ai_post_denoiser=\"NONE\"", "");
+    for companion in [
+        "ai_post_denoiser_only_for_cpu=\"1\"",
+        "post_optix_denoiser_blend=\"0.11111\"",
+    ] {
+        assert!(
+            matches!(parse(&no_selector.replace(companion, "")), Err(message) if message == "unsupported ai_post_denoiser settings")
+        );
+    }
     assert!(parse(&scene.replace("0.11111", "NaN")).is_err());
     assert!(parse(&scene.replace("ai_post_denoiser=", "post_optix_denoiser=")).is_err());
 }
