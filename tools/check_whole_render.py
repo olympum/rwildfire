@@ -84,7 +84,7 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v41", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v42", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -365,6 +365,13 @@ def check(source):
                 result = run(label, QUALITY, source_flame=path, hits_per_sample=hits_per_sample)
                 record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
                 return result
+
+            no_metadata, removed = re.subn(r' meta_info_(?:uuid|author|creation_time|comment|tags)="[^"]*"', "", text)
+            no_metadata, names = re.subn(r'(<(?:final)?xform) name="[^"]*"', r'\1', no_metadata)
+            if (removed, names) != (5, 2):
+                raise oracle.OracleError("expected five metadata fields and two transform labels")
+            compare(a, field_control("omitted-metadata", no_metadata), "flame metadata and transform names", channels)
+            print(f"{name}: metadata and transform labels preserve raster and RGB", flush=True)
 
             no_curves, removed = re.subn(r' grad_edit_(?:hue|saturation|luminosity)_curve_\w+="[^"]*"', "", text)
             if removed != 39:

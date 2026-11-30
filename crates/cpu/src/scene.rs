@@ -485,6 +485,10 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
             "post_noise_filter",
             "post_noise_filter_threshold",
             "meta_info_uuid",
+            "meta_info_author",
+            "meta_info_creation_time",
+            "meta_info_comment",
+            "meta_info_tags",
             "filter_indicator",
             "cam_dof_area",
             "cam_dof_exponent",
@@ -808,6 +812,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
         allowed(
             c,
             &[
+                "name",
                 "weight",
                 "color",
                 "symmetry",
