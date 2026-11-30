@@ -228,6 +228,9 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
             "estimator_minimum",
             "estimator_curve",
             "temporal_samples",
+            "frame",
+            "frame_count",
+            "fps",
             "post_symmetry_type",
             "post_symmetry_order",
             "post_symmetry_centre_x",
@@ -345,6 +348,12 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
         "post_symmetry_rotation",
     ] {
         number(n, key, 0.0)?;
+    }
+    // Supported stills have neither motion curves nor frame-dependent variations.
+    for key in ["frame", "frame_count", "fps"] {
+        if let Some(value) = n.attribute(key) {
+            value.parse::<i32>().map_err(|_| format!("invalid {key}"))?;
+        }
     }
     let ppu = finite(&required(n, "scale")?, "scale")?;
     let zoom = number(n, "cam_zoom", 1.)?;

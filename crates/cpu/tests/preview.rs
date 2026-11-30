@@ -28,6 +28,35 @@ fn inactive_dof_configuration_requires_valid_inactive_settings() {
 }
 
 #[test]
+fn timeline_fields_do_not_enable_animation() {
+    let fixture = include_str!("../../../fixtures/perspective-alias.flame");
+    for (old, value, expected) in [
+        ("frame=\"47\"", "frame=\"2147483648\"", "invalid frame"),
+        (
+            "frame_count=\"150\"",
+            "frame_count=\"1.5\"",
+            "invalid frame_count",
+        ),
+        ("fps=\"30\"", "fps=\"NaN\"", "invalid fps"),
+        (
+            "frame=\"47\"",
+            "frame=\"47\" camZoomCurve_enabled=\"true\"",
+            "unsupported flame attribute: camZoomCurve_enabled",
+        ),
+        (
+            "frame=\"47\"",
+            "frame=\"47\" motion_blur_length=\"4\"",
+            "unsupported flame attribute: motion_blur_length",
+        ),
+    ] {
+        assert!(
+            matches!(parse(&fixture.replace(old, value)), Err(message) if message == expected),
+            "{value}"
+        );
+    }
+}
+
+#[test]
 fn post_symmetry_rejects_active_modes_and_invalid_parameters() {
     let fixture = include_str!("../../../fixtures/adaptive-mitchell.flame");
     assert!(parse(fixture).is_ok());
