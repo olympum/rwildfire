@@ -13,6 +13,7 @@ import org.jwildfire.create.tina.io.FlameReader;
 import org.jwildfire.create.tina.random.RandomGeneratorFactory;
 import org.jwildfire.create.tina.random.RandomGeneratorType;
 import org.jwildfire.create.tina.render.FlameRenderer;
+import org.jwildfire.create.tina.render.denoiser.AIPostDenoiserType;
 import org.jwildfire.create.tina.render.RenderInfo;
 import org.jwildfire.create.tina.render.RenderMode;
 import org.jwildfire.create.tina.render.RenderedFlame;
@@ -24,6 +25,8 @@ public final class WholeRenderProbe {
     int quality = Integer.parseInt(args[4]);
     long seed = Long.parseLong(args[5]);
     Prefs prefs = Prefs.getPrefs();
+    // Pin the default before import; explicit document requests are not overridden.
+    prefs.setTinaDefaultAIPostDenoiser(AIPostDenoiserType.NONE);
     prefs.setTinaPreserveFreeCPUs(Integer.MAX_VALUE);
     prefs.setTinaRandomNumberGenerator(RandomGeneratorType.MARSAGLIA);
     prefs.setTinaRasterType(RasterCreator.FLOAT_INT_RASTER);

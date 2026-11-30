@@ -186,6 +186,7 @@ def check(args):
     report = {'counts': dict(counts), 'distinct_exact': distinct,
               'distinct_exact_by_corpus': {name: len(exact[name]) for name in (*ARCHIVES, 'upstream')},
               'top_first_rejections': blockers.most_common(20), 'archives': ARCHIVES, 'render_args': ARGS,
+              'java_default_ai_post_denoiser': 'NONE',
               'upstream_commit': info['upstream_commit'], 'upstream_tree': info['source_tree'],
               'upstream_digest': info['source_digest_sha256'], 'java_version': jdk['java_version'],
               'javac_version': jdk['javac_version'], 'unmeasured_reasons': dict(unmeasured),

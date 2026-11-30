@@ -16,7 +16,7 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
-## Production CPU stills: whole-render-v24
+## Production CPU stills: whole-render-v25
 
 After preparing the pinned source, run `python3 tools/check_whole_render.py`
 (or append the path to a clean pinned checkout). The standard gate also runs it.
@@ -53,7 +53,9 @@ It also checks that zero transform color modifiers and speeds match omission,
 and that active gamma, contrast, saturation and hue change raster colors and RGB. The 2×
 `adaptive-mitchell` fixture also compares with a fixed Mitchell Smooth Java
 control: the entire raster must stay identical while reconstructed RGB changes.
-The same fixture checks omitted versus disabled filter indicators and omitted
+The neutral-fields fixture compares explicit `NONE` and its denoiser companion
+fields against omission with the Java import default pinned to `NONE`.
+The adaptive fixture checks omitted versus disabled filter indicators and omitted
 versus legacy color oversampling (`1` and `3`). Removing obsolete shading,
 jittering, density kernel, post-noise and UUID attributes must preserve both
 raster and RGB. Enabling the indicator changes RGB only. The same scene is rendered with its

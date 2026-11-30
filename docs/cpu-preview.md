@@ -1,5 +1,9 @@
 # CPU preview
 
+Explicit `ai_post_denoiser="NONE"` permits the CPU-only flag and finite blend.
+Active and legacy denoiser requests remain unsupported, even on hosts without
+a denoiser installed.
+
 Transform `opacity` controls whether an orbit step is plotted, not whether it
 advances. As in JWildfire, final transforms do not use opacity to gate drawing.
 
