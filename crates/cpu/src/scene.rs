@@ -25,6 +25,7 @@ pub struct Scene {
     pub foreground_opacity: f64,
     pub contrast: f64,
     pub vibrancy: f64,
+    pub saturation: f64,
     pub low_density_brightness: f64,
     pub gamma: f64,
     pub threshold: f64,
@@ -550,9 +551,7 @@ fn parse_still(xml: &str, density_radius_zero: bool) -> Result<Scene, String> {
     if !matches!(n.attribute("mixer_mode"), None | Some("OFF")) {
         return Err("unsupported mixer_mode".into());
     }
-    if number(n, "saturation", 1.0)? != 1.0 {
-        return Err("unsupported non-default saturation".into());
-    }
+    let saturation = number(n, "saturation", 1.0)?;
     let oversample = n
         .attribute("oversample")
         .unwrap_or("1")
@@ -800,6 +799,7 @@ fn parse_still(xml: &str, density_radius_zero: bool) -> Result<Scene, String> {
         foreground_opacity,
         contrast,
         vibrancy,
+        saturation,
         low_density_brightness,
         gamma,
         threshold,
