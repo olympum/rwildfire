@@ -440,6 +440,14 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
             "estimator_radius",
             "estimator_minimum",
             "estimator_curve",
+            "de_radius",
+            "de_curve",
+            "de_comparison_line",
+            "filter_comparison_line",
+            "orientation",
+            "swarm_size",
+            "hue",
+            "lightness",
             "temporal_samples",
             "resolution_profile",
             "quality_profile",
@@ -507,6 +515,18 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
         if n.attribute(key).is_some_and(|value| value != "0") {
             return Err(format!("unsupported non-default {key}"));
         }
+    }
+    if number(n, "de_radius", 0.0)? != 0.0 {
+        return Err("active density estimation is unsupported".into());
+    }
+    for key in [
+        "de_curve",
+        "de_comparison_line",
+        "filter_comparison_line",
+        "hue",
+        "lightness",
+    ] {
+        number(n, key, 0.0)?;
     }
     match n.attribute("ai_post_denoiser") {
         Some("NONE") => {
@@ -660,6 +680,13 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
                     },
                     None,
                 )
+            }
+            (Some("SINEPOW10"), None | Some("GLOBAL_SMOOTHING" | "GLOBAL_SHARPENING"))
+                if filter_radius == 0.0 && n.attribute("filter").is_some() =>
+            {
+                number(n, "filter_sharpness", 4.0)?;
+                number(n, "filter_low_density", 0.025)?;
+                (PrimaryKernel::SinePow10, None)
             }
             (Some("MITCHELL_SINEPOW"), None | Some("ADAPTIVE")) => (
                 PrimaryKernel::MitchellSmooth,

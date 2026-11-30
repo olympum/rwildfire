@@ -6,12 +6,14 @@ pub(crate) enum PrimaryKernel {
     MitchellSmooth,
     Mitchell,
     Gaussian,
+    SinePow10,
 }
 
 impl PrimaryKernel {
     pub(crate) fn supports_radius(self, radius: f64) -> bool {
         match self {
             Self::MitchellSmooth => radius == 0.0 || radius == 1.0,
+            Self::SinePow10 => radius == 0.0,
             Self::Mitchell | Self::Gaussian => (0.0..=1.0).contains(&radius),
         }
     }
@@ -23,11 +25,12 @@ impl PrimaryKernel {
                 mitchell(t, 1.0 / 3.0, 1.0 / 3.0)
             }),
             Self::Gaussian => Kernel::gaussian(radius, oversample),
+            Self::SinePow10 => Kernel::sine_pow10(radius, oversample),
         }
     }
 
     pub(crate) fn sharpens(self) -> bool {
-        !matches!(self, Self::Gaussian)
+        !matches!(self, Self::Gaussian | Self::SinePow10)
     }
 }
 

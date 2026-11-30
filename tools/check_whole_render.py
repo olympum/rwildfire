@@ -84,14 +84,14 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v42", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v43", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
         "width": WIDTH, "height": HEIGHT, "quality": QUALITY, "scenes": {},
     }
     scenes = {name: export / "resources/flames" / (name + ".flame") for name in SCENES}
-    for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "legacy-mitchell", "legacy-gaussian", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank", "preserve-z", "elliptic", "pre-blur"):
+    for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "legacy-mitchell", "legacy-gaussian", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "zero-radius-sinepow", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank", "preserve-z", "elliptic", "pre-blur"):
         scenes[name] = oracle.ROOT / "fixtures" / (name + ".flame")
     for name, dimensions, rgba in (
         ("image-backdrop-scaled", (7, 5), False),
@@ -106,7 +106,7 @@ def check(source):
         scenes[name] = scene
     for name, scene in scenes.items():
         layers = 3 if name == "layer-rounds" else 1
-        oversample, radius = {"oversample-2": (2, 1), "oversample-3": (3, 0), "neutral-fields": (3, 0), "white-level": (3, 0), "perspective-alias": (3, 0), "inactive-dof": (3, 0), "camera-translation": (3, 0), "translation-only": (3, 0), "camera-bank": (3, 0), "preserve-z": (3, 0), "elliptic": (3, 0), "pre-blur": (3, 0), "zero-radius-gaussian": (3, 0), "oversample-3-filtered": (3, 1), "adaptive-mitchell": (2, 1), "tone-controls": (2, 1)}.get(name, (1, 1))
+        oversample, radius = {"oversample-2": (2, 1), "oversample-3": (3, 0), "neutral-fields": (3, 0), "white-level": (3, 0), "perspective-alias": (3, 0), "inactive-dof": (3, 0), "camera-translation": (3, 0), "translation-only": (3, 0), "camera-bank": (3, 0), "preserve-z": (3, 0), "elliptic": (3, 0), "pre-blur": (3, 0), "zero-radius-gaussian": (3, 0), "zero-radius-sinepow": (3, 0), "oversample-3-filtered": (3, 1), "adaptive-mitchell": (2, 1), "tone-controls": (2, 1)}.get(name, (1, 1))
         legacy_filter = {"legacy-mitchell": (0.75, "MITCHELL", 4),
                          "legacy-gaussian": (0.5, "GAUSSIAN", 1)}.get(name)
         expected_border = None
@@ -125,6 +125,8 @@ def check(source):
         kernel = "MITCHELL_SINEPOW" if name in ("adaptive-mitchell", "tone-controls") else "MITCHELL_SMOOTH"
         if name == "zero-radius-gaussian":
             kernel = "GAUSSIAN"
+        if name == "zero-radius-sinepow":
+            kernel = "SINEPOW10"
         if legacy_filter:
             kernel = legacy_filter[1]
             record["expected_border"] = expected_border
@@ -153,6 +155,16 @@ def check(source):
             return raster, rgb, hits, budget
 
         a = run("a", QUALITY)
+        if name == "zero-radius-sinepow":
+            text = scene.read_text(encoding="utf-8")
+            omitted, fields = re.subn(r' (?:filter_comparison_line|orientation|swarm_size|hue|lightness|de_radius|de_curve|de_comparison_line)="[^"]*"', "", text)
+            if fields != 8:
+                raise oracle.OracleError("expected eight legacy still fields")
+            path = work / "zero-radius-sinepow-omitted.flame"
+            path.write_text(omitted, encoding="utf-8")
+            compare(a, run("omitted-legacy", QUALITY, source_flame=path), "legacy still fields at radius zero", channels)
+            record["runs"]["omitted-legacy"]["input_sha256"] = oracle.sha256_file(path)
+            print(f"{name}: legacy still fields preserve raster and RGB", flush=True)
         if name in ("camera-translation", "translation-only"):
             text = scene.read_text(encoding="utf-8")
             for axis in "xyz":

@@ -327,6 +327,29 @@ fn post_symmetry_rejects_active_modes_and_invalid_parameters() {
 }
 
 #[test]
+fn legacy_sinepow_rejects_active_filter_and_density_radius() {
+    let source = include_str!("../../../fixtures/zero-radius-sinepow.flame");
+    assert!(parse(source).is_ok());
+    for (old, new, diagnostic) in [
+        (
+            "filter=\"0.0\"",
+            "filter=\"0.5\"",
+            "unsupported filter kernel",
+        ),
+        (
+            "de_radius=\"0\"",
+            "de_radius=\"1\"",
+            "active density estimation",
+        ),
+    ] {
+        assert!(source.contains(old));
+        assert!(
+            matches!(parse(&source.replace(old, new)), Err(reason) if reason.contains(diagnostic))
+        );
+    }
+}
+
+#[test]
 fn active_adaptive_filter_indicator_is_rejected() {
     let fixture = include_str!("../../../fixtures/adaptive-mitchell.flame");
     let active = fixture.replace("filter_indicator=\"0\"", "filter_indicator=\"1\"");
