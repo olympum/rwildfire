@@ -96,6 +96,8 @@ fields `meta_info_uuid`, `meta_info_author`, `meta_info_creation_time`,
 The pinned CPU reader ignores legacy `filter_comparison_line`, `orientation`,
 `swarm_size`, `hue`, and `lightness` for stills. `de_curve` and
 `de_comparison_line` are accepted only with no active density estimation.
+Ordinary loads reject a nonzero `de_radius`. The opt-in corpus request fixes
+effective `de_radius` to zero in both renderers without editing the input.
 `SINEPOW10` is supported at explicit spatial radius zero in fixed filter modes.
 
 `nBlur` supports interpolated unstriped polygons of 3–256 edges (values below

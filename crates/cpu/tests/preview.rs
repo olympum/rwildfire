@@ -350,6 +350,31 @@ fn legacy_sinepow_rejects_active_filter_and_density_radius() {
 }
 
 #[test]
+fn audit_density_override_does_not_relax_other_import_guards() {
+    use rwildfire_cpu::scene::parse_with_density_radius_zero;
+    let source = include_str!("../../../fixtures/zero-radius-sinepow.flame");
+    let active = source.replace("de_radius=\"0\"", "de_radius=\"1\"");
+    assert_ne!(source, active);
+    assert!(matches!(parse(&active), Err(e) if e == "active density estimation is unsupported"));
+    assert!(parse_with_density_radius_zero(&active).is_ok());
+    for (old, new, diagnostic) in [
+        ("de_radius=\"1\"", "de_radius=\"NaN\"", "de_radius"),
+        ("de_curve=\"0.7\"", "de_curve=\"inf\"", "de_curve"),
+        (
+            "filter=\"0.0\"",
+            "filter=\"0.7\"",
+            "unsupported filter kernel",
+        ),
+    ] {
+        let invalid = active.replace(old, new);
+        assert_ne!(active, invalid);
+        assert!(
+            matches!(parse_with_density_radius_zero(&invalid), Err(e) if e.contains(diagnostic))
+        );
+    }
+}
+
+#[test]
 fn active_adaptive_filter_indicator_is_rejected() {
     let fixture = include_str!("../../../fixtures/adaptive-mitchell.flame");
     let active = fixture.replace("filter_indicator=\"0\"", "filter_indicator=\"1\"");
