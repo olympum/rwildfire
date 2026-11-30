@@ -82,7 +82,7 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v22", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v23", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -212,6 +212,23 @@ def check(source):
                 raise oracle.OracleError(f"{name}: changing perspective must change raster and pixels")
             print(f"{name}: both spellings and precedence match; alternate perspective changes bins and pixels", flush=True)
         if name == "white-level":
+            text = scene.read_text(encoding="utf-8")
+            omitted, removed = re.subn(r' mod_(?:gamma|contrast|saturation|hue)(?:_speed)?="0\.0"', "", text)
+            if removed != 8:
+                raise oracle.OracleError("expected eight neutral transform modifier attributes")
+            for label, variant in [("omitted-modifiers", omitted)] + [
+                (f"active-mod-{key}", text.replace(f'mod_{key}="0.0"', f'mod_{key}="{amount}"'))
+                for key, amount in (("gamma", 0.5), ("contrast", 0.5), ("saturation", -0.5), ("hue", 0.25))
+            ]:
+                path = work / f"{name}-{label}.flame"
+                path.write_text(variant, encoding="utf-8")
+                control = run(label, QUALITY, source_flame=path)
+                record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
+                if label == "omitted-modifiers":
+                    compare(a, control, label, channels)
+                elif a[0] == control[0] or a[1] == control[1]:
+                    raise oracle.OracleError(f"{label}: modifier must change raster colors and RGB")
+            print(f"{name}: zero transform modifiers match omission; each active modifier changes raster colors and RGB", flush=True)
             path = work / "white-level-default.flame"
             text = scene.read_text(encoding="utf-8")
             path.write_text(text.replace(' white_level="150.0"', ""), encoding="utf-8")

@@ -532,6 +532,14 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "weight",
                 "color",
                 "symmetry",
+                "mod_gamma",
+                "mod_gamma_speed",
+                "mod_contrast",
+                "mod_contrast_speed",
+                "mod_saturation",
+                "mod_saturation_speed",
+                "mod_hue",
+                "mod_hue_speed",
                 "coefs",
                 "post",
                 "chaos",
@@ -570,6 +578,20 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
         )?;
         if !child_elements(c)?.is_empty() {
             return Err("xform children are unsupported".into());
+        }
+        for key in [
+            "mod_gamma",
+            "mod_gamma_speed",
+            "mod_contrast",
+            "mod_contrast_speed",
+            "mod_saturation",
+            "mod_saturation_speed",
+            "mod_hue",
+            "mod_hue_speed",
+        ] {
+            if number(c, key, 0.0)? != 0.0 {
+                return Err(format!("unsupported non-default {key}"));
+            }
         }
         let chaos = if let Some(chaos) = c.attribute("chaos") {
             if is_final {

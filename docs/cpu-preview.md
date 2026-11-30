@@ -1,5 +1,8 @@
 # CPU preview
 
+Per-transform `mod_gamma`, `mod_contrast`, `mod_saturation`, `mod_hue` and their
+`_speed` counterparts are accepted only at zero.
+
 The channel mixer must be off (`mixer_mode="OFF"` or omitted). Active modes
 and mixer curve declarations remain unsupported.
 
