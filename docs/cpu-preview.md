@@ -93,6 +93,11 @@ The CPU still importer accepts transform names and the legacy flame metadata
 fields `meta_info_uuid`, `meta_info_author`, `meta_info_creation_time`,
 `meta_info_comment`, and `meta_info_tags`. They do not affect rendering.
 
+The pinned CPU reader ignores legacy `filter_comparison_line`, `orientation`,
+`swarm_size`, `hue`, and `lightness` for stills. `de_curve` and
+`de_comparison_line` are accepted only with no active density estimation.
+`SINEPOW10` is supported at explicit spatial radius zero in fixed filter modes.
+
 `nBlur` supports interpolated unstriped polygons of 3–256 edges (values below
 3 clamp to 3), including holes, circumcircle, equal blur and linear width
 adjustment. Stripes and exact rejection sampling are unsupported.
