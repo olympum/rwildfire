@@ -89,6 +89,10 @@ point without stopping the orbit. Only native priorities are supported.
 a randomly sampled 3D segment point regardless of preserve-Z. Only native
 priorities are accepted for these variations.
 
+The CPU still importer accepts transform names and the legacy flame metadata
+fields `meta_info_uuid`, `meta_info_author`, `meta_info_creation_time`,
+`meta_info_comment`, and `meta_info_tags`. They do not affect rendering.
+
 `nBlur` supports interpolated unstriped polygons of 3–256 edges (values below
 3 clamp to 3), including holes, circumcircle, equal blur and linear width
 adjustment. Stripes and exact rejection sampling are unsupported.
