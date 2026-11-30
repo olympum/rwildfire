@@ -1,5 +1,8 @@
 # CPU preview
 
+`cam_roll` is camera bank in radians. It is independent of `rotate` (camera
+roll in degrees), and a nonzero bank can activate 3D projection on its own.
+
 Explicit `ai_post_denoiser="NONE"` permits the CPU-only flag and finite blend.
 Active and legacy denoiser requests remain unsupported, even on hosts without
 a denoiser installed.

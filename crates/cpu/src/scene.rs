@@ -6,6 +6,7 @@ pub struct Scene {
     pub ppu: f64,
     pub zoom: f64,
     pub roll_degrees: f64,
+    pub(crate) bank_degrees: f64,
     pub pitch_degrees: f64,
     pub yaw_degrees: f64,
     pub perspective: f64,
@@ -253,6 +254,7 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
             "antialias_radius",
             "cam_zoom",
             "cam_pitch",
+            "cam_roll",
             "cam_yaw",
             "cam_dof",
             "cam_dof_shape",
@@ -382,6 +384,7 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
     let zoom = number(n, "cam_zoom", 1.)?;
     let roll_degrees = number(n, "rotate", 0.)?;
     // Legacy pitch/yaw are radians in XML; Java stores them in degrees.
+    let bank_degrees = number(n, "cam_roll", 0.)? * 180.0 / std::f64::consts::PI;
     let pitch_degrees = number(n, "cam_pitch", 0.)? * 180.0 / std::f64::consts::PI;
     let yaw_degrees = number(n, "cam_yaw", 0.)? * 180.0 / std::f64::consts::PI;
     let perspective = number(n, "cam_perspective", number(n, "cam_persp", 0.)?)?;
@@ -435,7 +438,7 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
         || gamma <= 0.
         || threshold <= 0.
         || !(ppu * zoom).is_finite()
-        || [roll_degrees, pitch_degrees, yaw_degrees]
+        || [roll_degrees, bank_degrees, pitch_degrees, yaw_degrees]
             .iter()
             .any(|angle| !(angle * std::f64::consts::PI).is_finite())
     {
@@ -473,6 +476,7 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
         ppu,
         zoom,
         roll_degrees,
+        bank_degrees,
         pitch_degrees,
         yaw_degrees,
         perspective,
