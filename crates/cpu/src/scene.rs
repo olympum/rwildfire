@@ -237,6 +237,9 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
             "estimator_curve",
             "temporal_samples",
             "mixer_mode",
+            "ai_post_denoiser",
+            "ai_post_denoiser_only_for_cpu",
+            "post_optix_denoiser_blend",
             "frame",
             "frame_count",
             "fps",
@@ -283,6 +286,14 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
         if n.attribute(key).is_some_and(|value| value != "0") {
             return Err(format!("unsupported non-default {key}"));
         }
+    }
+    match n.attribute("ai_post_denoiser") {
+        Some("NONE") => {
+            number(n, "post_optix_denoiser_blend", 0.0)?;
+        }
+        None if n.attribute("ai_post_denoiser_only_for_cpu").is_none()
+            && n.attribute("post_optix_denoiser_blend").is_none() => {}
+        _ => return Err("unsupported ai_post_denoiser settings".into()),
     }
     if !matches!(n.attribute("mixer_mode"), None | Some("OFF")) {
         return Err("unsupported mixer_mode".into());

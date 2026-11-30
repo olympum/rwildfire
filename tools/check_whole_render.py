@@ -82,7 +82,7 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v24", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v25", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -265,6 +265,10 @@ def check(source):
                 record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
                 return result
 
+            none_only = field_control("denoiser-none-only", text.replace(
+                ' ai_post_denoiser_only_for_cpu="1" post_optix_denoiser_blend="0.11111"', ""))
+            compare(a, none_only, f"{name} disabled denoiser companion fields", channels)
+            print(f"{name}: disabled denoiser companion fields match omission", flush=True)
             omitted = field_control("omitted-defaults", text.replace(
                 ' smooth_gradient="0" saturation="1.0" estimator_enabled="0"', ""))
             compare(a, omitted, f"{name} explicit versus omitted", channels)

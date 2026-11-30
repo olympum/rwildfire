@@ -28,6 +28,33 @@ fn inactive_dof_configuration_requires_valid_inactive_settings() {
 }
 
 #[test]
+fn denoiser_import_requires_explicit_none_for_companion_settings() {
+    let scene = include_str!("../../../fixtures/neutral-fields.flame");
+    assert!(parse(scene).is_ok());
+    for replacement in [
+        "",
+        "ai_post_denoiser=\"OPTIX\"",
+        "ai_post_denoiser=\"OIDN\"",
+        "ai_post_denoiser=\"unknown\"",
+    ] {
+        assert!(
+            matches!(parse(&scene.replace("ai_post_denoiser=\"NONE\"", replacement)), Err(message) if message == "unsupported ai_post_denoiser settings")
+        );
+    }
+    let no_selector = scene.replace("ai_post_denoiser=\"NONE\"", "");
+    for companion in [
+        "ai_post_denoiser_only_for_cpu=\"1\"",
+        "post_optix_denoiser_blend=\"0.11111\"",
+    ] {
+        assert!(
+            matches!(parse(&no_selector.replace(companion, "")), Err(message) if message == "unsupported ai_post_denoiser settings")
+        );
+    }
+    assert!(parse(&scene.replace("0.11111", "NaN")).is_err());
+    assert!(parse(&scene.replace("ai_post_denoiser=", "post_optix_denoiser=")).is_err());
+}
+
+#[test]
 fn nonzero_transform_color_modifiers_are_rejected() {
     let fixture = include_str!("../../../fixtures/white-level.flame");
     assert!(parse(fixture).is_ok());
