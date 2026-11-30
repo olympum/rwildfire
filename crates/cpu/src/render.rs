@@ -72,6 +72,7 @@ impl<const N: usize> BlurState<N> {
 #[derive(Default)]
 struct VariationState {
     blur3d: Option<BlurState<4>>,
+    radial_blur: Option<BlurState<4>>,
     pre_blur: Option<(f64, BlurState<6>)>,
 }
 
@@ -81,6 +82,7 @@ impl VariationState {
         for variation in &transform.variations {
             match variation.kind {
                 VariationKind::Blur3D => state.blur3d = Some(BlurState::new(rng)),
+                VariationKind::RadialBlur { .. } => state.radial_blur = Some(BlurState::new(rng)),
                 VariationKind::PreBlur => {
                     state.pre_blur = Some((variation.amount, BlurState::new(rng)))
                 }
@@ -152,6 +154,31 @@ impl Point {
                     let radius = amount * (rng.next() + rng.next() + rng.next() + rng.next() - 2.0);
                     x += radius * crate::fast_sin::cos(angle);
                     y += radius * crate::fast_sin::sin(angle);
+                }
+                VariationKind::RadialBlur { angle } => {
+                    let state = variation_state
+                        .radial_blur
+                        .as_mut()
+                        .expect("initialized radial blur state");
+                    let [a, b, c, d] = state.draws;
+                    let gaussian = a + b + c + d - 2.0;
+                    state.draws[state.index] = rng.next();
+                    state.index = (state.index + 1) & 3;
+                    let phase = angle * std::f64::consts::PI * 0.5;
+                    let spin = amount * crate::fast_sin::sin(phase);
+                    let zoom = amount * crate::fast_sin::cos(phase);
+                    let radius = crate::fast_sqrt::sqrt(ax * ax + ay * ay);
+                    let alpha = crate::fast_atan::atan2(ay, ax) + spin * gaussian;
+                    let rz = zoom * gaussian - 1.0;
+                    x += radius * crate::fast_sin::cos(alpha) + rz * ax;
+                    y += radius * crate::fast_sin::sin(alpha) + rz * ay;
+                }
+                VariationKind::Curl { c1, c2 } => {
+                    let re = 1.0 + c1 * ax + c2 * (ax * ax - ay * ay);
+                    let im = c1 * ay + c2 * 2.0 * ax * ay;
+                    let r = amount / (re * re + im * im);
+                    x += (ax * re + ay * im) * r;
+                    y += (ay * re - ax * im) * r;
                 }
                 VariationKind::Cylinder => {
                     x += amount * crate::fast_sin::sin(ax);

@@ -36,7 +36,7 @@ public class SceneV1Probe {
           throw new AssertionError("unexpected priority for " + name);
         }
         out.printf(Locale.ROOT, "variation %s %s", name, v.getAmount());
-        int paramCount = name.equals("splits") ? 6 : name.equals("pdj") ? 4 : (name.equals("rectangles") || name.equals("fan2") || name.equals("julian")) ? 2 : name.equals("curl3D") ? 3 : (name.equals("julia3D") || name.equals("elliptic")) ? 1 : 0;
+        int paramCount = name.equals("splits") ? 6 : name.equals("pdj") ? 4 : (name.equals("rectangles") || name.equals("fan2") || name.equals("julian") || name.equals("curl")) ? 2 : name.equals("curl3D") ? 3 : (name.equals("julia3D") || name.equals("elliptic") || name.equals("radial_blur")) ? 1 : 0;
         if (paramCount > 0) {
           Object[] params = v.getFunc().getParameterValues();
           if (params.length != paramCount) throw new AssertionError("unexpected parameter count for " + name);
