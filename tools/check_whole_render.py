@@ -82,7 +82,7 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v20", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v21", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -182,6 +182,15 @@ def check(source):
             print(f"{name}: disabled (legacy and new) and omitted DOF match; active DOF changes bins and pixels; legacy focal depth matters only with blur on", flush=True)
         if name == "perspective-alias":
             text = scene.read_text(encoding="utf-8")
+            timeline, removed = re.subn(r' (?:frame|frame_count|fps)="[^"]*"', "", text)
+            if removed != 3:
+                raise oracle.OracleError("expected three timeline attributes")
+            path = work / f"{name}-omitted-timeline.flame"
+            path.write_text(timeline, encoding="utf-8")
+            control = run("omitted-timeline", QUALITY, source_flame=path)
+            record["runs"]["omitted-timeline"]["input_sha256"] = oracle.sha256_file(path)
+            compare(a, control, "static timeline metadata", channels)
+            print(f"{name}: static timeline metadata preserves raster and RGB", flush=True)
             for label, attrs in (("legacy-spelling", 'cam_perspective="0.6"'),
                                  ("both-spellings", 'cam_perspective="0.6" cam_persp="0.15"')):
                 path = work / f"{name}-{label}.flame"

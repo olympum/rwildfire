@@ -1,5 +1,8 @@
 # CPU preview
 
+Static stills accept signed 32-bit `frame`, `frame_count`, and `fps` values.
+Animation curves, motion blur, and frame-dependent variations are unsupported.
+
 Post-symmetry parameters are accepted when `post_symmetry_type` is `NONE`
 or omitted. Active symmetry modes are rejected.
 
