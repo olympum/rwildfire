@@ -1238,7 +1238,9 @@ fn resolve(scene: &Scene, request: RenderRequest, cap: usize) -> Result<Resolved
         quality,
         ..
     } = request;
-    if !scene.primary_kernel.supports_radius(scene.filter_radius) {
+    if !scene.primary_kernel.supports_radius(scene.filter_radius)
+        || (scene.filter_radius == 0.75 && scene.adaptive_filter.is_some())
+    {
         return Err("unsupported radius for filter kernel".into());
     }
     if !(0.0..=1.0).contains(&request.antialias.amount)

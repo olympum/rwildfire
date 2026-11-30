@@ -147,7 +147,8 @@ keeps the prior unfiltered preview behavior; the missing-attribute case does
 not reproduce Java’s preference default. Spatial `oversample` accepts integers
 1 through 3 (default 1). It changes the subpixel raster, not the output image
 size. Explicit `GAUSSIAN` and `MITCHELL` accept radii from 0 through 1 and
-use kernel-specific padding. Radius 0 has no filter taps. The type may be omitted
+use kernel-specific padding. Explicit `MITCHELL_SMOOTH` supports radius 0.75
+in fixed sharpening mode (the type may be omitted). Radius 0 has no filter taps. The type may be omitted
 or set to `GLOBAL_SMOOTHING` or `GLOBAL_SHARPENING`; filter thresholds must
 be finite and are unused. With filtering disabled,
 reconstruction sums the tone-scaled subpixels;

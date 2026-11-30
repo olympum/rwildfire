@@ -705,6 +705,13 @@ fn parse_still(xml: &str, density_radius_zero: bool) -> Result<Scene, String> {
                     low_density: number(n, "filter_low_density", 0.025)?,
                 }),
             ),
+            (Some("MITCHELL_SMOOTH"), None | Some("GLOBAL_SHARPENING"))
+                if filter_radius == 0.75 =>
+            {
+                number(n, "filter_sharpness", 4.0)?;
+                number(n, "filter_low_density", 0.025)?;
+                (PrimaryKernel::MitchellSmooth, None)
+            }
             (None | Some("MITCHELL_SMOOTH"), None | Some("GLOBAL_SHARPENING"))
                 if n.attribute("filter_sharpness").is_none()
                     && n.attribute("filter_low_density").is_none() =>
@@ -713,7 +720,10 @@ fn parse_still(xml: &str, density_radius_zero: bool) -> Result<Scene, String> {
             }
             _ => return Err("unsupported filter kernel, type or thresholds".into()),
         };
-    if !primary_kernel.supports_radius(filter_radius) {
+    if !primary_kernel.supports_radius(filter_radius)
+        || (filter_radius == 0.75
+            && (adaptive_filter.is_some() || n.attribute("filter_kernel").is_none()))
+    {
         return Err("unsupported radius for filter kernel".into());
     }
     if !(1..=2048).contains(&width)
