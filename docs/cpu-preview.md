@@ -65,6 +65,10 @@ The pinned 9.20 reader ignores legacy `color_oversample`, `shading_shading`,
 `sample_jittering`, `estimator_kernel`, `post_noise_filter`,
 `post_noise_filter_threshold`, and `meta_info_uuid`;
 these fields are accepted without interpreting their values. The adaptive filter visualizer must be off (`filter_indicator="0"` or omitted). The legacy XML `rotate` value is read in degrees, as in JWildfire.
+`splits` accepts XY offsets (defaults 0.4 and 0.6) and four directional
+shears (default zero). `gaussian_blur` consumes five seeded draws, even at
+zero amount. Both honor preserve-Z.
+
 `pre_blur` offsets affine XY before the ordinary variations, including on
 final transforms. A zero amount still consumes random draws.
 

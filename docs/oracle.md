@@ -16,7 +16,7 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
-## Production CPU stills: whole-render-v35
+## Production CPU stills: whole-render-v36
 
 After preparing the pinned source, run `python3 tools/check_whole_render.py`
 (or append the path to a clean pinned checkout). The standard gate also runs it.
@@ -52,7 +52,8 @@ fixture tests bank as the sole 3D activation, with `rotate` held fixed when
 removing bank. The `perspective-alias` fixture pairs bank with roll, pitch, yaw,
 and perspective. The `preserve-z` fixture combines depth-producing and planar
 variations, including cylinder in the orbit and planar spherical in the
-final transform. Both also appear in the bit-exact ordered orbit trace with
+final transform. It also exercises Gaussian blur in the orbit and splits in
+the final transform. All four appear in the bit-exact ordered orbit trace with
 preservation off. Disabling preservation in the `preserve-z` fixture must change
 the padded raster and RGB. Removing the same fixture’s depth-export settings
 must preserve both in a color-only render.

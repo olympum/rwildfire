@@ -28,6 +28,18 @@ fn inactive_dof_configuration_requires_valid_inactive_settings() {
 }
 
 #[test]
+fn splits_rejects_orphan_and_nonfinite_shears() {
+    let source = include_str!("../../../fixtures/ordered-variations.flame");
+    assert!(parse(source).is_ok());
+    assert!(
+        matches!(parse(&source.replace(" splits=\"0.0625\"", "")), Err(reason) if reason.contains("splits parameters require"))
+    );
+    assert!(
+        matches!(parse(&source.replace("splits_lshear=\"0.07\"", "splits_lshear=\"NaN\"")), Err(reason) if reason.contains("splits_lshear"))
+    );
+}
+
+#[test]
 fn elliptic_rejects_precision_and_orphan_parameters() {
     let source = include_str!("../../../fixtures/elliptic.flame");
     assert!(parse(source).is_ok());

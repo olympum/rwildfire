@@ -124,6 +124,35 @@ impl Point {
                     y += amount * ay;
                     z += amount * self.z;
                 }
+                VariationKind::Splits {
+                    x: split_x,
+                    y: split_y,
+                    lshear,
+                    rshear,
+                    ushear,
+                    dshear,
+                } => {
+                    if ax >= 0.0 {
+                        x += amount * (ax + split_x);
+                        y += amount * rshear;
+                    } else {
+                        x += amount * (ax - split_x);
+                        y -= amount * lshear;
+                    }
+                    if ay >= 0.0 {
+                        y += amount * (ay + split_y);
+                        x += amount * ushear;
+                    } else {
+                        y += amount * (ay - split_y);
+                        x -= amount * dshear;
+                    }
+                }
+                VariationKind::GaussianBlur => {
+                    let angle = rng.next() * 2.0 * std::f64::consts::PI;
+                    let radius = amount * (rng.next() + rng.next() + rng.next() + rng.next() - 2.0);
+                    x += radius * crate::fast_sin::cos(angle);
+                    y += radius * crate::fast_sin::sin(angle);
+                }
                 VariationKind::Cylinder => {
                     x += amount * crate::fast_sin::sin(ax);
                     y += amount * ay;
