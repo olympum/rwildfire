@@ -30,10 +30,11 @@ public class SceneV1Probe {
     for (XForm x : xf) {
       out.printf(Locale.ROOT,"xform %s %s %s %s %s %s %s %s %s%n",x.getWeight(),x.getColor(),x.getColorSymmetry(),x.getXYCoeff00(),x.getXYCoeff01(),x.getXYCoeff10(),x.getXYCoeff11(),x.getXYCoeff20(),x.getXYCoeff21());
       for (Variation v : x.getVariations()) {
-        if (v.getPriority() != 0 || v.getFunc().getPriority() != 0) {
-          throw new AssertionError("expected ordinary variation");
-        }
         String name = v.getFunc().getName();
+        int priority = name.equals("pre_blur") ? -1 : 0;
+        if (v.getPriority() != priority || v.getFunc().getPriority() != priority) {
+          throw new AssertionError("unexpected priority for " + name);
+        }
         out.printf(Locale.ROOT, "variation %s %s", name, v.getAmount());
         int paramCount = name.equals("pdj") ? 4 : (name.equals("rectangles") || name.equals("fan2")) ? 2 : name.equals("curl3D") ? 3 : (name.equals("julia3D") || name.equals("elliptic")) ? 1 : 0;
         if (paramCount > 0) {

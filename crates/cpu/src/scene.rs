@@ -95,6 +95,7 @@ pub enum VariationKind {
     Popcorn,
     Blur,
     Blur3D,
+    PreBlur,
     Julia3D { power: i32 },
     Elliptic { mirror: bool },
 }
@@ -120,6 +121,7 @@ impl VariationKind {
             | Self::Bubble
             | Self::Hemisphere
             | Self::Curl3D { .. }
+            | Self::PreBlur
             | Self::Blur3D
             | Self::Julia3D { .. } => false,
         }
@@ -145,6 +147,7 @@ impl VariationKind {
             Self::Popcorn => "popcorn",
             Self::Blur => "blur",
             Self::Blur3D => "blur3D",
+            Self::PreBlur => "pre_blur",
             Self::Julia3D { .. } => "julia3D",
             Self::Elliptic { .. } => "elliptic",
         }
@@ -752,6 +755,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "popcorn",
                 "blur",
                 "blur3D",
+                "pre_blur",
                 "julia3D",
                 "julia3D_power",
                 "elliptic",
@@ -846,7 +850,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             return Err("elliptic_mode requires an elliptic variation".into());
         }
         // AbstractFlameReader inserts variations as it walks XML attributes;
-        // XForm evaluates the supported priority-zero variations in that order.
+        // XForm initializes in that order and preserves it within each stage.
         let mut variations = Vec::new();
         for attr in c.attributes() {
             let kind = match attr.name() {
@@ -874,6 +878,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "popcorn" => VariationKind::Popcorn,
                 "blur" => VariationKind::Blur,
                 "blur3D" => VariationKind::Blur3D,
+                "pre_blur" => VariationKind::PreBlur,
                 "elliptic" => {
                     let raw = number(c, "elliptic_mode", 1.0)?;
                     let mode = (raw.abs() + 0.5).copysign(raw) as i32;
@@ -910,7 +915,9 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             || !(0.0..=1.0).contains(&color)
             || !(-1.0..=1.0).contains(&symmetry)
             || affine.iter().any(|v| !v.is_finite())
-            || variations.iter().all(|v| v.amount == 0.0)
+            || variations
+                .iter()
+                .all(|v| v.amount == 0.0 || matches!(v.kind, VariationKind::PreBlur))
         {
             return Err("invalid xform weight, color, coefficients or variation amounts".into());
         }

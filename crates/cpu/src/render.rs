@@ -55,9 +55,40 @@ struct Point {
     z: f64,
     color: f64,
 }
-struct Blur3DState {
-    draws: [f64; 4],
+struct BlurState<const N: usize> {
+    draws: [f64; N],
     index: usize,
+}
+
+impl<const N: usize> BlurState<N> {
+    fn new(rng: &mut Marsaglia) -> Self {
+        Self {
+            draws: std::array::from_fn(|_| rng.next()),
+            index: 0,
+        }
+    }
+}
+
+#[derive(Default)]
+struct VariationState {
+    blur3d: Option<BlurState<4>>,
+    pre_blur: Option<(f64, BlurState<6>)>,
+}
+
+impl VariationState {
+    fn new(transform: &Transform, rng: &mut Marsaglia) -> Self {
+        let mut state = Self::default();
+        for variation in &transform.variations {
+            match variation.kind {
+                VariationKind::Blur3D => state.blur3d = Some(BlurState::new(rng)),
+                VariationKind::PreBlur => {
+                    state.pre_blur = Some((variation.amount, BlurState::new(rng)))
+                }
+                _ => {}
+            }
+        }
+        state
+    }
 }
 
 impl Point {
@@ -65,18 +96,29 @@ impl Point {
         &mut self,
         t: &Transform,
         rng: &mut Marsaglia,
-        blur3d: &mut Option<Blur3DState>,
+        variation_state: &mut VariationState,
         preserve_z: bool,
     ) {
         let [a, b, d, e, tx, ty] = t.affine;
-        let ax = a * self.x + d * self.y + tx;
-        let ay = b * self.x + e * self.y + ty;
+        let mut ax = a * self.x + d * self.y + tx;
+        let mut ay = b * self.x + e * self.y + ty;
+        if let Some((amount, state)) = &mut variation_state.pre_blur {
+            let angle = rng.next() * 2.0 * std::f64::consts::PI;
+            let [a, b, c, d, e, f] = state.draws;
+            let radius = *amount * (a + b + c + d + e + f - 3.0);
+            state.draws[state.index] = rng.next();
+            // The Java mask visits only slots 0 and 1, not all six.
+            state.index = (state.index + 1) & 5;
+            ax += radius * crate::fast_sin::cos(angle);
+            ay += radius * crate::fast_sin::sin(angle);
+        }
         let mut x = 0.0;
         let mut y = 0.0;
         let mut z = 0.0;
         for variation in &t.variations {
             let amount = variation.amount;
             match variation.kind {
+                VariationKind::PreBlur => continue,
                 VariationKind::Linear3D => {
                     x += amount * ax;
                     y += amount * ay;
@@ -192,7 +234,10 @@ impl Point {
                     y += radius * crate::fast_sin::sin(angle);
                 }
                 VariationKind::Blur3D => {
-                    let state = blur3d.as_mut().expect("initialized blur3D state");
+                    let state = variation_state
+                        .blur3d
+                        .as_mut()
+                        .expect("initialized blur3D state");
                     let azimuth = rng.next() * 2.0 * std::f64::consts::PI;
                     let [a, b, c, d] = state.draws;
                     let radius = amount * (a + b + c + d - 2.0);
@@ -363,30 +408,22 @@ struct Orbit<'a> {
     layer: &'a Layer,
     preserve_z: bool,
     state: Point,
-    blur3d: Vec<Option<Blur3DState>>,
-    final_blur3d: Vec<Option<Blur3DState>>,
+    variations: Vec<VariationState>,
+    final_variations: Vec<VariationState>,
     tables: Vec<[usize; TABLE_SIZE]>,
     previous: usize,
 }
 
 impl<'a> Orbit<'a> {
     fn new(layer: &'a Layer, rng: &mut Marsaglia, preserve_z: bool) -> Self {
-        let mut init_blur3d = |transforms: &[Transform]| {
+        let mut initialize = |transforms: &[Transform]| {
             transforms
                 .iter()
-                .map(|t| {
-                    t.variations
-                        .iter()
-                        .any(|v| matches!(v.kind, VariationKind::Blur3D))
-                        .then(|| Blur3DState {
-                            draws: std::array::from_fn(|_| rng.next()),
-                            index: 0,
-                        })
-                })
-                .collect::<Vec<_>>()
+                .map(|t| VariationState::new(t, rng))
+                .collect()
         };
-        let blur3d = init_blur3d(&layer.transforms);
-        let final_blur3d = init_blur3d(&layer.final_transforms);
+        let variations = initialize(&layer.transforms);
+        let final_variations = initialize(&layer.final_transforms);
         let tables = layer
             .transforms
             .iter()
@@ -401,8 +438,8 @@ impl<'a> Orbit<'a> {
                 z: 0.0,
                 color: 0.0,
             },
-            blur3d,
-            final_blur3d,
+            variations,
+            final_variations,
             tables,
             previous: 0,
         }
@@ -420,7 +457,7 @@ impl<'a> Orbit<'a> {
         state.apply(
             &self.layer.transforms[0],
             rng,
-            &mut self.blur3d[0],
+            &mut self.variations[0],
             self.preserve_z,
         );
         for _ in 0..=42 {
@@ -429,7 +466,7 @@ impl<'a> Orbit<'a> {
             state.apply(
                 &self.layer.transforms[index],
                 rng,
-                &mut self.blur3d[index],
+                &mut self.variations[index],
                 self.preserve_z,
             );
         }
@@ -443,7 +480,7 @@ impl<'a> Orbit<'a> {
         self.state.apply(
             &self.layer.transforms[transform],
             rng,
-            &mut self.blur3d[transform],
+            &mut self.variations[transform],
             self.preserve_z,
         );
         let point = [self.state.x, self.state.y];
@@ -458,13 +495,13 @@ impl<'a> Orbit<'a> {
         };
         let pixel = if draw {
             let mut plot = self.state;
-            for (final_xform, blur) in self
+            for (final_xform, state) in self
                 .layer
                 .final_transforms
                 .iter()
-                .zip(&mut self.final_blur3d)
+                .zip(&mut self.final_variations)
             {
-                plot.apply(final_xform, rng, blur, self.preserve_z);
+                plot.apply(final_xform, rng, state, self.preserve_z);
             }
             view.project([plot.x, plot.y, plot.z])
                 .and_then(|projected| {
