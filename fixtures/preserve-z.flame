@@ -1,8 +1,8 @@
 <flame name="Preserve Z" preserve_z="1" zbuffer_scale="2.25" zbuffer_bias="0.2" zbuffer_shift="-0.15" zbuffer_filename="POST_DEPTH" size="160 120" center="0 0" scale="50" quality="20" oversample="3" smooth_gradient="0" saturation="1.0" estimator_enabled="0" filter="0.0" frame="47" frame_count="150" fps="30" cam_persp="0.6" rotate="13" cam_roll="0.27" cam_pitch="0.31" cam_yaw="0.18" brightness="4.0" gamma="4.0" gamma_threshold="0.04" background="0 0 0">
-  <xform weight="1" color="0.1" coefs="0.55 0.12 -0.12 0.55 -0.48 -0.22" linear3D="0.68" curl="0.07" curl_c1="0.25" curl_c2="-0.15" bubble="0.25" post="0.85 0.19 -0.27 0.74 -0.18 0.13" />
+  <xform weight="1" color="0.1" coefs="0.55 0.12 -0.12 0.55 -0.48 -0.22" pre_crop="0.95" pre_crop_left="-0.45" pre_crop_scatter_area="0.25" linear3D="0.68" curl="0.07" curl_c1="0.25" curl_c2="-0.15" bubble="0.25" post="0.85 0.19 -0.27 0.74 -0.18 0.13" />
   <xform weight="1.2" color="0.9" coefs="0.52 -0.16 0.16 0.52 0.45 -0.25" linear3D="0.44" gaussian_blur="0.06" swirl="0.35" cylinder="0.15" post="1 0 0 1 0.00000001 0" />
   <xform weight="0.9" color="0.5" coefs="0.58 0.09 -0.09 0.58 0.05 0.45" linear3D="1" />
-  <finalxform coefs="1 0 0 1 0 0" linear3D="0.41" nBlur="0.07" nBlur_numEdges="4" nBlur_ratioHole="0.75" radial_blur="0.05" julian="0.06" julian_power="-3" julian_dist="-1.25" splits="0.07" swirl="0.3" spherical="0.04" />
+  <finalxform coefs="1 0 0 1 0 0" linear3D="0.41" nBlur="0.07" nBlur_numEdges="4" nBlur_ratioHole="0.75" radial_blur="0.05" julian="0.06" julian_power="-3" julian_dist="-1.25" splits="0.07" swirl="0.3" spherical="0.04" post_crop="1" post_crop_right="0.41" post_crop_zero="1" />
   <palette count="256" format="RGB">
 0039FF013CFE023FFD0342FC0445FB0548FA064BF9074EF80851F70954F60A57F50B5AF40C5DF30D60F20E63F10F66F0
 1069EF116CEE126FED1372EC1475EB1578EA167BE9177EE81881E71984E61A87E51B8AE41C8DE31D90E21E93E11F96E0

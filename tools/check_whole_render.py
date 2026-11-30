@@ -84,7 +84,7 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v39", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v40", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -224,6 +224,16 @@ def check(source):
             print("elliptic: explicit mode 1 matches default; changing mode 0 changes raster and RGB", flush=True)
         if name == "preserve-z":
             text = scene.read_text(encoding="utf-8")
+            unclipped = text.replace('post_crop_zero="1"', 'post_crop_zero="0"')
+            if unclipped == text:
+                raise oracle.OracleError("missing final crop hide selector")
+            path = work / "preserve-z-crop-scatter.flame"
+            path.write_text(unclipped, encoding="utf-8")
+            scatter_control = run("final-crop-scatter", QUALITY, source_flame=path)
+            record["runs"]["final-crop-scatter"]["input_sha256"] = oracle.sha256_file(path)
+            if a[0] == scatter_control[0] or a[1] == scatter_control[1]:
+                raise oracle.OracleError("final crop hide must change raster and RGB")
+            print("preserve-z: final crop hide changes raster and RGB relative to scatter", flush=True)
             without_depth, removed = re.subn(r' zbuffer_(?:scale|bias|shift|filename)="[^"]*"', "", text)
             if removed != 4:
                 raise oracle.OracleError("expected four depth export settings")

@@ -50,6 +50,7 @@ fn table(transforms: &[Transform], chaos: Option<&[f64]>) -> [usize; TABLE_SIZE]
 
 #[derive(Clone, Copy)]
 struct Point {
+    hidden: bool,
     x: f64,
     y: f64,
     z: f64,
@@ -155,7 +156,7 @@ struct VariationState {
     blur3d: Option<BlurState<4>>,
     radial_blur: Option<BlurState<4>>,
     nblur: Option<NBlurGeometry>,
-    pre_blur: Option<(f64, BlurState<6>)>,
+    pre_blur: Option<BlurState<6>>,
 }
 
 impl VariationState {
@@ -173,14 +174,43 @@ impl VariationState {
                 }
                 VariationKind::Blur3D => state.blur3d = Some(BlurState::new(rng)),
                 VariationKind::RadialBlur { .. } => state.radial_blur = Some(BlurState::new(rng)),
-                VariationKind::PreBlur => {
-                    state.pre_blur = Some((variation.amount, BlurState::new(rng)))
-                }
+                VariationKind::PreBlur => state.pre_blur = Some(BlurState::new(rng)),
                 _ => {}
             }
         }
         state
     }
+}
+
+fn crop_axis(value: f64, min: f64, max: f64, scatter: f64, rng: &mut Marsaglia) -> f64 {
+    let span = (max - min) * 0.5 * scatter;
+    if value < min {
+        min + rng.next() * span
+    } else if value > max {
+        max - rng.next() * span
+    } else {
+        value
+    }
+}
+
+fn crop(
+    point: [f64; 2],
+    bounds: [f64; 4],
+    scatter: f64,
+    zero: bool,
+    amount: f64,
+    rng: &mut Marsaglia,
+) -> ([f64; 2], bool) {
+    let [x, y] = point;
+    let [left, right, top, bottom] = bounds;
+    let (xmin, xmax) = (left.min(right), left.max(right));
+    let (ymin, ymax) = (top.min(bottom), top.max(bottom));
+    if zero && (x < xmin || x > xmax || y < ymin || y > ymax) {
+        return ([0.0, 0.0], true);
+    }
+    let x = crop_axis(x, xmin, xmax, scatter, rng);
+    let y = crop_axis(y, ymin, ymax, scatter, rng);
+    ([amount * x, amount * y], false)
 }
 
 impl Point {
@@ -194,15 +224,35 @@ impl Point {
         let [a, b, d, e, tx, ty] = t.affine;
         let mut ax = a * self.x + d * self.y + tx;
         let mut ay = b * self.x + e * self.y + ty;
-        if let Some((amount, state)) = &mut variation_state.pre_blur {
-            let angle = rng.next() * 2.0 * std::f64::consts::PI;
-            let [a, b, c, d, e, f] = state.draws;
-            let radius = *amount * (a + b + c + d + e + f - 3.0);
-            state.draws[state.index] = rng.next();
-            // The Java mask visits only slots 0 and 1, not all six.
-            state.index = (state.index + 1) & 5;
-            ax += radius * crate::fast_sin::cos(angle);
-            ay += radius * crate::fast_sin::sin(angle);
+        // Pre-stage order also determines which variation consumes the next draw.
+        for v in &t.variations {
+            match v.kind {
+                VariationKind::PreBlur => {
+                    let state = variation_state
+                        .pre_blur
+                        .as_mut()
+                        .expect("initialized pre-blur state");
+                    let angle = rng.next() * 2.0 * std::f64::consts::PI;
+                    let [a, b, c, d, e, f] = state.draws;
+                    let radius = v.amount * (a + b + c + d + e + f - 3.0);
+                    state.draws[state.index] = rng.next();
+                    // The Java mask visits only slots 0 and 1, not all six.
+                    state.index = (state.index + 1) & 5;
+                    ax += radius * crate::fast_sin::cos(angle);
+                    ay += radius * crate::fast_sin::sin(angle);
+                }
+                VariationKind::Crop {
+                    post: false,
+                    bounds,
+                    scatter,
+                    zero,
+                } => {
+                    let (xy, hidden) = crop([ax, ay], bounds, scatter, zero, v.amount, rng);
+                    [ax, ay] = xy;
+                    self.hidden = hidden;
+                }
+                _ => {}
+            }
         }
         let mut x = 0.0;
         let mut y = 0.0;
@@ -210,7 +260,7 @@ impl Point {
         for variation in &t.variations {
             let mut amount = variation.amount;
             match variation.kind {
-                VariationKind::PreBlur => continue,
+                VariationKind::PreBlur | VariationKind::Crop { .. } => continue,
                 VariationKind::Linear3D => {
                     x += amount * ax;
                     y += amount * ay;
@@ -491,6 +541,19 @@ impl Point {
                 z += amount * self.z;
             }
         }
+        for v in &t.variations {
+            if let VariationKind::Crop {
+                post: true,
+                bounds,
+                scatter,
+                zero,
+            } = v.kind
+            {
+                let (xy, hidden) = crop([x, y], bounds, scatter, zero, v.amount, rng);
+                [x, y] = xy;
+                self.hidden = hidden;
+            }
+        }
         [self.x, self.y] = if let Some([a, b, d, e, tx, ty]) = t.post {
             [a * x + d * y + tx, b * x + e * y + ty]
         } else {
@@ -616,6 +679,7 @@ impl<'a> Orbit<'a> {
             layer,
             preserve_z,
             state: Point {
+                hidden: false,
                 x: 0.0,
                 y: 0.0,
                 z: 0.0,
@@ -630,6 +694,7 @@ impl<'a> Orbit<'a> {
 
     fn warm_up(&mut self, rng: &mut Marsaglia) {
         let mut state = Point {
+            hidden: false,
             x: 2.0 * rng.next() - 1.0,
             y: 2.0 * rng.next() - 1.0,
             z: 0.0,
@@ -686,7 +751,9 @@ impl<'a> Orbit<'a> {
             {
                 plot.apply(final_xform, rng, state, self.preserve_z);
             }
-            view.project([plot.x, plot.y, plot.z])
+            (!plot.hidden)
+                .then(|| view.project([plot.x, plot.y, plot.z]))
+                .flatten()
                 .and_then(|projected| {
                     let jitter = view.antialias.jitter(rng);
                     view.raster_pixel(projected, jitter)

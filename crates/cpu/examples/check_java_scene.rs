@@ -86,6 +86,20 @@ fn verify(xml: &str, reference: &str) {
                     0.0,
                     highlight,
                 ],
+                VariationKind::Crop {
+                    bounds: [left, right, top, bottom],
+                    scatter,
+                    zero,
+                    ..
+                } => vec![
+                    v.amount,
+                    left,
+                    right,
+                    top,
+                    bottom,
+                    scatter,
+                    f64::from(u8::from(zero)),
+                ],
                 VariationKind::Julia3D { power } => vec![v.amount, f64::from(power)],
                 VariationKind::Elliptic { mirror } => vec![v.amount, f64::from(u8::from(mirror))],
                 VariationKind::Splits {
