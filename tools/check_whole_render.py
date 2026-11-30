@@ -156,6 +156,16 @@ def check(source):
             return raster, rgb, hits, budget
 
         a = run("a", QUALITY)
+        if name == "legacy-mitchell-smooth":
+            text = scene.read_text(encoding="utf-8")
+            omitted = text.replace(' filter_type="GLOBAL_SHARPENING"', "")
+            if omitted == text:
+                raise oracle.OracleError("missing fixed sharpening type")
+            path = work / "legacy-mitchell-smooth-omitted-type.flame"
+            path.write_text(omitted, encoding="utf-8")
+            compare(a, run("omitted-type", QUALITY, source_flame=path), "omitted Mitchell Smooth filter type", channels)
+            record["runs"]["omitted-type"]["input_sha256"] = oracle.sha256_file(path)
+            print(f"{name}: omitted filter type matches explicit sharpening", flush=True)
         if name == "zero-radius-sinepow":
             text = scene.read_text(encoding="utf-8")
             omitted, fields = re.subn(r' (?:filter_comparison_line|orientation|swarm_size|hue|lightness|de_radius|de_curve|de_comparison_line)="[^"]*"', "", text)
