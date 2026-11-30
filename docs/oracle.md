@@ -16,7 +16,7 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
-## Production CPU stills: whole-render-v18
+## Production CPU stills: whole-render-v19
 
 After preparing the pinned source, run `python3 tools/check_whole_render.py`
 (or append the path to a clean pinned checkout). The standard gate also runs it.
@@ -54,7 +54,9 @@ control: the entire raster must stay identical while reconstructed RGB changes.
 The same fixture checks omitted versus disabled filter indicators and omitted
 versus legacy color oversampling (`1` and `3`). Removing obsolete shading,
 jittering, density kernel, post-noise and UUID attributes must preserve both
-raster and RGB. Enabling the indicator changes RGB only. `tone-controls`
+raster and RGB. Enabling the indicator changes RGB only. The same scene is rendered with its
+document antialias settings (0.61/0.27) in both renderers and must differ
+from the standard and disabled overrides. `tone-controls`
 compares the opaque-black output with nondefault contrast, vibrancy, and
 low-density brightness. Three Java controls reset one setting at a time;
 each must preserve the raw raster and change the decoded image. The
@@ -73,7 +75,7 @@ Artifacts, including PNGs, binary captures, per-process logs, and provenance wit
 input and output hashes, are kept under the reported ignored artifact directory.
 Rust must match the Java padded bins and decoded RGB with legacy projection
 jitter enabled (amount 0.25, radius 0.5) and disabled (amount 0). The legacy
-preview API and CLI leave jitter off. This is controlled single-worker parity
+preview API and CLI use the document’s jitter settings. This is controlled single-worker parity
 for these fixtures, not reproducibility under Java's default worker and RNG settings.
 The same comparisons also cover the repository-owned `chaos-transitions` fixture,
 with nonuniform destination weights and an omitted (all-ones) row. The

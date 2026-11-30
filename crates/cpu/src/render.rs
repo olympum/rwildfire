@@ -583,7 +583,7 @@ pub struct RenderRequest {
     /// JWildfire Marsaglia seed; only the low 16 bits affect initialization.
     /// A zero low word intentionally gives Java's all-zero stream.
     pub seed: i64,
-    /// Off by default to preserve the preview contract.
+    /// Set explicitly by `new` (off) or initialized from the document by `from_scene`.
     pub antialias: Antialias,
 }
 
@@ -595,6 +595,20 @@ impl RenderRequest {
             quality,
             seed,
             antialias: Antialias::default(),
+        }
+    }
+
+    /// Start with the document’s projection antialias settings.
+    pub fn from_scene(
+        scene: &Scene,
+        width: usize,
+        height: usize,
+        quality: usize,
+        seed: i64,
+    ) -> Self {
+        Self {
+            antialias: scene.antialias,
+            ..Self::new(width, height, quality, seed)
         }
     }
 
@@ -740,7 +754,7 @@ pub fn render(
     height: usize,
     quality: usize,
 ) -> Result<Vec<u8>, String> {
-    RenderRequest::new(width, height, quality, PREVIEW_SEED)
+    RenderRequest::from_scene(scene, width, height, quality, PREVIEW_SEED)
         .resolve(scene)?
         .render()
 }

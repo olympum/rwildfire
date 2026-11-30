@@ -35,16 +35,19 @@ fn main() -> Result<(), Box<dyn Error>> {
     } else {
         load_scene_file(Path::new(flame))?
     };
-    let mut request = RenderRequest::new(
+    let mut request = RenderRequest::from_scene(
+        &scene,
         width.parse()?,
         height.parse()?,
         quality.parse()?,
         seed.parse()?,
     );
-    request.antialias = Antialias {
-        amount: amount.parse()?,
-        radius: radius.parse()?,
-    };
+    if corpus || amount != "document" || radius != "document" {
+        request.antialias = Antialias {
+            amount: amount.parse()?,
+            radius: radius.parse()?,
+        };
+    }
     let job = request.resolve(&scene)?;
     let settings = job.settings();
     let mut output = BufWriter::new(fs::File::create(
