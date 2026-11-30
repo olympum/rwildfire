@@ -84,7 +84,7 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v29", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v30", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -317,6 +317,14 @@ def check(source):
                 record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
                 return result
 
+            no_profiles = field_control("omitted-profiles", text.replace(' resolution_profile="3840x2160" quality_profile="Very high quality"', ""))
+            compare(a, no_profiles, "explicit still profile names", channels)
+            no_blur = field_control("omitted-post-blur", text.replace(' post_blur_radius="0" post_blur_fade="0.77" post_blur_falloff="1.8"', ""))
+            compare(a, no_blur, "disabled post blur", channels)
+            active_blur = field_control("active-post-blur", text.replace('post_blur_radius="0"', 'post_blur_radius="3"'))
+            if a[0] == active_blur[0] or a[1] == active_blur[1]:
+                raise oracle.OracleError("active post blur must change the raster and RGB")
+            print(f"{name}: profile names and disabled post blur match omission; active blur changes raster and RGB", flush=True)
             none_only = field_control("denoiser-none-only", text.replace(
                 ' ai_post_denoiser_only_for_cpu="1" post_optix_denoiser_blend="0.11111"', ""))
             compare(a, none_only, f"{name} disabled denoiser companion fields", channels)

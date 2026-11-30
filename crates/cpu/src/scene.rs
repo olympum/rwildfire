@@ -267,6 +267,11 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
             "estimator_minimum",
             "estimator_curve",
             "temporal_samples",
+            "resolution_profile",
+            "quality_profile",
+            "post_blur_radius",
+            "post_blur_fade",
+            "post_blur_falloff",
             "mixer_mode",
             "ai_post_denoiser",
             "ai_post_denoiser_only_for_cpu",
@@ -405,6 +410,17 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
     ] {
         number(n, key, 0.0)?;
     }
+    if let Some(radius) = n.attribute("post_blur_radius") {
+        if radius
+            .parse::<i32>()
+            .map_err(|_| "invalid post_blur_radius")?
+            > 0
+        {
+            return Err("active post blur is unsupported".into());
+        }
+    }
+    number(n, "post_blur_fade", 0.95)?;
+    number(n, "post_blur_falloff", 2.0)?;
     // Supported stills have neither motion curves nor frame-dependent variations.
     for key in ["frame", "frame_count", "fps"] {
         if let Some(value) = n.attribute(key) {
