@@ -7,6 +7,7 @@ pub struct Scene {
     pub zoom: f64,
     pub roll_degrees: f64,
     pub(crate) bank_degrees: f64,
+    pub(crate) preserve_z: bool,
     pub pitch_degrees: f64,
     pub yaw_degrees: f64,
     pub perspective: f64,
@@ -98,6 +99,30 @@ pub enum VariationKind {
 }
 
 impl VariationKind {
+    pub(crate) fn has_conditional_z(self) -> bool {
+        match self {
+            Self::Waves
+            | Self::Spiral
+            | Self::Pdj { .. }
+            | Self::Disc
+            | Self::Swirl
+            | Self::Rectangles { .. }
+            | Self::Heart
+            | Self::Horseshoe
+            | Self::Fan2 { .. }
+            | Self::Diamond
+            | Self::Popcorn
+            | Self::Blur => true,
+            Self::Linear3D
+            | Self::Spherical3D
+            | Self::Bubble
+            | Self::Hemisphere
+            | Self::Curl3D { .. }
+            | Self::Blur3D
+            | Self::Julia3D { .. } => false,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Linear3D => "linear3D",
@@ -260,6 +285,7 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
             "cam_zoom",
             "cam_pitch",
             "cam_roll",
+            "preserve_z",
             "cam_yaw",
             "cam_dof",
             "cam_dof_shape",
@@ -495,6 +521,7 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
         zoom,
         roll_degrees,
         bank_degrees,
+        preserve_z: n.attribute("preserve_z") == Some("1"),
         pitch_degrees,
         yaw_degrees,
         perspective,

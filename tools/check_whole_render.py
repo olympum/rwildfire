@@ -84,14 +84,14 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v28", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v29", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
         "width": WIDTH, "height": HEIGHT, "quality": QUALITY, "scenes": {},
     }
     scenes = {name: export / "resources/flames" / (name + ".flame") for name in SCENES}
-    for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "legacy-mitchell", "legacy-gaussian", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank"):
+    for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "legacy-mitchell", "legacy-gaussian", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank", "preserve-z"):
         scenes[name] = oracle.ROOT / "fixtures" / (name + ".flame")
     for name, dimensions, rgba in (
         ("image-backdrop-scaled", (7, 5), False),
@@ -106,7 +106,7 @@ def check(source):
         scenes[name] = scene
     for name, scene in scenes.items():
         layers = 3 if name == "layer-rounds" else 1
-        oversample, radius = {"oversample-2": (2, 1), "oversample-3": (3, 0), "neutral-fields": (3, 0), "white-level": (3, 0), "perspective-alias": (3, 0), "inactive-dof": (3, 0), "camera-translation": (3, 0), "translation-only": (3, 0), "camera-bank": (3, 0), "zero-radius-gaussian": (3, 0), "oversample-3-filtered": (3, 1), "adaptive-mitchell": (2, 1), "tone-controls": (2, 1)}.get(name, (1, 1))
+        oversample, radius = {"oversample-2": (2, 1), "oversample-3": (3, 0), "neutral-fields": (3, 0), "white-level": (3, 0), "perspective-alias": (3, 0), "inactive-dof": (3, 0), "camera-translation": (3, 0), "translation-only": (3, 0), "camera-bank": (3, 0), "preserve-z": (3, 0), "zero-radius-gaussian": (3, 0), "oversample-3-filtered": (3, 1), "adaptive-mitchell": (2, 1), "tone-controls": (2, 1)}.get(name, (1, 1))
         legacy_filter = {"legacy-mitchell": (0.75, "MITCHELL", 4),
                          "legacy-gaussian": (0.5, "GAUSSIAN", 1)}.get(name)
         expected_border = None
@@ -192,6 +192,18 @@ def check(source):
                 elif a[0] == control[0] or a[1] == control[1]:
                     raise oracle.OracleError(f"{name}: active DOF must change bins and pixels")
             print(f"{name}: disabled (legacy and new) and omitted DOF match; active DOF changes bins and pixels; legacy focal depth matters only with blur on", flush=True)
+        if name == "preserve-z":
+            text = scene.read_text(encoding="utf-8")
+            disabled = text.replace(' preserve_z="1"', ' preserve_z="0"')
+            if disabled == text:
+                raise oracle.OracleError("missing preserve-Z selector")
+            path = work / "preserve-z-disabled.flame"
+            path.write_text(disabled, encoding="utf-8")
+            control = run("disabled-preserve-z", QUALITY, source_flame=path)
+            record["runs"]["disabled-preserve-z"]["input_sha256"] = oracle.sha256_file(path)
+            if a[0] == control[0] or a[1] == control[1]:
+                raise oracle.OracleError("preserve-Z must change the raster and RGB")
+            print(f"{name}: disabling preserve-Z changes raster and RGB", flush=True)
         if name == "camera-bank":
             text = scene.read_text(encoding="utf-8")
             without_bank = text.replace(' cam_roll="-0.37"', "")

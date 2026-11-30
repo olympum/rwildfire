@@ -61,7 +61,13 @@ struct Blur3DState {
 }
 
 impl Point {
-    fn apply(&mut self, t: &Transform, rng: &mut Marsaglia, blur3d: &mut Option<Blur3DState>) {
+    fn apply(
+        &mut self,
+        t: &Transform,
+        rng: &mut Marsaglia,
+        blur3d: &mut Option<Blur3DState>,
+        preserve_z: bool,
+    ) {
         let [a, b, d, e, tx, ty] = t.affine;
         let ax = a * self.x + d * self.y + tx;
         let ay = b * self.x + e * self.y + ty;
@@ -232,6 +238,9 @@ impl Point {
                     z += r;
                 }
             }
+            if preserve_z && variation.kind.has_conditional_z() {
+                z += amount * self.z;
+            }
         }
         [self.x, self.y] = if let Some([a, b, d, e, tx, ty]) = t.post {
             [a * x + d * y + tx, b * x + e * y + ty]
@@ -301,7 +310,7 @@ impl<'a> Sampler<'a> {
     /// Trace the first layer by itself. Use a render request for multilayer scheduling.
     pub fn new(scene: &'a Scene, width: usize, height: usize) -> Self {
         let mut rng = Marsaglia::seeded(PREVIEW_SEED);
-        let mut orbit = Orbit::new(&scene.layers[0], &mut rng);
+        let mut orbit = Orbit::new(&scene.layers[0], &mut rng, scene.preserve_z);
         orbit.warm_up(&mut rng);
         Self {
             orbit,
@@ -331,6 +340,7 @@ impl<'a> Sampler<'a> {
 
 struct Orbit<'a> {
     layer: &'a Layer,
+    preserve_z: bool,
     state: Point,
     blur3d: Vec<Option<Blur3DState>>,
     final_blur3d: Vec<Option<Blur3DState>>,
@@ -339,7 +349,7 @@ struct Orbit<'a> {
 }
 
 impl<'a> Orbit<'a> {
-    fn new(layer: &'a Layer, rng: &mut Marsaglia) -> Self {
+    fn new(layer: &'a Layer, rng: &mut Marsaglia, preserve_z: bool) -> Self {
         let mut init_blur3d = |transforms: &[Transform]| {
             transforms
                 .iter()
@@ -363,6 +373,7 @@ impl<'a> Orbit<'a> {
             .collect();
         Self {
             layer,
+            preserve_z,
             state: Point {
                 x: 0.0,
                 y: 0.0,
@@ -385,11 +396,21 @@ impl<'a> Orbit<'a> {
         };
         rng.next(); // Initial material draw, even for the ordinary color raster.
         let mut previous = 0;
-        state.apply(&self.layer.transforms[0], rng, &mut self.blur3d[0]);
+        state.apply(
+            &self.layer.transforms[0],
+            rng,
+            &mut self.blur3d[0],
+            self.preserve_z,
+        );
         for _ in 0..=42 {
             let index = select(rng, &self.tables[previous]);
             previous = index;
-            state.apply(&self.layer.transforms[index], rng, &mut self.blur3d[index]);
+            state.apply(
+                &self.layer.transforms[index],
+                rng,
+                &mut self.blur3d[index],
+                self.preserve_z,
+            );
         }
         self.state = state;
         self.previous = previous;
@@ -402,6 +423,7 @@ impl<'a> Orbit<'a> {
             &self.layer.transforms[transform],
             rng,
             &mut self.blur3d[transform],
+            self.preserve_z,
         );
         let point = [self.state.x, self.state.y];
         let color = self.state.color;
@@ -421,7 +443,7 @@ impl<'a> Orbit<'a> {
                 .iter()
                 .zip(&mut self.final_blur3d)
             {
-                plot.apply(final_xform, rng, blur);
+                plot.apply(final_xform, rng, blur, self.preserve_z);
             }
             view.project([plot.x, plot.y, plot.z])
                 .and_then(|projected| {
@@ -732,7 +754,7 @@ impl ResolvedStill<'_> {
             .scene
             .layers
             .iter()
-            .map(|layer| Orbit::new(layer, &mut rng))
+            .map(|layer| Orbit::new(layer, &mut rng, self.scene.preserve_z))
             .collect();
         for orbit in &mut orbits {
             orbit.warm_up(&mut rng);

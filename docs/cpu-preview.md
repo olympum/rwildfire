@@ -3,6 +3,10 @@
 `balancing_red`, `balancing_green`, and `balancing_blue` scale their respective
 channels during reconstruction and default to 1.0.
 
+`preserve_z="1"` carries weighted input depth through supported planar
+variations, including in final transforms. Native 3D variations retain their
+own Z formulas.
+
 `cam_roll` is camera bank in radians. It is independent of `rotate` (camera
 roll in degrees), and a nonzero bank can activate 3D projection on its own.
 
