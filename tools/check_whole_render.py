@@ -82,14 +82,14 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v23", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v24", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
         "width": WIDTH, "height": HEIGHT, "quality": QUALITY, "scenes": {},
     }
     scenes = {name: export / "resources/flames" / (name + ".flame") for name in SCENES}
-    for name in ("chaos-transitions", "post-affine", "final-chain", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only"):
+    for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only"):
         scenes[name] = oracle.ROOT / "fixtures" / (name + ".flame")
     for name, dimensions, rgba in (
         ("image-backdrop-scaled", (7, 5), False),
@@ -211,6 +211,23 @@ def check(source):
             if a[0] == control[0] or a[1] == control[1]:
                 raise oracle.OracleError(f"{name}: changing perspective must change raster and pixels")
             print(f"{name}: both spellings and precedence match; alternate perspective changes bins and pixels", flush=True)
+        if name == "transform-opacity":
+            text = scene.read_text(encoding="utf-8")
+            for label, variant in (
+                ("omitted-final-opacity", text.replace('<finalxform opacity="0.0"', '<finalxform')),
+                ("normal-draw", re.sub(r'(<xform) opacity="[^"]*"', r'\1', text)),
+            ):
+                if variant == text:
+                    raise oracle.OracleError(f"{label}: opacity control did not modify the fixture")
+                path = work / f"{name}-{label}.flame"
+                path.write_text(variant, encoding="utf-8")
+                control = run(label, QUALITY, source_flame=path)
+                record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
+                if label == "omitted-final-opacity":
+                    compare(a, control, label, channels)
+                elif control[2] <= a[2] or control[1] == a[1]:
+                    raise oracle.OracleError("hidden and stochastic opacity must reduce hits and change RGB")
+            print(f"{name}: final opacity matches omission; hidden and stochastic opacity reduce hits and change RGB", flush=True)
         if name == "white-level":
             text = scene.read_text(encoding="utf-8")
             omitted, removed = re.subn(r' mod_(?:gamma|contrast|saturation|hue)(?:_speed)?="0\.0"', "", text)
