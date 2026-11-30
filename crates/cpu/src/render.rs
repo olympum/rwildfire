@@ -124,6 +124,15 @@ impl Point {
                     y += amount * ay;
                     z += amount * self.z;
                 }
+                VariationKind::Cylinder => {
+                    x += amount * crate::fast_sin::sin(ax);
+                    y += amount * ay;
+                }
+                VariationKind::Spherical => {
+                    let r = amount / (ax * ax + ay * ay + 1.0e-300);
+                    x += ax * r;
+                    y += ay * r;
+                }
                 VariationKind::Spherical3D => {
                     let r = amount / (ax * ax + ay * ay + self.z * self.z + 1.0e-300);
                     x += ax * r;

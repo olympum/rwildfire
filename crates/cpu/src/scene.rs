@@ -79,6 +79,8 @@ pub struct Variation {
 pub enum VariationKind {
     Linear3D,
     Spherical3D,
+    Spherical,
+    Cylinder,
     Waves,
     Bubble,
     Spiral,
@@ -103,7 +105,9 @@ pub enum VariationKind {
 impl VariationKind {
     pub(crate) fn has_conditional_z(self) -> bool {
         match self {
-            Self::Waves
+            Self::Spherical
+            | Self::Cylinder
+            | Self::Waves
             | Self::Spiral
             | Self::Pdj { .. }
             | Self::Disc
@@ -131,6 +135,8 @@ impl VariationKind {
         match self {
             Self::Linear3D => "linear3D",
             Self::Spherical3D => "spherical3D",
+            Self::Spherical => "spherical",
+            Self::Cylinder => "cylinder",
             Self::Waves => "waves",
             Self::Bubble => "bubble",
             Self::Spiral => "spiral",
@@ -728,6 +734,8 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "chaos",
                 "linear3D",
                 "spherical3D",
+                "spherical",
+                "cylinder",
                 "waves",
                 "bubble",
                 "spiral",
@@ -856,6 +864,8 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             let kind = match attr.name() {
                 "linear3D" => VariationKind::Linear3D,
                 "spherical3D" => VariationKind::Spherical3D,
+                "spherical" => VariationKind::Spherical,
+                "cylinder" => VariationKind::Cylinder,
                 "waves" => VariationKind::Waves,
                 "bubble" => VariationKind::Bubble,
                 "spiral" => VariationKind::Spiral,
