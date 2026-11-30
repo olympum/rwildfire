@@ -75,6 +75,11 @@ final transforms. A zero amount still consumes random draws.
 `elliptic` supports mode 0 (sign from Y) and mode 1 (seeded random sign,
 the default). The precision mode is unsupported.
 
+`julian` uses an explicit `julian_power`, rounded as in Java; zero and
+powers without a representable absolute value are rejected. Optional
+`julian_dist` defaults to 1. An omitted power invokes Java’s unseeded
+random default and is unsupported.
+
 `julia3D` requires a nonzero explicit `julia3D_power`. The original TINA0014,
 TINA0019, and TINA0024 omit it, so the gate makes temporary copies pinning
 powers 2, −3, and 5 respectively. Java normally initializes omitted power

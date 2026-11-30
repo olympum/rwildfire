@@ -40,6 +40,22 @@ fn splits_rejects_orphan_and_nonfinite_shears() {
 }
 
 #[test]
+fn julian_requires_deterministic_supported_power() {
+    let xml = include_str!("../../../fixtures/ordered-variations.flame");
+    assert!(parse(xml).is_ok());
+    for replacement in [
+        "",
+        " julian_power=\"0.49\"",
+        " julian_power=\"-2147483648\"",
+    ] {
+        assert!(
+            matches!(parse(&xml.replace(" julian_power=\"2.5\"", replacement)), Err(reason) if reason.contains("julian_power")),
+            "{replacement}"
+        );
+    }
+}
+
+#[test]
 fn elliptic_rejects_precision_and_orphan_parameters() {
     let source = include_str!("../../../fixtures/elliptic.flame");
     assert!(parse(source).is_ok());
