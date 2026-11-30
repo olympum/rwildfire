@@ -49,7 +49,8 @@ settings take precedence.
 
 The preview reads legacy flame XML and a subset of JWildfire’s layered `jwf-flame`
 format. It supports RGB palettes, camera roll, weighted XY transforms, and the
-`linear3D`, `spherical3D`, `spherical`, `cylinder`, `waves`, `bubble`, `spiral`, `pdj`, `disc`, `hemisphere`, `swirl`, `rectangles`, `curl3D`, `heart`, `horseshoe`, `fan2`, `diamond`, `popcorn`, `blur`, `blur3D`, `julia3D`, `julian`, `elliptic`, `splits`, `gaussian_blur`, and `pre_blur` variations. Fan2 reads `fan2_x` and `fan2_y`, defaulting to `(0.5, 1.2)`. Curl3D reads `curl3D_cx`, `curl3D_cy`, and `curl3D_cz`, defaulting to `(0, 0.05, 0.05)`. Rectangles takes `rectangles_x` and `rectangles_y`, defaulting to `0.3` and `0.2`. The `pdj` preview reads `pdj_a` through `pdj_d`, defaulting to `(1, 2, 3, 4)`. The sampler carries Z between
+`linear3D`, `spherical3D`, `spherical`, `cylinder`, `waves`, `bubble`, `spiral`, `pdj`, `disc`, `hemisphere`, `swirl`, `rectangles`, `curl3D`, `heart`, `horseshoe`, `fan2`, `diamond`, `popcorn`, `blur`, `blur3D`, `julia3D`, `julian`, `elliptic`, `splits`, `gaussian_blur`, `pre_blur`, `nBlur`, `radial_blur`, `curl`, `pre_crop`,
+`post_crop`, `pre_curl`, `scry`, `scry2`, and `line` variations. Fan2 reads `fan2_x` and `fan2_y`, defaulting to `(0.5, 1.2)`. Curl3D reads `curl3D_cx`, `curl3D_cy`, and `curl3D_cz`, defaulting to `(0, 0.05, 0.05)`. Rectangles takes `rectangles_x` and `rectangles_y`, defaulting to `0.3` and `0.2`. The `pdj` preview reads `pdj_a` through `pdj_d`, defaulting to `(1, 2, 3, 4)`. The sampler carries Z between
 transforms. The camera supports pitch, yaw, roll, bank, and perspective (`cam_persp` or `cam_perspective`; the latter wins when both are present), including near-plane clipping before pixel mapping. Legacy pitch and yaw are radians in XML; `rotate` is in degrees. The finite `cam_pos_x`, `cam_pos_y`, and `cam_pos_z` settings translate camera
 coordinates after rotation; `cam_pos_z` also shifts the perspective divisor.
 Active depth of field and solid rendering remain unsupported. With `cam_dof`
@@ -82,6 +83,11 @@ the default). The precision mode is unsupported.
 `pre_crop` and `post_crop` apply before ordinary variations and before the
 post-affine matrix, respectively. Their `zero` mode hides an out-of-bounds
 point without stopping the orbit. Only native priorities are supported.
+
+`scry` and `scry2` preserve Z only when their denominator is nonzero.
+`pre_curl` modifies affine XY before ordinary variations, and `line` adds
+a randomly sampled 3D segment point regardless of preserve-Z. Only native
+priorities are accepted for these variations.
 
 `nBlur` supports interpolated unstriped polygons of 3–256 edges (values below
 3 clamp to 3), including holes, circumcircle, equal blur and linear width

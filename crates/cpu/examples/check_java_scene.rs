@@ -100,6 +100,13 @@ fn verify(xml: &str, reference: &str) {
                     scatter,
                     f64::from(u8::from(zero)),
                 ],
+                VariationKind::PreCurl { c1, c2 } => vec![v.amount, c1, c2],
+                VariationKind::Scry2 {
+                    sides,
+                    star,
+                    circle,
+                } => vec![v.amount, f64::from(sides), star, circle],
+                VariationKind::Line { delta, phi } => vec![v.amount, delta, phi],
                 VariationKind::Julia3D { power } => vec![v.amount, f64::from(power)],
                 VariationKind::Elliptic { mirror } => vec![v.amount, f64::from(u8::from(mirror))],
                 VariationKind::Splits {
