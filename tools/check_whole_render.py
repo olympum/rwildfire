@@ -19,7 +19,7 @@ AA_AMOUNT, AA_RADIUS = 0.25, 0.5
 SCENES = ("TINA0010", "TINA0012")
 
 
-def read_capture(prefix, quality, layers=1, oversample=1, radius=1, channels=3):
+def read_capture(prefix, quality, layers=1, oversample=1, radius=1, channels=3, *, hits_per_sample=1):
     raster = prefix.with_suffix(".raster").read_bytes()
     rgb = prefix.with_suffix(".rgba" if channels == 4 else ".rgb").read_bytes()
     border = (3 * oversample + 1) // 2 if radius == 1 else 0
@@ -37,8 +37,9 @@ def read_capture(prefix, quality, layers=1, oversample=1, radius=1, channels=3):
         hits += count
     budget = (w * h * quality + oversample // 2) // oversample
     budget += (-budget) % layers
-    if not 0 < hits <= budget:
-        raise oracle.OracleError(f"{prefix.name}: invalid hit count {hits} for budget {budget}")
+    hit_limit = budget * hits_per_sample
+    if not 0 < hits <= hit_limit:
+        raise oracle.OracleError(f"{prefix.name}: invalid hit count {hits} for limit {hit_limit}")
     return raster, rgb, hits, budget
 
 
@@ -118,7 +119,7 @@ def check(source):
             kernel = "GAUSSIAN"
         record["filter_kernel"] = kernel
 
-        def run(label, quality, amount=AA_AMOUNT, source_flame=scene, expected_kernel=kernel, aa_radius=AA_RADIUS):
+        def run(label, quality, amount=AA_AMOUNT, source_flame=scene, expected_kernel=kernel, aa_radius=AA_RADIUS, *, hits_per_sample=1):
             prefix = work / f"{name}-{label}"
             home = prefix.with_suffix(".home")
             home.mkdir()
@@ -129,7 +130,8 @@ def check(source):
                     str(WIDTH), str(HEIGHT), str(quality), str(SEED), str(amount), str(aa_radius),
                     str(layers), str(oversample), str(radius), expected_kernel, str(channels == 4).lower(),
                 ], stdout=log, stderr=subprocess.STDOUT, check=True, timeout=120, cwd=source_flame.parent if image_backdrop else None)
-            raster, rgb, hits, budget = read_capture(prefix, quality, layers, oversample, radius, channels)
+            raster, rgb, hits, budget = read_capture(
+                prefix, quality, layers, oversample, radius, channels, hits_per_sample=hits_per_sample)
             record["runs"][label] = {
                 "quality": quality, "hits": hits, "sample_budget": budget,
                 "antialias_amount": amount, "antialias_radius": aa_radius,
@@ -251,7 +253,14 @@ def check(source):
                     raise oracle.OracleError(f"{label}: control did not modify the fixture")
                 path = work / f"{name}-{label}.flame"
                 path.write_text(modified, encoding="utf-8")
-                control = run(label, QUALITY, source_flame=path)
+                # Java POINT emits the original plus one projection per rotation.
+                copies = 1
+                if label == "active-post-symmetry":
+                    order = re.search(r' post_symmetry_order="(\d+)"', modified)
+                    if order is None or int(order[1]) <= 1:
+                        raise oracle.OracleError("POINT control needs a symmetry order above one")
+                    copies += min(int(order[1]), 64)
+                control = run(label, QUALITY, source_flame=path, hits_per_sample=copies)
                 record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
                 if label == "omitted-post-symmetry":
                     compare(a, control, label, channels)
