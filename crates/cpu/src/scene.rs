@@ -81,6 +81,13 @@ pub enum VariationKind {
     Spherical3D,
     Spherical,
     Cylinder,
+    RadialBlur {
+        angle: f64,
+    },
+    Curl {
+        c1: f64,
+        c2: f64,
+    },
     GaussianBlur,
     Splits {
         x: f64,
@@ -139,6 +146,8 @@ impl VariationKind {
         match self {
             Self::Spherical
             | Self::Cylinder
+            | Self::RadialBlur { .. }
+            | Self::Curl { .. }
             | Self::GaussianBlur
             | Self::Splits { .. }
             | Self::Waves
@@ -172,6 +181,8 @@ impl VariationKind {
             Self::Spherical3D => "spherical3D",
             Self::Spherical => "spherical",
             Self::Cylinder => "cylinder",
+            Self::RadialBlur { .. } => "radial_blur",
+            Self::Curl { .. } => "curl",
             Self::GaussianBlur => "gaussian_blur",
             Self::Splits { .. } => "splits",
             Self::Waves => "waves",
@@ -774,6 +785,11 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "spherical3D",
                 "spherical",
                 "cylinder",
+                "radial_blur",
+                "radial_blur_angle",
+                "curl",
+                "curl_c1",
+                "curl_c2",
                 "gaussian_blur",
                 "splits",
                 "splits_x",
@@ -927,6 +943,14 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
         {
             return Err("julian parameters require a julian variation".into());
         }
+        for (kind, params) in [
+            ("radial_blur", &["radial_blur_angle"][..]),
+            ("curl", &["curl_c1", "curl_c2"][..]),
+        ] {
+            if c.attribute(kind).is_none() && params.iter().any(|key| c.attribute(*key).is_some()) {
+                return Err(format!("{kind} parameters require a {kind} variation"));
+            }
+        }
         // AbstractFlameReader inserts variations as it walks XML attributes;
         // XForm initializes in that order and preserves it within each stage.
         let mut variations = Vec::new();
@@ -936,6 +960,13 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "spherical3D" => VariationKind::Spherical3D,
                 "spherical" => VariationKind::Spherical,
                 "cylinder" => VariationKind::Cylinder,
+                "radial_blur" => VariationKind::RadialBlur {
+                    angle: number(c, "radial_blur_angle", 0.5)?,
+                },
+                "curl" => VariationKind::Curl {
+                    c1: number(c, "curl_c1", 0.1)?,
+                    c2: number(c, "curl_c2", 0.0)?,
+                },
                 "gaussian_blur" => VariationKind::GaussianBlur,
                 "splits" => VariationKind::Splits {
                     x: number(c, "splits_x", 0.4)?,
