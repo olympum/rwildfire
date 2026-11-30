@@ -55,7 +55,12 @@ variations with a planar final transform; disabling preservation must change
 the padded raster and RGB. Removing the same fixture’s depth-export settings
 must preserve both in a color-only render.
 The `neutral-fields` fixture compares explicitly neutral settings against
-omitted defaults in Java, then against Rust. Complete and sparse disabled gradient editor curves must also match their
+omitted defaults in Java, then against Rust. The elliptic fixture covers modes 0 and 1 with preserve-Z and a final
+transform. An explicit mode 1 matches omission; changing mode 0 changes
+the raster and RGB. The ordered-variation trace checks both modes at the
+coordinate-bit level.
+
+Complete and sparse disabled gradient editor curves must also match their
 omission. It checks that profile names and
 disabled post blur independently match omission, while positive blur radius
 changes the raster and RGB. The white-level control compares

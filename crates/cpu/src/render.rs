@@ -166,6 +166,7 @@ impl Point {
                     let sign = if positive { 1.0 } else { -1.0 };
                     let scale = amount * std::f64::consts::FRAC_2_PI;
                     x += scale * crate::fast_atan::atan2(a, b);
+                    // The pinned FastMathLibImpl delegates log to java.lang.Math.log.
                     y += sign * scale * (xmax + safe_sqrt(xmax - 1.0)).ln();
                 }
                 VariationKind::Julia3D { power } => {

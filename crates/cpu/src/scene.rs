@@ -875,13 +875,12 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "blur" => VariationKind::Blur,
                 "blur3D" => VariationKind::Blur3D,
                 "elliptic" => {
-                    let mode = number(c, "elliptic_mode", 1.0)?.round();
-                    if mode >= 2.0 {
+                    let raw = number(c, "elliptic_mode", 1.0)?;
+                    let mode = (raw.abs() + 0.5).copysign(raw) as i32;
+                    if mode >= 2 {
                         return Err("unsupported elliptic precision mode".into());
                     }
-                    VariationKind::Elliptic {
-                        mirror: mode == 1.0,
-                    }
+                    VariationKind::Elliptic { mirror: mode == 1 }
                 }
                 "julia3D" => {
                     let power = finite(&required(c, "julia3D_power")?, "julia3D_power")?;
