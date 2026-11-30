@@ -138,6 +138,12 @@ pub enum VariationKind {
     Blur,
     Blur3D,
     PreBlur,
+    Crop {
+        post: bool,
+        bounds: [f64; 4],
+        scatter: f64,
+        zero: bool,
+    },
     JuliaN {
         power: i32,
         dist: f64,
@@ -179,6 +185,7 @@ impl VariationKind {
             | Self::Bubble
             | Self::Hemisphere
             | Self::Curl3D { .. }
+            | Self::Crop { .. }
             | Self::PreBlur
             | Self::Blur3D
             | Self::Julia3D { .. } => false,
@@ -213,6 +220,8 @@ impl VariationKind {
             Self::Blur => "blur",
             Self::Blur3D => "blur3D",
             Self::PreBlur => "pre_blur",
+            Self::Crop { post: false, .. } => "pre_crop",
+            Self::Crop { post: true, .. } => "post_crop",
             Self::Julia3D { .. } => "julia3D",
             Self::JuliaN { .. } => "julian",
             Self::Elliptic { .. } => "elliptic",
@@ -847,6 +856,22 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "blur",
                 "blur3D",
                 "pre_blur",
+                "pre_crop",
+                "pre_crop_left",
+                "pre_crop_right",
+                "pre_crop_top",
+                "pre_crop_bottom",
+                "pre_crop_scatter_area",
+                "pre_crop_zero",
+                "pre_crop_fx_priority",
+                "post_crop",
+                "post_crop_left",
+                "post_crop_right",
+                "post_crop_top",
+                "post_crop_bottom",
+                "post_crop_scatter_area",
+                "post_crop_zero",
+                "post_crop_fx_priority",
                 "julia3D",
                 "julia3D_power",
                 "julian",
@@ -986,6 +1011,23 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 return Err(format!("{kind} parameters require a {kind} variation"));
             }
         }
+        for name in ["pre_crop", "post_crop"] {
+            for key in [
+                "left",
+                "right",
+                "top",
+                "bottom",
+                "scatter_area",
+                "zero",
+                "fx_priority",
+            ] {
+                if c.attribute(name).is_none()
+                    && c.attribute(format!("{name}_{key}").as_str()).is_some()
+                {
+                    return Err(format!("{name} parameters require a {name} variation"));
+                }
+            }
+        }
         // AbstractFlameReader inserts variations as it walks XML attributes;
         // XForm initializes in that order and preserves it within each stage.
         let mut variations = Vec::new();
@@ -1058,6 +1100,28 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "blur" => VariationKind::Blur,
                 "blur3D" => VariationKind::Blur3D,
                 "pre_blur" => VariationKind::PreBlur,
+                name @ ("pre_crop" | "post_crop") => {
+                    let post = name == "post_crop";
+                    let native = if post { 1 } else { -1 };
+                    if let Some(priority) = c.attribute(format!("{name}_fx_priority").as_str()) {
+                        if priority.parse::<i32>().ok() != Some(native) {
+                            return Err(format!("unsupported {name} priority override"));
+                        }
+                    }
+                    let param = |key, default| number(c, &format!("{name}_{key}"), default);
+                    let zero = param("zero", 0.0)?;
+                    VariationKind::Crop {
+                        post,
+                        bounds: [
+                            param("left", -1.0)?,
+                            param("right", 1.0)?,
+                            param("top", -1.0)?,
+                            param("bottom", 1.0)?,
+                        ],
+                        scatter: param("scatter_area", 0.0)?.clamp(-1.0, 1.0),
+                        zero: ((zero.abs() + 0.5).copysign(zero) as i32) > 0,
+                    }
+                }
                 "elliptic" => {
                     let raw = number(c, "elliptic_mode", 1.0)?;
                     let mode = (raw.abs() + 0.5).copysign(raw) as i32;
@@ -1105,9 +1169,10 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             || !(0.0..=1.0).contains(&color)
             || !(-1.0..=1.0).contains(&symmetry)
             || affine.iter().any(|v| !v.is_finite())
-            || variations
-                .iter()
-                .all(|v| v.amount == 0.0 || matches!(v.kind, VariationKind::PreBlur))
+            || variations.iter().all(|v| {
+                v.amount == 0.0
+                    || matches!(v.kind, VariationKind::PreBlur | VariationKind::Crop { .. })
+            })
         {
             return Err("invalid xform weight, color, coefficients or variation amounts".into());
         }

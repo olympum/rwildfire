@@ -79,6 +79,10 @@ the default). The precision mode is unsupported.
 (default 0.5). Planar `curl` takes `curl_c1` and `curl_c2` (defaults 0.1 and
 0). Both honor preserve-Z.
 
+`pre_crop` and `post_crop` apply before ordinary variations and before the
+post-affine matrix, respectively. Their `zero` mode hides an out-of-bounds
+point without stopping the orbit. Only native priorities are supported.
+
 `nBlur` supports interpolated unstriped polygons of 3–256 edges (values below
 3 clamp to 3), including holes, circumcircle, equal blur and linear width
 adjustment. Stripes and exact rejection sampling are unsupported.
