@@ -247,7 +247,7 @@ impl Point {
 
 const CAMERA_EPSILON: f64 = 1.0e-8;
 
-// FlameRendererView's matrix for the supported zero-bank camera, grouped
+// FlameRendererView's camera matrix, grouped
 // by output coordinate to match Java's dot products.
 fn camera_matrix(scene: &Scene) -> Option<[[f64; 3]; 3]> {
     let [x, y, z] = scene.camera_position;

@@ -32,9 +32,9 @@ settings take precedence.
 The preview reads legacy flame XML and a subset of JWildfire’s layered `jwf-flame`
 format. It supports RGB palettes, camera roll, weighted XY transforms, and the
 `linear3D`, `spherical3D`, `waves`, `bubble`, `spiral`, `pdj`, `disc`, `hemisphere`, `swirl`, `rectangles`, `curl3D`, `heart`, `horseshoe`, `fan2`, `diamond`, `popcorn`, `blur`, `blur3D`, and `julia3D` variations. Fan2 reads `fan2_x` and `fan2_y`, defaulting to `(0.5, 1.2)`. Curl3D reads `curl3D_cx`, `curl3D_cy`, and `curl3D_cz`, defaulting to `(0, 0.05, 0.05)`. Rectangles takes `rectangles_x` and `rectangles_y`, defaulting to `0.3` and `0.2`. The `pdj` preview reads `pdj_a` through `pdj_d`, defaulting to `(1, 2, 3, 4)`. The sampler carries Z between
-transforms. The camera supports pitch, yaw, roll, and perspective (`cam_persp` or `cam_perspective`; the latter wins when both are present), including near-plane clipping before pixel mapping. Legacy pitch and yaw are radians in XML; `rotate` is in degrees. The finite `cam_pos_x`, `cam_pos_y`, and `cam_pos_z` settings translate camera
+transforms. The camera supports pitch, yaw, roll, bank, and perspective (`cam_persp` or `cam_perspective`; the latter wins when both are present), including near-plane clipping before pixel mapping. Legacy pitch and yaw are radians in XML; `rotate` is in degrees. The finite `cam_pos_x`, `cam_pos_y`, and `cam_pos_z` settings translate camera
 coordinates after rotation; `cam_pos_z` also shifts the perspective divisor.
-Camera bank, active depth of field, and solid rendering remain unsupported. With `cam_dof`
+Active depth of field and solid rendering remain unsupported. With `cam_dof`
 zero or omitted, the loader accepts finite focus and blur parameters (including
 legacy focal depth `cam_zpos`) and the
 `BUBBLE` blur shape with `new_dof` omitted, `0`, or `1`, without applying depth of field. The sine, cosine, and tangent ports use the pinned Java angle reduction. The parity gate compares those functions against Java across small and large arguments, including near tangent poles. Supported variations accumulate in the order JWildfire loads them from

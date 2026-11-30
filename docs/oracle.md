@@ -45,7 +45,10 @@ modes with omitted settings, including an explicit legacy focal depth. With
 legacy blur active, changing focal depth must change the raster and RGB.
 The `camera-translation` and `translation-only` fixtures cover camera position
 with perspective and as the sole 3D activation, respectively. Removing each
-position axis independently must change both raster and RGB.
+position axis independently must change both raster and RGB. The `camera-bank`
+fixture tests bank as the sole 3D activation, with `rotate` held fixed when
+removing bank. The `perspective-alias` fixture pairs bank with roll, pitch, yaw,
+and perspective.
 The `neutral-fields` fixture compares explicitly neutral settings against
 omitted defaults in Java, then against Rust. The white-level control compares
 150 with Java’s default 220 and requires identical bins but different RGB.
