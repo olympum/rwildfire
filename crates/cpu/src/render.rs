@@ -984,8 +984,10 @@ fn shade(
                 for px in sx..sx + oversample {
                     for py in sy..sy + oversample {
                         if let Some((_, scale, bin)) = sample((px + border, py + border, 1.0)) {
-                            for (channel, sum) in rgb.iter_mut().zip(bin.rgb) {
-                                *channel += scale * f64::from(sum);
+                            for ((channel, sum), balance) in
+                                rgb.iter_mut().zip(bin.rgb).zip(scene.balance)
+                            {
+                                *channel += scale * f64::from(sum) * balance;
                             }
                             intensity += scale * f64::from(bin.count) * white_level;
                         }
@@ -994,8 +996,9 @@ fn shade(
                 intensity
             } else {
                 for (weight, scale, bin) in color_filter.taps(sx, sy, border).filter_map(sample) {
-                    for (channel, sum) in rgb.iter_mut().zip(bin.rgb) {
-                        *channel += weight * scale * f64::from(sum);
+                    for ((channel, sum), balance) in rgb.iter_mut().zip(bin.rgb).zip(scene.balance)
+                    {
+                        *channel += weight * scale * (f64::from(sum) * balance);
                     }
                 }
                 // Java substitutes Gaussian intensity only for a sharpening kernel.

@@ -1,5 +1,8 @@
 # CPU preview
 
+`balancing_red`, `balancing_green`, and `balancing_blue` scale their respective
+channels during reconstruction and default to 1.0.
+
 `cam_roll` is camera bank in radians. It is independent of `rotate` (camera
 roll in degrees), and a nonzero bank can activate 3D projection on its own.
 
