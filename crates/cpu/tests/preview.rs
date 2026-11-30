@@ -40,6 +40,31 @@ fn splits_rejects_orphan_and_nonfinite_shears() {
 }
 
 #[test]
+fn new_variations_reject_orphans_and_priority_overrides() {
+    let source = include_str!("../../../fixtures/ordered-variations.flame");
+    assert!(parse(source).is_ok());
+    for (old, new, expected) in [
+        (
+            "scry2_sides=\"2\"",
+            "scry2_sides=\"2\" scry2_fx_priority=\"1\"",
+            "unsupported scry2 priority override",
+        ),
+        (
+            "pre_curl=\"0.8\"",
+            "pre_curl=\"0.8\" pre_curl_fx_priority=\"0\"",
+            "unsupported pre_curl priority override",
+        ),
+        (" line=\"0\"", "", "line parameters require"),
+    ] {
+        assert_ne!(source, source.replace(old, new));
+        assert!(
+            matches!(parse(&source.replace(old, new)), Err(reason) if reason.contains(expected)),
+            "{new}: {expected}"
+        );
+    }
+}
+
+#[test]
 fn nblur_rejects_stripes_exact_sampling_and_excess_edges() {
     let source = include_str!("../../../fixtures/ordered-variations.flame");
     assert!(parse(source).is_ok());
