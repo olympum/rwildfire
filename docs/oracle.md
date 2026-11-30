@@ -16,7 +16,7 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
-## Production CPU stills: whole-render-v27
+## Production CPU stills: whole-render-v28
 
 After preparing the pinned source, run `python3 tools/check_whole_render.py`
 (or append the path to a clean pinned checkout). The standard gate also runs it.
@@ -40,6 +40,8 @@ uses radius 1 with a 326×246 raster; oversample-3 uses radius 0 with a
 and exercises rounding up from a fractional sample budget. The
 `zero-radius-gaussian` fixture verifies exact unfiltered production output
 even when the document explicitly selects Gaussian and smoothing thresholds.
+`legacy-mitchell` (radius 0.75) and `legacy-gaussian` (radius 0.5) verify
+kernel-specific padding and reconstruction at oversampling 3.
 The `inactive-dof` fixture compares disabled camera blur in legacy and new
 modes with omitted settings, including an explicit legacy focal depth. With
 legacy blur active, changing focal depth must change the raster and RGB.

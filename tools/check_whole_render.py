@@ -19,10 +19,12 @@ AA_AMOUNT, AA_RADIUS = 0.25, 0.5
 SCENES = ("TINA0010", "TINA0012")
 
 
-def read_capture(prefix, quality, layers=1, oversample=1, radius=1, channels=3, *, hits_per_sample=1):
+def read_capture(prefix, quality, layers=1, oversample=1, radius=1, channels=3, *, hits_per_sample=1, expected_border=None):
     raster = prefix.with_suffix(".raster").read_bytes()
     rgb = prefix.with_suffix(".rgba" if channels == 4 else ".rgb").read_bytes()
     border = (3 * oversample + 1) // 2 if radius == 1 else 0
+    if expected_border is not None:
+        border = expected_border
     w, h = WIDTH * oversample + 2 * border, HEIGHT * oversample + 2 * border
     if len(raster) != 8 + 16 * w * h or raster[:8] != struct.pack(">II", w, h):
         raise oracle.OracleError(f"{prefix.name}: invalid padded raster layout")
@@ -82,14 +84,14 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v27", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v28", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
         "width": WIDTH, "height": HEIGHT, "quality": QUALITY, "scenes": {},
     }
     scenes = {name: export / "resources/flames" / (name + ".flame") for name in SCENES}
-    for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank"):
+    for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "legacy-mitchell", "legacy-gaussian", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank"):
         scenes[name] = oracle.ROOT / "fixtures" / (name + ".flame")
     for name, dimensions, rgba in (
         ("image-backdrop-scaled", (7, 5), False),
@@ -105,6 +107,12 @@ def check(source):
     for name, scene in scenes.items():
         layers = 3 if name == "layer-rounds" else 1
         oversample, radius = {"oversample-2": (2, 1), "oversample-3": (3, 0), "neutral-fields": (3, 0), "white-level": (3, 0), "perspective-alias": (3, 0), "inactive-dof": (3, 0), "camera-translation": (3, 0), "translation-only": (3, 0), "camera-bank": (3, 0), "zero-radius-gaussian": (3, 0), "oversample-3-filtered": (3, 1), "adaptive-mitchell": (2, 1), "tone-controls": (2, 1)}.get(name, (1, 1))
+        legacy_filter = {"legacy-mitchell": (0.75, "MITCHELL", 4),
+                         "legacy-gaussian": (0.5, "GAUSSIAN", 1)}.get(name)
+        expected_border = None
+        if legacy_filter:
+            radius, _, expected_border = legacy_filter
+            oversample = 3
         record = {"input_sha256": oracle.sha256_file(scene), "layer_count": layers,
                   "oversample": oversample, "filter_radius": radius, "runs": {}}
 
@@ -117,6 +125,9 @@ def check(source):
         kernel = "MITCHELL_SINEPOW" if name in ("adaptive-mitchell", "tone-controls") else "MITCHELL_SMOOTH"
         if name == "zero-radius-gaussian":
             kernel = "GAUSSIAN"
+        if legacy_filter:
+            kernel = legacy_filter[1]
+            record["expected_border"] = expected_border
         record["filter_kernel"] = kernel
 
         def run(label, quality, amount=AA_AMOUNT, source_flame=scene, expected_kernel=kernel, aa_radius=AA_RADIUS, *, hits_per_sample=1):
@@ -131,7 +142,8 @@ def check(source):
                     str(layers), str(oversample), str(radius), expected_kernel, str(channels == 4).lower(),
                 ], stdout=log, stderr=subprocess.STDOUT, check=True, timeout=120, cwd=source_flame.parent if image_backdrop else None)
             raster, rgb, hits, budget = read_capture(
-                prefix, quality, layers, oversample, radius, channels, hits_per_sample=hits_per_sample)
+                prefix, quality, layers, oversample, radius, channels,
+                hits_per_sample=hits_per_sample, expected_border=expected_border)
             record["runs"][label] = {
                 "quality": quality, "hits": hits, "sample_budget": budget,
                 "antialias_amount": amount, "antialias_radius": aa_radius,
@@ -458,7 +470,8 @@ def check(source):
                 "--example", "capture_whole_render", "--", str(scene), str(prefix),
                 str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(amount), str(request_radius),
             ], check=True, timeout=120)
-            candidate = read_capture(prefix, QUALITY, layers, oversample, radius, channels)
+            candidate = read_capture(prefix, QUALITY, layers, oversample, radius, channels,
+                                     expected_border=expected_border)
             compare(reference, candidate, f"{name} {mode}", channels)
             record["runs"][f"rust-{mode}"] = {
                 "quality": QUALITY, "hits": candidate[2], "sample_budget": candidate[3],

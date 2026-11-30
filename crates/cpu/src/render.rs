@@ -834,8 +834,8 @@ fn resolve(scene: &Scene, request: RenderRequest, cap: usize) -> Result<Resolved
         quality,
         ..
     } = request;
-    if scene.filter_radius != 0.0 && scene.filter_radius != 1.0 {
-        return Err("only filter radii 0 and 1 are supported".into());
+    if !scene.primary_kernel.supports_radius(scene.filter_radius) {
+        return Err("unsupported radius for filter kernel".into());
     }
     if !(0.0..=1.0).contains(&request.antialias.amount)
         || !request.antialias.radius.is_finite()
@@ -852,7 +852,7 @@ fn resolve(scene: &Scene, request: RenderRequest, cap: usize) -> Result<Resolved
     if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) || quality == 0 {
         return Err("width and height must be 1..=4096; quality must be positive".into());
     }
-    let filter = Kernel::mitchell_smooth(scene.filter_radius, oversample);
+    let filter = scene.primary_kernel.build(scene.filter_radius, oversample);
     let border = filter.border(oversample);
     let raster_width = width * oversample + 2 * border;
     let raster_height = height * oversample + 2 * border;
@@ -926,7 +926,7 @@ fn shade(
         (k1 * (1.0 + count * k2).log10() + glow / (count + 1.0)) / (white_level * count)
     };
     let scales: [f64; 513] = std::array::from_fn(|i| log_scale(i as u32));
-    let smoothing = Kernel::gaussian(oversample);
+    let smoothing = Kernel::gaussian(0.75, oversample);
     let adaptive = scene
         .adaptive_filter
         .filter(|_| settings.filter_radius == 1.0)
@@ -977,7 +977,7 @@ fn shade(
                     }
                     Some(_) => (detail, true),
                 },
-                None => (filter, true),
+                None => (filter, scene.primary_kernel.sharpens()),
             };
             let intensity = if filter.size == 1 {
                 let mut intensity = 0.0;
