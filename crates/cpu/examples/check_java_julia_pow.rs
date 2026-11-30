@@ -24,7 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         count += 1;
     }
-    assert_eq!(count, 113_292);
-    println!("FastMath: {count} Julia3D radial powers match Java bit-for-bit");
+    assert_eq!(count, 157_350);
+    println!("FastMath: {count} Julia radial powers match Java bit-for-bit");
     Ok(())
 }
