@@ -3,6 +3,9 @@
 `balancing_red`, `balancing_green`, and `balancing_blue` scale their respective
 channels during reconstruction and default to 1.0.
 
+Disabled gradient editor curves are accepted as metadata. Stills use the
+serialized palette; enabled and chained curves are unsupported.
+
 Color stills accept finite `zbuffer_scale`, `zbuffer_bias`, and `zbuffer_shift`,
 and the filename styles `PRE_ZBUF` and `POST_DEPTH`. These settings apply only
 to depth export, which the CPU preview does not produce.
