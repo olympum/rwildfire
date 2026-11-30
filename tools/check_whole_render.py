@@ -82,7 +82,7 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v26", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v27", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -240,6 +240,22 @@ def check(source):
                 elif control[2] <= a[2] or control[1] == a[1]:
                     raise oracle.OracleError("hidden and stochastic opacity must reduce hits and change RGB")
             print(f"{name}: final opacity matches omission; hidden and stochastic opacity reduce hits and change RGB", flush=True)
+        if name in ("white-level", "adaptive-mitchell"):
+            text = scene.read_text(encoding="utf-8")
+            for channel in ("red", "green", "blue"):
+                label = f"default-balance-{channel}"
+                variant, removed = re.subn(fr' balancing_{channel}="[^"]*"', "", text)
+                if removed != 1:
+                    raise oracle.OracleError(f"{name}: expected one {channel} balance attribute")
+                path = work / f"{name}-{label}.flame"
+                path.write_text(variant, encoding="utf-8")
+                control = run(label, QUALITY, source_flame=path)
+                record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
+                index = ("red", "green", "blue").index(channel)
+                changed = [i for i in range(channels) if a[1][i::channels] != control[1][i::channels]]
+                if a[0] != control[0] or changed != [index]:
+                    raise oracle.OracleError(f"{name}: {channel} balance must change only its decoded channel")
+            print(f"{name}: each balance control changes only its decoded channel, not the raster", flush=True)
         if name == "white-level":
             text = scene.read_text(encoding="utf-8")
             omitted, removed = re.subn(r' mod_(?:gamma|contrast|saturation|hue)(?:_speed)?="0\.0"', "", text)
