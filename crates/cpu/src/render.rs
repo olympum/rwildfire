@@ -249,6 +249,18 @@ impl Point {
                     // The pinned FastMathLibImpl delegates log to java.lang.Math.log.
                     y += sign * scale * (xmax + safe_sqrt(xmax - 1.0)).ln();
                 }
+                VariationKind::JuliaN { power, dist } => {
+                    let limit = power.abs();
+                    let branch = ((rng.next() * f64::from(limit)) as i32).min(limit - 1);
+                    let power = f64::from(power);
+                    let angle = (crate::fast_atan::atan2(ay, ax)
+                        + std::f64::consts::TAU * f64::from(branch))
+                        / power;
+                    let radius =
+                        amount * crate::fast_pow::pow(ax * ax + ay * ay, dist / power * 0.5);
+                    x += radius * crate::fast_sin::cos(angle);
+                    y += radius * crate::fast_sin::sin(angle);
+                }
                 VariationKind::Julia3D { power } => {
                     let power = f64::from(power);
                     let abs_power = power.abs();

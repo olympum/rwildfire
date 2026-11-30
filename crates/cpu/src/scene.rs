@@ -122,6 +122,10 @@ pub enum VariationKind {
     Blur,
     Blur3D,
     PreBlur,
+    JuliaN {
+        power: i32,
+        dist: f64,
+    },
     Julia3D {
         power: i32,
     },
@@ -149,7 +153,8 @@ impl VariationKind {
             | Self::Diamond
             | Self::Popcorn
             | Self::Blur
-            | Self::Elliptic { .. } => true,
+            | Self::Elliptic { .. }
+            | Self::JuliaN { .. } => true,
             Self::Linear3D
             | Self::Spherical3D
             | Self::Bubble
@@ -187,6 +192,7 @@ impl VariationKind {
             Self::Blur3D => "blur3D",
             Self::PreBlur => "pre_blur",
             Self::Julia3D { .. } => "julia3D",
+            Self::JuliaN { .. } => "julian",
             Self::Elliptic { .. } => "elliptic",
         }
     }
@@ -806,6 +812,9 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "pre_blur",
                 "julia3D",
                 "julia3D_power",
+                "julian",
+                "julian_power",
+                "julian_dist",
                 "elliptic",
                 "elliptic_mode",
             ],
@@ -911,6 +920,13 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
         if c.attribute("elliptic").is_none() && c.attribute("elliptic_mode").is_some() {
             return Err("elliptic_mode requires an elliptic variation".into());
         }
+        if c.attribute("julian").is_none()
+            && ["julian_power", "julian_dist"]
+                .iter()
+                .any(|key| c.attribute(*key).is_some())
+        {
+            return Err("julian parameters require a julian variation".into());
+        }
         // AbstractFlameReader inserts variations as it walks XML attributes;
         // XForm initializes in that order and preserves it within each stage.
         let mut variations = Vec::new();
@@ -959,6 +975,17 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                         return Err("unsupported elliptic precision mode".into());
                     }
                     VariationKind::Elliptic { mirror: mode == 1 }
+                }
+                "julian" => {
+                    let raw = finite(&required(c, "julian_power")?, "julian_power")?;
+                    let power = (raw.abs() + 0.5).copysign(raw) as i32;
+                    if power == 0 || power == i32::MIN {
+                        return Err("julian_power must round to a nonzero power with representable absolute value".into());
+                    }
+                    VariationKind::JuliaN {
+                        power,
+                        dist: number(c, "julian_dist", 1.0)?,
+                    }
                 }
                 "julia3D" => {
                     let power = finite(&required(c, "julia3D_power")?, "julia3D_power")?;

@@ -9,10 +9,13 @@ const EXP_LOW_LIMIT: f64 = f64::from_bits((-4573606559926636463_i64) as u64);
 type Tables = ([u64; 4096], [u64; 2049], [u64; 1455]);
 static TABLES: Tables = include!("strict_power_tables.in");
 
-// Julia's base is a sum of squares and its exponent lies in [-1, 0].
+// The Julia variations use a nonnegative sum of squares as the base.
 pub(crate) fn pow(base: f64, exponent: f64) -> f64 {
     if exponent == 0.0 {
         return 1.0;
+    }
+    if exponent == 1.0 {
+        return base;
     }
     exp(exponent * log(base))
 }
