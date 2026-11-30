@@ -247,13 +247,14 @@ impl Point {
 
 const CAMERA_EPSILON: f64 = 1.0e-8;
 
-// FlameRendererView's matrix for the supported zero-bank camera, grouped
+// FlameRendererView's camera matrix, grouped
 // by output coordinate to match Java's dot products.
 fn camera_matrix(scene: &Scene) -> Option<[[f64; 3]; 3]> {
     let [x, y, z] = scene.camera_position;
     if ![
         scene.pitch_degrees,
         scene.yaw_degrees,
+        scene.bank_degrees,
         scene.perspective,
         x,
         y,
@@ -264,14 +265,29 @@ fn camera_matrix(scene: &Scene) -> Option<[[f64; 3]; 3]> {
     {
         return None;
     }
-    let [pitch, yaw, roll] = [scene.pitch_degrees, -scene.yaw_degrees, scene.roll_degrees]
-        .map(|v| v * std::f64::consts::PI / 180.0);
-    let [sp, sy, sr] = [pitch, yaw, roll].map(crate::fast_sin::sin);
-    let [cp, cy, cr] = [pitch, yaw, roll].map(crate::fast_sin::cos);
+    let angles = [
+        scene.pitch_degrees,
+        -scene.yaw_degrees,
+        scene.roll_degrees,
+        scene.bank_degrees,
+    ]
+    .map(|v| v * std::f64::consts::PI / 180.0);
+    let [sp, sy, sr, sb] = angles.map(crate::fast_sin::sin);
+    let [cp, cy, cr, cb] = angles.map(crate::fast_sin::cos);
+    let a = sp * sb * sr - cb * cr;
+    let b = cr * sp * sb + cb * sr;
     Some([
-        [-cp * sr * sy + cr * cy, -cp * cy * sr - cr * sy, sp * sr],
-        [cp * cr * sy + sr * cy, cp * cr * cy - sr * sy, -cr * sp],
-        [sp * sy, cy * sp, cp],
+        [
+            -cp * sr * sy - a * cy,
+            -cp * cy * sr + a * sy,
+            cb * sp * sr + cr * sb,
+        ],
+        [
+            cp * cr * sy + b * cy,
+            cp * cr * cy - b * sy,
+            -cb * cr * sp + sb * sr,
+        ],
+        [-cp * cy * sb + sp * sy, cp * sb * sy + cy * sp, cp * cb],
     ])
 }
 

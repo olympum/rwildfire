@@ -82,14 +82,14 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v25", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v26", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
         "width": WIDTH, "height": HEIGHT, "quality": QUALITY, "scenes": {},
     }
     scenes = {name: export / "resources/flames" / (name + ".flame") for name in SCENES}
-    for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only"):
+    for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank"):
         scenes[name] = oracle.ROOT / "fixtures" / (name + ".flame")
     for name, dimensions, rgba in (
         ("image-backdrop-scaled", (7, 5), False),
@@ -104,7 +104,7 @@ def check(source):
         scenes[name] = scene
     for name, scene in scenes.items():
         layers = 3 if name == "layer-rounds" else 1
-        oversample, radius = {"oversample-2": (2, 1), "oversample-3": (3, 0), "neutral-fields": (3, 0), "white-level": (3, 0), "perspective-alias": (3, 0), "inactive-dof": (3, 0), "camera-translation": (3, 0), "translation-only": (3, 0), "zero-radius-gaussian": (3, 0), "oversample-3-filtered": (3, 1), "adaptive-mitchell": (2, 1), "tone-controls": (2, 1)}.get(name, (1, 1))
+        oversample, radius = {"oversample-2": (2, 1), "oversample-3": (3, 0), "neutral-fields": (3, 0), "white-level": (3, 0), "perspective-alias": (3, 0), "inactive-dof": (3, 0), "camera-translation": (3, 0), "translation-only": (3, 0), "camera-bank": (3, 0), "zero-radius-gaussian": (3, 0), "oversample-3-filtered": (3, 1), "adaptive-mitchell": (2, 1), "tone-controls": (2, 1)}.get(name, (1, 1))
         record = {"input_sha256": oracle.sha256_file(scene), "layer_count": layers,
                   "oversample": oversample, "filter_radius": radius, "runs": {}}
 
@@ -180,6 +180,18 @@ def check(source):
                 elif a[0] == control[0] or a[1] == control[1]:
                     raise oracle.OracleError(f"{name}: active DOF must change bins and pixels")
             print(f"{name}: disabled (legacy and new) and omitted DOF match; active DOF changes bins and pixels; legacy focal depth matters only with blur on", flush=True)
+        if name == "camera-bank":
+            text = scene.read_text(encoding="utf-8")
+            without_bank = text.replace(' cam_roll="-0.37"', "")
+            if without_bank == text:
+                raise oracle.OracleError("missing bank-only control attribute")
+            path = work / "camera-bank-omitted.flame"
+            path.write_text(without_bank, encoding="utf-8")
+            control = run("omitted-bank", QUALITY, source_flame=path)
+            record["runs"]["omitted-bank"]["input_sha256"] = oracle.sha256_file(path)
+            if a[0] == control[0] or a[1] == control[1]:
+                raise oracle.OracleError("camera bank alone must change raster and RGB")
+            print(f"{name}: camera bank alone changes raster and RGB with rotate held fixed", flush=True)
         if name == "perspective-alias":
             text = scene.read_text(encoding="utf-8")
             timeline, removed = re.subn(r' (?:frame|frame_count|fps)="[^"]*"', "", text)
