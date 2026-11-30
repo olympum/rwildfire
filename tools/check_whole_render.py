@@ -308,12 +308,12 @@ def check(source):
             print(f"{name}: default changes RGB without changing bins", flush=True)
         if name == "neutral-fields":
             text = scene.read_text(encoding="utf-8")
-            def field_control(label, modified):
+            def field_control(label, modified, *, hits_per_sample=1):
                 if modified == text:
                     raise oracle.OracleError(f"{label}: control did not modify the fixture")
                 path = work / f"{name}-{label}.flame"
                 path.write_text(modified, encoding="utf-8")
-                result = run(label, QUALITY, source_flame=path)
+                result = run(label, QUALITY, source_flame=path, hits_per_sample=hits_per_sample)
                 record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
                 return result
 
@@ -321,7 +321,11 @@ def check(source):
             compare(a, no_profiles, "explicit still profile names", channels)
             no_blur = field_control("omitted-post-blur", text.replace(' post_blur_radius="0" post_blur_fade="0.77" post_blur_falloff="1.8"', ""))
             compare(a, no_blur, "disabled post blur", channels)
-            active_blur = field_control("active-post-blur", text.replace('post_blur_radius="0"', 'post_blur_radius="3"'))
+            blur_radius = 3
+            active_blur = field_control("active-post-blur", text.replace(
+                'post_blur_radius="0"', f'post_blur_radius="{blur_radius}"'),
+                hits_per_sample=(2 * blur_radius + 1) ** 2)
+            record["runs"]["active-post-blur"]["hits_per_sample"] = (2 * blur_radius + 1) ** 2
             if a[0] == active_blur[0] or a[1] == active_blur[1]:
                 raise oracle.OracleError("active post blur must change the raster and RGB")
             print(f"{name}: profile names and disabled post blur match omission; active blur changes raster and RGB", flush=True)
