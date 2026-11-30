@@ -55,7 +55,8 @@ variations with a planar final transform; disabling preservation must change
 the padded raster and RGB. Removing the same fixture’s depth-export settings
 must preserve both in a color-only render.
 The `neutral-fields` fixture compares explicitly neutral settings against
-omitted defaults in Java, then against Rust. It checks that profile names and
+omitted defaults in Java, then against Rust. Complete and sparse disabled gradient editor curves must also match their
+omission. It checks that profile names and
 disabled post blur independently match omission, while positive blur radius
 changes the raster and RGB. The white-level control compares
 150 with Java’s default 220 and requires identical bins but different RGB.

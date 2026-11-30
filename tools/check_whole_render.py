@@ -331,7 +331,10 @@ def check(source):
                 raise oracle.OracleError("expected 39 gradient editor attributes")
             editor_control = field_control("omitted-gradient-editor-curves", no_curves)
             compare(a, editor_control, "disabled gradient editor curves", channels)
-            print(f"{name}: gradient editor curves preserve the serialized palette render", flush=True)
+            sparse_curves = field_control("sparse-gradient-editor-curves", text.replace(
+                ' grad_edit_hue_curve_x1="255" grad_edit_hue_curve_y1="190"', ""))
+            compare(a, sparse_curves, "disabled editor curves with omitted coordinates", channels)
+            print(f"{name}: complete and sparse gradient editor curves preserve the serialized palette render", flush=True)
             no_profiles = field_control("omitted-profiles", text.replace(' resolution_profile="3840x2160" quality_profile="Very high quality"', ""))
             compare(a, no_profiles, "explicit still profile names", channels)
             no_blur = field_control("omitted-post-blur", text.replace(' post_blur_radius="0" post_blur_fade="0.77" post_blur_falloff="1.8"', ""))
