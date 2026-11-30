@@ -2,7 +2,7 @@
 // This Rust port is distributed under GPL-3.0-or-later.
 use crate::{
     filter::Kernel,
-    scene::{Layer, Scene, Transform, VariationKind},
+    scene::{DrawMode, Layer, Scene, Transform, VariationKind},
 };
 
 const TABLE_SIZE: usize = 1024;
@@ -390,21 +390,31 @@ impl<'a> Orbit<'a> {
         let point = [self.state.x, self.state.y];
         let color = self.state.color;
         let palette_index = ((color * 254.0 + 0.5) as usize).min(255);
-        let mut plot = self.state;
-        for (final_xform, blur) in self
-            .layer
-            .final_transforms
-            .iter()
-            .zip(&mut self.final_blur3d)
-        {
-            plot.apply(final_xform, rng, blur);
-        }
-        let pixel = view
-            .project([plot.x, plot.y, plot.z])
-            .and_then(|projected| {
-                let jitter = view.antialias.jitter(rng);
-                view.raster_pixel(projected, jitter)
-            });
+        // The orbit advances even when this sample is not drawn. Only a
+        // stochastic draw consumes RNG here, before finals and projection.
+        let draw = match self.layer.transforms[transform].draw_mode {
+            DrawMode::Normal => true,
+            DrawMode::Hidden => false,
+            DrawMode::Stochastic(opacity) => rng.next() <= opacity,
+        };
+        let pixel = if draw {
+            let mut plot = self.state;
+            for (final_xform, blur) in self
+                .layer
+                .final_transforms
+                .iter()
+                .zip(&mut self.final_blur3d)
+            {
+                plot.apply(final_xform, rng, blur);
+            }
+            view.project([plot.x, plot.y, plot.z])
+                .and_then(|projected| {
+                    let jitter = view.antialias.jitter(rng);
+                    view.raster_pixel(projected, jitter)
+                })
+        } else {
+            None
+        };
         Sample {
             transform,
             point,

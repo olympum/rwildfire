@@ -1,5 +1,8 @@
 # CPU preview
 
+Transform `opacity` controls whether an orbit step is plotted, not whether it
+advances. As in JWildfire, final transforms do not use opacity to gate drawing.
+
 Per-transform `mod_gamma`, `mod_contrast`, `mod_saturation`, `mod_hue` and their
 `_speed` counterparts are accepted only at zero.
 

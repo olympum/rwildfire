@@ -49,7 +49,15 @@ pub struct Layer {
     pub(crate) final_transforms: Vec<Transform>,
     pub palette: [[u8; 3]; 256],
 }
+#[derive(Clone, Copy)]
+pub(crate) enum DrawMode {
+    Normal,
+    Hidden,
+    Stochastic(f64),
+}
+
 pub struct Transform {
+    pub(crate) draw_mode: DrawMode,
     pub weight: f64,
     pub(crate) chaos: Option<Vec<f64>>,
     pub color: f64,
@@ -532,6 +540,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "weight",
                 "color",
                 "symmetry",
+                "opacity",
                 "mod_gamma",
                 "mod_gamma_speed",
                 "mod_contrast",
@@ -726,7 +735,16 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
         } else {
             &mut transforms
         };
+        let opacity = number(c, "opacity", 1.0)?;
+        let draw_mode = if opacity.abs() <= 1e-8 {
+            DrawMode::Hidden
+        } else if (opacity - 1.0).abs() > 1e-8 {
+            DrawMode::Stochastic(opacity)
+        } else {
+            DrawMode::Normal
+        };
         target.push(Transform {
+            draw_mode,
             weight,
             chaos,
             color,
