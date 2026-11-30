@@ -390,14 +390,14 @@ fn explicit_neutral_fields_load_but_active_values_do_not() {
     for (key, neutral, active) in [
         ("smooth_gradient", "0", "1"),
         ("estimator_enabled", "0", "1"),
-        ("saturation", "1.0", "0.5"),
+        ("saturation", "1.0", "NaN"),
     ] {
         let text = source.replace(
             &format!("{key}=\"{neutral}\""),
             &format!("{key}=\"{active}\""),
         );
         assert!(
-            matches!(parse(&text), Err(error) if error == format!("unsupported non-default {key}")),
+            matches!(parse(&text), Err(error) if error.contains(key)),
             "{key}"
         );
     }

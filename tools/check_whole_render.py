@@ -84,7 +84,7 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v44", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v45", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -435,6 +435,15 @@ def check(source):
             saturated = field_control("active-saturation", text.replace('saturation="1.0"', 'saturation="0.5"'))
             if saturated[0] != a[0] or saturated[1] == a[1]:
                 raise oracle.OracleError(f"{name}: active saturation must change only RGB")
+            prefix = work / "neutral-fields-rust-low-saturation"
+            subprocess.run([
+                "cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu",
+                "--example", "capture_whole_render", "--", str(work / "neutral-fields-active-saturation.flame"),
+                str(prefix), str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS),
+            ], check=True, timeout=120)
+            compare(saturated, read_capture(prefix, QUALITY, layers, oversample, radius, channels,
+                    expected_border=expected_border), "Rust low saturation RGB", channels)
+            print(f"{name}: Rust low saturation matches Java raster and RGB", flush=True)
             smooth = field_control("active-gradient", text.replace('smooth_gradient="0"', 'smooth_gradient="1"'))
             if smooth[0] == a[0]:
                 raise oracle.OracleError(f"{name}: smooth gradient must change the raster")
@@ -532,6 +541,21 @@ def check(source):
                 different = sum(a[1][i:i + 3] != control[1][i:i + 3] for i in range(0, len(a[1]), 3))
                 record["runs"][f"default-{key}"]["input_sha256"] = oracle.sha256_file(control_flame)
                 print(f"{name}: default {key} preserves all {bins:,} bins and changes {different:,} RGB pixels", flush=True)
+        if name == "solid-background-rgba":
+            text = scene.read_text(encoding="utf-8")
+            neutral = text.replace(' saturation="1.23"', "")
+            if text == neutral:
+                raise oracle.OracleError("missing RGBA saturation setting")
+            path = work / "solid-background-rgba-neutral-saturation.flame"
+            path.write_text(neutral, encoding="utf-8")
+            control = run("neutral-saturation", QUALITY, source_flame=path)
+            record["runs"]["neutral-saturation"]["input_sha256"] = oracle.sha256_file(path)
+            if a[0] != control[0] or a[1] == control[1] or a[1][3::4] != control[1][3::4]:
+                raise oracle.OracleError("saturation must change RGB without changing raster or alpha")
+            if not any(a[1][i + 3] == 0 and a[1][i:i + 3] != control[1][i:i + 3]
+                       for i in range(0, len(a[1]), 4)):
+                raise oracle.OracleError("saturation must also affect background-only pixels")
+            print(f"{name}: saturation changes RGB, including background, but not raster or alpha", flush=True)
         if name == "transparent-alpha":
             default = work / "default-opacity.flame"
             default.write_text(scene.read_text(encoding="utf-8").replace(' fg_opacity="0.62"', ""), encoding="utf-8")

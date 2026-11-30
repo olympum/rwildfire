@@ -1293,6 +1293,71 @@ fn resolve(scene: &Scene, request: RenderRequest, cap: usize) -> Result<Resolved
 }
 
 // Non-solid path of JWildfire's LogScaleCalculator, LogDensityFilter and GammaCorrectionFilter.
+// JWildfire GammaCorrectionFilter.HSLRGBConverter operates on composited bytes.
+fn saturate(rgb: [u8; 3], adjustment: f64) -> [u8; 3] {
+    if adjustment == 0.0 {
+        return rgb;
+    }
+    let [red, green, blue] = rgb.map(|channel| f64::from(channel) / 255.0);
+    let max = red.max(green.max(blue));
+    let min = red.min(green.min(blue));
+    let light = (min + max) / 2.0;
+    let mut hue = 1.0;
+    let mut saturation = 0.0;
+    let delta = max - min;
+    // Inputs are byte channels: the smallest nonzero difference exceeds Java's epsilon.
+    if delta != 0.0 {
+        saturation = delta
+            / if light <= 0.5 {
+                min + max
+            } else {
+                2.0 - max - min
+            };
+        hue = if red == max {
+            if green == min {
+                5.0 + (max - blue) / delta
+            } else {
+                1.0 - (max - green) / delta
+            }
+        } else if green == max {
+            if blue == min {
+                1.0 + (max - red) / delta
+            } else {
+                3.0 - (max - blue) / delta
+            }
+        } else if red == min {
+            3.0 + (max - green) / delta
+        } else {
+            5.0 - (max - red) / delta
+        };
+        hue /= 6.0;
+    }
+    let saturation = (saturation + adjustment).clamp(0.0, 1.0);
+    let v = if light <= 0.5 {
+        light * (1.0 + saturation)
+    } else {
+        light + saturation - light * saturation
+    };
+    if v <= 0.0 {
+        return [0; 3];
+    }
+    let hue = hue.clamp(0.0, 1.0) * 6.0;
+    let sector = hue as u8;
+    let fraction = hue - f64::from(sector);
+    let y = light + light - v;
+    let x = y + (v - y) * fraction;
+    let z = v - (v - y) * fraction;
+    match sector {
+        1 => [z, v, y],
+        2 => [y, v, x],
+        3 => [y, z, v],
+        4 => [x, y, v],
+        5 => [v, y, z],
+        _ => [v, x, y],
+    }
+    .map(|channel| (channel * 255.0 + 0.5) as u8)
+}
+
 fn shade(
     scene: &Scene,
     settings: StillSettings,
@@ -1360,6 +1425,7 @@ fn shade(
     let channels = if with_alpha { 4 } else { 3 };
     let alpha_scale = 1.0 - crate::fast_atan::atan(3.0 * (scene.foreground_opacity - 1.0)) / 1.25;
     let mut pixels = Vec::with_capacity(width * height * channels);
+    let saturation = (scene.saturation - 1.0).max(-1.0);
     for y in 0..height {
         for x in 0..width {
             let mut rgb = [0.0; 3];
@@ -1417,7 +1483,7 @@ fn shade(
             };
             let background = background_at(scene, x, y, width, height);
             if intensity <= 0.0 {
-                pixels.extend(background);
+                pixels.extend(saturate(background, saturation));
                 if with_alpha {
                     pixels.push(0);
                 }
@@ -1432,21 +1498,19 @@ fn shade(
             };
             let gamma_scale = vibrancy * alpha / intensity;
             let alpha_byte = (alpha * 255.0 * alpha_scale + 0.5) as u8;
-            pixels.extend(
-                rgb.into_iter()
-                    .zip(background)
-                    .map(|(channel, background)| {
-                        let channel = channel.max(0.0);
-                        let scaled = gamma_scale * channel;
-                        let mixed = if inverse_vibrancy > 0.0 {
-                            scaled + inverse_vibrancy * channel.powf(gamma)
-                        } else {
-                            scaled
-                        };
-                        let backdrop = (u16::from(255 - alpha_byte) * u16::from(background)) >> 8;
-                        ((mixed + 0.5) as u8).saturating_add(backdrop as u8)
-                    }),
-            );
+            let composite = std::array::from_fn(|i| {
+                let (channel, background) = (rgb[i], background[i]);
+                let channel = channel.max(0.0);
+                let scaled = gamma_scale * channel;
+                let mixed = if inverse_vibrancy > 0.0 {
+                    scaled + inverse_vibrancy * channel.powf(gamma)
+                } else {
+                    scaled
+                };
+                let backdrop = (u16::from(255 - alpha_byte) * u16::from(background)) >> 8;
+                ((mixed + 0.5) as u8).saturating_add(backdrop as u8)
+            });
+            pixels.extend(saturate(composite, saturation));
             if with_alpha {
                 pixels.push(alpha_byte);
             }

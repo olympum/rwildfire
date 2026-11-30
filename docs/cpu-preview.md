@@ -162,6 +162,8 @@ use the primary filter. This does not change projection jitter.
 Tone controls include `contrast`
 (positive, default 1), `low_density_brightness` (nonnegative, default 0.24),
 and `vibrancy` (default 1, quantized and clamped by Java’s 256-step rule).
+`saturation` adjusts composited 8-bit RGB in HSL after background blending;
+it leaves alpha and the raster unchanged.
 The `white_level` setting (finite and positive, default 220) sets the
 log-density normalization without altering palette accumulation.
 These controls do not change the raw raster. The loader accepts explicit
