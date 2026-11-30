@@ -182,6 +182,36 @@ impl VariationState {
     }
 }
 
+fn curl(x: f64, y: f64, c1: f64, c2: f64, amount: f64) -> [f64; 2] {
+    let re = 1.0 + c1 * x + c2 * (x * x - y * y);
+    let im = c1 * y + 2.0 * c2 * x * y;
+    let r = amount / (re * re + im * im);
+    [(x * re + y * im) * r, (y * re - x * im) * r]
+}
+
+fn scry2_radius(x: f64, y: f64, sides: i32, star: f64, circle: f64) -> f64 {
+    use crate::fast_sin::{cos, sin};
+    use std::f64::consts::{FRAC_PI_2, TAU};
+    let turn = TAU / f64::from(sides);
+    let (sin_turn, cos_turn) = (sin(turn), cos(turn));
+    let star_angle = -FRAC_PI_2 * star;
+    let (sin_star, cos_star) = (sin(star_angle), cos(star_angle));
+    let mut px = x;
+    let mut py = y;
+    let mut r = px * cos_star + py.abs() * sin_star;
+    for _ in 1..sides {
+        [px, py] = [px * cos_turn - py * sin_turn, px * sin_turn + py * cos_turn];
+        let next = px * cos_star + py.abs() * sin_star;
+        // Math.max propagates NaN, unlike f64::max.
+        if r.is_nan() || next.is_nan() {
+            return f64::NAN;
+        }
+        r = r.max(next);
+    }
+    let angle = FRAC_PI_2 * circle;
+    r * cos(angle) + crate::fast_sqrt::sqrt(x * x + y * y) * sin(angle)
+}
+
 fn crop_axis(value: f64, min: f64, max: f64, scatter: f64, rng: &mut Marsaglia) -> f64 {
     let span = (max - min) * 0.5 * scatter;
     if value < min {
@@ -227,6 +257,9 @@ impl Point {
         // Pre-stage order also determines which variation consumes the next draw.
         for v in &t.variations {
             match v.kind {
+                VariationKind::PreCurl { c1, c2 } => {
+                    [ax, ay] = curl(ax, ay, c1, c2, v.amount);
+                }
                 VariationKind::PreBlur => {
                     let state = variation_state
                         .pre_blur
@@ -260,7 +293,48 @@ impl Point {
         for variation in &t.variations {
             let mut amount = variation.amount;
             match variation.kind {
-                VariationKind::PreBlur | VariationKind::Crop { .. } => continue,
+                VariationKind::PreBlur
+                | VariationKind::PreCurl { .. }
+                | VariationKind::Crop { .. } => continue,
+                VariationKind::Scry | VariationKind::Scry2 { .. } => {
+                    let (radius, squared) = if let VariationKind::Scry2 {
+                        sides,
+                        star,
+                        circle,
+                    } = variation.kind
+                    {
+                        let radius = scry2_radius(ax, ay, sides, star, circle);
+                        let squared = if sides > 2 {
+                            radius * radius
+                        } else {
+                            radius.abs() * radius
+                        };
+                        (radius, squared)
+                    } else {
+                        let squared = ax * ax + ay * ay;
+                        (crate::fast_sqrt::sqrt(squared), squared)
+                    };
+                    let denominator = radius * (squared + 1.0 / amount);
+                    if denominator == 0.0 {
+                        continue;
+                    }
+                    let r = 1.0 / denominator;
+                    x += ax * r;
+                    y += ay * r;
+                }
+                VariationKind::Line { delta, phi } => {
+                    use crate::fast_sin::{cos, sin};
+                    let azimuth = delta * std::f64::consts::PI;
+                    let elevation = phi * std::f64::consts::PI;
+                    let ux = cos(azimuth) * cos(elevation);
+                    let uy = sin(azimuth) * cos(elevation);
+                    let uz = sin(elevation);
+                    let norm = crate::fast_sqrt::sqrt(ux * ux + uy * uy + uz * uz);
+                    let draw = rng.next() * amount;
+                    x += (ux / norm) * draw;
+                    y += (uy / norm) * draw;
+                    z += (uz / norm) * draw;
+                }
                 VariationKind::Linear3D => {
                     x += amount * ax;
                     y += amount * ay;

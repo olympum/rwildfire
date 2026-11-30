@@ -138,6 +138,20 @@ pub enum VariationKind {
     Blur,
     Blur3D,
     PreBlur,
+    PreCurl {
+        c1: f64,
+        c2: f64,
+    },
+    Scry,
+    Scry2 {
+        sides: i32,
+        star: f64,
+        circle: f64,
+    },
+    Line {
+        delta: f64,
+        phi: f64,
+    },
     Crop {
         post: bool,
         bounds: [f64; 4],
@@ -162,6 +176,8 @@ impl VariationKind {
             Self::Spherical
             | Self::Cylinder
             | Self::NBlur { .. }
+            | Self::Scry
+            | Self::Scry2 { .. }
             | Self::RadialBlur { .. }
             | Self::Curl { .. }
             | Self::GaussianBlur
@@ -187,6 +203,8 @@ impl VariationKind {
             | Self::Curl3D { .. }
             | Self::Crop { .. }
             | Self::PreBlur
+            | Self::PreCurl { .. }
+            | Self::Line { .. }
             | Self::Blur3D
             | Self::Julia3D { .. } => false,
         }
@@ -220,6 +238,10 @@ impl VariationKind {
             Self::Blur => "blur",
             Self::Blur3D => "blur3D",
             Self::PreBlur => "pre_blur",
+            Self::PreCurl { .. } => "pre_curl",
+            Self::Scry => "scry",
+            Self::Scry2 { .. } => "scry2",
+            Self::Line { .. } => "line",
             Self::Crop { post: false, .. } => "pre_crop",
             Self::Crop { post: true, .. } => "post_crop",
             Self::Julia3D { .. } => "julia3D",
@@ -856,6 +878,21 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "blur",
                 "blur3D",
                 "pre_blur",
+                "pre_curl",
+                "pre_curl_c1",
+                "pre_curl_c2",
+                "pre_curl_fx_priority",
+                "scry",
+                "scry_fx_priority",
+                "scry2",
+                "scry2_sides",
+                "scry2_star",
+                "scry2_circle",
+                "scry2_fx_priority",
+                "line",
+                "line_delta",
+                "line_phi",
+                "line_fx_priority",
                 "pre_crop",
                 "pre_crop_left",
                 "pre_crop_right",
@@ -991,6 +1028,21 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
         }
         for (kind, params) in [
             (
+                "pre_curl",
+                &["pre_curl_c1", "pre_curl_c2", "pre_curl_fx_priority"][..],
+            ),
+            ("scry", &["scry_fx_priority"][..]),
+            (
+                "scry2",
+                &[
+                    "scry2_sides",
+                    "scry2_star",
+                    "scry2_circle",
+                    "scry2_fx_priority",
+                ][..],
+            ),
+            ("line", &["line_delta", "line_phi", "line_fx_priority"][..]),
+            (
                 "nBlur",
                 &[
                     "nBlur_numEdges",
@@ -1025,6 +1077,13 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     && c.attribute(format!("{name}_{key}").as_str()).is_some()
                 {
                     return Err(format!("{name} parameters require a {name} variation"));
+                }
+            }
+        }
+        for (name, native) in [("pre_curl", -1), ("line", 0), ("scry", 0), ("scry2", 0)] {
+            if let Some(priority) = c.attribute(format!("{name}_fx_priority").as_str()) {
+                if priority.parse::<i32>().ok() != Some(native) {
+                    return Err(format!("unsupported {name} priority override"));
                 }
             }
         }
@@ -1100,6 +1159,23 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "blur" => VariationKind::Blur,
                 "blur3D" => VariationKind::Blur3D,
                 "pre_blur" => VariationKind::PreBlur,
+                "pre_curl" => VariationKind::PreCurl {
+                    c1: number(c, "pre_curl_c1", 0.0)?,
+                    c2: number(c, "pre_curl_c2", 0.0)?,
+                },
+                "scry" => VariationKind::Scry,
+                "scry2" => {
+                    let sides = number(c, "scry2_sides", 4.0)?;
+                    VariationKind::Scry2 {
+                        sides: (((sides.abs() + 0.5).copysign(sides)) as i32).clamp(1, 50),
+                        star: number(c, "scry2_star", 0.0)?.clamp(-1.0, 1.0),
+                        circle: number(c, "scry2_circle", 0.0)?.clamp(-1.0, 1.0),
+                    }
+                }
+                "line" => VariationKind::Line {
+                    delta: number(c, "line_delta", 0.0)?,
+                    phi: number(c, "line_phi", 0.0)?,
+                },
                 name @ ("pre_crop" | "post_crop") => {
                     let post = name == "post_crop";
                     let native = if post { 1 } else { -1 };
@@ -1171,7 +1247,12 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             || affine.iter().any(|v| !v.is_finite())
             || variations.iter().all(|v| {
                 v.amount == 0.0
-                    || matches!(v.kind, VariationKind::PreBlur | VariationKind::Crop { .. })
+                    || matches!(
+                        v.kind,
+                        VariationKind::PreBlur
+                            | VariationKind::PreCurl { .. }
+                            | VariationKind::Crop { .. }
+                    )
             })
         {
             return Err("invalid xform weight, color, coefficients or variation amounts".into());
