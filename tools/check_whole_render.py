@@ -132,7 +132,7 @@ def check(source):
             raster, rgb, hits, budget = read_capture(prefix, quality, layers, oversample, radius, channels)
             record["runs"][label] = {
                 "quality": quality, "hits": hits, "sample_budget": budget,
-                "antialias_amount": amount, "antialias_radius": AA_RADIUS,
+                "antialias_amount": amount, "antialias_radius": aa_radius,
                 **{suffix + "_sha256": oracle.sha256_file(prefix.with_suffix("." + suffix))
                    for suffix in ("raster", pixel_format, "png")},
             }
@@ -245,7 +245,7 @@ def check(source):
             text = scene.read_text(encoding="utf-8")
             for label, old, new in (
                 ("omitted-obsolete-fields",
-                 ' shading_shading="PSEUDO3D" sample_jittering="1" estimator_kernel="GAUSSIAN" post_noise_filter="1" meta_info_uuid="12345678-1234-1234-1234-123456789abc"', ""),
+                 ' shading_shading="PSEUDO3D" sample_jittering="1" estimator_kernel="GAUSSIAN" post_noise_filter="1" post_noise_filter_threshold="0.35" meta_info_uuid="12345678-1234-1234-1234-123456789abc"', ""),
                 ("default-indicator", ' filter_indicator="0"', ""),
                 ("active-indicator", 'filter_indicator="0"', 'filter_indicator="1"'),
                 ("omitted-color-oversample", ' color_oversample="3"', ""),
@@ -330,6 +330,10 @@ def check(source):
             if document[0] in (disabled[0], a[0]) or document[1] in (disabled[1], a[1]):
                 raise oracle.OracleError("document antialias must differ from both request overrides")
             aa_modes.append(("document-aa", "document", "document", document))
+        if name == "TINA0010":
+            document = run("default-document-aa", QUALITY, "document", aa_radius="document")
+            compare(a, document, "omitted document antialias vs fixed defaults", channels)
+            aa_modes.append(("default-document-aa", "document", "document", document))
         for mode, amount, request_radius, reference in aa_modes:
             prefix = work / f"{name}-rust-{mode}"
             subprocess.run([
