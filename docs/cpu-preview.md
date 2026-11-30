@@ -79,6 +79,10 @@ the default). The precision mode is unsupported.
 (default 0.5). Planar `curl` takes `curl_c1` and `curl_c2` (defaults 0.1 and
 0). Both honor preserve-Z.
 
+`nBlur` supports interpolated unstriped polygons of 3–256 edges (values below
+3 clamp to 3), including holes, circumcircle, equal blur and linear width
+adjustment. Stripes and exact rejection sampling are unsupported.
+
 `julian` uses an explicit `julian_power`, rounded as in Java; zero and
 powers without a representable absolute value are rejected. Optional
 `julian_dist` defaults to 1. An omitted power invokes Java’s unseeded

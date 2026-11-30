@@ -40,6 +40,22 @@ fn splits_rejects_orphan_and_nonfinite_shears() {
 }
 
 #[test]
+fn nblur_rejects_stripes_exact_sampling_and_excess_edges() {
+    let source = include_str!("../../../fixtures/ordered-variations.flame");
+    assert!(parse(source).is_ok());
+    for (attr, expected) in [
+        ("nBlur_numStripes=\"-1\"", "stripes"),
+        ("nBlur_exactCalc=\"1\"", "exact calculation"),
+        ("nBlur_numEdges=\"257\"", "256 edges"),
+    ] {
+        assert!(
+            matches!(parse(&source.replace("nBlur=\"0.11\"", &format!("nBlur=\"0.11\" {attr}"))), Err(reason) if reason.contains(expected)),
+            "{attr}"
+        );
+    }
+}
+
+#[test]
 fn julian_requires_deterministic_supported_power() {
     let xml = include_str!("../../../fixtures/ordered-variations.flame");
     assert!(parse(xml).is_ok());
