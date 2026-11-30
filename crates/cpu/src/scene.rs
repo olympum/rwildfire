@@ -176,11 +176,19 @@ fn vector<T: std::str::FromStr, const N: usize>(
         .ok_or_else(|| format!("expected {N} values for {key}"))
 }
 fn allowed(n: Element<'_, '_>, keys: &[&str]) -> Result<(), String> {
+    allowed_with(n, keys, |_, _| Ok(false))
+}
+
+fn allowed_with(
+    n: Element<'_, '_>,
+    keys: &[&str],
+    extra: impl Fn(&str, &str) -> Result<bool, String>,
+) -> Result<(), String> {
     if n.tag_name().namespace().is_some() {
         return Err("namespaced element is unsupported".into());
     }
     for a in n.attributes() {
-        if a.namespace().is_some() || !keys.contains(&a.name()) {
+        if a.namespace().is_some() || (!keys.contains(&a.name()) && !extra(a.name(), a.value())?) {
             return Err(format!(
                 "unsupported {} attribute: {}",
                 n.tag_name().name(),
@@ -190,6 +198,69 @@ fn allowed(n: Element<'_, '_>, keys: &[&str]) -> Result<(), String> {
     }
     Ok(())
 }
+fn disabled_gradient_field(n: Element<'_, '_>, key: &str, value: &str) -> Result<bool, String> {
+    let Some((curve, field)) = key.split_once("_curve_") else {
+        return Ok(false);
+    };
+    if !matches!(
+        curve,
+        "grad_edit_hue" | "grad_edit_saturation" | "grad_edit_luminosity"
+    ) {
+        return Ok(false);
+    }
+    let attr = |suffix: &str| n.attribute(format!("{curve}_curve_{suffix}").as_str());
+    let invalid = || format!("invalid {key}");
+    if attr("enabled").is_some_and(|flag| flag != "false") {
+        return Err(format!(
+            "unsupported enabled gradient editor curve: {curve}"
+        ));
+    }
+    match field {
+        "enabled" => {}
+        "locked" if matches!(value, "true" | "false") => {}
+        "interpolation" if matches!(value, "SPLINE" | "BEZIER" | "LINEAR") => {}
+        "view_xmin" | "view_xmax" | "selected_idx" => {
+            value.parse::<i32>().map_err(|_| invalid())?;
+        }
+        "view_ymin" | "view_ymax" => {
+            finite(value, key)?;
+        }
+        "point_count" => {
+            value
+                .parse::<i32>()
+                .ok()
+                .filter(|v| (0..=256).contains(v))
+                .ok_or_else(invalid)?;
+        }
+        _ => {
+            let Some(axis) = field
+                .as_bytes()
+                .first()
+                .filter(|axis| matches!(axis, b'x' | b'y'))
+            else {
+                return Ok(false);
+            };
+            let index_text = &field[1..];
+            if index_text.is_empty() || !index_text.bytes().all(|v| v.is_ascii_digit()) {
+                return Ok(false);
+            }
+            let count = attr("point_count")
+                .and_then(|v| v.parse::<i32>().ok())
+                .unwrap_or(0);
+            let index = index_text.parse::<i32>().map_err(|_| invalid())?;
+            if index >= count || index.to_string() != index_text {
+                return Err(invalid());
+            }
+            if *axis == b'x' {
+                value.parse::<i32>().map_err(|_| invalid())?;
+            } else {
+                finite(value, key)?;
+            }
+        }
+    }
+    Ok(true)
+}
+
 fn child_elements<'a, 'i>(n: Element<'a, 'i>) -> Result<Vec<Element<'a, 'i>>, String> {
     let mut elements = Vec::new();
     for child in n.children() {
@@ -224,7 +295,7 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
         _ => return Err("expected a single flame or jwf-flame element".into()),
     };
     // Quality is a CLI setting; legacy estimator fields are not implemented.
-    allowed(
+    allowed_with(
         n,
         &[
             "name",
@@ -323,6 +394,7 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
             "cam_pos_y",
             "cam_pos_z",
         ],
+        |key, value| disabled_gradient_field(n, key, value),
     )?;
     for key in ["smooth_gradient", "estimator_enabled", "filter_indicator"] {
         if n.attribute(key).is_some_and(|value| value != "0") {

@@ -28,6 +28,44 @@ fn inactive_dof_configuration_requires_valid_inactive_settings() {
 }
 
 #[test]
+fn gradient_editor_metadata_rejects_active_chained_and_invalid_curves() {
+    let source = include_str!("../../../fixtures/neutral-fields.flame");
+    assert!(parse(source).is_ok());
+    for (from, to, error) in [
+        (
+            "hue_curve_enabled=\"false\"",
+            "hue_curve_enabled=\"true\"",
+            "unsupported enabled gradient editor curve",
+        ),
+        (
+            "hue_curve_locked",
+            "hue_curve_parent_curve",
+            "unsupported flame attribute",
+        ),
+        (
+            "hue_curve_y1=\"190\"",
+            "hue_curve_y1=\"NaN\"",
+            "grad_edit_hue_curve_y1",
+        ),
+        (
+            "hue_curve_x1",
+            "hue_curve_x2",
+            "invalid grad_edit_hue_curve_x2",
+        ),
+        (
+            "hue_curve_point_count=\"2\"",
+            "hue_curve_point_count=\"257\"",
+            "invalid grad_edit_hue_curve_point_count",
+        ),
+    ] {
+        assert!(
+            matches!(parse(&source.replace(from, to)), Err(message) if message.contains(error)),
+            "{to}"
+        );
+    }
+}
+
+#[test]
 fn depth_export_settings_are_validated_for_color_stills() {
     let scene = include_str!("../../../fixtures/preserve-z.flame");
     assert!(parse(scene).is_ok());

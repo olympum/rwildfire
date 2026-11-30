@@ -84,7 +84,7 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v31", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v32", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -326,6 +326,12 @@ def check(source):
                 record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
                 return result
 
+            no_curves, removed = re.subn(r' grad_edit_(?:hue|saturation|luminosity)_curve_\w+="[^"]*"', "", text)
+            if removed != 39:
+                raise oracle.OracleError("expected 39 gradient editor attributes")
+            editor_control = field_control("omitted-gradient-editor-curves", no_curves)
+            compare(a, editor_control, "disabled gradient editor curves", channels)
+            print(f"{name}: gradient editor curves preserve the serialized palette render", flush=True)
             no_profiles = field_control("omitted-profiles", text.replace(' resolution_profile="3840x2160" quality_profile="Very high quality"', ""))
             compare(a, no_profiles, "explicit still profile names", channels)
             no_blur = field_control("omitted-post-blur", text.replace(' post_blur_radius="0" post_blur_fade="0.77" post_blur_falloff="1.8"', ""))
