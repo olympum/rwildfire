@@ -1,5 +1,8 @@
 # CPU preview
 
+Post-symmetry parameters are accepted when `post_symmetry_type` is `NONE`
+or omitted. Active symmetry modes are rejected.
+
 The CLI and `render` honor document `antialias_amount` and `antialias_radius`
 (defaults 0.25 and 0.5). Use `RenderRequest::from_scene` to start from those
 settings or `RenderRequest::new` to start with jitter off. Explicit request

@@ -228,6 +228,12 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
             "estimator_minimum",
             "estimator_curve",
             "temporal_samples",
+            "post_symmetry_type",
+            "post_symmetry_order",
+            "post_symmetry_centre_x",
+            "post_symmetry_centre_y",
+            "post_symmetry_distance",
+            "post_symmetry_rotation",
             "antialias_amount",
             "antialias_radius",
             "cam_zoom",
@@ -321,6 +327,22 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
         "cam_dof_scale",
         "cam_dof_rotate",
         "cam_dof_fade",
+    ] {
+        number(n, key, 0.0)?;
+    }
+    if !matches!(n.attribute("post_symmetry_type"), None | Some("NONE")) {
+        return Err("unsupported post_symmetry_type".into());
+    }
+    if let Some(order) = n.attribute("post_symmetry_order") {
+        order
+            .parse::<i32>()
+            .map_err(|_| "invalid post_symmetry_order")?;
+    }
+    for key in [
+        "post_symmetry_centre_x",
+        "post_symmetry_centre_y",
+        "post_symmetry_distance",
+        "post_symmetry_rotation",
     ] {
         number(n, key, 0.0)?;
     }
