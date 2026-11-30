@@ -390,6 +390,17 @@ impl Scene {
 }
 
 pub fn parse(xml: &str) -> Result<Scene, String> {
+    parse_still(xml, false)
+}
+
+/// Resolve an unchanged input under a still request that explicitly fixes
+/// density estimation radius to zero, as the pinned corpus oracle does.
+/// Invalid density settings and all other unsupported settings still fail.
+pub fn parse_with_density_radius_zero(xml: &str) -> Result<Scene, String> {
+    parse_still(xml, true)
+}
+
+fn parse_still(xml: &str, density_radius_zero: bool) -> Result<Scene, String> {
     let doc = Document::parse(xml).map_err(|err| err.to_string())?;
     let n = doc.root_element();
     let layered = match n.tag_name().name() {
@@ -516,7 +527,7 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
             return Err(format!("unsupported non-default {key}"));
         }
     }
-    if number(n, "de_radius", 0.0)? != 0.0 {
+    if number(n, "de_radius", 0.0)? != 0.0 && !density_radius_zero {
         return Err("active density estimation is unsupported".into());
     }
     for key in [

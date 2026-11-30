@@ -84,7 +84,7 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v43", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v44", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -165,6 +165,24 @@ def check(source):
             compare(a, run("omitted-legacy", QUALITY, source_flame=path), "legacy still fields at radius zero", channels)
             record["runs"]["omitted-legacy"]["input_sha256"] = oracle.sha256_file(path)
             print(f"{name}: legacy still fields preserve raster and RGB", flush=True)
+
+            active = text.replace('de_radius="0"', 'de_radius="1.25"')
+            if active == text:
+                raise oracle.OracleError("missing zero density radius fixture value")
+            active_path = work / "zero-radius-sinepow-density-request.flame"
+            active_path.write_text(active, encoding="utf-8")
+            active_ref = run("density-request", QUALITY, source_flame=active_path)
+            compare(a, active_ref, "Java density radius override", channels)
+            prefix = work / "zero-radius-sinepow-density-request-rust"
+            subprocess.run([
+                "cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu",
+                "--example", "capture_whole_render", "--", str(active_path), str(prefix),
+                str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--corpus",
+            ], check=True, timeout=120)
+            compare(active_ref, read_capture(prefix, QUALITY, layers, oversample, radius, channels,
+                    expected_border=expected_border), "Rust audit density radius override", channels)
+            record["runs"]["density-request"]["input_sha256"] = oracle.sha256_file(active_path)
+            print(f"{name}: opt-in Rust density request matches Java on a nonzero document radius", flush=True)
         if name in ("camera-translation", "translation-only"):
             text = scene.read_text(encoding="utf-8")
             for axis in "xyz":
