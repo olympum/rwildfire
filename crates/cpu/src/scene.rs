@@ -81,25 +81,53 @@ pub enum VariationKind {
     Spherical3D,
     Spherical,
     Cylinder,
+    GaussianBlur,
+    Splits {
+        x: f64,
+        y: f64,
+        lshear: f64,
+        rshear: f64,
+        ushear: f64,
+        dshear: f64,
+    },
     Waves,
     Bubble,
     Spiral,
-    Pdj { a: f64, b: f64, c: f64, d: f64 },
+    Pdj {
+        a: f64,
+        b: f64,
+        c: f64,
+        d: f64,
+    },
     Disc,
     Hemisphere,
     Swirl,
-    Rectangles { x: f64, y: f64 },
-    Curl3D { cx: f64, cy: f64, cz: f64 },
+    Rectangles {
+        x: f64,
+        y: f64,
+    },
+    Curl3D {
+        cx: f64,
+        cy: f64,
+        cz: f64,
+    },
     Heart,
     Horseshoe,
-    Fan2 { x: f64, y: f64 },
+    Fan2 {
+        x: f64,
+        y: f64,
+    },
     Diamond,
     Popcorn,
     Blur,
     Blur3D,
     PreBlur,
-    Julia3D { power: i32 },
-    Elliptic { mirror: bool },
+    Julia3D {
+        power: i32,
+    },
+    Elliptic {
+        mirror: bool,
+    },
 }
 
 impl VariationKind {
@@ -107,6 +135,8 @@ impl VariationKind {
         match self {
             Self::Spherical
             | Self::Cylinder
+            | Self::GaussianBlur
+            | Self::Splits { .. }
             | Self::Waves
             | Self::Spiral
             | Self::Pdj { .. }
@@ -137,6 +167,8 @@ impl VariationKind {
             Self::Spherical3D => "spherical3D",
             Self::Spherical => "spherical",
             Self::Cylinder => "cylinder",
+            Self::GaussianBlur => "gaussian_blur",
+            Self::Splits { .. } => "splits",
             Self::Waves => "waves",
             Self::Bubble => "bubble",
             Self::Spiral => "spiral",
@@ -736,6 +768,14 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "spherical3D",
                 "spherical",
                 "cylinder",
+                "gaussian_blur",
+                "splits",
+                "splits_x",
+                "splits_y",
+                "splits_lshear",
+                "splits_rshear",
+                "splits_ushear",
+                "splits_dshear",
                 "waves",
                 "bubble",
                 "spiral",
@@ -854,6 +894,20 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
         if c.attribute("julia3D").is_none() && c.attribute("julia3D_power").is_some() {
             return Err("julia3D_power requires a julia3D variation".into());
         }
+        if c.attribute("splits").is_none()
+            && [
+                "splits_x",
+                "splits_y",
+                "splits_lshear",
+                "splits_rshear",
+                "splits_ushear",
+                "splits_dshear",
+            ]
+            .iter()
+            .any(|key| c.attribute(*key).is_some())
+        {
+            return Err("splits parameters require a splits variation".into());
+        }
         if c.attribute("elliptic").is_none() && c.attribute("elliptic_mode").is_some() {
             return Err("elliptic_mode requires an elliptic variation".into());
         }
@@ -866,6 +920,15 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "spherical3D" => VariationKind::Spherical3D,
                 "spherical" => VariationKind::Spherical,
                 "cylinder" => VariationKind::Cylinder,
+                "gaussian_blur" => VariationKind::GaussianBlur,
+                "splits" => VariationKind::Splits {
+                    x: number(c, "splits_x", 0.4)?,
+                    y: number(c, "splits_y", 0.6)?,
+                    lshear: number(c, "splits_lshear", 0.0)?,
+                    rshear: number(c, "splits_rshear", 0.0)?,
+                    ushear: number(c, "splits_ushear", 0.0)?,
+                    dshear: number(c, "splits_dshear", 0.0)?,
+                },
                 "waves" => VariationKind::Waves,
                 "bubble" => VariationKind::Bubble,
                 "spiral" => VariationKind::Spiral,
