@@ -28,6 +28,28 @@ fn inactive_dof_configuration_requires_valid_inactive_settings() {
 }
 
 #[test]
+fn nonzero_transform_color_modifiers_are_rejected() {
+    let fixture = include_str!("../../../fixtures/white-level.flame");
+    assert!(parse(fixture).is_ok());
+    for key in [
+        "mod_gamma",
+        "mod_gamma_speed",
+        "mod_contrast",
+        "mod_contrast_speed",
+        "mod_saturation",
+        "mod_saturation_speed",
+        "mod_hue",
+        "mod_hue_speed",
+    ] {
+        let active = fixture.replace(&format!("{key}=\"0.0\""), &format!("{key}=\"0.5\""));
+        assert!(
+            matches!(parse(&active), Err(message) if message == format!("unsupported non-default {key}")),
+            "{key}"
+        );
+    }
+}
+
+#[test]
 fn mixer_import_accepts_only_off_without_curves() {
     let fixture = include_str!("../../../fixtures/adaptive-mitchell.flame");
     assert!(parse(fixture).is_ok());

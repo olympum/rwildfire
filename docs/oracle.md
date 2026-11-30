@@ -16,7 +16,7 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
-## Production CPU stills: whole-render-v22
+## Production CPU stills: whole-render-v23
 
 After preparing the pinned source, run `python3 tools/check_whole_render.py`
 (or append the path to a clean pinned checkout). The standard gate also runs it.
@@ -48,7 +48,9 @@ with perspective and as the sole 3D activation, respectively. Removing each
 position axis independently must change both raster and RGB.
 The `neutral-fields` fixture compares explicitly neutral settings against
 omitted defaults in Java, then against Rust. The white-level control compares
-150 with Java’s default 220 and requires identical bins but different RGB. The 2×
+150 with Java’s default 220 and requires identical bins but different RGB.
+It also checks that zero transform color modifiers and speeds match omission,
+and that active gamma, contrast, saturation and hue change raster colors and RGB. The 2×
 `adaptive-mitchell` fixture also compares with a fixed Mitchell Smooth Java
 control: the entire raster must stay identical while reconstructed RGB changes.
 The same fixture checks omitted versus disabled filter indicators and omitted
