@@ -82,7 +82,7 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v21", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v22", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -254,6 +254,24 @@ def check(source):
               f"({a[2]:,} hits / {a[3]:,} budget)", flush=True)
         if name == "adaptive-mitchell":
             text = scene.read_text(encoding="utf-8")
+            mixer = ' mixer_mode="OFF"'
+            if text.count(mixer) != 1:
+                raise oracle.OracleError("expected one disabled mixer attribute")
+            for label, replacement in (
+                ("omitted-mixer", ""),
+                ("active-mixer", ' mixer_mode="BRIGHTNESS" mixer_rr_curve_interpolation="LINEAR"'
+                 ' mixer_rr_curve_point_count="2" mixer_rr_curve_x0="0" mixer_rr_curve_y0="0"'
+                 ' mixer_rr_curve_x1="255" mixer_rr_curve_y1="64"'),
+            ):
+                path = work / f"{name}-{label}.flame"
+                path.write_text(text.replace(mixer, replacement), encoding="utf-8")
+                control = run(label, QUALITY, source_flame=path)
+                record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
+                if label == "omitted-mixer":
+                    compare(a, control, label, channels)
+                elif a[0] != control[0] or a[1] == control[1]:
+                    raise oracle.OracleError("active brightness mixer must change RGB only")
+            print(f"{name}: disabled mixer matches omission; active brightness mixer changes RGB only", flush=True)
             for label, modified in (
                 ("omitted-post-symmetry", re.sub(r' post_symmetry_\w+="[^"]*"', "", text)),
                 ("active-post-symmetry", text.replace('post_symmetry_type="NONE"', 'post_symmetry_type="POINT"')),

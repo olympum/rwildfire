@@ -228,6 +228,7 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
             "estimator_minimum",
             "estimator_curve",
             "temporal_samples",
+            "mixer_mode",
             "frame",
             "frame_count",
             "fps",
@@ -274,6 +275,9 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
         if n.attribute(key).is_some_and(|value| value != "0") {
             return Err(format!("unsupported non-default {key}"));
         }
+    }
+    if !matches!(n.attribute("mixer_mode"), None | Some("OFF")) {
+        return Err("unsupported mixer_mode".into());
     }
     if number(n, "saturation", 1.0)? != 1.0 {
         return Err("unsupported non-default saturation".into());
