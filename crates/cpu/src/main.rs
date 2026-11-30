@@ -35,7 +35,8 @@ fn run(
     let scene = load_scene_file(std::path::Path::new(input))?;
     let width = scene.width.checked_mul(2).ok_or("image width overflow")?;
     let height = scene.height.checked_mul(2).ok_or("image height overflow")?;
-    let job = RenderRequest::new(width, height, quality, PREVIEW_SEED).resolve(&scene)?;
+    let job =
+        RenderRequest::from_scene(&scene, width, height, quality, PREVIEW_SEED).resolve(&scene)?;
     let (color, pixels) = if scene.bg_transparency {
         (png::ColorType::Rgba, job.render_rgba()?)
     } else {
