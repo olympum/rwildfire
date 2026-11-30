@@ -107,7 +107,7 @@ def check(source):
     for name, scene in scenes.items():
         layers = 3 if name == "layer-rounds" else 1
         oversample, radius = {"oversample-2": (2, 1), "oversample-3": (3, 0), "neutral-fields": (3, 0), "white-level": (3, 0), "perspective-alias": (3, 0), "inactive-dof": (3, 0), "camera-translation": (3, 0), "translation-only": (3, 0), "camera-bank": (3, 0), "zero-radius-gaussian": (3, 0), "oversample-3-filtered": (3, 1), "adaptive-mitchell": (2, 1), "tone-controls": (2, 1)}.get(name, (1, 1))
-        legacy_filter = {"legacy-mitchell": (0.75, "MITCHELL", 3),
+        legacy_filter = {"legacy-mitchell": (0.75, "MITCHELL", 4),
                          "legacy-gaussian": (0.5, "GAUSSIAN", 1)}.get(name)
         expected_border = None
         if legacy_filter:
