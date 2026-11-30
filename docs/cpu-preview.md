@@ -1,5 +1,8 @@
 # CPU preview
 
+The channel mixer must be off (`mixer_mode="OFF"` or omitted). Active modes
+and mixer curve declarations remain unsupported.
+
 Static stills accept signed 32-bit `frame`, `frame_count`, and `fps` values.
 Animation curves, motion blur, and frame-dependent variations are unsupported.
 

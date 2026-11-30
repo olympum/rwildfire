@@ -28,6 +28,26 @@ fn inactive_dof_configuration_requires_valid_inactive_settings() {
 }
 
 #[test]
+fn mixer_import_accepts_only_off_without_curves() {
+    let fixture = include_str!("../../../fixtures/adaptive-mitchell.flame");
+    assert!(parse(fixture).is_ok());
+    for mode in ["BRIGHTNESS", "RGB", "FULL", "unknown"] {
+        let active = fixture.replace("mixer_mode=\"OFF\"", &format!("mixer_mode=\"{mode}\""));
+        assert!(
+            matches!(parse(&active), Err(message) if message == "unsupported mixer_mode"),
+            "{mode}"
+        );
+    }
+    let curve = fixture.replace(
+        "mixer_mode=\"OFF\"",
+        "mixer_mode=\"OFF\" mixer_rr_curve_enabled=\"true\"",
+    );
+    assert!(
+        matches!(parse(&curve), Err(message) if message == "unsupported flame attribute: mixer_rr_curve_enabled")
+    );
+}
+
+#[test]
 fn timeline_fields_do_not_enable_animation() {
     let fixture = include_str!("../../../fixtures/perspective-alias.flame");
     for (old, value, expected) in [
