@@ -269,6 +269,10 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
             "temporal_samples",
             "resolution_profile",
             "quality_profile",
+            "zbuffer_scale",
+            "zbuffer_bias",
+            "zbuffer_shift",
+            "zbuffer_filename",
             "post_blur_radius",
             "post_blur_fade",
             "post_blur_falloff",
@@ -409,6 +413,16 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
         "post_symmetry_rotation",
     ] {
         number(n, key, 0.0)?;
+    }
+    // These settings apply only to the separately requested depth image.
+    for key in ["zbuffer_scale", "zbuffer_bias", "zbuffer_shift"] {
+        number(n, key, 0.0)?;
+    }
+    if !matches!(
+        n.attribute("zbuffer_filename"),
+        None | Some("PRE_ZBUF" | "POST_DEPTH")
+    ) {
+        return Err("unsupported zbuffer_filename".into());
     }
     if let Some(radius) = n.attribute("post_blur_radius") {
         if radius

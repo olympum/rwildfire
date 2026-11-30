@@ -84,7 +84,7 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v30", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v31", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -194,6 +194,15 @@ def check(source):
             print(f"{name}: disabled (legacy and new) and omitted DOF match; active DOF changes bins and pixels; legacy focal depth matters only with blur on", flush=True)
         if name == "preserve-z":
             text = scene.read_text(encoding="utf-8")
+            without_depth, removed = re.subn(r' zbuffer_(?:scale|bias|shift|filename)="[^"]*"', "", text)
+            if removed != 4:
+                raise oracle.OracleError("expected four depth export settings")
+            path = work / "preserve-z-omitted-depth-export.flame"
+            path.write_text(without_depth, encoding="utf-8")
+            depth_control = run("omitted-depth-export", QUALITY, source_flame=path)
+            record["runs"]["omitted-depth-export"]["input_sha256"] = oracle.sha256_file(path)
+            compare(a, depth_control, "depth export settings in a color still", channels)
+            print(f"{name}: depth export settings preserve raster and RGB", flush=True)
             disabled = text.replace(' preserve_z="1"', ' preserve_z="0"')
             if disabled == text:
                 raise oracle.OracleError("missing preserve-Z selector")
