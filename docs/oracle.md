@@ -16,7 +16,7 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
-## Production CPU stills: whole-render-v28
+## Production CPU stills: whole-render-v29
 
 After preparing the pinned source, run `python3 tools/check_whole_render.py`
 (or append the path to a clean pinned checkout). The standard gate also runs it.
@@ -50,7 +50,9 @@ with perspective and as the sole 3D activation, respectively. Removing each
 position axis independently must change both raster and RGB. The `camera-bank`
 fixture tests bank as the sole 3D activation, with `rotate` held fixed when
 removing bank. The `perspective-alias` fixture pairs bank with roll, pitch, yaw,
-and perspective.
+and perspective. The `preserve-z` fixture combines depth-producing and planar
+variations with a planar final transform; disabling preservation must change
+the padded raster and RGB.
 The `neutral-fields` fixture compares explicitly neutral settings against
 omitted defaults in Java, then against Rust. The white-level control compares
 150 with Java’s default 220 and requires identical bins but different RGB.
