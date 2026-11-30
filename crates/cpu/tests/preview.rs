@@ -28,6 +28,28 @@ fn inactive_dof_configuration_requires_valid_inactive_settings() {
 }
 
 #[test]
+fn elliptic_rejects_precision_and_orphan_parameters() {
+    let source = include_str!("../../../fixtures/elliptic.flame");
+    assert!(parse(source).is_ok());
+    for (from, to, expected) in [
+        (
+            "elliptic_mode=\"0\"",
+            "elliptic_mode=\"1.5\"",
+            "unsupported elliptic precision mode",
+        ),
+        (
+            "elliptic=\"0.4\" ",
+            "",
+            "elliptic_mode requires an elliptic variation",
+        ),
+    ] {
+        assert!(
+            matches!(parse(&source.replace(from, to)), Err(message) if message.contains(expected))
+        );
+    }
+}
+
+#[test]
 fn gradient_editor_metadata_rejects_active_chained_and_invalid_curves() {
     let source = include_str!("../../../fixtures/neutral-fields.flame");
     assert!(parse(source).is_ok());

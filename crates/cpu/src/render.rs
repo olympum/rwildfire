@@ -148,6 +148,27 @@ impl Point {
                     x += amount * radius * crate::fast_sin::sin(a);
                     y += amount * radius * crate::fast_sin::cos(a);
                 }
+                VariationKind::Elliptic { mirror } => {
+                    let safe_sqrt = |v| {
+                        if v < 1.0e-300 {
+                            0.0
+                        } else {
+                            crate::fast_sqrt::sqrt(v)
+                        }
+                    };
+                    let tmp = ay * ay + ax * ax + 1.0;
+                    let x2 = 2.0 * ax;
+                    let xmax =
+                        0.5 * (crate::fast_sqrt::sqrt(tmp + x2) + crate::fast_sqrt::sqrt(tmp - x2));
+                    let a = ax / xmax;
+                    let b = safe_sqrt(1.0 - a * a);
+                    let positive = if mirror { rng.next() < 0.5 } else { ay > 0.0 };
+                    let sign = if positive { 1.0 } else { -1.0 };
+                    let scale = amount * std::f64::consts::FRAC_2_PI;
+                    x += scale * crate::fast_atan::atan2(a, b);
+                    // The pinned FastMathLibImpl delegates log to java.lang.Math.log.
+                    y += sign * scale * (xmax + safe_sqrt(xmax - 1.0)).ln();
+                }
                 VariationKind::Julia3D { power } => {
                     let power = f64::from(power);
                     let abs_power = power.abs();

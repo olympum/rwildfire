@@ -64,6 +64,7 @@ fn verify(xml: &str, reference: &str) {
                 VariationKind::Rectangles { x, y } => vec![v.amount, x, y],
                 VariationKind::Curl3D { cx, cy, cz } => vec![v.amount, cx, cy, cz],
                 VariationKind::Julia3D { power } => vec![v.amount, f64::from(power)],
+                VariationKind::Elliptic { mirror } => vec![v.amount, f64::from(u8::from(mirror))],
                 VariationKind::Fan2 { x, y } => vec![v.amount, x, y],
                 _ => vec![v.amount],
             };

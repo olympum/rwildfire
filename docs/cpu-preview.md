@@ -49,7 +49,7 @@ settings take precedence.
 
 The preview reads legacy flame XML and a subset of JWildfire’s layered `jwf-flame`
 format. It supports RGB palettes, camera roll, weighted XY transforms, and the
-`linear3D`, `spherical3D`, `waves`, `bubble`, `spiral`, `pdj`, `disc`, `hemisphere`, `swirl`, `rectangles`, `curl3D`, `heart`, `horseshoe`, `fan2`, `diamond`, `popcorn`, `blur`, `blur3D`, and `julia3D` variations. Fan2 reads `fan2_x` and `fan2_y`, defaulting to `(0.5, 1.2)`. Curl3D reads `curl3D_cx`, `curl3D_cy`, and `curl3D_cz`, defaulting to `(0, 0.05, 0.05)`. Rectangles takes `rectangles_x` and `rectangles_y`, defaulting to `0.3` and `0.2`. The `pdj` preview reads `pdj_a` through `pdj_d`, defaulting to `(1, 2, 3, 4)`. The sampler carries Z between
+`linear3D`, `spherical3D`, `waves`, `bubble`, `spiral`, `pdj`, `disc`, `hemisphere`, `swirl`, `rectangles`, `curl3D`, `heart`, `horseshoe`, `fan2`, `diamond`, `popcorn`, `blur`, `blur3D`, `julia3D`, and `elliptic` variations. Fan2 reads `fan2_x` and `fan2_y`, defaulting to `(0.5, 1.2)`. Curl3D reads `curl3D_cx`, `curl3D_cy`, and `curl3D_cz`, defaulting to `(0, 0.05, 0.05)`. Rectangles takes `rectangles_x` and `rectangles_y`, defaulting to `0.3` and `0.2`. The `pdj` preview reads `pdj_a` through `pdj_d`, defaulting to `(1, 2, 3, 4)`. The sampler carries Z between
 transforms. The camera supports pitch, yaw, roll, bank, and perspective (`cam_persp` or `cam_perspective`; the latter wins when both are present), including near-plane clipping before pixel mapping. Legacy pitch and yaw are radians in XML; `rotate` is in degrees. The finite `cam_pos_x`, `cam_pos_y`, and `cam_pos_z` settings translate camera
 coordinates after rotation; `cam_pos_z` also shifts the perspective divisor.
 Active depth of field and solid rendering remain unsupported. With `cam_dof`
@@ -65,6 +65,9 @@ The pinned 9.20 reader ignores legacy `color_oversample`, `shading_shading`,
 `sample_jittering`, `estimator_kernel`, `post_noise_filter`,
 `post_noise_filter_threshold`, and `meta_info_uuid`;
 these fields are accepted without interpreting their values. The adaptive filter visualizer must be off (`filter_indicator="0"` or omitted). The legacy XML `rotate` value is read in degrees, as in JWildfire.
+`elliptic` supports mode 0 (sign from Y) and mode 1 (seeded random sign,
+the default). The precision mode is unsupported.
+
 `julia3D` requires a nonzero explicit `julia3D_power`. The original TINA0014,
 TINA0019, and TINA0024 omit it, so the gate makes temporary copies pinning
 powers 2, −3, and 5 respectively. Java normally initializes omitted power
