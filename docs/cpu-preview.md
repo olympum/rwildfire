@@ -65,6 +65,9 @@ The pinned 9.20 reader ignores legacy `color_oversample`, `shading_shading`,
 `sample_jittering`, `estimator_kernel`, `post_noise_filter`,
 `post_noise_filter_threshold`, and `meta_info_uuid`;
 these fields are accepted without interpreting their values. The adaptive filter visualizer must be off (`filter_indicator="0"` or omitted). The legacy XML `rotate` value is read in degrees, as in JWildfire.
+`pre_blur` offsets affine XY before the ordinary variations, including on
+final transforms. A zero amount still consumes random draws.
+
 `elliptic` supports mode 0 (sign from Y) and mode 1 (seeded random sign,
 the default). The precision mode is unsupported.
 
