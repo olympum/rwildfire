@@ -81,7 +81,7 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v19", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v20", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -243,6 +243,21 @@ def check(source):
               f"({a[2]:,} hits / {a[3]:,} budget)", flush=True)
         if name == "adaptive-mitchell":
             text = scene.read_text(encoding="utf-8")
+            for label, modified in (
+                ("omitted-post-symmetry", re.sub(r' post_symmetry_\w+="[^"]*"', "", text)),
+                ("active-post-symmetry", text.replace('post_symmetry_type="NONE"', 'post_symmetry_type="POINT"')),
+            ):
+                if modified == text:
+                    raise oracle.OracleError(f"{label}: control did not modify the fixture")
+                path = work / f"{name}-{label}.flame"
+                path.write_text(modified, encoding="utf-8")
+                control = run(label, QUALITY, source_flame=path)
+                record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
+                if label == "omitted-post-symmetry":
+                    compare(a, control, label, channels)
+                elif a[0] == control[0] or a[1] == control[1]:
+                    raise oracle.OracleError("active POINT symmetry must change raster and RGB")
+            print(f"{name}: disabled and omitted symmetry match; POINT changes bins and pixels", flush=True)
             for label, old, new in (
                 ("omitted-obsolete-fields",
                  ' shading_shading="PSEUDO3D" sample_jittering="1" estimator_kernel="GAUSSIAN" post_noise_filter="1" post_noise_filter_threshold="0.35" meta_info_uuid="12345678-1234-1234-1234-123456789abc"', ""),

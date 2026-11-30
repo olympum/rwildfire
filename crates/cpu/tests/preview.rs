@@ -28,6 +28,35 @@ fn inactive_dof_configuration_requires_valid_inactive_settings() {
 }
 
 #[test]
+fn post_symmetry_rejects_active_modes_and_invalid_parameters() {
+    let fixture = include_str!("../../../fixtures/adaptive-mitchell.flame");
+    assert!(parse(fixture).is_ok());
+    for mode in ["POINT", "X_AXIS", "Y_AXIS", "unknown"] {
+        let active = fixture.replace(
+            "post_symmetry_type=\"NONE\"",
+            &format!("post_symmetry_type=\"{mode}\""),
+        );
+        assert!(
+            matches!(parse(&active), Err(message) if message == "unsupported post_symmetry_type"),
+            "{mode}"
+        );
+    }
+    for (from, to, key) in [
+        ("order=\"5\"", "order=\"1.5\"", "post_symmetry_order"),
+        (
+            "rotation=\"23\"",
+            "rotation=\"inf\"",
+            "post_symmetry_rotation",
+        ),
+    ] {
+        assert!(
+            matches!(parse(&fixture.replace(from, to)), Err(message) if message.contains(key)),
+            "{key}"
+        );
+    }
+}
+
+#[test]
 fn active_adaptive_filter_indicator_is_rejected() {
     let fixture = include_str!("../../../fixtures/adaptive-mitchell.flame");
     let active = fixture.replace("filter_indicator=\"0\"", "filter_indicator=\"1\"");
