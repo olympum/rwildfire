@@ -28,6 +28,28 @@ fn inactive_dof_configuration_requires_valid_inactive_settings() {
 }
 
 #[test]
+fn depth_export_settings_are_validated_for_color_stills() {
+    let scene = include_str!("../../../fixtures/preserve-z.flame");
+    assert!(parse(scene).is_ok());
+    assert!(parse(&scene.replace("POST_DEPTH", "PRE_ZBUF")).is_ok());
+    for (from, to, expected) in [
+        ("2.25", "NaN", "zbuffer_scale"),
+        (
+            "zbuffer_bias=\"0.2\"",
+            "zbuffer_bias=\"inf\"",
+            "zbuffer_bias",
+        ),
+        ("-0.15", "invalid", "zbuffer_shift"),
+        ("POST_DEPTH", "unknown", "zbuffer_filename"),
+    ] {
+        assert!(
+            matches!(parse(&scene.replace(from, to)), Err(message) if message.contains(expected)),
+            "{expected}"
+        );
+    }
+}
+
+#[test]
 fn post_blur_requires_an_inactive_radius_and_finite_parameters() {
     let scene = include_str!("../../../fixtures/neutral-fields.flame");
     assert!(parse(scene).is_ok());
