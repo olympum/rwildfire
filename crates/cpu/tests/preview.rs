@@ -28,6 +28,27 @@ fn inactive_dof_configuration_requires_valid_inactive_settings() {
 }
 
 #[test]
+fn post_blur_requires_an_inactive_radius_and_finite_parameters() {
+    let scene = include_str!("../../../fixtures/neutral-fields.flame");
+    assert!(parse(scene).is_ok());
+    for (from, to, expected) in [
+        (
+            "radius=\"0\"",
+            "radius=\"3\"",
+            "active post blur is unsupported",
+        ),
+        ("radius=\"0\"", "radius=\"0.5\"", "invalid post_blur_radius"),
+        ("fade=\"0.77\"", "fade=\"NaN\"", "post_blur_fade"),
+        ("falloff=\"1.8\"", "falloff=\"inf\"", "post_blur_falloff"),
+    ] {
+        assert!(
+            matches!(parse(&scene.replace(from, to)), Err(message) if message.contains(expected)),
+            "{expected}"
+        );
+    }
+}
+
+#[test]
 fn denoiser_import_requires_explicit_none_for_companion_settings() {
     let scene = include_str!("../../../fixtures/neutral-fields.flame");
     assert!(parse(scene).is_ok());

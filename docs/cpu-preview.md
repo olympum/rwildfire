@@ -3,6 +3,10 @@
 `balancing_red`, `balancing_green`, and `balancing_blue` scale their respective
 channels during reconstruction and default to 1.0.
 
+`resolution_profile` and `quality_profile` are UI profile names; they do not
+select dimensions or quality for a still render. Post blur is supported only
+with an omitted or nonpositive integer radius and finite fade/falloff values.
+
 `preserve_z="1"` carries weighted input depth through supported planar
 variations, including in final transforms. Native 3D variations retain their
 own Z formulas.
