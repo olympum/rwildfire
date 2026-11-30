@@ -1,6 +1,36 @@
 // Adapted from JWildfire 9.20 (Copyright Andreas Maschke, LGPL-2.1-or-later):
 // FilterKernel, FilterHolder, MitchellSmoothFilterKernel, MitchellFilterKernel,
 // GaussianFilterKernel and LogDensityFilter. Distributed under GPL-3.0-or-later.
+#[derive(Clone, Copy)]
+pub(crate) enum PrimaryKernel {
+    MitchellSmooth,
+    Mitchell,
+    Gaussian,
+}
+
+impl PrimaryKernel {
+    pub(crate) fn supports_radius(self, radius: f64) -> bool {
+        match self {
+            Self::MitchellSmooth => radius == 0.0 || radius == 1.0,
+            Self::Mitchell | Self::Gaussian => (0.0..=1.0).contains(&radius),
+        }
+    }
+
+    pub(crate) fn build(self, radius: f64, oversample: usize) -> Kernel {
+        match self {
+            Self::MitchellSmooth => Kernel::mitchell_smooth(radius, oversample),
+            Self::Mitchell => Kernel::new(radius, oversample, 2.0, |t| {
+                mitchell(t, 1.0 / 3.0, 1.0 / 3.0)
+            }),
+            Self::Gaussian => Kernel::gaussian(radius, oversample),
+        }
+    }
+
+    pub(crate) fn sharpens(self) -> bool {
+        !matches!(self, Self::Gaussian)
+    }
+}
+
 pub(crate) struct Kernel {
     pub(crate) size: usize,
     pub(crate) weights: Vec<f64>,
@@ -8,7 +38,7 @@ pub(crate) struct Kernel {
 
 impl Kernel {
     pub(crate) fn mitchell_smooth(radius: f64, oversample: usize) -> Self {
-        Self::new(radius, oversample, 2.0, coefficient)
+        Self::new(radius, oversample, 2.0, |t| mitchell(t, 0.42, 0.29))
     }
 
     pub(crate) fn sine_pow10(radius: f64, oversample: usize) -> Self {
@@ -22,8 +52,8 @@ impl Kernel {
         })
     }
 
-    pub(crate) fn gaussian(oversample: usize) -> Self {
-        Self::new(0.75, oversample, 1.5, |x| {
+    pub(crate) fn gaussian(radius: f64, oversample: usize) -> Self {
+        Self::new(radius, oversample, 1.5, |x| {
             (-2.0 * x * x).exp() * (2.0 / std::f64::consts::PI).sqrt()
         })
     }
@@ -81,8 +111,7 @@ impl Kernel {
     }
 }
 
-fn coefficient(t: f64) -> f64 {
-    let (b, c) = (0.42, 0.29);
+fn mitchell(t: f64, b: f64, c: f64) -> f64 {
     let tt = t * t;
     if t < 1.0 {
         ((12.0 - 9.0 * b - 6.0 * c) * (t * tt)

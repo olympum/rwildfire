@@ -193,10 +193,10 @@ fn unsupported_variation_is_not_silently_discarded() {
 }
 
 #[test]
-fn zero_radius_kernel_requires_explicit_inactive_settings() {
+fn legacy_kernel_requires_an_explicit_radius_and_fixed_mode() {
     let source = include_str!("../../../fixtures/zero-radius-gaussian.flame");
     for modified in [
-        source.replace("filter=\"0.0\"", "filter=\"1.0\""),
+        source.replace("GAUSSIAN", "UNKNOWN"),
         source.replace(" filter=\"0.0\"", ""),
         source.replace("GLOBAL_SMOOTHING", "ADAPTIVE"),
     ] {

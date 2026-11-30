@@ -28,6 +28,7 @@ pub struct Scene {
     pub gamma: f64,
     pub threshold: f64,
     pub filter_radius: f64,
+    pub(crate) primary_kernel: crate::filter::PrimaryKernel,
     pub(crate) adaptive_filter: Option<AdaptiveFilter>,
     pub oversample: usize,
     pub layers: Vec<Layer>,
@@ -406,29 +407,42 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
     let gamma = number(n, "gamma", 4.)?;
     let threshold = number(n, "gamma_threshold", 0.04)?;
     let filter_radius = number(n, "filter", 0.0)?;
-    let adaptive_filter = match (n.attribute("filter_kernel"), n.attribute("filter_type")) {
-        (Some("GAUSSIAN" | "MITCHELL"), None | Some("GLOBAL_SMOOTHING" | "GLOBAL_SHARPENING"))
-            if n.attribute("filter").is_some() && filter_radius == 0.0 =>
-        {
-            // Java's FilterHolder is empty at radius zero regardless of these kernels.
-            number(n, "filter_sharpness", 4.0)?;
-            number(n, "filter_low_density", 0.025)?;
-            None
-        }
-        (Some("MITCHELL_SINEPOW"), None | Some("ADAPTIVE")) => Some(AdaptiveFilter {
-            sharpness: number(n, "filter_sharpness", 4.0)?,
-            low_density: number(n, "filter_low_density", 0.025)?,
-        }),
-        (None | Some("MITCHELL_SMOOTH"), None | Some("GLOBAL_SHARPENING"))
-            if n.attribute("filter_sharpness").is_none()
-                && n.attribute("filter_low_density").is_none() =>
-        {
-            None
-        }
-        _ => return Err("unsupported filter kernel, type or thresholds".into()),
-    };
-    if filter_radius != 0.0 && filter_radius != 1.0 {
-        return Err("only filter radii 0 and 1 are supported".into());
+    use crate::filter::PrimaryKernel;
+    let (primary_kernel, adaptive_filter) =
+        match (n.attribute("filter_kernel"), n.attribute("filter_type")) {
+            (
+                Some(kernel @ ("GAUSSIAN" | "MITCHELL")),
+                None | Some("GLOBAL_SMOOTHING" | "GLOBAL_SHARPENING"),
+            ) if n.attribute("filter").is_some() => {
+                // Thresholds are read but the fixed kernels never run the adaptive selector.
+                number(n, "filter_sharpness", 4.0)?;
+                number(n, "filter_low_density", 0.025)?;
+                (
+                    if kernel == "GAUSSIAN" {
+                        PrimaryKernel::Gaussian
+                    } else {
+                        PrimaryKernel::Mitchell
+                    },
+                    None,
+                )
+            }
+            (Some("MITCHELL_SINEPOW"), None | Some("ADAPTIVE")) => (
+                PrimaryKernel::MitchellSmooth,
+                Some(AdaptiveFilter {
+                    sharpness: number(n, "filter_sharpness", 4.0)?,
+                    low_density: number(n, "filter_low_density", 0.025)?,
+                }),
+            ),
+            (None | Some("MITCHELL_SMOOTH"), None | Some("GLOBAL_SHARPENING"))
+                if n.attribute("filter_sharpness").is_none()
+                    && n.attribute("filter_low_density").is_none() =>
+            {
+                (PrimaryKernel::MitchellSmooth, None)
+            }
+            _ => return Err("unsupported filter kernel, type or thresholds".into()),
+        };
+    if !primary_kernel.supports_radius(filter_radius) {
+        return Err("unsupported radius for filter kernel".into());
     }
     if !(1..=2048).contains(&width)
         || !(1..=2048).contains(&height)
@@ -516,6 +530,7 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
         gamma,
         threshold,
         filter_radius,
+        primary_kernel,
         adaptive_filter,
         oversample,
         layers,
