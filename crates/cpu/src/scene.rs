@@ -81,6 +81,15 @@ pub enum VariationKind {
     Spherical3D,
     Spherical,
     Cylinder,
+    NBlur {
+        edges: i32,
+        ratio_stripes: f64,
+        hole: f64,
+        circle: bool,
+        linear: bool,
+        equal: bool,
+        highlight: f64,
+    },
     RadialBlur {
         angle: f64,
     },
@@ -146,6 +155,7 @@ impl VariationKind {
         match self {
             Self::Spherical
             | Self::Cylinder
+            | Self::NBlur { .. }
             | Self::RadialBlur { .. }
             | Self::Curl { .. }
             | Self::GaussianBlur
@@ -181,6 +191,7 @@ impl VariationKind {
             Self::Spherical3D => "spherical3D",
             Self::Spherical => "spherical",
             Self::Cylinder => "cylinder",
+            Self::NBlur { .. } => "nBlur",
             Self::RadialBlur { .. } => "radial_blur",
             Self::Curl { .. } => "curl",
             Self::GaussianBlur => "gaussian_blur",
@@ -785,6 +796,16 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "spherical3D",
                 "spherical",
                 "cylinder",
+                "nBlur",
+                "nBlur_numEdges",
+                "nBlur_numStripes",
+                "nBlur_ratioStripes",
+                "nBlur_ratioHole",
+                "nBlur_circumCircle",
+                "nBlur_adjustToLinear",
+                "nBlur_equalBlur",
+                "nBlur_exactCalc",
+                "nBlur_highlightEdges",
                 "radial_blur",
                 "radial_blur_angle",
                 "curl",
@@ -944,6 +965,20 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             return Err("julian parameters require a julian variation".into());
         }
         for (kind, params) in [
+            (
+                "nBlur",
+                &[
+                    "nBlur_numEdges",
+                    "nBlur_numStripes",
+                    "nBlur_ratioStripes",
+                    "nBlur_ratioHole",
+                    "nBlur_circumCircle",
+                    "nBlur_adjustToLinear",
+                    "nBlur_equalBlur",
+                    "nBlur_exactCalc",
+                    "nBlur_highlightEdges",
+                ][..],
+            ),
             ("radial_blur", &["radial_blur_angle"][..]),
             ("curl", &["curl_c1", "curl_c2"][..]),
         ] {
@@ -960,6 +995,30 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "spherical3D" => VariationKind::Spherical3D,
                 "spherical" => VariationKind::Spherical,
                 "cylinder" => VariationKind::Cylinder,
+                "nBlur" => {
+                    let int = |key, default| {
+                        number(c, key, default).map(|v| (v.abs() + 0.5).copysign(v) as i32)
+                    };
+                    let flag = |key, default| int(key, default).map(|v| v > 0);
+                    if int("nBlur_numStripes", 0.0)? != 0 || flag("nBlur_exactCalc", 0.0)? {
+                        return Err("nBlur stripes and exact calculation are unsupported".into());
+                    }
+                    let edges = int("nBlur_numEdges", 3.0)?.max(3);
+                    if edges > 256 {
+                        return Err("nBlur supports at most 256 edges".into());
+                    }
+                    let circle = flag("nBlur_circumCircle", 0.0)?;
+                    let highlight = number(c, "nBlur_highlightEdges", 1.0)?.max(0.1);
+                    VariationKind::NBlur {
+                        edges,
+                        ratio_stripes: number(c, "nBlur_ratioStripes", 1.0)?.clamp(0.0, 2.0),
+                        hole: number(c, "nBlur_ratioHole", 0.0)?.clamp(0.0, 1.0),
+                        circle,
+                        linear: flag("nBlur_adjustToLinear", 1.0)?,
+                        equal: flag("nBlur_equalBlur", 1.0)?,
+                        highlight: if circle { 0.1 } else { highlight },
+                    }
+                }
                 "radial_blur" => VariationKind::RadialBlur {
                     angle: number(c, "radial_blur_angle", 0.5)?,
                 },

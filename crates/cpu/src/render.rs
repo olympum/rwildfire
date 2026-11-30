@@ -69,10 +69,92 @@ impl<const N: usize> BlurState<N> {
     }
 }
 
+struct NBlurGeometry {
+    mid: f64,
+    edge_tangent: f64,
+    sin: f64,
+    cos: f64,
+    arc_scale: f64,
+    arc_divisor: f64,
+    width: f64,
+}
+
+impl NBlurGeometry {
+    fn new(edges: i32, highlight: f64, linear: bool) -> Self {
+        let n = f64::from(edges);
+        let mid = std::f64::consts::TAU / n;
+        let half = mid / 2.0;
+        let arc_scale = (13.0 / crate::fast_pow::pow(n, 1.3)) * highlight;
+        let width = if linear {
+            let edge = if edges % 4 == 0 {
+                n / 2.0 - 1.0
+            } else {
+                (n / 2.0).floor()
+            };
+            crate::fast_sqrt::sqrt(2.0 - 2.0 * crate::fast_sin::cos(mid * edge)) / 2.0
+        } else {
+            1.0
+        };
+        Self {
+            mid,
+            edge_tangent: crate::fast_tan::tan(std::f64::consts::FRAC_PI_2 + half),
+            sin: crate::fast_sin::sin(half),
+            cos: crate::fast_sin::cos(half),
+            arc_scale,
+            arc_divisor: 2.0 * crate::fast_atan::atan(arc_scale / -2.0),
+            width,
+        }
+    }
+
+    fn sample(
+        &self,
+        rng: &mut Marsaglia,
+        edges: i32,
+        hole: f64,
+        circle: bool,
+        equal: bool,
+    ) -> [f64; 2] {
+        let arc = crate::fast_atan::atan(self.arc_scale * (rng.next() - 0.5));
+        let sector = (((rng.next() * 32767.0) as i32).min(32766)) % edges;
+        let angle = (arc / self.arc_divisor + 0.5 + f64::from(sector)) * self.mid;
+        let mut edge_angle = angle;
+        while edge_angle > self.mid {
+            edge_angle -= self.mid;
+        }
+        let tangent = crate::fast_tan::tan(edge_angle);
+        let ex = self.edge_tangent / (self.edge_tangent - tangent);
+        let ey = ex * tangent;
+        let outer = crate::fast_sqrt::sqrt(ex * ex + ey * ey);
+        let inner = hole * outer;
+        let outer_radius = if circle { 1.0 } else { outer };
+        let draw = |rng: &mut Marsaglia| {
+            let u = rng.next();
+            if equal {
+                crate::fast_sqrt::sqrt(u)
+            } else {
+                u
+            }
+        };
+        let mut radius = draw(rng) * outer_radius;
+        if radius < inner {
+            let width = if circle {
+                1.0 - inner + 1.0e-300
+            } else {
+                outer - inner
+            };
+            radius = inner + draw(rng) * width;
+        }
+        let x = crate::fast_sin::sin(angle) * radius;
+        let y = crate::fast_sin::cos(angle) * radius;
+        [self.cos * x - self.sin * y, self.sin * x + self.cos * y]
+    }
+}
+
 #[derive(Default)]
 struct VariationState {
     blur3d: Option<BlurState<4>>,
     radial_blur: Option<BlurState<4>>,
+    nblur: Option<NBlurGeometry>,
     pre_blur: Option<(f64, BlurState<6>)>,
 }
 
@@ -81,6 +163,14 @@ impl VariationState {
         let mut state = Self::default();
         for variation in &transform.variations {
             match variation.kind {
+                VariationKind::NBlur {
+                    edges,
+                    highlight,
+                    linear,
+                    ..
+                } => {
+                    state.nblur = Some(NBlurGeometry::new(edges, highlight, linear));
+                }
                 VariationKind::Blur3D => state.blur3d = Some(BlurState::new(rng)),
                 VariationKind::RadialBlur { .. } => state.radial_blur = Some(BlurState::new(rng)),
                 VariationKind::PreBlur => {
@@ -118,7 +208,7 @@ impl Point {
         let mut y = 0.0;
         let mut z = 0.0;
         for variation in &t.variations {
-            let amount = variation.amount;
+            let mut amount = variation.amount;
             match variation.kind {
                 VariationKind::PreBlur => continue,
                 VariationKind::Linear3D => {
@@ -179,6 +269,22 @@ impl Point {
                     let r = amount / (re * re + im * im);
                     x += (ax * re + ay * im) * r;
                     y += (ay * re - ax * im) * r;
+                }
+                VariationKind::NBlur {
+                    edges,
+                    hole,
+                    circle,
+                    equal,
+                    ..
+                } => {
+                    let geometry = variation_state
+                        .nblur
+                        .as_ref()
+                        .expect("initialized nBlur geometry");
+                    amount /= geometry.width;
+                    let [nx, ny] = geometry.sample(rng, edges, hole, circle, equal);
+                    x += amount * nx;
+                    y += amount * ny;
                 }
                 VariationKind::Cylinder => {
                     x += amount * crate::fast_sin::sin(ax);
