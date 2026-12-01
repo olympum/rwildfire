@@ -16,7 +16,7 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
-## Production CPU stills: whole-render-v54
+## Production CPU stills: whole-render-v55
 
 The ordered orbit trace covers ordinary YZ/ZX pre- and post-affines, including
 sub-tolerance translations on flat and full paths. `preserve-z` covers

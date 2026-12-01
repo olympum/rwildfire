@@ -133,6 +133,17 @@ pub enum VariationKind {
     Heart,
     Horseshoe,
     Cross,
+    MobiusDragon {
+        divisor: [f64; 2],
+        spread: [f64; 3],
+        offset: [f64; 2],
+        log_spread: f64,
+        line_enable: bool,
+        line_weight: f64,
+        mag_color: bool,
+        mag_color_scale: f64,
+        iterations: u8,
+    },
     Separation {
         x: f64,
         xinside: f64,
@@ -209,6 +220,7 @@ impl VariationKind {
             | Self::Elliptic { .. }
             | Self::JuliaN { .. } => true,
             Self::Linear3D
+            | Self::MobiusDragon { .. }
             | Self::Spherical3D
             | Self::Bubble
             | Self::Hemisphere
@@ -245,6 +257,7 @@ impl VariationKind {
             Self::Heart => "heart",
             Self::Horseshoe => "horseshoe",
             Self::Cross => "cross",
+            Self::MobiusDragon { .. } => "mobius_dragon_3D",
             Self::Separation { .. } => "separation",
             Self::Fan2 { .. } => "fan2",
             Self::Diamond => "diamond",
@@ -974,6 +987,21 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "horseshoe",
                 "cross",
                 "separation",
+                "mobius_dragon_3D",
+                "mobius_dragon_3D_re",
+                "mobius_dragon_3D_im",
+                "mobius_dragon_3D_x_spread",
+                "mobius_dragon_3D_y_spread",
+                "mobius_dragon_3D_z_spread",
+                "mobius_dragon_3D_x_add",
+                "mobius_dragon_3D_y_add",
+                "mobius_dragon_3D_log_spread",
+                "mobius_dragon_3D_line_enable",
+                "mobius_dragon_3D_line_weight",
+                "mobius_dragon_3D_line_color_shift",
+                "mobius_dragon_3D_mag_color",
+                "mobius_dragon_3D_mag_color_scale",
+                "mobius_dragon_3D_iterations",
                 "separation_x",
                 "separation_xinside",
                 "separation_y",
@@ -1128,6 +1156,28 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
         {
             return Err("splits parameters require a splits variation".into());
         }
+        if c.attribute("mobius_dragon_3D").is_none()
+            && [
+                "mobius_dragon_3D_re",
+                "mobius_dragon_3D_im",
+                "mobius_dragon_3D_x_spread",
+                "mobius_dragon_3D_y_spread",
+                "mobius_dragon_3D_z_spread",
+                "mobius_dragon_3D_x_add",
+                "mobius_dragon_3D_y_add",
+                "mobius_dragon_3D_log_spread",
+                "mobius_dragon_3D_line_enable",
+                "mobius_dragon_3D_line_weight",
+                "mobius_dragon_3D_line_color_shift",
+                "mobius_dragon_3D_mag_color",
+                "mobius_dragon_3D_mag_color_scale",
+                "mobius_dragon_3D_iterations",
+            ]
+            .iter()
+            .any(|key| c.attribute(*key).is_some())
+        {
+            return Err("mobius_dragon_3D parameters require the variation".into());
+        }
         if c.attribute("separation").is_none()
             && [
                 "separation_x",
@@ -1256,6 +1306,32 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "heart" => VariationKind::Heart,
                 "horseshoe" => VariationKind::Horseshoe,
                 "cross" => VariationKind::Cross,
+                "mobius_dragon_3D" => {
+                    let param =
+                        |name, default| number(c, &format!("mobius_dragon_3D_{name}"), default);
+                    let bounded = |name, default, max: i32| -> Result<i32, String> {
+                        let v = param(name, default)?;
+                        let rounded = (v.abs() + 0.5).copysign(v) as i32;
+                        Ok(rounded.clamp(0, max))
+                    };
+                    // The line branch changes color temporarily; the final assignment overwrites it.
+                    param("line_color_shift", 0.1)?;
+                    VariationKind::MobiusDragon {
+                        divisor: [param("re", 1.0)?, param("im", 0.0)?],
+                        spread: [
+                            param("x_spread", 1.0)?,
+                            param("y_spread", 0.0)?,
+                            param("z_spread", 0.0)?,
+                        ],
+                        offset: [param("x_add", 0.0)?, param("y_add", 0.0)?],
+                        log_spread: param("log_spread", 2.71828)?,
+                        line_enable: bounded("line_enable", 1.0, 1)? == 1,
+                        line_weight: param("line_weight", 0.125)?,
+                        mag_color: bounded("mag_color", 1.0, 1)? == 1,
+                        mag_color_scale: param("mag_color_scale", 0.5)?,
+                        iterations: bounded("iterations", 1.0, 24)? as u8,
+                    }
+                }
                 "separation" => VariationKind::Separation {
                     x: number(c, "separation_x", 0.5)?,
                     xinside: number(c, "separation_xinside", 0.05)?,
@@ -1364,6 +1440,26 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             return Err(format!(
                 "{name}_fx_priority requires a supported {name} variation"
             ));
+        }
+        if variations
+            .iter()
+            .any(|v| matches!(v.kind, VariationKind::MobiusDragon { .. }))
+            && variations
+                .iter()
+                .filter(|v| {
+                    !matches!(
+                        v.kind,
+                        VariationKind::PreBlur
+                            | VariationKind::PreCurl { .. }
+                            | VariationKind::Crop { .. }
+                    )
+                })
+                .count()
+                != 1
+        {
+            return Err(
+                "mobius_dragon_3D must be the sole ordinary variation on its transform".into(),
+            );
         }
         if weight < 0.
             || !(0.0..=1.0).contains(&color)

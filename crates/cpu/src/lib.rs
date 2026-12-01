@@ -1,6 +1,7 @@
 mod angle_reduce;
 pub mod backdrop;
 pub use backdrop::BackdropImage;
+mod dragon_tanh;
 mod fast_atan;
 mod fast_pow;
 mod fast_sin;
