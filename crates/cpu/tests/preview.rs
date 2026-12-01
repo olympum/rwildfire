@@ -2,6 +2,18 @@ mod support;
 use rwildfire_cpu::{render, scene::parse, RenderRequest, PREVIEW_SEED};
 
 #[test]
+fn cross_is_finite_on_the_exact_diagonal() {
+    let source = include_str!("../../../fixtures/zero-singular.flame");
+    let old = "coefs=\"0 0 0 0 -1 0\" linear3D=\"1.0\" curl3D=\"0.0\" curl3D_cx=\"1.0\" curl3D_cy=\"0.0\" curl3D_cz=\"0.0\"";
+    assert_eq!(source.matches(old).count(), 1);
+    let xml = source.replace(old, "coefs=\"0 0 0 0 0.25 -0.25\" cross=\"1e-150\"");
+    let scene = parse(&xml).unwrap();
+    let point = rwildfire_cpu::Sampler::new(&scene, 200, 150).step();
+    assert!((point.point[0] - 0.25).abs() < 1e-15, "{:?}", point.point);
+    assert!((point.point[1] + 0.25).abs() < 1e-15, "{:?}", point.point);
+}
+
+#[test]
 fn gamma_and_threshold_reject_negative_and_nonfinite_values() {
     let source = include_str!("../../../fixtures/solid-background-rgba.flame");
     for (field, original) in [("gamma", "4.0"), ("gamma_threshold", "0.04")] {

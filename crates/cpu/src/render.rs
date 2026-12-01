@@ -570,6 +570,12 @@ impl Point {
                     x += amount * (ax / radius) * crate::fast_sin::cos(radius);
                     y += amount * (ay / radius) * crate::fast_sin::sin(radius);
                 }
+                VariationKind::Cross => {
+                    let s = ax * ax - ay * ay;
+                    let r = amount * crate::fast_sqrt::sqrt(1.0 / (s * s + 1.0e-300));
+                    x += ax * r;
+                    y += ay * r;
+                }
                 VariationKind::Horseshoe => {
                     let radius = crate::fast_sqrt::sqrt(ax * ax + ay * ay) + 1.0e-300;
                     let sin_a = ax / radius;

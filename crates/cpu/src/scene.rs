@@ -131,6 +131,7 @@ pub enum VariationKind {
     },
     Heart,
     Horseshoe,
+    Cross,
     Fan2 {
         x: f64,
         y: f64,
@@ -192,6 +193,7 @@ impl VariationKind {
             | Self::Rectangles { .. }
             | Self::Heart
             | Self::Horseshoe
+            | Self::Cross
             | Self::Fan2 { .. }
             | Self::Diamond
             | Self::Popcorn
@@ -234,6 +236,7 @@ impl VariationKind {
             Self::Curl3D { .. } => "curl3D",
             Self::Heart => "heart",
             Self::Horseshoe => "horseshoe",
+            Self::Cross => "cross",
             Self::Fan2 { .. } => "fan2",
             Self::Diamond => "diamond",
             Self::Popcorn => "popcorn",
@@ -945,6 +948,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "curl3D_cz",
                 "heart",
                 "horseshoe",
+                "cross",
                 "fan2",
                 "fan2_x",
                 "fan2_y",
@@ -1213,6 +1217,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "swirl" => VariationKind::Swirl,
                 "heart" => VariationKind::Heart,
                 "horseshoe" => VariationKind::Horseshoe,
+                "cross" => VariationKind::Cross,
                 "fan2" => VariationKind::Fan2 {
                     x: number(c, "fan2_x", 0.5)?,
                     y: number(c, "fan2_y", 1.2)?,
