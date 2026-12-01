@@ -60,6 +60,45 @@ pub(crate) struct BackgroundTransform {
     pub(crate) weight: f64,
     pub(crate) affine: [f64; 6],
     pub(crate) swirl_n: i32,
+    pub(crate) pre_waves: Option<(f64, Waves22)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Waves22 {
+    pub(crate) scales: [f64; 2],
+    pub(crate) frequencies: [f64; 2],
+    pub(crate) shift: [bool; 2],
+    pub(crate) powers: [i32; 2],
+}
+
+const WAVES22_PARAMS: &[&str] = &[
+    "waves22_scalex",
+    "waves22_scaley",
+    "waves22_freqx",
+    "waves22_freqy",
+    "waves22_modex",
+    "waves22_modey",
+    "waves22_powerx",
+    "waves22_powery",
+];
+
+fn read_waves22(n: Element<'_, '_>) -> Result<Waves22, String> {
+    let param = |name, default| number(n, name, default);
+    Ok(Waves22 {
+        scales: [
+            param("waves22_scalex", 0.05)?,
+            param("waves22_scaley", 0.05)?,
+        ],
+        frequencies: [param("waves22_freqx", 7.0)?, param("waves22_freqy", 13.0)?],
+        shift: [
+            param("waves22_modex", 0.0)? >= 1.0,
+            param("waves22_modey", 0.0)? >= 1.0,
+        ],
+        powers: [
+            param("waves22_powerx", 2.0)? as i32,
+            param("waves22_powery", 2.0)? as i32,
+        ],
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -154,7 +193,9 @@ pub enum VariationKind {
         mag_color_scale: f64,
         iterations: u8,
     },
+    Xerf,
     Glynnia,
+    Waves22(Waves22),
     Waves2 {
         sx: f64,
         sy: f64,
@@ -289,6 +330,7 @@ impl VariationKind {
             | Self::Cross
             | Self::Acoth
             | Self::SqrtAtanh
+            | Self::Waves22(_)
             | Self::Waves2 { .. }
             | Self::Square
             | Self::PlusRecip { .. }
@@ -303,6 +345,7 @@ impl VariationKind {
             | Self::Inversion { .. }
             | Self::JuliaN { .. } => true,
             Self::Linear3D
+            | Self::Xerf
             | Self::Glynnia
             | Self::Mobius { .. }
             | Self::Flatten
@@ -353,7 +396,9 @@ impl VariationKind {
             Self::Acoth => "acoth",
             Self::SqrtAtanh => "sqrt_atanh",
             Self::MobiusDragon { .. } => "mobius_dragon_3D",
+            Self::Xerf => "xerf",
             Self::Glynnia => "glynnia",
+            Self::Waves22(_) => "waves22",
             Self::Waves2 { .. } => "waves2",
             Self::Square => "square",
             Self::Mobius { .. } => "mobius",
@@ -1187,7 +1232,17 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "pre_crop_bottom",
                 "pre_crop_scatter_area",
                 "pre_crop_zero",
+                "xerf",
                 "glynnia",
+                "waves22",
+                "waves22_scalex",
+                "waves22_scaley",
+                "waves22_freqx",
+                "waves22_freqy",
+                "waves22_modex",
+                "waves22_modey",
+                "waves22_powerx",
+                "waves22_powery",
                 "waves2",
                 "square",
                 "mobius",
@@ -1605,6 +1660,19 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 ][..],
             ),
             (
+                "waves22",
+                &[
+                    "waves22_scalex",
+                    "waves22_scaley",
+                    "waves22_freqx",
+                    "waves22_freqy",
+                    "waves22_modex",
+                    "waves22_modey",
+                    "waves22_powerx",
+                    "waves22_powery",
+                ][..],
+            ),
+            (
                 "waves2",
                 &[
                     "waves2_scalex",
@@ -1764,6 +1832,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                         iterations: bounded("iterations", 1.0, 24)? as u8,
                     }
                 }
+                "xerf" => VariationKind::Xerf,
                 "glynnia" => VariationKind::Glynnia,
                 "square" => VariationKind::Square,
                 "flatten" => VariationKind::Flatten,
@@ -1965,6 +2034,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                         ],
                     }
                 }
+                "waves22" => VariationKind::Waves22(read_waves22(c)?),
                 "waves2" => VariationKind::Waves2 {
                     sx: number(c, "waves2_scalex", 0.25)?,
                     sy: number(c, "waves2_scaley", 0.5)?,
@@ -2210,7 +2280,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
     })
 }
 fn read_background_transform(n: Element<'_, '_>) -> Result<BackgroundTransform, String> {
-    allowed(
+    allowed_with(
         n,
         &[
             "weight",
@@ -2231,7 +2301,10 @@ fn read_background_transform(n: Element<'_, '_>) -> Result<BackgroundTransform, 
             "swirl3D_wf",
             "swirl3D_wf_n",
             "swirl3D_wf_fx_priority",
+            "waves22",
+            "waves22_fx_priority",
         ],
+        |key, _| Ok(WAVES22_PARAMS.contains(&key)),
     )
     .map_err(|error| format!("unsupported bgxform: {error}"))?;
     if n.children().any(|child| child.is_element())
@@ -2264,8 +2337,22 @@ fn read_background_transform(n: Element<'_, '_>) -> Result<BackgroundTransform, 
     if !(0.0..=4.0).contains(&weight) || weight == 0.0 {
         return Err("unsupported bgxform weight (expected 0 < weight <= 4)".into());
     }
+    let pre_waves = if let Some(value) = n.attribute("waves22") {
+        if n.attribute("waves22_fx_priority") != Some("-1") {
+            return Err("unsupported bgxform waves22 priority (expected -1)".into());
+        }
+        Some((finite(value, "waves22")?, read_waves22(n)?))
+    } else {
+        if n.attribute("waves22_fx_priority").is_some()
+            || WAVES22_PARAMS.iter().any(|key| n.attribute(*key).is_some())
+        {
+            return Err("bgxform waves22 parameters require waves22".into());
+        }
+        None
+    };
     Ok(BackgroundTransform {
         weight,
+        pre_waves,
         affine: affine_plane(n, "coefs", true)?,
         swirl_n: number(n, "swirl3D_wf_n", 0.0)? as i32,
     })

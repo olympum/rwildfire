@@ -194,7 +194,46 @@ impl VariationState {
     }
 }
 
-// Signed finite exponents from the Hole2 document parameters.
+// Numerical Recipes Chebyshev fit, as evaluated by JWildfire MathLib.erf.
+fn xerf_component(value: f64, radius_sq: f64) -> f64 {
+    if value.abs() >= 2.0 {
+        return value / radius_sq;
+    }
+    let t = 1.0 / (1.0 + 0.5 * value.abs());
+    let polynomial = [
+        -0.82215223,
+        1.48851587,
+        -1.13520398,
+        0.27886807,
+        -0.18628806,
+        0.09678418,
+        0.37409196,
+        1.00002368,
+    ]
+    .into_iter()
+    .fold(0.17087277, |tail, coefficient| coefficient + t * tail);
+    let magnitude = 1.0 - t * crate::fast_pow::exp(-value * value - 1.26551223 + t * polynomial);
+    if value >= 0.0 {
+        magnitude
+    } else {
+        -magnitude
+    }
+}
+
+fn waves22([x, y]: [f64; 2], waves: crate::scene::Waves22, amount: f64) -> [f64; 2] {
+    std::array::from_fn(|i| {
+        let wave = crate::fast_sin::sin([y, x][i] * waves.frequencies[i]);
+        let base = if waves.shift[i] {
+            0.5 * (1.0 + wave)
+        } else {
+            wave
+        };
+        let offset = pow_signed(base, f64::from(waves.powers[i])) * waves.scales[i];
+        amount * ([x, y][i] + offset)
+    })
+}
+
+// Signed powers used by Hole2 and Waves22.
 fn pow_signed(base: f64, exponent: f64) -> f64 {
     if exponent == 2.0 {
         return base * base;
@@ -1041,6 +1080,11 @@ impl Point {
                     x += amount * (rng.next() - 0.5);
                     y += amount * (rng.next() - 0.5);
                 }
+                VariationKind::Waves22(waves) => {
+                    let [dx, dy] = waves22([ax, ay], waves, amount);
+                    x += dx;
+                    y += dy;
+                }
                 VariationKind::Waves2 { sx, sy, fx, fy } => {
                     x += amount * (ax + sx * crate::fast_sin::sin(ay * fx));
                     y += amount * (ay + sy * crate::fast_sin::sin(ax * fy));
@@ -1062,6 +1106,17 @@ impl Point {
                     if preserve_z {
                         z += amount * az;
                     }
+                }
+                VariationKind::Xerf => {
+                    let radius_sq = ax * ax + ay * ay + az * az;
+                    let radius_sq = if radius_sq <= 1.0e-300 {
+                        1.0e-300
+                    } else {
+                        radius_sq
+                    };
+                    x += xerf_component(ax, radius_sq) * amount;
+                    y += xerf_component(ay, radius_sq) * amount;
+                    z += xerf_component(az, radius_sq) * amount;
                 }
                 VariationKind::Glynnia => {
                     use crate::fast_sqrt::sqrt;
@@ -2279,7 +2334,13 @@ fn transformed_background_at(
                 &[1., 0., 0., 1., 0., 0.],
                 &[1., 0., 0., 1., 0., 0.],
             ];
-            let [ax, ay, _] = AffinePath::new(planes).apply([px, py, 0.0], planes);
+            let [mut ax, mut ay, _] = AffinePath::new(planes).apply([px, py, 0.0], planes);
+            if let Some((amount, waves)) = transform.pre_waves {
+                // Java's enforced-pre copy is read-only; the live affine point is the accumulator.
+                let [dx, dy] = waves22([ax, ay], waves, amount);
+                ax += dx;
+                ay += dy;
+            }
             let radius = crate::fast_sqrt::sqrt(ax * ax + ay * ay) + 1.0e-300;
             let angle = crate::fast_atan::atan2(ay, ax);
             let color = crate::fast_sin::sin(
