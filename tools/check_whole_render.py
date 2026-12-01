@@ -89,14 +89,14 @@ def check(source):
     linux_x86_64 = (host["system"], host["machine"]) == ("Linux", "x86_64")
     provenance = {
         "platform": host, "conditional_checks": {},
-        "suite": "whole-render-v63", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v64", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
         "width": WIDTH, "height": HEIGHT, "quality": QUALITY, "scenes": {},
     }
     scenes = {name: export / "resources/flames" / (name + ".flame") for name in SCENES}
-    for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "legacy-mitchell", "legacy-mitchell-smooth", "legacy-gaussian", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "zero-radius-sinepow", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank", "preserve-z", "elliptic", "pre-blur", "mobius-dragon", "smooth-palette", "post-stages", "hole-shapes", "w-boundary", "orbit-recovery", "complex-branches"):
+    for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "legacy-mitchell", "legacy-mitchell-smooth", "legacy-gaussian", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "zero-radius-sinepow", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank", "preserve-z", "elliptic", "pre-blur", "mobius-dragon", "smooth-palette", "post-stages", "hole-shapes", "w-boundary", "orbit-recovery", "complex-branches", "crop-hide-carry"):
         if name == "complex-branches" and not linux_x86_64:
             provenance["conditional_checks"]["complex-branches"] = "not_applicable"
             print("complex-branches: not applicable outside Linux x86-64", flush=True)
@@ -135,7 +135,7 @@ def check(source):
         scenes[name].write_text(modified, encoding="utf-8")
     for name, scene in scenes.items():
         layers = {"layer-rounds": 3, "orbit-recovery": 2}.get(name, 1)
-        oversample, radius = {"oversample-2": (2, 1), "oversample-3": (3, 0), "neutral-fields": (3, 0), "white-level": (3, 0), "perspective-alias": (3, 0), "inactive-dof": (3, 0), "camera-translation": (3, 0), "translation-only": (3, 0), "camera-bank": (3, 0), "preserve-z": (3, 0), "elliptic": (3, 0), "pre-blur": (3, 0), "zero-radius-gaussian": (3, 0), "zero-radius-sinepow": (3, 0), "oversample-3-filtered": (3, 1), "adaptive-mitchell": (2, 1), "tone-controls": (2, 1), "hole-shapes": (1, 0), "w-boundary": (1, 0), "orbit-recovery": (1, 0), "complex-branches": (1, 0)}.get(name, (1, 1))
+        oversample, radius = {"oversample-2": (2, 1), "oversample-3": (3, 0), "neutral-fields": (3, 0), "white-level": (3, 0), "perspective-alias": (3, 0), "inactive-dof": (3, 0), "camera-translation": (3, 0), "translation-only": (3, 0), "camera-bank": (3, 0), "preserve-z": (3, 0), "crop-hide-carry": (3, 0), "elliptic": (3, 0), "pre-blur": (3, 0), "zero-radius-gaussian": (3, 0), "zero-radius-sinepow": (3, 0), "oversample-3-filtered": (3, 1), "adaptive-mitchell": (2, 1), "tone-controls": (2, 1), "hole-shapes": (1, 0), "w-boundary": (1, 0), "orbit-recovery": (1, 0), "complex-branches": (1, 0)}.get(name, (1, 1))
         legacy_filter = {"legacy-mitchell": (0.75, "MITCHELL", 4),
                          "legacy-mitchell-smooth": (0.75, "MITCHELL_SMOOTH", 4),
                          "legacy-gaussian": (0.5, "GAUSSIAN", 1)}.get(name)
@@ -186,6 +186,37 @@ def check(source):
             return raster, rgb, hits, budget
 
         a = run("a", QUALITY)
+        if name == "crop-hide-carry":
+            text = scene.read_text(encoding="utf-8")
+            selector = 'pre_crop_zero="2"'
+            if text.count(selector) != 1:
+                raise oracle.OracleError("expected one out-of-range pre_crop_zero")
+
+            def crop_control(label, zero, scatter=0):
+                path = work / f"{name}-{label}.flame"
+                path.write_text(text.replace(selector, f'pre_crop_zero="{zero}" pre_crop_scatter_area="{scatter}"'),
+                                encoding="utf-8")
+                reference = run(label, QUALITY, source_flame=path)
+                record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
+                return path, reference
+
+            _, hide = crop_control("zero-clamped-high", 1)
+            compare(a, hide, "crop zero upper clamp", channels)
+            for edge in (-1, 1):
+                label = f"scatter-outside-{edge}"
+                path, scattered = crop_control(label, -2, 2 * edge)
+                _, clamped = crop_control(f"scatter-clamped-{edge}", 0, edge)
+                compare(clamped, scattered, label + " Java setter clamps", channels)
+                if a[0] == scattered[0] or a[1] == scattered[1]:
+                    raise oracle.OracleError("crop hide and scatter must differ in raster and RGB")
+                prefix = work / f"{name}-rust-{label}"
+                subprocess.run([
+                    "cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu",
+                    "--example", "capture_whole_render", "--", str(path), str(prefix),
+                    str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS),
+                ], check=True, timeout=120)
+                compare(scattered, read_capture(prefix, QUALITY, layers, oversample, radius, channels), label, channels)
+            print(f"{name}: Java setter clamp controls and Rust scatter captures match exactly", flush=True)
         if name == "pre-blur":
             text = scene.read_text(encoding="utf-8")
             omitted, fields = re.subn(r' (?:linear3D|pre_blur)_fx_priority="[^"]*"', "", text)
