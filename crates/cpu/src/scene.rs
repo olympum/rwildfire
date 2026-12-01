@@ -53,8 +53,15 @@ pub struct Layer {
     pub(crate) smooth_gradient: bool,
     pub transforms: Vec<Transform>,
     pub(crate) final_transforms: Vec<Transform>,
+    pub(crate) background_transforms: Vec<BackgroundTransform>,
     pub palette: [[u8; 3]; 256],
 }
+pub(crate) struct BackgroundTransform {
+    pub(crate) weight: f64,
+    pub(crate) affine: [f64; 6],
+    pub(crate) swirl_n: i32,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum DrawMode {
     Normal,
@@ -929,6 +936,18 @@ fn parse_still(xml: &str, density_radius_zero: bool, linux_corpus: bool) -> Resu
     } else {
         vec![read_layer(n, 1.0, 1.0)?]
     };
+    if layers
+        .iter()
+        .any(|layer| !layer.background_transforms.is_empty())
+        && (!layered
+            || layers.len() != 1
+            || saturation != 1.0
+            || n.attribute("background_image")
+                .is_some_and(|v| !v.is_empty())
+            || gradient.is_some())
+    {
+        return Err("bgxform requires a single-layer jwf-flame with solid background and default saturation".into());
+    }
     Ok(Scene {
         width,
         height,
@@ -1006,12 +1025,14 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
     let mut transforms = Vec::new();
     let mut final_transforms = Vec::new();
     let mut finals = Vec::new();
+    let mut background_transforms = Vec::new();
     let mut palette = None;
     let mut xforms = Vec::new();
     for c in child_elements(n)? {
         match c.tag_name().name() {
             "xform" => xforms.push(c),
             "finalxform" => finals.push(c),
+            "bgxform" => background_transforms.push(read_background_transform(c)?),
             "palette" if palette.is_none() => palette = Some(read_palette(c)?),
             name => return Err(format!("unsupported or duplicate flame child: {name}")),
         }
@@ -2010,9 +2031,68 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
         },
         transforms,
         final_transforms,
+        background_transforms,
         palette: palette.ok_or("missing palette")?,
     })
 }
+fn read_background_transform(n: Element<'_, '_>) -> Result<BackgroundTransform, String> {
+    allowed(
+        n,
+        &[
+            "weight",
+            "color_type",
+            "color",
+            "symmetry",
+            "material",
+            "material_speed",
+            "mod_gamma",
+            "mod_gamma_speed",
+            "mod_contrast",
+            "mod_contrast_speed",
+            "mod_saturation",
+            "mod_saturation_speed",
+            "mod_hue",
+            "mod_hue_speed",
+            "coefs",
+            "swirl3D_wf",
+            "swirl3D_wf_n",
+            "swirl3D_wf_fx_priority",
+        ],
+    )
+    .map_err(|error| format!("unsupported bgxform: {error}"))?;
+    if n.children().any(|child| child.is_element())
+        || !matches!(n.attribute("color_type"), Some("DIFFUSION" | "NONE"))
+        || number(n, "swirl3D_wf_fx_priority", 0.0)? != 0.0
+        || finite(&required(n, "swirl3D_wf")?, "swirl3D_wf")? == 0.0
+    {
+        return Err("unsupported bgxform variation, color mode or priority".into());
+    }
+    for key in [
+        "color",
+        "symmetry",
+        "material",
+        "material_speed",
+        "mod_gamma",
+        "mod_gamma_speed",
+        "mod_contrast",
+        "mod_contrast_speed",
+        "mod_saturation",
+        "mod_saturation_speed",
+        "mod_hue",
+        "mod_hue_speed",
+    ] {
+        let value = number(n, key, 0.0)?;
+        if !matches!(key, "color" | "symmetry") && value != 0.0 {
+            return Err(format!("unsupported bgxform {key}"));
+        }
+    }
+    Ok(BackgroundTransform {
+        weight: number(n, "weight", 0.0)?,
+        affine: affine_plane(n, "coefs", true)?,
+        swirl_n: number(n, "swirl3D_wf_n", 0.0)? as i32,
+    })
+}
+
 fn read_palette(n: Element<'_, '_>) -> Result<[[u8; 3]; 256], String> {
     allowed(n, &["count", "format"])?;
     if n.attribute("count") != Some("256") || n.attribute("format") != Some("RGB") {

@@ -2154,11 +2154,15 @@ fn shade(
                     })
                     .sum::<f64>()
             };
-            let background = background_at(scene, x, y, width, height);
+            let background = transformed_background_at(scene, x, y, width, height);
             if intensity <= 0.0 {
-                pixels.extend(saturate(background, saturation));
+                // Java SimpleImage packs unclamped background ints when the
+                // foreground is empty; high channel bits can reach their neighbors.
+                let [r, g, b] = background;
+                let [a, r, g, b] = ((r << 16) | (g << 8) | b).to_be_bytes();
+                pixels.extend(saturate([r, g, b], saturation));
                 if with_alpha {
-                    pixels.push(0);
+                    pixels.push(a);
                 }
                 continue;
             }
@@ -2180,8 +2184,8 @@ fn shade(
                 } else {
                     scaled
                 };
-                let backdrop = (u16::from(255 - alpha_byte) * u16::from(background)) >> 8;
-                ((mixed + 0.5) as u8).saturating_add(backdrop as u8)
+                let backdrop = i32::from(255 - alpha_byte).wrapping_mul(background) >> 8;
+                ((mixed + 0.5) as i32).wrapping_add(backdrop).clamp(0, 255) as u8
             });
             pixels.extend(saturate(composite, saturation));
             if with_alpha {
@@ -2190,6 +2194,45 @@ fn shade(
         }
     }
     pixels
+}
+
+fn transformed_background_at(
+    scene: &Scene,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+) -> [i32; 3] {
+    let mut rgb = background_at(scene, x, y, width, height).map(i32::from);
+    if scene.layers[0].background_transforms.is_empty() {
+        return rgb;
+    }
+    let size = crate::fast_sqrt::sqrt((width * width + height * height) as f64) * 0.5;
+    let scale = 1.41 / scene.zoom;
+    let px = (x as f64 - (width - 1) as f64 * 0.5) / size * scale;
+    let py = (y as f64 - (height - 1) as f64 * 0.5) / size * scale;
+    for layer in &scene.layers {
+        for transform in &layer.background_transforms {
+            let planes = [
+                &transform.affine,
+                &[1., 0., 0., 1., 0., 0.],
+                &[1., 0., 0., 1., 0., 0.],
+            ];
+            let [ax, ay, _] = AffinePath::new(planes).apply([px, py, 0.0], planes);
+            let radius = crate::fast_sqrt::sqrt(ax * ax + ay * ay) + 1.0e-300;
+            let angle = crate::fast_atan::atan2(ay, ax);
+            let color = crate::fast_sin::sin(
+                6.0 * crate::fast_sin::cos(radius) - f64::from(transform.swirl_n) * angle,
+            )
+            .abs();
+            let index = ((color * 254.0 + 0.5) as usize).min(255);
+            for (dest, value) in rgb.iter_mut().zip(layer.palette[index]) {
+                *dest = (f64::from(*dest) + (f64::from(value) * 200.0 / 256.0) * transform.weight)
+                    as i32;
+            }
+        }
+    }
+    rgb
 }
 
 // JWildfire LogDensityFilter.calculateBGColor, evaluated in output-pixel coordinates.
