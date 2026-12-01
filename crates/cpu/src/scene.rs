@@ -1324,7 +1324,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                             param("z_spread", 0.0)?,
                         ],
                         offset: [param("x_add", 0.0)?, param("y_add", 0.0)?],
-                        log_spread: param("log_spread", 2.71828)?,
+                        log_spread: param("log_spread", 271_828.0 / 100_000.0)?,
                         line_enable: bounded("line_enable", 1.0, 1)? == 1,
                         line_weight: param("line_weight", 0.125)?,
                         mag_color: bounded("mag_color", 1.0, 1)? == 1,
