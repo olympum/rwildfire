@@ -16,7 +16,7 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
-## Production CPU stills: whole-render-v50
+## Production CPU stills: whole-render-v51
 
 The RGBA background fixture compares zero gamma, zero threshold, and both
 at zero against Java. Each must change the decoded RGBA but not the raster.
