@@ -533,21 +533,41 @@ fn active_adaptive_filter_indicator_is_rejected() {
 }
 
 #[test]
-fn explicit_neutral_fields_load_but_active_values_do_not() {
+fn neutral_fields_load_and_report_specific_unsupported_values() {
     let source = include_str!("../../../fixtures/neutral-fields.flame");
     assert!(parse(source).is_ok());
-    for (key, neutral, active) in [
-        ("smooth_gradient", "0", "true"),
-        ("estimator_enabled", "0", "1"),
-        ("saturation", "1.0", "NaN"),
+    for (old, new, expected) in [
+        (
+            r#"smooth_gradient="0""#,
+            r#"smooth_gradient="true""#,
+            "expected smooth_gradient 0 or 1",
+        ),
+        (
+            r#"estimator_enabled="0""#,
+            r#"estimator_enabled="1""#,
+            "unsupported non-default estimator_enabled",
+        ),
     ] {
-        let text = source.replace(
-            &format!("{key}=\"{neutral}\""),
-            &format!("{key}=\"{active}\""),
+        assert_eq!(
+            parse(&source.replace(old, new)).err().as_deref(),
+            Some(expected)
         );
-        assert!(
-            matches!(parse(&text), Err(error) if error.contains(key)),
-            "{key}"
+    }
+}
+
+#[test]
+fn saturation_accepts_finite_nondefault_values_and_rejects_nonfinite_values() {
+    let source = include_str!("../../../fixtures/neutral-fields.flame");
+    let with_saturation =
+        |value: &str| source.replace(r#"saturation="1.0""#, &format!(r#"saturation="{value}""#));
+    assert_eq!(parse(&with_saturation("0.5")).unwrap().saturation, 0.5);
+    for (input, expected) in [
+        ("NaN", "invalid saturation: NaN"),
+        ("inf", "invalid saturation: inf"),
+    ] {
+        assert_eq!(
+            parse(&with_saturation(input)).err().as_deref(),
+            Some(expected)
         );
     }
 }
