@@ -36,7 +36,7 @@ public class SceneV1Probe {
           throw new AssertionError("unexpected priority for " + name);
         }
         out.printf(Locale.ROOT, "variation %s %s", name, v.getAmount());
-        int paramCount = name.equals("nBlur") ? 9 : (name.equals("splits") || name.equals("pre_crop") || name.equals("post_crop")) ? 6 : name.equals("pdj") ? 4 : (name.equals("rectangles") || name.equals("fan2") || name.equals("julian") || name.equals("curl") || name.equals("pre_curl") || name.equals("line")) ? 2 : (name.equals("curl3D") || name.equals("scry2")) ? 3 : (name.equals("julia3D") || name.equals("elliptic") || name.equals("radial_blur")) ? 1 : 0;
+        int paramCount = name.equals("nBlur") ? 9 : (name.equals("splits") || name.equals("pre_crop") || name.equals("post_crop")) ? 6 : (name.equals("pdj") || name.equals("waves2")) ? 4 : name.equals("mobius") ? 8 : (name.equals("rectangles") || name.equals("fan2") || name.equals("julian") || name.equals("curl") || name.equals("pre_curl") || name.equals("line")) ? 2 : (name.equals("curl3D") || name.equals("scry2")) ? 3 : (name.equals("julia3D") || name.equals("elliptic") || name.equals("radial_blur")) ? 1 : 0;
         if (paramCount > 0) {
           Object[] params = v.getFunc().getParameterValues();
           if (params.length != paramCount) throw new AssertionError("unexpected parameter count for " + name);

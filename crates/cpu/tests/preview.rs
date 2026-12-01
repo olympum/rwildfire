@@ -783,6 +783,25 @@ fn layered_editor_curve_metadata_requires_explicit_disabled_flag() {
 }
 
 #[test]
+fn batch_variations_reject_orphans_and_flatten_priority_override() {
+    let source = include_str!("../../../fixtures/preserve-z.flame");
+    for (field, replacement, expected) in [
+        ("waves2=\"0.11\"", "", "waves2 parameters require"),
+        ("mobius=\"0.015\"", "", "mobius parameters require"),
+        (
+            "flatten_fx_priority=\"1\"",
+            "flatten_fx_priority=\"0\"",
+            "unsupported flatten priority override",
+        ),
+    ] {
+        assert_eq!(source.matches(field).count(), 1);
+        assert!(
+            matches!(parse(&source.replace(field, replacement)), Err(e) if e.contains(expected))
+        );
+    }
+}
+
+#[test]
 fn layered_resolution_reports_full_rounds() {
     let scene = parse(include_str!("../../../fixtures/layer-rounds.flame")).unwrap();
     let still = RenderRequest::new(160, 120, 20, PREVIEW_SEED)
