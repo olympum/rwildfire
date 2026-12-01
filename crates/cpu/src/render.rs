@@ -290,29 +290,6 @@ fn affine_identity_tolerance_controls_linear_path_but_not_full_translations() {
     );
 }
 
-fn complex_mag_inv(re: f64, im: f64) -> f64 {
-    let mag2 = re * re + im * im;
-    if mag2 < 1e-100 {
-        1.0
-    } else {
-        1.0 / mag2
-    }
-}
-
-// Complex.AtanH divides first, then takes the regularized complex log.
-fn complex_atanh(re: f64, im: f64) -> [f64; 2] {
-    let dr = -(re - 1.0);
-    let di = -im;
-    let nr = re + 1.0;
-    let inv = complex_mag_inv(dr, di);
-    let re = (im * di + nr * dr) * inv;
-    let im = (im * dr - nr * di) * inv;
-    [
-        (0.5 * (re * re + im * im + 1e-20).ln()) * 0.5,
-        (0.0 + im.atan2(re)) * 0.5,
-    ]
-}
-
 impl Point {
     fn apply(
         &mut self,
@@ -637,13 +614,6 @@ impl Point {
                     let radius = crate::fast_sqrt::sqrt(ax * ax + ay * ay) + 1.0e-300;
                     x += amount * (ax / radius) * crate::fast_sin::cos(radius);
                     y += amount * (ay / radius) * crate::fast_sin::sin(radius);
-                }
-                VariationKind::Acoth => {
-                    let inv = complex_mag_inv(ax, ay);
-                    let [re, im] = complex_atanh(ax * inv, -ay * inv);
-                    let scale = amount * std::f64::consts::FRAC_2_PI;
-                    x += im * scale;
-                    y += re * scale;
                 }
                 VariationKind::Separation {
                     x: sx,
