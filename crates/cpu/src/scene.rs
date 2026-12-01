@@ -157,6 +157,25 @@ pub enum VariationKind {
         coeffs: [f64; 8],
     },
     Flatten,
+    PostPointCrop {
+        offset: [f64; 3],
+        width: [f64; 3],
+        hide: bool,
+        restore: bool,
+    },
+    PostCircleCrop {
+        center: [f64; 2],
+        radius: f64,
+        scatter: f64,
+        hide: bool,
+    },
+    PostMirror {
+        axis: [bool; 3],
+        shift: [f64; 3],
+        scale: [f64; 2],
+        color_shift: [f64; 3],
+    },
+    PostSpherical,
     Separation {
         x: f64,
         xinside: f64,
@@ -238,6 +257,10 @@ impl VariationKind {
             | Self::Glynnia
             | Self::Mobius { .. }
             | Self::Flatten
+            | Self::PostPointCrop { .. }
+            | Self::PostCircleCrop { .. }
+            | Self::PostMirror { .. }
+            | Self::PostSpherical
             | Self::MobiusDragon { .. }
             | Self::Spherical3D
             | Self::Bubble
@@ -281,6 +304,10 @@ impl VariationKind {
             Self::Square => "square",
             Self::Mobius { .. } => "mobius",
             Self::Flatten => "flatten",
+            Self::PostPointCrop { .. } => "post_point_crop",
+            Self::PostCircleCrop { .. } => "post_circlecrop",
+            Self::PostMirror { .. } => "post_mirror_wf",
+            Self::PostSpherical => "post_spherical",
             Self::Separation { .. } => "separation",
             Self::Fan2 { .. } => "fan2",
             Self::Diamond => "diamond",
@@ -1086,6 +1113,34 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "square",
                 "mobius",
                 "flatten",
+                "post_point_crop",
+                "post_point_crop_x_offset",
+                "post_point_crop_y_offset",
+                "post_point_crop_z_offset",
+                "post_point_crop_point_hide_enable",
+                "post_point_crop_point_crop_enable",
+                "post_point_crop_x_width",
+                "post_point_crop_y_width",
+                "post_point_crop_z_width",
+                "post_circlecrop",
+                "post_circlecrop_radius",
+                "post_circlecrop_x",
+                "post_circlecrop_y",
+                "post_circlecrop_scatter_area",
+                "post_circlecrop_zero",
+                "post_mirror_wf",
+                "post_mirror_wf_xaxis",
+                "post_mirror_wf_yaxis",
+                "post_mirror_wf_zaxis",
+                "post_mirror_wf_xshift",
+                "post_mirror_wf_yshift",
+                "post_mirror_wf_zshift",
+                "post_mirror_wf_xscale",
+                "post_mirror_wf_yscale",
+                "post_mirror_wf_xcolorshift",
+                "post_mirror_wf_ycolorshift",
+                "post_mirror_wf_zcolorshift",
+                "post_spherical",
                 "waves2_scalex",
                 "waves2_scaley",
                 "waves2_freqx",
@@ -1271,6 +1326,45 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             ("scry2", &["scry2_sides", "scry2_star", "scry2_circle"][..]),
             ("line", &["line_delta", "line_phi"][..]),
             (
+                "post_point_crop",
+                &[
+                    "post_point_crop_x_offset",
+                    "post_point_crop_y_offset",
+                    "post_point_crop_z_offset",
+                    "post_point_crop_point_hide_enable",
+                    "post_point_crop_point_crop_enable",
+                    "post_point_crop_x_width",
+                    "post_point_crop_y_width",
+                    "post_point_crop_z_width",
+                ][..],
+            ),
+            (
+                "post_circlecrop",
+                &[
+                    "post_circlecrop_radius",
+                    "post_circlecrop_x",
+                    "post_circlecrop_y",
+                    "post_circlecrop_scatter_area",
+                    "post_circlecrop_zero",
+                ][..],
+            ),
+            (
+                "post_mirror_wf",
+                &[
+                    "post_mirror_wf_xaxis",
+                    "post_mirror_wf_yaxis",
+                    "post_mirror_wf_zaxis",
+                    "post_mirror_wf_xshift",
+                    "post_mirror_wf_yshift",
+                    "post_mirror_wf_zshift",
+                    "post_mirror_wf_xscale",
+                    "post_mirror_wf_yscale",
+                    "post_mirror_wf_xcolorshift",
+                    "post_mirror_wf_ycolorshift",
+                    "post_mirror_wf_zcolorshift",
+                ][..],
+            ),
+            (
                 "waves2",
                 &[
                     "waves2_scalex",
@@ -1423,6 +1517,68 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "glynnia" => VariationKind::Glynnia,
                 "square" => VariationKind::Square,
                 "flatten" => VariationKind::Flatten,
+                "post_spherical" => VariationKind::PostSpherical,
+                "post_point_crop" => VariationKind::PostPointCrop {
+                    offset: [
+                        number(c, "post_point_crop_x_offset", 0.0)?,
+                        number(c, "post_point_crop_y_offset", 0.0)?,
+                        number(c, "post_point_crop_z_offset", 0.0)?,
+                    ],
+                    width: [
+                        number(c, "post_point_crop_x_width", 0.0)?,
+                        number(c, "post_point_crop_y_width", 0.0)?,
+                        number(c, "post_point_crop_z_width", 0.0)?,
+                    ],
+                    hide: number(c, "post_point_crop_point_hide_enable", 1.0)? >= 1.0,
+                    restore: number(c, "post_point_crop_point_crop_enable", 1.0)? >= 1.0,
+                },
+                "post_circlecrop" => {
+                    let zero = number(c, "post_circlecrop_zero", 1.0)?;
+                    VariationKind::PostCircleCrop {
+                        center: [
+                            number(c, "post_circlecrop_x", 0.0)?,
+                            number(c, "post_circlecrop_y", 0.0)?,
+                        ],
+                        radius: number(c, "post_circlecrop_radius", 1.0)?,
+                        scatter: number(c, "post_circlecrop_scatter_area", 0.0)?.clamp(-1.0, 1.0),
+                        hide: (zero.abs() + 0.5).copysign(zero) as i32 == 1,
+                    }
+                }
+                "post_mirror_wf" => {
+                    let axis = |key| {
+                        number(
+                            c,
+                            key,
+                            if key == "post_mirror_wf_xaxis" {
+                                1.0
+                            } else {
+                                0.0
+                            },
+                        )
+                        .map(|v| v >= 0.5)
+                    };
+                    VariationKind::PostMirror {
+                        axis: [
+                            axis("post_mirror_wf_xaxis")?,
+                            axis("post_mirror_wf_yaxis")?,
+                            axis("post_mirror_wf_zaxis")?,
+                        ],
+                        shift: [
+                            number(c, "post_mirror_wf_xshift", 0.0)?,
+                            number(c, "post_mirror_wf_yshift", 0.0)?,
+                            number(c, "post_mirror_wf_zshift", 0.0)?,
+                        ],
+                        scale: [
+                            number(c, "post_mirror_wf_xscale", 1.0)?,
+                            number(c, "post_mirror_wf_yscale", 1.0)?,
+                        ],
+                        color_shift: [
+                            number(c, "post_mirror_wf_xcolorshift", 0.0)?,
+                            number(c, "post_mirror_wf_ycolorshift", 0.0)?,
+                            number(c, "post_mirror_wf_zcolorshift", 0.0)?,
+                        ],
+                    }
+                }
                 "waves2" => VariationKind::Waves2 {
                     sx: number(c, "waves2_scalex", 0.25)?,
                     sy: number(c, "waves2_scaley", 0.5)?,
@@ -1533,7 +1689,12 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     VariationKind::PreBlur
                     | VariationKind::PreCurl { .. }
                     | VariationKind::Crop { post: false, .. } => -1,
-                    VariationKind::Crop { post: true, .. } | VariationKind::Flatten => 1,
+                    VariationKind::Crop { post: true, .. }
+                    | VariationKind::Flatten
+                    | VariationKind::PostPointCrop { .. }
+                    | VariationKind::PostCircleCrop { .. }
+                    | VariationKind::PostMirror { .. }
+                    | VariationKind::PostSpherical => 1,
                     _ => 0,
                 };
                 if priority.parse::<i32>().ok() != Some(native) {
@@ -1562,6 +1723,10 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                             | VariationKind::PreCurl { .. }
                             | VariationKind::Crop { .. }
                             | VariationKind::Flatten
+                            | VariationKind::PostPointCrop { .. }
+                            | VariationKind::PostCircleCrop { .. }
+                            | VariationKind::PostMirror { .. }
+                            | VariationKind::PostSpherical
                     )
                 })
                 .count()
@@ -1582,6 +1747,10 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                             | VariationKind::PreCurl { .. }
                             | VariationKind::Crop { .. }
                             | VariationKind::Flatten
+                            | VariationKind::PostPointCrop { .. }
+                            | VariationKind::PostCircleCrop { .. }
+                            | VariationKind::PostMirror { .. }
+                            | VariationKind::PostSpherical
                     )
             })
         {

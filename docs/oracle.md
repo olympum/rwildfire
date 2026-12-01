@@ -16,7 +16,7 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
-## Production CPU stills: whole-render-v57
+## Production CPU stills: whole-render-v58
 
 The ordered orbit trace covers ordinary YZ/ZX pre- and post-affines, including
 sub-tolerance translations on flat and full paths. `preserve-z` covers
@@ -24,6 +24,8 @@ final-transform affine planes under 3D projection. `final-chain` checks
 that omitting final chaos rows leaves the Java raster and RGB unchanged.
 The ordered orbit and `preserve-z` final also exercise `separation`.
 `smooth-palette` checks interpolated RGB and NONE-final color carry; `layer-rounds` mixes a smooth layer with discrete layers at fractional weights.
+`post-stages` checks the post spherical map, the point crop’s saved
+coordinates and color, axis reflection and palette shifts, and circle scattering.
 The ordered orbit and pitched `preserve-z` still check Glynnia, Waves2,
 Square, Möbius, and the post-variation Flatten operation.
 The ordered orbit checks Möbius Dragon coordinates and scalar color. The

@@ -158,6 +158,7 @@ struct VariationState {
     radial_blur: Option<BlurState<4>>,
     nblur: Option<NBlurGeometry>,
     pre_blur: Option<BlurState<6>>,
+    point_crop_previous: [f64; 4],
 }
 
 impl VariationState {
@@ -350,7 +351,11 @@ impl Point {
                 VariationKind::PreBlur
                 | VariationKind::PreCurl { .. }
                 | VariationKind::Crop { .. }
-                | VariationKind::Flatten => continue,
+                | VariationKind::Flatten
+                | VariationKind::PostPointCrop { .. }
+                | VariationKind::PostCircleCrop { .. }
+                | VariationKind::PostMirror { .. }
+                | VariationKind::PostSpherical => continue,
                 VariationKind::Scry | VariationKind::Scry2 { .. } => {
                     let (radius, squared) = if let VariationKind::Scry2 {
                         sides,
@@ -806,8 +811,86 @@ impl Point {
             }
         }
         for v in &t.variations {
-            if matches!(v.kind, VariationKind::Flatten) {
-                z = 0.0;
+            match v.kind {
+                VariationKind::Flatten => z = 0.0,
+                VariationKind::PostSpherical => {
+                    let scale = v.amount / (x * x + y * y + 1.0e-300);
+                    x *= scale;
+                    y *= scale;
+                }
+                VariationKind::PostCircleCrop {
+                    center: [cx, cy],
+                    radius,
+                    scatter,
+                    hide,
+                } => {
+                    x -= cx;
+                    y -= cy;
+                    let escaped = crate::fast_sqrt::sqrt(x * x + y * y) > radius;
+                    let scattered = radius + rng.next() * 0.5 * scatter;
+                    self.hidden = escaped && hide;
+                    [x, y] = if self.hidden {
+                        [0.0, 0.0]
+                    } else if escaped {
+                        let angle = crate::fast_atan::atan2(y, x);
+                        [
+                            v.amount * scattered * crate::fast_sin::cos(angle) + cx,
+                            v.amount * scattered * crate::fast_sin::sin(angle) + cy,
+                        ]
+                    } else {
+                        [v.amount * x + cx, v.amount * y + cy]
+                    };
+                }
+                VariationKind::PostPointCrop {
+                    offset: [ox, oy, oz],
+                    width: [wx, wy, wz],
+                    hide,
+                    restore,
+                } => {
+                    let within = |d: f64, w: f64| d <= w && d >= -w;
+                    let hit = if wx + wy + wz != 0.0 {
+                        within(x - ox, wx) || within(y - oy, wy) || (z != 0.0 && within(z - oz, wz))
+                    } else {
+                        x == ox && y == oy && z == oz
+                    };
+                    if hide {
+                        self.hidden = hit;
+                    }
+                    if hit {
+                        if restore {
+                            [x, y, z, color] = variation_state.point_crop_previous;
+                        }
+                    } else {
+                        if restore {
+                            variation_state.point_crop_previous = [x, y, z, color];
+                        }
+                        if preserve_z {
+                            z += v.amount * az;
+                        }
+                    }
+                }
+                VariationKind::PostMirror {
+                    axis,
+                    shift,
+                    scale: [sx, sy],
+                    color_shift,
+                } if v.amount.abs() > 1e-8 => {
+                    if axis[0] && rng.next() < 0.5 {
+                        x = sx * (-x - shift[0]);
+                        y *= sy;
+                        color = (color + color_shift[0]) % 1.0;
+                    }
+                    if axis[1] && rng.next() < 0.5 {
+                        x *= sx;
+                        y = sy * (-y - shift[1]);
+                        color = (color + color_shift[1]) % 1.0;
+                    }
+                    if axis[2] && rng.next() < 0.5 {
+                        z = -z - shift[2];
+                        color = (color + color_shift[2]) % 1.0;
+                    }
+                }
+                _ => {}
             }
             if let VariationKind::Crop {
                 post: true,

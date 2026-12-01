@@ -802,6 +802,48 @@ fn batch_variations_reject_orphans_and_flatten_priority_override() {
 }
 
 #[test]
+fn post_stages_reject_orphan_parameters_and_priority_overrides() {
+    let source = include_str!("../../../fixtures/post-stages.flame");
+    for (field, replacement, expected) in [
+        (
+            r#"post_circlecrop="0.94""#,
+            "",
+            "post_circlecrop parameters require",
+        ),
+        (
+            r#"post_point_crop="0.09""#,
+            "",
+            "post_point_crop parameters require",
+        ),
+        (
+            r#"post_mirror_wf="1""#,
+            "",
+            "post_mirror_wf parameters require",
+        ),
+        (
+            r#"post_spherical="0.18""#,
+            r#"post_spherical_fx_priority="1""#,
+            "requires a supported post_spherical variation",
+        ),
+        (
+            r#"post_spherical="0.18""#,
+            r#"post_spherical="0.18" post_spherical_fx_priority="0""#,
+            "unsupported post_spherical priority override",
+        ),
+    ] {
+        assert_eq!(source.matches(field).count(), 1);
+        assert!(
+            matches!(parse(&source.replace(field, replacement)), Err(e) if e.contains(expected))
+        );
+    }
+    let native = source.replace(
+        r#"post_spherical="0.18""#,
+        r#"post_spherical="0.18" post_spherical_fx_priority="1""#,
+    );
+    assert!(parse(&native).is_ok());
+}
+
+#[test]
 fn layered_resolution_reports_full_rounds() {
     let scene = parse(include_str!("../../../fixtures/layer-rounds.flame")).unwrap();
     let still = RenderRequest::new(160, 120, 20, PREVIEW_SEED)
