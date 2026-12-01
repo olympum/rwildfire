@@ -349,7 +349,8 @@ impl Point {
             match variation.kind {
                 VariationKind::PreBlur
                 | VariationKind::PreCurl { .. }
-                | VariationKind::Crop { .. } => continue,
+                | VariationKind::Crop { .. }
+                | VariationKind::Flatten => continue,
                 VariationKind::Scry | VariationKind::Scry2 { .. } => {
                     let (radius, squared) = if let VariationKind::Scry2 {
                         sides,
@@ -677,6 +678,62 @@ impl Point {
                         z += amount * az;
                     }
                 }
+                VariationKind::Square => {
+                    x += amount * (rng.next() - 0.5);
+                    y += amount * (rng.next() - 0.5);
+                }
+                VariationKind::Waves2 { sx, sy, fx, fy } => {
+                    x += amount * (ax + sx * crate::fast_sin::sin(ay * fx));
+                    y += amount * (ay + sy * crate::fast_sin::sin(ax * fy));
+                }
+                VariationKind::Mobius {
+                    coeffs: [ar, ai, br, bi, cr, ci, dr, di],
+                } => {
+                    let ur = ar * ax - ai * ay + br;
+                    let ui = ar * ay + ai * ax + bi;
+                    let vr = cr * ax - ci * ay + dr;
+                    let vi = cr * ay + ci * ax + di;
+                    let denominator = vr * vr + vi * vi;
+                    if denominator == 0.0 {
+                        continue;
+                    }
+                    let scale = amount / denominator;
+                    x += scale * (ur * vr + ui * vi);
+                    y += scale * (ui * vr - ur * vi);
+                    if preserve_z {
+                        z += amount * az;
+                    }
+                }
+                VariationKind::Glynnia => {
+                    use crate::fast_sqrt::sqrt;
+                    let r = sqrt(ax * ax + ay * ay);
+                    let d = r + ax;
+                    let dx = if rng.next() > 0.5 {
+                        let root = sqrt(d);
+                        if root == 0.0 {
+                            continue;
+                        }
+                        let scale = amount * sqrt(2.0) / 2.0;
+                        y -= scale / root * ay;
+                        scale * root
+                    } else {
+                        let norm = sqrt(r * (ay * ay + d * d));
+                        if norm == 0.0 {
+                            continue;
+                        }
+                        let scale = amount / norm;
+                        y += scale * ay;
+                        scale * d
+                    };
+                    if r >= 1.0 {
+                        x += dx;
+                    } else {
+                        x -= dx;
+                    }
+                    if preserve_z {
+                        z += amount * az;
+                    }
+                }
                 VariationKind::Separation {
                     x: sx,
                     xinside,
@@ -749,6 +806,9 @@ impl Point {
             }
         }
         for v in &t.variations {
+            if matches!(v.kind, VariationKind::Flatten) {
+                z = 0.0;
+            }
             if let VariationKind::Crop {
                 post: true,
                 bounds,

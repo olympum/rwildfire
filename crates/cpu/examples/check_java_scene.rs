@@ -118,6 +118,10 @@ fn verify(xml: &str, reference: &str) {
                     dshear,
                 } => vec![v.amount, x, y, lshear, rshear, ushear, dshear],
                 VariationKind::Fan2 { x, y } => vec![v.amount, x, y],
+                VariationKind::Waves2 { sx, sy, fx, fy } => vec![v.amount, sx, sy, fx, fy],
+                VariationKind::Mobius {
+                    coeffs: [ar, ai, br, bi, cr, ci, dr, di],
+                } => vec![v.amount, ar, br, cr, dr, ai, bi, ci, di],
                 _ => vec![v.amount],
             };
             exact(

@@ -145,6 +145,18 @@ pub enum VariationKind {
         mag_color_scale: f64,
         iterations: u8,
     },
+    Glynnia,
+    Waves2 {
+        sx: f64,
+        sy: f64,
+        fx: f64,
+        fy: f64,
+    },
+    Square,
+    Mobius {
+        coeffs: [f64; 8],
+    },
+    Flatten,
     Separation {
         x: f64,
         xinside: f64,
@@ -213,6 +225,8 @@ impl VariationKind {
             | Self::Heart
             | Self::Horseshoe
             | Self::Cross
+            | Self::Waves2 { .. }
+            | Self::Square
             | Self::Separation { .. }
             | Self::Fan2 { .. }
             | Self::Diamond
@@ -221,6 +235,9 @@ impl VariationKind {
             | Self::Elliptic { .. }
             | Self::JuliaN { .. } => true,
             Self::Linear3D
+            | Self::Glynnia
+            | Self::Mobius { .. }
+            | Self::Flatten
             | Self::MobiusDragon { .. }
             | Self::Spherical3D
             | Self::Bubble
@@ -259,6 +276,11 @@ impl VariationKind {
             Self::Horseshoe => "horseshoe",
             Self::Cross => "cross",
             Self::MobiusDragon { .. } => "mobius_dragon_3D",
+            Self::Glynnia => "glynnia",
+            Self::Waves2 { .. } => "waves2",
+            Self::Square => "square",
+            Self::Mobius { .. } => "mobius",
+            Self::Flatten => "flatten",
             Self::Separation { .. } => "separation",
             Self::Fan2 { .. } => "fan2",
             Self::Diamond => "diamond",
@@ -1059,6 +1081,23 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "pre_crop_bottom",
                 "pre_crop_scatter_area",
                 "pre_crop_zero",
+                "glynnia",
+                "waves2",
+                "square",
+                "mobius",
+                "flatten",
+                "waves2_scalex",
+                "waves2_scaley",
+                "waves2_freqx",
+                "waves2_freqy",
+                "mobius_re_a",
+                "mobius_im_a",
+                "mobius_re_b",
+                "mobius_im_b",
+                "mobius_re_c",
+                "mobius_im_c",
+                "mobius_re_d",
+                "mobius_im_d",
                 "post_crop",
                 "post_crop_left",
                 "post_crop_right",
@@ -1232,6 +1271,28 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             ("scry2", &["scry2_sides", "scry2_star", "scry2_circle"][..]),
             ("line", &["line_delta", "line_phi"][..]),
             (
+                "waves2",
+                &[
+                    "waves2_scalex",
+                    "waves2_scaley",
+                    "waves2_freqx",
+                    "waves2_freqy",
+                ][..],
+            ),
+            (
+                "mobius",
+                &[
+                    "mobius_re_a",
+                    "mobius_im_a",
+                    "mobius_re_b",
+                    "mobius_im_b",
+                    "mobius_re_c",
+                    "mobius_im_c",
+                    "mobius_re_d",
+                    "mobius_im_d",
+                ][..],
+            ),
+            (
                 "nBlur",
                 &[
                     "nBlur_numEdges",
@@ -1359,6 +1420,27 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                         iterations: bounded("iterations", 1.0, 24)? as u8,
                     }
                 }
+                "glynnia" => VariationKind::Glynnia,
+                "square" => VariationKind::Square,
+                "flatten" => VariationKind::Flatten,
+                "waves2" => VariationKind::Waves2 {
+                    sx: number(c, "waves2_scalex", 0.25)?,
+                    sy: number(c, "waves2_scaley", 0.5)?,
+                    fx: number(c, "waves2_freqx", std::f64::consts::FRAC_PI_2)?,
+                    fy: number(c, "waves2_freqy", std::f64::consts::FRAC_PI_4)?,
+                },
+                "mobius" => VariationKind::Mobius {
+                    coeffs: [
+                        number(c, "mobius_re_a", 0.1)?,
+                        number(c, "mobius_im_a", 0.2)?,
+                        number(c, "mobius_re_b", 0.2)?,
+                        number(c, "mobius_im_b", -0.12)?,
+                        number(c, "mobius_re_c", -0.15)?,
+                        number(c, "mobius_im_c", -0.15)?,
+                        number(c, "mobius_re_d", 0.21)?,
+                        number(c, "mobius_im_d", 0.1)?,
+                    ],
+                },
                 "separation" => VariationKind::Separation {
                     x: number(c, "separation_x", 0.5)?,
                     xinside: number(c, "separation_xinside", 0.05)?,
@@ -1451,7 +1533,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     VariationKind::PreBlur
                     | VariationKind::PreCurl { .. }
                     | VariationKind::Crop { post: false, .. } => -1,
-                    VariationKind::Crop { post: true, .. } => 1,
+                    VariationKind::Crop { post: true, .. } | VariationKind::Flatten => 1,
                     _ => 0,
                 };
                 if priority.parse::<i32>().ok() != Some(native) {
@@ -1479,6 +1561,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                         VariationKind::PreBlur
                             | VariationKind::PreCurl { .. }
                             | VariationKind::Crop { .. }
+                            | VariationKind::Flatten
                     )
                 })
                 .count()
@@ -1498,6 +1581,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                         VariationKind::PreBlur
                             | VariationKind::PreCurl { .. }
                             | VariationKind::Crop { .. }
+                            | VariationKind::Flatten
                     )
             })
         {
