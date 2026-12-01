@@ -16,7 +16,7 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
-## Production CPU stills: whole-render-v62
+## Production CPU stills: whole-render-v63
 
 `orbit-recovery` checks Java’s nonfinite-orbit warm-up against the shared
 production RNG across two layers, with and without projection jitter.

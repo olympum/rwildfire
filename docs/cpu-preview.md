@@ -85,6 +85,8 @@ post-affine matrix, respectively. Their `zero` mode hides an out-of-bounds
 point without stopping the orbit. Only native priorities are supported.
 
 `separation` is supported with native priority and conditional preserve-Z.
+`acoth` and `sqrt_atanh` use the pinned Java complex logarithm on Linux x86-64
+and are rejected on other platforms.
 `mobius_dragon_3D` supports ordinary and final transforms as their sole
 ordinary variation, with supported pre/post variations allowed.
 

@@ -231,6 +231,29 @@ fn pow_signed(base: f64, exponent: f64) -> f64 {
     }
 }
 
+fn complex_mag_inv(re: f64, im: f64) -> f64 {
+    let mag2 = re * re + im * im;
+    if mag2 < 1e-100 {
+        1.0
+    } else {
+        1.0 / mag2
+    }
+}
+
+// Complex.AtanH divides first, then takes the regularized complex log.
+fn complex_atanh(re: f64, im: f64) -> [f64; 2] {
+    let dr = -(re - 1.0);
+    let di = -im;
+    let nr = re + 1.0;
+    let inv = complex_mag_inv(dr, di);
+    let re = (im * di + nr * dr) * inv;
+    let im = (im * dr - nr * di) * inv;
+    [
+        (0.5 * crate::java_log::log(re * re + im * im + 1e-20)) * 0.5,
+        (0.0 + libm::atan2(im, re)) * 0.5,
+    ]
+}
+
 fn complex_radius(x: f64, y: f64) -> f64 {
     let (mut lo, mut hi) = (x.abs(), y.abs());
     if lo > hi {
@@ -964,6 +987,28 @@ impl Point {
                     }
                     if preserve_z {
                         z += amount * az;
+                    }
+                }
+                VariationKind::Acoth => {
+                    let inv = complex_mag_inv(ax, ay);
+                    let [re, im] = complex_atanh(ax * inv, -ay * inv);
+                    let scale = amount * std::f64::consts::FRAC_2_PI;
+                    x += im * scale;
+                    y += re * scale;
+                }
+                VariationKind::SqrtAtanh => {
+                    let rad = complex_radius(ax, ay);
+                    let sign = if ay < 0.0 { -1.0 } else { 1.0 };
+                    let [re, im] =
+                        complex_atanh((0.5 * (rad + ax)).sqrt(), sign * (0.5 * (rad - ax)).sqrt());
+                    let scale = amount * std::f64::consts::FRAC_2_PI;
+                    let (dx, dy) = (re * scale, im * scale);
+                    if rng.next() < 0.5 {
+                        x += dx;
+                        y += dy;
+                    } else {
+                        x += -dx;
+                        y += -dy;
                     }
                 }
                 VariationKind::Separation {
