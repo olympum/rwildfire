@@ -154,6 +154,8 @@ impl NBlurGeometry {
 
 #[derive(Default)]
 struct VariationState {
+    affine: AffinePath,
+    post: AffinePath,
     blur3d: Option<BlurState<4>>,
     radial_blur: Option<BlurState<4>>,
     nblur: Option<NBlurGeometry>,
@@ -163,7 +165,15 @@ struct VariationState {
 
 impl VariationState {
     fn new(transform: &Transform, rng: &mut Marsaglia) -> Self {
-        let mut state = Self::default();
+        let mut state = Self {
+            affine: AffinePath::new([
+                &transform.affine,
+                &transform.affine_yz_zx[0],
+                &transform.affine_yz_zx[1],
+            ]),
+            post: AffinePath::new(transform.post.each_ref()),
+            ..Self::default()
+        };
         for variation in &transform.variations {
             match variation.kind {
                 VariationKind::NBlur {
@@ -374,41 +384,65 @@ fn crop(
     ([amount * x, amount * y], false)
 }
 
-// JWildfire selects identity, XY-only, or full affine. In the full path
-// every translation is added after all active plane multiplications.
-fn affine_planes([mut x, mut y, mut z]: [f64; 3], [xy, yz, zx]: [[f64; 6]; 3]) -> [f64; 3] {
-    let active = |plane: [f64; 6]| {
-        plane
-            .into_iter()
-            .zip([1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
-            .any(|(v, id)| (v - id).abs() > 1.0e-8)
-    };
-    let pair = |u, v, [a, b, c, d, _, _]: [f64; 6]| [a * u + c * v, b * u + d * v];
-    let (has_xy, has_yz, has_zx) = (active(xy), active(yz), active(zx));
-    if !has_yz && !has_zx {
-        return if has_xy {
-            let [x, y] = pair(x, y, xy);
-            [x + xy[4], y + xy[5], z]
-        } else {
-            [x, y, z]
-        };
+// Classify against the scene borrowed by the orbit, not at parse time:
+// callers can still change its public coefficients before creating a sampler.
+#[derive(Clone, Copy, Default)]
+enum AffinePath {
+    #[default]
+    Identity,
+    Xy,
+    Full([bool; 3]),
+}
+
+impl AffinePath {
+    fn new(planes: [&[f64; 6]; 3]) -> Self {
+        let active = planes.map(|plane| {
+            plane
+                .iter()
+                .zip([1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+                .any(|(v, id)| (v - id).abs() > 1.0e-8)
+        });
+        match active {
+            [false, false, false] => Self::Identity,
+            [true, false, false] => Self::Xy,
+            _ => Self::Full(active),
+        }
     }
-    if has_xy {
-        [x, y] = pair(x, y, xy);
+
+    #[inline]
+    fn apply(self, [mut x, mut y, mut z]: [f64; 3], [xy, yz, zx]: [&[f64; 6]; 3]) -> [f64; 3] {
+        let pair = |u, v, &[a, b, c, d, _, _]: &[f64; 6]| [a * u + c * v, b * u + d * v];
+        match self {
+            Self::Identity => [x, y, z],
+            Self::Xy => {
+                let [x, y] = pair(x, y, xy);
+                [x + xy[4], y + xy[5], z]
+            }
+            Self::Full([has_xy, has_yz, has_zx]) => {
+                if has_xy {
+                    [x, y] = pair(x, y, xy);
+                }
+                if has_yz {
+                    [y, z] = pair(y, z, yz);
+                }
+                if has_zx {
+                    [x, z] = pair(x, z, zx);
+                }
+                // The full path includes every translation, even from inactive planes.
+                [x + xy[4] + zx[4], y + xy[5] + yz[4], z + yz[5] + zx[5]]
+            }
+        }
     }
-    if has_yz {
-        [y, z] = pair(y, z, yz);
-    }
-    if has_zx {
-        [x, z] = pair(x, z, zx);
-    }
-    [x + xy[4] + zx[4], y + xy[5] + yz[4], z + yz[5] + zx[5]]
 }
 
 #[cfg(test)]
 #[test]
 fn affine_identity_tolerance_controls_linear_path_but_not_full_translations() {
     let point = [0.25, 0.5, 0.75];
+    let affine_planes = |point, planes: [[f64; 6]; 3]| {
+        let planes = planes.each_ref();
+        AffinePath::new(planes).apply(point, planes)
+    };
     let near = [1.0, 0.0, 0.0, 1.0, 5e-9, -5e-9];
     let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
     assert_eq!(affine_planes(point, [near, identity, identity]), point);
@@ -429,8 +463,10 @@ impl Point {
         preserve_z: bool,
     ) {
         let [_, _, d, e, tx, ty] = t.affine;
-        let [yz, zx] = t.affine_yz_zx;
-        let [mut ax, mut ay, az] = affine_planes([self.x, self.y, self.z], [t.affine, yz, zx]);
+        let [yz, zx] = t.affine_yz_zx.each_ref();
+        let [mut ax, mut ay, az] = variation_state
+            .affine
+            .apply([self.x, self.y, self.z], [&t.affine, yz, zx]);
         // Pre-stage order also determines which variation consumes the next draw.
         for v in &t.variations {
             match v.kind {
@@ -1217,7 +1253,7 @@ impl Point {
                 self.hidden = hidden;
             }
         }
-        [self.x, self.y, self.z] = affine_planes([x, y, z], t.post);
+        [self.x, self.y, self.z] = variation_state.post.apply([x, y, z], t.post.each_ref());
         self.color = color;
         if t.diffuse_color {
             self.palette_color = Some(self.color);

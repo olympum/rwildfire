@@ -2,6 +2,22 @@ mod support;
 use rwildfire_cpu::{render, scene::parse, RenderRequest, PREVIEW_SEED};
 
 #[test]
+fn sampler_uses_affine_planes_mutated_after_parsing() {
+    let palette = "808080".repeat(256);
+    let source = format!(
+        r#"<flame size="40 30" center="0 0" scale="12">
+        <xform weight="1" color="0.5" coefs="1 0 0 1 0 0" linear3D="1" />
+        <palette count="256" format="RGB">{palette}</palette>
+    </flame>"#
+    );
+    let mut scene = parse(&source).unwrap();
+    let transform = &mut scene.layers[0].transforms[0];
+    transform.affine = [0.0, 0.0, 0.0, 0.0, 0.25, 0.5];
+    let sample = rwildfire_cpu::Sampler::new(&scene, 40, 30).step();
+    assert_eq!(sample.point, [0.25, 0.5]);
+}
+
+#[test]
 fn affine_planes_reject_nonfinite_and_incomplete_coefficients() {
     let source = include_str!("../../../fixtures/preserve-z.flame");
     assert!(parse(source).is_ok());
