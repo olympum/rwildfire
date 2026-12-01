@@ -866,6 +866,8 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "color",
                 "symmetry",
                 "color_type",
+                "material",
+                "material_speed",
                 "opacity",
                 "mod_gamma",
                 "mod_gamma_speed",
@@ -1013,6 +1015,12 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 finite(&required(c, "color")?, "color")?,
             )
         };
+        // Material does not enter the supported nonsolid raster. Only admit defaults.
+        for key in ["material", "material_speed"] {
+            if number(c, key, 0.0)? != 0.0 {
+                return Err(format!("unsupported nonzero {key}"));
+            }
+        }
         let symmetry = number(c, "symmetry", 0.)?;
         let diffuse_color = match c.attribute("color_type") {
             None | Some("UNSET") => !is_final,

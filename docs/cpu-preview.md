@@ -120,6 +120,9 @@ The gate records the original and modified input hashes.
 previous color (initially black). Missing or `UNSET` means diffusion on
 ordinary transforms and none on final transforms. Finals may change the
 plotted color without changing the orbit color. Other modes are rejected.
+For ordinary and final transforms, `material` and `material_speed` may be
+omitted or set to finite zero. Nonzero material settings and solid rendering
+remain unsupported.
 
 The `chaos` attribute takes one nonnegative multiplier per ordinary transform,
 in XML order. The previous transform’s row multiplies the destination weights
