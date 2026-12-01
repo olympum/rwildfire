@@ -313,37 +313,6 @@ fn complex_atanh(re: f64, im: f64) -> [f64; 2] {
     ]
 }
 
-// The bundled FastMath.hypot uses scaled sums of squares, not libc hypot.
-fn complex_radius(re: f64, im: f64) -> f64 {
-    let (mut lo, mut hi) = (re.abs(), im.abs());
-    if lo.is_infinite() || hi.is_infinite() {
-        return f64::INFINITY;
-    }
-    if lo.is_nan() || hi.is_nan() {
-        return f64::NAN;
-    }
-    if hi < lo {
-        std::mem::swap(&mut lo, &mut hi);
-    }
-    if hi - lo == hi {
-        return hi;
-    }
-    const BIG: f64 = f64::from_bits((1023 + 750) << 52);
-    const SMALL: f64 = f64::from_bits((1023 - 750) << 52);
-    let scale = if lo > f64::from_bits((1023 + 450) << 52) {
-        lo *= SMALL;
-        hi *= SMALL;
-        BIG
-    } else if hi < f64::from_bits((1023 - 450) << 52) {
-        lo *= BIG;
-        hi *= BIG;
-        SMALL
-    } else {
-        1.0
-    };
-    scale * crate::fast_sqrt::sqrt(lo * lo + hi * hi)
-}
-
 impl Point {
     fn apply(
         &mut self,
@@ -675,21 +644,6 @@ impl Point {
                     let scale = amount * std::f64::consts::FRAC_2_PI;
                     x += im * scale;
                     y += re * scale;
-                }
-                VariationKind::SqrtAtanh => {
-                    let rad = complex_radius(ax, ay);
-                    let sign = if ay < 0.0 { -1.0 } else { 1.0 };
-                    let [re, im] =
-                        complex_atanh((0.5 * (rad + ax)).sqrt(), sign * (0.5 * (rad - ax)).sqrt());
-                    let scale = amount * std::f64::consts::FRAC_2_PI;
-                    let (dx, dy) = (re * scale, im * scale);
-                    if rng.next() < 0.5 {
-                        x += dx;
-                        y += dy;
-                    } else {
-                        x += -dx;
-                        y += -dy;
-                    }
                 }
                 VariationKind::Separation {
                     x: sx,

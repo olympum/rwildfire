@@ -134,7 +134,6 @@ pub enum VariationKind {
     Horseshoe,
     Cross,
     Acoth,
-    SqrtAtanh,
     Separation {
         x: f64,
         xinside: f64,
@@ -204,7 +203,6 @@ impl VariationKind {
             | Self::Horseshoe
             | Self::Cross
             | Self::Acoth
-            | Self::SqrtAtanh
             | Self::Separation { .. }
             | Self::Fan2 { .. }
             | Self::Diamond
@@ -250,7 +248,6 @@ impl VariationKind {
             Self::Horseshoe => "horseshoe",
             Self::Cross => "cross",
             Self::Acoth => "acoth",
-            Self::SqrtAtanh => "sqrt_atanh",
             Self::Separation { .. } => "separation",
             Self::Fan2 { .. } => "fan2",
             Self::Diamond => "diamond",
@@ -980,7 +977,6 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "horseshoe",
                 "cross",
                 "acoth",
-                "sqrt_atanh",
                 "separation",
                 "separation_x",
                 "separation_xinside",
@@ -1265,7 +1261,6 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "horseshoe" => VariationKind::Horseshoe,
                 "cross" => VariationKind::Cross,
                 "acoth" => VariationKind::Acoth,
-                "sqrt_atanh" => VariationKind::SqrtAtanh,
                 "separation" => VariationKind::Separation {
                     x: number(c, "separation_x", 0.5)?,
                     xinside: number(c, "separation_xinside", 0.05)?,
