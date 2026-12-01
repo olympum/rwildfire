@@ -413,6 +413,52 @@ fn unsupported_variation_is_not_silently_discarded() {
 }
 
 #[test]
+fn mitchell_smooth_three_quarters_requires_fixed_sharpening() {
+    let source = include_str!("../../../fixtures/legacy-mitchell-smooth.flame");
+    assert!(parse(source).is_ok());
+    assert!(parse(&source.replace(" filter_type=\"GLOBAL_SHARPENING\"", "")).is_ok());
+    for (old, new, diagnostic) in [
+        (
+            "MITCHELL_SMOOTH\" filter_type=\"GLOBAL_SHARPENING",
+            "MITCHELL_SINEPOW\" filter_type=\"ADAPTIVE",
+            "unsupported radius",
+        ),
+        (
+            " filter_kernel=\"MITCHELL_SMOOTH\"",
+            "",
+            "unsupported filter kernel",
+        ),
+        (
+            "GLOBAL_SHARPENING",
+            "GLOBAL_SMOOTHING",
+            "unsupported filter kernel",
+        ),
+        (
+            "filter=\"0.75\"",
+            "filter=\"0.5\"",
+            "unsupported filter kernel",
+        ),
+        (
+            "filter_sharpness=\"2.75\"",
+            "filter_sharpness=\"NaN\"",
+            "filter_sharpness",
+        ),
+    ] {
+        let invalid = source.replace(old, new);
+        assert_ne!(source, invalid);
+        assert!(
+            matches!(parse(&invalid), Err(e) if e.contains(diagnostic)),
+            "{new}: {diagnostic}"
+        );
+    }
+    let mut adaptive = parse(include_str!("../../../fixtures/adaptive-mitchell.flame")).unwrap();
+    adaptive.filter_radius = 0.75;
+    assert!(
+        matches!(RenderRequest::from_scene(&adaptive, 160, 120, 20, PREVIEW_SEED).resolve(&adaptive), Err(e) if e.contains("unsupported radius"))
+    );
+}
+
+#[test]
 fn legacy_kernel_requires_an_explicit_radius_and_fixed_mode() {
     let source = include_str!("../../../fixtures/zero-radius-gaussian.flame");
     for modified in [

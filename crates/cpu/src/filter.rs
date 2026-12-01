@@ -12,7 +12,7 @@ pub(crate) enum PrimaryKernel {
 impl PrimaryKernel {
     pub(crate) fn supports_radius(self, radius: f64) -> bool {
         match self {
-            Self::MitchellSmooth => radius == 0.0 || radius == 1.0,
+            Self::MitchellSmooth => matches!(radius, 0.0 | 0.75 | 1.0),
             Self::SinePow10 => radius == 0.0,
             Self::Mitchell | Self::Gaussian => (0.0..=1.0).contains(&radius),
         }

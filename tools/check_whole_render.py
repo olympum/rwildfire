@@ -84,14 +84,14 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v45", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v46", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
         "width": WIDTH, "height": HEIGHT, "quality": QUALITY, "scenes": {},
     }
     scenes = {name: export / "resources/flames" / (name + ".flame") for name in SCENES}
-    for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "legacy-mitchell", "legacy-gaussian", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "zero-radius-sinepow", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank", "preserve-z", "elliptic", "pre-blur"):
+    for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "legacy-mitchell", "legacy-mitchell-smooth", "legacy-gaussian", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "zero-radius-sinepow", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank", "preserve-z", "elliptic", "pre-blur"):
         scenes[name] = oracle.ROOT / "fixtures" / (name + ".flame")
     for name, dimensions, rgba in (
         ("image-backdrop-scaled", (7, 5), False),
@@ -108,6 +108,7 @@ def check(source):
         layers = 3 if name == "layer-rounds" else 1
         oversample, radius = {"oversample-2": (2, 1), "oversample-3": (3, 0), "neutral-fields": (3, 0), "white-level": (3, 0), "perspective-alias": (3, 0), "inactive-dof": (3, 0), "camera-translation": (3, 0), "translation-only": (3, 0), "camera-bank": (3, 0), "preserve-z": (3, 0), "elliptic": (3, 0), "pre-blur": (3, 0), "zero-radius-gaussian": (3, 0), "zero-radius-sinepow": (3, 0), "oversample-3-filtered": (3, 1), "adaptive-mitchell": (2, 1), "tone-controls": (2, 1)}.get(name, (1, 1))
         legacy_filter = {"legacy-mitchell": (0.75, "MITCHELL", 4),
+                         "legacy-mitchell-smooth": (0.75, "MITCHELL_SMOOTH", 4),
                          "legacy-gaussian": (0.5, "GAUSSIAN", 1)}.get(name)
         expected_border = None
         if legacy_filter:
@@ -155,6 +156,16 @@ def check(source):
             return raster, rgb, hits, budget
 
         a = run("a", QUALITY)
+        if name == "legacy-mitchell-smooth":
+            text = scene.read_text(encoding="utf-8")
+            omitted = text.replace(' filter_type="GLOBAL_SHARPENING"', "")
+            if omitted == text:
+                raise oracle.OracleError("missing fixed sharpening type")
+            path = work / "legacy-mitchell-smooth-omitted-type.flame"
+            path.write_text(omitted, encoding="utf-8")
+            compare(a, run("omitted-type", QUALITY, source_flame=path), "omitted Mitchell Smooth filter type", channels)
+            record["runs"]["omitted-type"]["input_sha256"] = oracle.sha256_file(path)
+            print(f"{name}: omitted filter type matches explicit sharpening", flush=True)
         if name == "zero-radius-sinepow":
             text = scene.read_text(encoding="utf-8")
             omitted, fields = re.subn(r' (?:filter_comparison_line|orientation|swarm_size|hue|lightness|de_radius|de_curve|de_comparison_line)="[^"]*"', "", text)

@@ -16,7 +16,7 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
-## Production CPU stills: whole-render-v45
+## Production CPU stills: whole-render-v46
 
 After preparing the pinned source, run `python3 tools/check_whole_render.py`
 (or append the path to a clean pinned checkout). The standard gate also runs it.
@@ -42,6 +42,8 @@ and exercises rounding up from a fractional sample budget. The
 even when the document explicitly selects Gaussian and smoothing thresholds.
 `legacy-mitchell` (radius 0.75) and `legacy-gaussian` (radius 0.5) verify
 kernel-specific padding and reconstruction at oversampling 3.
+`legacy-mitchell-smooth` checks fixed radius 0.75 with four cells of padding
+per edge and verifies that omitting the filter type matches explicit sharpening.
 The `inactive-dof` fixture compares disabled camera blur in legacy and new
 modes with omitted settings, including an explicit legacy focal depth. With
 legacy blur active, changing focal depth must change the raster and RGB.
