@@ -537,7 +537,7 @@ fn explicit_neutral_fields_load_but_active_values_do_not() {
     let source = include_str!("../../../fixtures/neutral-fields.flame");
     assert!(parse(source).is_ok());
     for (key, neutral, active) in [
-        ("smooth_gradient", "0", "1"),
+        ("smooth_gradient", "0", "true"),
         ("estimator_enabled", "0", "1"),
         ("saturation", "1.0", "NaN"),
     ] {
