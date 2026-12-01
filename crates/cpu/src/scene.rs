@@ -1026,9 +1026,6 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             }
         }
         let chaos = if let Some(chaos) = c.attribute("chaos") {
-            if is_final {
-                return Err("chaos is unsupported on finalxform".into());
-            }
             let values = chaos
                 .split_whitespace()
                 .map(|v| finite(v, "chaos"))
@@ -1036,7 +1033,13 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             if values.len() != xforms.len() || values.iter().any(|v| *v < 0.0) {
                 return Err("chaos requires one nonnegative multiplier per xform".into());
             }
-            Some(values)
+            // Layer.refreshModWeightTables only reads ordinary rows. Finals
+            // run in document order without a weighted selection.
+            if is_final {
+                None
+            } else {
+                Some(values)
+            }
         } else {
             None
         };

@@ -687,6 +687,21 @@ fn resolution_rejects_oversized_jobs_before_rendering() {
 }
 
 #[test]
+fn final_chaos_rows_require_one_finite_nonnegative_multiplier_per_xform() {
+    let source = include_str!("../../../fixtures/final-chain.flame");
+    let field = "chaos=\"0.15 0 2\"";
+    assert_eq!(source.matches(field).count(), 1);
+    assert!(parse(source).is_ok());
+    for row in ["1 1", "1 1 1 1", "1 NaN 1", "1 -0.5 1", ""] {
+        let xml = source.replace(field, &format!("chaos=\"{row}\""));
+        assert!(
+            matches!(parse(&xml), Err(e) if e.contains("chaos")),
+            "accepted final chaos {row:?}"
+        );
+    }
+}
+
+#[test]
 fn invalid_chaos_rows_are_rejected_by_the_loader() {
     let fixture = include_str!("../../../fixtures/chaos-transitions.flame");
     for (row, expected) in [

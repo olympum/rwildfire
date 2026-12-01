@@ -142,7 +142,9 @@ translations, including those from planes within the identity tolerance.
 Ordered `finalxform`
 elements run on a plotting copy after each ordinary sample, never during
 warmup or as orbit feedback. They start with the ordinary point’s RGB color
-and use the same RNG stream. Chaos on finals is unsupported.
+and use the same RNG stream. A final `chaos` row is validated for length
+and finite nonnegative values but does not affect selection or plotting.
+A zero-total row is allowed only on finals.
 
 A `jwf-flame` may contain one to 16 visible layers in XML order, each with its
 own palette and ordinary and final transforms. Layer weight scales RGB, while

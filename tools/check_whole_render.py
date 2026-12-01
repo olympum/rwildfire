@@ -85,7 +85,7 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v52", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v53", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -170,6 +170,14 @@ def check(source):
             print(f"{name}: default priorities match omission", flush=True)
         if name == "final-chain":
             text = scene.read_text(encoding="utf-8")
+            omitted_chaos, rows = re.subn(r'(<finalxform[^>]*?) chaos="[^"]*"', r'\1', text)
+            if rows != 2:
+                raise oracle.OracleError("expected two final chaos rows")
+            path = work / "final-chain-omitted-chaos.flame"
+            path.write_text(omitted_chaos, encoding="utf-8")
+            compare(a, run("omitted-final-chaos", QUALITY, source_flame=path), "final chaos omission", channels)
+            record["runs"]["omitted-final-chaos"]["input_sha256"] = oracle.sha256_file(path)
+            print(f"{name}: final chaos rows match omission in raster and RGB", flush=True)
             for label, attr in (("omit-final-diffusion", '<finalxform color_type="DIFFUSION"'),
                                 ("omit-orbit-none", '<xform color_type="NONE"')):
                 if text.count(attr) != 1:
