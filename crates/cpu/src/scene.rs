@@ -163,6 +163,15 @@ pub enum VariationKind {
     PrePostMobius {
         coeffs: [f64; 8],
     },
+    Hole2 {
+        a: f64,
+        b: f64,
+        c: f64,
+        d: f64,
+        inside: bool,
+        shape: u8,
+    },
+    PreSpherical,
     Flatten,
     PostPointCrop {
         offset: [f64; 3],
@@ -254,6 +263,7 @@ impl VariationKind {
             | Self::Waves2 { .. }
             | Self::Square
             | Self::PlusRecip { .. }
+            | Self::Hole2 { .. }
             | Self::Separation { .. }
             | Self::Fan2 { .. }
             | Self::Diamond
@@ -278,6 +288,7 @@ impl VariationKind {
             | Self::Crop { .. }
             | Self::PreBlur
             | Self::PreCurl { .. }
+            | Self::PreSpherical
             | Self::Line { .. }
             | Self::Blur3D
             | Self::Julia3D { .. } => false,
@@ -313,6 +324,8 @@ impl VariationKind {
             Self::Square => "square",
             Self::Mobius { .. } => "mobius",
             Self::Flatten => "flatten",
+            Self::Hole2 { .. } => "hole2",
+            Self::PreSpherical => "pre_spherical",
             Self::PlusRecip { .. } => "plusrecip",
             Self::PrePostMobius { .. } => "prepost_mobius",
             Self::PostPointCrop { .. } => "post_point_crop",
@@ -1124,6 +1137,14 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "square",
                 "mobius",
                 "flatten",
+                "pre_spherical",
+                "hole2",
+                "hole2_a",
+                "hole2_b",
+                "hole2_c",
+                "hole2_d",
+                "hole2_inside",
+                "hole2_shape",
                 "plusrecip",
                 "plusrecip_ar",
                 "plusrecip_ai",
@@ -1345,6 +1366,17 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             return Err("julian parameters require a julian variation".into());
         }
         for (kind, params) in [
+            (
+                "hole2",
+                &[
+                    "hole2_a",
+                    "hole2_b",
+                    "hole2_c",
+                    "hole2_d",
+                    "hole2_inside",
+                    "hole2_shape",
+                ][..],
+            ),
             ("pre_curl", &["pre_curl_c1", "pre_curl_c2"][..]),
             ("scry2", &["scry2_sides", "scry2_star", "scry2_circle"][..]),
             ("line", &["line_delta", "line_phi"][..]),
@@ -1554,6 +1586,21 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "glynnia" => VariationKind::Glynnia,
                 "square" => VariationKind::Square,
                 "flatten" => VariationKind::Flatten,
+                "pre_spherical" => VariationKind::PreSpherical,
+                "hole2" => {
+                    let int = |key, upper| {
+                        number(c, key, 0.0)
+                            .map(|v| ((v.abs() + 0.5).copysign(v) as i32).clamp(0, upper))
+                    };
+                    VariationKind::Hole2 {
+                        a: number(c, "hole2_a", 1.0)?,
+                        b: number(c, "hole2_b", 2.0)?,
+                        c: number(c, "hole2_c", 1.0)?,
+                        d: number(c, "hole2_d", 1.0)?,
+                        inside: int("hole2_inside", 1)? == 1,
+                        shape: int("hole2_shape", 9)? as u8,
+                    }
+                }
                 "plusrecip" => VariationKind::PlusRecip {
                     re: number(c, "plusrecip_ar", 4.0)?,
                     im: number(c, "plusrecip_ai", 0.0)?,
@@ -1742,6 +1789,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     VariationKind::PrePostMobius { .. } => 2,
                     VariationKind::PreBlur
                     | VariationKind::PreCurl { .. }
+                    | VariationKind::PreSpherical
                     | VariationKind::Crop { post: false, .. } => -1,
                     VariationKind::Crop { post: true, .. }
                     | VariationKind::Flatten
@@ -1775,6 +1823,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                         v.kind,
                         VariationKind::PreBlur
                             | VariationKind::PreCurl { .. }
+                            | VariationKind::PreSpherical
                             | VariationKind::Crop { .. }
                             | VariationKind::Flatten
                             | VariationKind::PrePostMobius { .. }
@@ -1800,6 +1849,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                         v.kind,
                         VariationKind::PreBlur
                             | VariationKind::PreCurl { .. }
+                            | VariationKind::PreSpherical
                             | VariationKind::Crop { .. }
                             | VariationKind::Flatten
                             | VariationKind::PrePostMobius { .. }

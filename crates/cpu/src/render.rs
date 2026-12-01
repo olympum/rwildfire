@@ -184,6 +184,53 @@ impl VariationState {
     }
 }
 
+// Signed finite exponents from the Hole2 document parameters.
+fn pow_signed(base: f64, exponent: f64) -> f64 {
+    if exponent == 2.0 {
+        return base * base;
+    }
+    if exponent == 0.0 || exponent == 1.0 || base > 0.0 || base.is_nan() {
+        return crate::fast_pow::pow(base, exponent);
+    }
+    let integer = exponent == exponent.trunc();
+    let odd = exponent.abs() < 9_007_199_254_740_992.0 && integer && (exponent as i64 & 1) != 0;
+    if base == 0.0 {
+        return if exponent < 0.0 {
+            if odd {
+                1.0 / base
+            } else {
+                f64::INFINITY
+            }
+        } else if odd {
+            base
+        } else {
+            0.0
+        };
+    }
+    if base == f64::NEG_INFINITY {
+        return if exponent < 0.0 {
+            if odd {
+                -0.0
+            } else {
+                0.0
+            }
+        } else if odd {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
+    }
+    if !integer {
+        return f64::NAN;
+    }
+    let result = crate::fast_pow::pow(-base, exponent);
+    if odd {
+        -result
+    } else {
+        result
+    }
+}
+
 fn complex_radius(x: f64, y: f64) -> f64 {
     let (mut lo, mut hi) = (x.abs(), y.abs());
     if lo > hi {
@@ -349,6 +396,11 @@ impl Point {
                         [ax, ay] = [scale * (ur * vr + ui * vi), scale * (ui * vr - ur * vi)];
                     }
                 }
+                VariationKind::PreSpherical => {
+                    let scale = v.amount / (ax * ax + ay * ay + 1.0e-300);
+                    ax *= scale;
+                    ay *= scale;
+                }
                 VariationKind::PreCurl { c1, c2 } => {
                     [ax, ay] = curl(ax, ay, c1, c2, v.amount);
                 }
@@ -394,6 +446,7 @@ impl Point {
             match variation.kind {
                 VariationKind::PreBlur
                 | VariationKind::PreCurl { .. }
+                | VariationKind::PreSpherical
                 | VariationKind::Crop { .. }
                 | VariationKind::Flatten
                 | VariationKind::PrePostMobius { .. }
@@ -727,6 +780,43 @@ impl Point {
                     if preserve_z {
                         z += amount * az;
                     }
+                }
+                VariationKind::Hole2 {
+                    a,
+                    b,
+                    c,
+                    d,
+                    inside,
+                    shape,
+                } => {
+                    use crate::fast_sin::{cos, sin};
+                    use crate::fast_sqrt::sqrt;
+                    use std::f64::consts::{FRAC_PI_2, PI};
+                    let r2 = ax * ax + ay * ay;
+                    let theta = crate::fast_atan::atan2(ay, ax) * d;
+                    let delta = pow_signed(theta / PI + 1.0, a) * c;
+                    let radius = match shape {
+                        0 => sqrt(r2) + delta,
+                        1 => sqrt(r2 + delta),
+                        2 => sqrt(r2 + sin(b * theta) + delta),
+                        3 => sqrt(r2 + sin(theta) + delta),
+                        4 => sqrt(r2 + theta * theta - delta + 1.0),
+                        5 => sqrt(r2 + crate::fast_tan::tan(theta).abs() + delta),
+                        6 => sqrt(r2 * (1.0 + sin(b * theta)) + delta),
+                        7 => sqrt(r2 + sin(0.5 * b * theta).abs() + delta),
+                        8 => sqrt(r2 + sin(PI * sin(b * theta)) + delta),
+                        9 => sqrt(
+                            r2 + (sin(b * theta) + sin(2.0 * b * theta + FRAC_PI_2)) / 2.0 + delta,
+                        ),
+                        _ => unreachable!("bounded hole2 shape"),
+                    };
+                    let radial = if inside {
+                        amount / radius
+                    } else {
+                        amount * radius
+                    };
+                    x += radial * cos(theta);
+                    y += radial * sin(theta);
                 }
                 VariationKind::PlusRecip { re, im } => {
                     let aa = crate::fast_sqrt::sqrt(re * re + im * im + 1.0e-20);
