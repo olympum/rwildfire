@@ -1,5 +1,5 @@
 <flame name="Möbius dragon" size="160 120" center="0 0" scale="36" quality="20" oversample="1" filter="1.0" preserve_z="1" cam_pitch="0.21" cam_yaw="0.13" brightness="4.0" gamma="4.0" gamma_threshold="0.04" background="0 0 0">
-  <xform weight="1" color="0.13" coefs="0.53 0.02 -0.07 0.62 0.23 -0.15" yzCoefs="0.93 0.11 -0.07 0.92 0.035 -0.045" mobius_dragon_3D="0.65" mobius_dragon_3D_re="0.85" mobius_dragon_3D_im="0.15" mobius_dragon_3D_y_spread="0.3" mobius_dragon_3D_z_spread="0.13" mobius_dragon_3D_iterations="2.6" mobius_dragon_3D_line_weight="0.31" />
+  <xform weight="1" color="0.13" coefs="0.53 0.02 -0.07 0.62 0.23 -0.15" yzCoefs="0.93 0.11 -0.07 0.92 0.035 -0.045" mobius_dragon_3D="0.65" mobius_dragon_3D_re="0.85" mobius_dragon_3D_im="0.15" mobius_dragon_3D_y_spread="0.3" mobius_dragon_3D_z_spread="0.13" mobius_dragon_3D_iterations="30" mobius_dragon_3D_line_enable="0" mobius_dragon_3D_mag_color="0" />
   <xform weight="0.8" color="0.61" coefs="0.64 -0.09 0.11 0.56 0.12 -0.24" linear3D="1" />
   <finalxform color_type="NONE" coefs="0.93 0.11 -0.07 0.92 0.035 -0.045" mobius_dragon_3D="0.7" mobius_dragon_3D_iterations="0" mobius_dragon_3D_mag_color_scale="2" />
   <finalxform color_type="DIFFUSION" color="0.36" coefs="1 0 0 1 0 0" linear3D="0.89" />
