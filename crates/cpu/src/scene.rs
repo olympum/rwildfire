@@ -2260,8 +2260,12 @@ fn read_background_transform(n: Element<'_, '_>) -> Result<BackgroundTransform, 
             return Err(format!("unsupported bgxform {key}"));
         }
     }
+    let weight = finite(&required(n, "weight")?, "weight")?;
+    if !(0.0..=4.0).contains(&weight) || weight == 0.0 {
+        return Err("unsupported bgxform weight (expected 0 < weight <= 4)".into());
+    }
     Ok(BackgroundTransform {
-        weight: number(n, "weight", 0.0)?,
+        weight,
         affine: affine_plane(n, "coefs", true)?,
         swirl_n: number(n, "swirl3D_wf_n", 0.0)? as i32,
     })

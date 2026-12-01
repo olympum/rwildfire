@@ -7,6 +7,16 @@ fn background_and_inversion_reject_unsupported_modes() {
     assert!(parse(source).is_ok());
     for (old, new, diagnostic) in [
         (
+            r#"weight="1.1""#,
+            r#"weight="-1.1""#,
+            "unsupported bgxform weight",
+        ),
+        (
+            r#"cam_zoom="0.83""#,
+            r#"cam_zoom="0.83" saturation="0.5""#,
+            "bgxform requires a single-layer",
+        ),
+        (
             r#"swirl3D_wf="1.33""#,
             r#"dc_hoshi="1.33""#,
             "unsupported bgxform:",
