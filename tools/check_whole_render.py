@@ -105,6 +105,26 @@ def check(source):
         scene.write_bytes((oracle.ROOT / "fixtures/image-backdrop.flame").read_bytes())
         write_backdrop(directory / "backdrop.png", *dimensions, rgba=rgba)
         scenes[name] = scene
+    post = scenes["post-stages"].read_text(encoding="utf-8")
+    point_hide, removed = re.subn(r"(?m)^  <finalxform .*\n", "", post)
+    if removed != 1:
+        raise oracle.OracleError("missing terminal circle crop")
+    mirror = point_hide.replace('post_mirror_wf="1"',
+        'post_mirror_wf="0.37" post_mirror_wf_xshift="0.08" '
+        'post_mirror_wf_yshift="-0.09" post_mirror_wf_yscale="0.92"').replace(
+        'post_spherical="0.18"', 'post_spherical="0.18" post_mirror_wf="0.41"')
+    for name, base, modified in (
+        ("post-circle-hide", post, post.replace('post_circlecrop_zero="0"', 'post_circlecrop_zero="1"')),
+        ("post-point-hide", post, point_hide),
+        ("post-mirror-axes", point_hide, mirror),
+        ("post-point-exact", mirror, mirror.replace(
+            'post_point_crop_x_offset="0.12" post_point_crop_x_width="0.1"',
+            'post_point_crop_point_hide_enable="0.6" post_point_crop_point_crop_enable="0.6"')),
+    ):
+        if base == modified:
+            raise oracle.OracleError(f"{name}: control did not modify the fixture")
+        scenes[name] = work / f"{name}.flame"
+        scenes[name].write_text(modified, encoding="utf-8")
     for name, scene in scenes.items():
         layers = 3 if name == "layer-rounds" else 1
         oversample, radius = {"oversample-2": (2, 1), "oversample-3": (3, 0), "neutral-fields": (3, 0), "white-level": (3, 0), "perspective-alias": (3, 0), "inactive-dof": (3, 0), "camera-translation": (3, 0), "translation-only": (3, 0), "camera-bank": (3, 0), "preserve-z": (3, 0), "elliptic": (3, 0), "pre-blur": (3, 0), "zero-radius-gaussian": (3, 0), "zero-radius-sinepow": (3, 0), "oversample-3-filtered": (3, 1), "adaptive-mitchell": (2, 1), "tone-controls": (2, 1)}.get(name, (1, 1))
