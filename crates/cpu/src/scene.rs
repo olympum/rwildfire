@@ -196,6 +196,12 @@ pub enum VariationKind {
     Xerf,
     Glynnia,
     Waves22(Waves22),
+    Waves2Radial {
+        scales: [f64; 2],
+        frequencies: [f64; 2],
+        inner: f64,
+        outer: f64,
+    },
     DcCarpet {
         origin: f64,
     },
@@ -334,6 +340,7 @@ impl VariationKind {
             | Self::Acoth
             | Self::SqrtAtanh
             | Self::DcCarpet { .. }
+            | Self::Waves2Radial { .. }
             | Self::Waves22(_)
             | Self::Waves2 { .. }
             | Self::Square
@@ -403,6 +410,7 @@ impl VariationKind {
             Self::Xerf => "xerf",
             Self::Glynnia => "glynnia",
             Self::DcCarpet { .. } => "dc_carpet",
+            Self::Waves2Radial { .. } => "waves2_radial",
             Self::Waves22(_) => "waves22",
             Self::Waves2 { .. } => "waves2",
             Self::Square => "square",
@@ -1241,6 +1249,13 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "glynnia",
                 "dc_carpet",
                 "dc_carpet_origin",
+                "waves2_radial",
+                "waves2_radial_w2r_scalex",
+                "waves2_radial_w2r_scaley",
+                "waves2_radial_w2r_freqx",
+                "waves2_radial_w2r_freqy",
+                "waves2_radial_w2r_null",
+                "waves2_radial_w2r_distance",
                 "waves22",
                 "waves22_scalex",
                 "waves22_scaley",
@@ -1668,6 +1683,17 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             ),
             ("dc_carpet", &["dc_carpet_origin"][..]),
             (
+                "waves2_radial",
+                &[
+                    "waves2_radial_w2r_scalex",
+                    "waves2_radial_w2r_scaley",
+                    "waves2_radial_w2r_freqx",
+                    "waves2_radial_w2r_freqy",
+                    "waves2_radial_w2r_null",
+                    "waves2_radial_w2r_distance",
+                ][..],
+            ),
+            (
                 "waves22",
                 &[
                     "waves22_scalex",
@@ -2044,6 +2070,18 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 }
                 "dc_carpet" => VariationKind::DcCarpet {
                     origin: number(c, "dc_carpet_origin", 1.0)?,
+                },
+                "waves2_radial" => VariationKind::Waves2Radial {
+                    scales: [
+                        number(c, "waves2_radial_w2r_scalex", 0.1)?,
+                        number(c, "waves2_radial_w2r_scaley", 0.1)?,
+                    ],
+                    frequencies: [
+                        number(c, "waves2_radial_w2r_freqx", 7.0)?,
+                        number(c, "waves2_radial_w2r_freqy", 13.0)?,
+                    ],
+                    inner: number(c, "waves2_radial_w2r_null", 2.0)?,
+                    outer: number(c, "waves2_radial_w2r_distance", 10.0)?,
                 },
                 "waves22" => VariationKind::Waves22(read_waves22(c)?),
                 "waves2" => VariationKind::Waves2 {

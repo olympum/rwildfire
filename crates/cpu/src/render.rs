@@ -1093,6 +1093,23 @@ impl Point {
                     y += amount * (b * u + d * v + ty);
                     color = (color * 0.5 * (1.0 + h) + xor * (1.0 - h) * 0.5).abs() % 1.0;
                 }
+                VariationKind::Waves2Radial {
+                    scales: [sx, sy],
+                    frequencies: [fx, fy],
+                    inner,
+                    outer,
+                } => {
+                    let radius = crate::fast_sqrt::sqrt(ax * ax + ay * ay);
+                    let factor = if radius < inner {
+                        0.0
+                    } else if radius < outer {
+                        (radius - inner) / (outer - inner)
+                    } else {
+                        1.0
+                    };
+                    x += amount * (ax + factor * crate::fast_sin::sin(ay * fx) * sx);
+                    y += amount * (ay + factor * crate::fast_sin::sin(ax * fy) * sy);
+                }
                 VariationKind::Waves22(waves) => {
                     let [dx, dy] = waves22([ax, ay], waves, amount);
                     x += dx;
