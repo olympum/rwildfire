@@ -1537,7 +1537,7 @@ impl Antialias {
             && rng.next() > 1.0 - self.amount
         {
             let dr = crate::fast_pow::exp(
-                self.radius * crate::fast_sqrt::sqrt(-crate::fast_pow::log(rng.next())),
+                self.radius * crate::fast_sqrt::sqrt(-crate::java_log::log(rng.next())),
             ) - 1.0;
             let da = rng.next() * 2.0 * std::f64::consts::PI;
             [dr * crate::fast_sin::cos(da), dr * crate::fast_sin::sin(da)]

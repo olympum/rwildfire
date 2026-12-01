@@ -62,10 +62,11 @@ def capture(source, quality_500):
     raster_probe = oracle.ROOT / "oracle/PaddedRasterProbe.java"
     trig_probe = oracle.ROOT / "oracle/TrigProbe.java"
     pow_probe = oracle.ROOT / "oracle/JuliaPowProbe.java"
+    log_probe = oracle.ROOT / "oracle/JitterLogProbe.java"
     cp = oracle.classpath(export)
     subprocess.run([
         jdk["javac"], "-encoding", "ISO-8859-1", "-proc:none", "-cp", cp,
-        "-sourcepath", str(export / "src"), "-d", str(classes), str(probe), str(image_probe), str(raster_probe), str(trig_probe), str(pow_probe),
+        "-sourcepath", str(export / "src"), "-d", str(classes), str(probe), str(image_probe), str(raster_probe), str(trig_probe), str(pow_probe), str(log_probe),
     ], cwd=oracle.ROOT, check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
@@ -96,6 +97,15 @@ def capture(source, quality_500):
                    cwd=oracle.ROOT, check=True, timeout=120)
     provenance["julia_pow"] = {"probe_sha256": oracle.sha256_file(pow_probe),
                                "trace_sha256": oracle.sha256_file(pow_trace)}
+    log_trace = work / "jitter-log.bin"
+    with log_trace.open("wb") as stdout:
+        subprocess.run([jdk["java"], "-cp", runtime_cp, "JitterLogProbe"], stdout=stdout,
+                       cwd=oracle.ROOT, check=True, timeout=30)
+    subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
+                    "check_java_jitter_log", "--", str(log_trace)],
+                   cwd=oracle.ROOT, check=True, timeout=120)
+    provenance["jitter_log"] = {"probe_sha256": oracle.sha256_file(log_probe),
+                                "trace_sha256": oracle.sha256_file(log_trace)}
     names = ("TINA0010", "TINA0004", "TINA0006", "TINA0008", "TINA0011", "TINA0021", "TINA0009", "TINA0018", "TINA0013", "TINA0016", "TINA0003", "TINA0001", "TINA0007", "TINA0005", "TINA0015", "TINA0023", "TINA0025", "TINA0032", "TINA0002", "TINA0012", "TINA0017", "TINA0020", "TINA0022", "TINA0014", "TINA0019", "TINA0024", "TINA0026")
     powers = {"TINA0014": 2, "TINA0019": -3, "TINA0024": 5}
     inputs = work / "inputs"
