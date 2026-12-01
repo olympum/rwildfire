@@ -25,9 +25,13 @@ The Java coordinate probe initializes preserve-Z from the flame. The
 transforms weighted 1, 1, and 0.2. Omitting preserve-Z changes z during
 warm-up and can change which transform is selected at the first trace point.
 
+`waves22` exercises distinct frequencies, fractional CPU mode and power conversion,
+conditional preserve-Z, and Xerf under camera pitch.
+
 `background-swirl` exercises two palette background transforms, integer ARGB
 packing, circular `post_smartcrop`, and inversion shapes 5 and 6 on the
-foreground. Omitting both
+foreground. Omitting the enforced-pre background Waves22 alone must change
+RGBA without changing the foreground raster. Omitting both
 background transforms must preserve the foreground raster but change RGBA.
 
 `crop-hide-carry` checks hide propagation from a pre-crop through crop-less

@@ -2,6 +2,50 @@ mod support;
 use rwildfire_cpu::{render, scene::parse, RenderRequest, PREVIEW_SEED};
 
 #[test]
+fn waves22_rejects_unsupported_priorities_and_orphan_settings() {
+    let foreground = include_str!("../../../fixtures/waves22.flame");
+    let background = include_str!("../../../fixtures/background-swirl.flame");
+    for (source, old, new, diagnostic) in [
+        (
+            background,
+            " waves22_fx_priority=\"-1\"",
+            "",
+            "unsupported bgxform waves22 priority",
+        ),
+        (
+            background,
+            " waves22_fx_priority=\"-1\"",
+            " waves22_fx_priority=\"0\"",
+            "unsupported bgxform waves22 priority",
+        ),
+        (
+            background,
+            " waves22=\"0.552\"",
+            "",
+            "bgxform waves22 parameters require waves22",
+        ),
+        (
+            foreground,
+            " waves22=\"0.75\"",
+            "",
+            "waves22 parameters require",
+        ),
+        (
+            foreground,
+            " waves22=\"0.75\"",
+            " waves22=\"0.75\" waves22_fx_priority=\"-1\"",
+            "unsupported waves22 priority override",
+        ),
+    ] {
+        assert_eq!(source.matches(old).count(), 1);
+        assert!(
+            matches!(parse(&source.replace(old, new)), Err(error) if error.contains(diagnostic)),
+            "{diagnostic}"
+        );
+    }
+}
+
+#[test]
 fn background_and_inversion_reject_unsupported_modes() {
     let source = include_str!("../../../fixtures/background-swirl.flame");
     assert!(parse(source).is_ok());
