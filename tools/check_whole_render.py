@@ -169,8 +169,15 @@ def check(source):
                 if a[0] == control[0] or a[1] == control[1] or a[2] != control[2]:
                     raise oracle.OracleError(f"{label}: expected color change at fixed hit count")
                 print(f"{name}: {label} changes raster color and RGB at fixed hit count", flush=True)
+            first_final = '<finalxform color_type="DIFFUSION" weight="0"'
+            second_final = '<finalxform color_type="NONE" coefs='
+            if text.count(first_final) != 1 or text.count(second_final) != 1:
+                raise oracle.OracleError("expected one final of each color mode")
+            first_entry = re.search(r'<palette[^>]*>\s*([0-9A-Fa-f]{6})', text)
+            if not first_entry or int(first_entry[1], 16) == 0:
+                raise oracle.OracleError("initial-black control requires a nonblack palette entry zero")
             for label, variant in (
-                ("reverse-final-color", text.replace('<finalxform color_type="DIFFUSION" weight="0"', '<finalxform color_type="NONE" weight="0"').replace('<finalxform color_type="NONE" coefs=', '<finalxform color_type="DIFFUSION" color="0.36" coefs=')),
+                ("reverse-final-color", text.replace(first_final, '<finalxform color_type="NONE" weight="0"').replace(second_final, '<finalxform color_type="DIFFUSION" color="0.36" coefs=')),
                 ("initial-black", re.sub(r'<((?:final)?xform)(?: color_type="[^"]*")?', r'<\1 color_type="NONE"', text).replace('background="0 0 0"', 'background="0.3 0.4 0.5"')),
             ):
                 path = work / f"final-chain-{label}.flame"
