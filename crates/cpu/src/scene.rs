@@ -69,7 +69,8 @@ pub struct Transform {
     pub color: f64,
     pub symmetry: f64,
     pub affine: [f64; 6],
-    pub(crate) post: Option<[f64; 6]>,
+    pub(crate) affine_yz_zx: [[f64; 6]; 2],
+    pub(crate) post: [[f64; 6]; 3],
     pub variations: Vec<Variation>,
 }
 pub struct Variation {
@@ -854,6 +855,17 @@ fn read_background_color(n: Element<'_, '_>, key: &str) -> Result<[u8; 3], Strin
     Ok(channels.map(|value| (255.0 * value + 0.5) as u8))
 }
 
+fn affine_plane(n: Element<'_, '_>, key: &str, required: bool) -> Result<[f64; 6], String> {
+    if !required && n.attribute(key).is_none() {
+        return Ok([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    }
+    let plane = vector::<f64, 6>(n, key)?;
+    if plane.iter().any(|coef| !coef.is_finite()) {
+        return Err(format!("{key} coefficients must be finite"));
+    }
+    Ok(plane)
+}
+
 fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, String> {
     let mut transforms = Vec::new();
     let mut final_transforms = Vec::new();
@@ -899,7 +911,11 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "mod_hue",
                 "mod_hue_speed",
                 "coefs",
+                "yzCoefs",
+                "zxCoefs",
                 "post",
+                "yzPost",
+                "zxPost",
                 "chaos",
                 "linear3D",
                 "spherical3D",
@@ -1045,22 +1061,16 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             Some("NONE") => false,
             Some(mode) => return Err(format!("unsupported color_type: {mode}")),
         };
-        let affine = vector::<f64, 6>(c, "coefs")?;
-        let post = if c.attribute("post").is_some() {
-            let coefficients = vector::<f64, 6>(c, "post")?;
-            if coefficients.iter().any(|v| !v.is_finite()) {
-                return Err("post coefficients must be finite".into());
-            }
-            // XForm.updateHasXYPostCoeffs uses a strict epsilon test.
-            let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-            coefficients
-                .iter()
-                .zip(identity)
-                .any(|(v, id)| (v - id).abs() > 1.0e-8)
-                .then_some(coefficients)
-        } else {
-            None
-        };
+        let affine = affine_plane(c, "coefs", true)?;
+        let affine_yz_zx = [
+            affine_plane(c, "yzCoefs", false)?,
+            affine_plane(c, "zxCoefs", false)?,
+        ];
+        let post = [
+            affine_plane(c, "post", false)?,
+            affine_plane(c, "yzPost", false)?,
+            affine_plane(c, "zxPost", false)?,
+        ];
         if c.attribute("pdj").is_none()
             && ["pdj_a", "pdj_b", "pdj_c", "pdj_d"]
                 .iter()
@@ -1324,7 +1334,6 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
         if weight < 0.
             || !(0.0..=1.0).contains(&color)
             || !(-1.0..=1.0).contains(&symmetry)
-            || affine.iter().any(|v| !v.is_finite())
             || variations.iter().all(|v| {
                 v.amount == 0.0
                     || matches!(
@@ -1358,6 +1367,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             color,
             symmetry,
             affine,
+            affine_yz_zx,
             post,
             variations,
         });

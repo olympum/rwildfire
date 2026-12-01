@@ -244,6 +244,37 @@ fn crop(
     ([amount * x, amount * y], false)
 }
 
+// JWildfire selects identity, XY-only, or full affine. In the full path
+// every translation is added after all active plane multiplications.
+fn affine_planes([mut x, mut y, mut z]: [f64; 3], [xy, yz, zx]: [[f64; 6]; 3]) -> [f64; 3] {
+    let active = |plane: [f64; 6]| {
+        plane
+            .into_iter()
+            .zip([1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+            .any(|(v, id)| (v - id).abs() > 1.0e-8)
+    };
+    let pair = |u, v, [a, b, c, d, _, _]: [f64; 6]| [a * u + c * v, b * u + d * v];
+    let (has_xy, has_yz, has_zx) = (active(xy), active(yz), active(zx));
+    if !has_yz && !has_zx {
+        return if has_xy {
+            let [x, y] = pair(x, y, xy);
+            [x + xy[4], y + xy[5], z]
+        } else {
+            [x, y, z]
+        };
+    }
+    if has_xy {
+        [x, y] = pair(x, y, xy);
+    }
+    if has_yz {
+        [y, z] = pair(y, z, yz);
+    }
+    if has_zx {
+        [x, z] = pair(x, z, zx);
+    }
+    [x + xy[4] + zx[4], y + xy[5] + yz[4], z + yz[5] + zx[5]]
+}
+
 impl Point {
     fn apply(
         &mut self,
@@ -252,9 +283,9 @@ impl Point {
         variation_state: &mut VariationState,
         preserve_z: bool,
     ) {
-        let [a, b, d, e, tx, ty] = t.affine;
-        let mut ax = a * self.x + d * self.y + tx;
-        let mut ay = b * self.x + e * self.y + ty;
+        let [_, _, d, e, tx, ty] = t.affine;
+        let [yz, zx] = t.affine_yz_zx;
+        let [mut ax, mut ay, az] = affine_planes([self.x, self.y, self.z], [t.affine, yz, zx]);
         // Pre-stage order also determines which variation consumes the next draw.
         for v in &t.variations {
             match v.kind {
@@ -339,7 +370,7 @@ impl Point {
                 VariationKind::Linear3D => {
                     x += amount * ax;
                     y += amount * ay;
-                    z += amount * self.z;
+                    z += amount * az;
                 }
                 VariationKind::Splits {
                     x: split_x,
@@ -421,10 +452,10 @@ impl Point {
                     y += ay * r;
                 }
                 VariationKind::Spherical3D => {
-                    let r = amount / (ax * ax + ay * ay + self.z * self.z + 1.0e-300);
+                    let r = amount / (ax * ax + ay * ay + az * az + 1.0e-300);
                     x += ax * r;
                     y += ay * r;
-                    z += self.z * r;
+                    z += az * r;
                 }
                 VariationKind::Waves => {
                     x += amount * (ax + d * crate::fast_sin::sin(ay / (tx * tx + 1.0e-300)));
@@ -461,7 +492,6 @@ impl Point {
                     y += crate::fast_sin::cos(radius_pi) * scale;
                 }
                 VariationKind::Curl3D { cx, cy, cz } => {
-                    let az = self.z;
                     let r2 = ax * ax + ay * ay + az * az;
                     let c2 = cx * cx + cy * cy + cz * cz;
                     let r = amount
@@ -522,7 +552,7 @@ impl Point {
                 VariationKind::Julia3D { power } => {
                     let power = f64::from(power);
                     let abs_power = power.abs();
-                    let depth = self.z / abs_power;
+                    let depth = az / abs_power;
                     let xy2 = ax * ax + ay * ay;
                     let radius = amount
                         * crate::fast_pow::pow(xy2 + depth * depth, (1.0 / power - 1.0) * 0.5);
@@ -619,7 +649,7 @@ impl Point {
                 }
             }
             if preserve_z && variation.kind.has_conditional_z() {
-                z += amount * self.z;
+                z += amount * az;
             }
         }
         for v in &t.variations {
@@ -635,12 +665,7 @@ impl Point {
                 self.hidden = hidden;
             }
         }
-        [self.x, self.y] = if let Some([a, b, d, e, tx, ty]) = t.post {
-            [a * x + d * y + tx, b * x + e * y + ty]
-        } else {
-            [x, y]
-        };
-        self.z = z;
+        [self.x, self.y, self.z] = affine_planes([x, y, z], t.post);
         if t.diffuse_color {
             let c1 = (1.0 + t.symmetry) * 0.5;
             let c2 = t.color * (1.0 - t.symmetry) * 0.5;

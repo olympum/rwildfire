@@ -136,7 +136,11 @@ Ordinary transforms may specify six finite XY `post` coefficients in the
 same order as `coefs`. They act on the accumulated variation output before
 projection and before the point feeds the next iteration; Z is unchanged.
 JWildfire skips the entire post stage when every coefficient is within
-`1e-8` of identity. Other affine planes are unsupported. Ordered `finalxform`
+`1e-8` of identity. `yzCoefs` and `zxCoefs` add YZ and ZX pre-affine
+planes; `yzPost` and `zxPost` add post-affine planes. The full path applies
+active XY, YZ and ZX linear parts in that order, then adds all plane
+translations, including those from planes within the identity tolerance.
+Ordered `finalxform`
 elements run on a plotting copy after each ordinary sample, never during
 warmup or as orbit feedback. They start with the ordinary point’s RGB color
 and use the same RNG stream. Chaos on finals is unsupported.
