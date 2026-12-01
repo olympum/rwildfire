@@ -129,8 +129,9 @@ def capture(source, quality_500):
         scenes[name] = scene
     synthetic = oracle.ROOT / "fixtures" / "ordered-variations.flame"
     singular = synthetic.with_name("zero-singular.flame")
-    extras = [synthetic.with_name("complex-branches.flame")] if (
-        platform.system(), platform.machine()) == ("Linux", "x86_64") else []
+    extras = [synthetic.with_name("fractional-preserve-z.flame")]
+    if (platform.system(), platform.machine()) == ("Linux", "x86_64"):
+        extras.append(synthetic.with_name("complex-branches.flame"))
     for name, scene in [*scenes.items(), (synthetic.stem, synthetic), (singular.stem, singular),
                         *((scene.stem, scene) for scene in extras)]:
         trace = work / (name + ".txt")
