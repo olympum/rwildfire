@@ -844,6 +844,20 @@ fn post_stages_reject_orphan_parameters_and_priority_overrides() {
 }
 
 #[test]
+fn w_requires_deterministic_parameters() {
+    let source = include_str!("../../../fixtures/w-boundary.flame");
+    assert!(parse(source).is_ok());
+    for (field, expected) in [
+        (r#"w_angle="0.72""#, "random Java defaults"),
+        (r#"w_hypergon="0.31""#, "random Java defaults"),
+        (r#"w="0.84""#, "w parameters require"),
+    ] {
+        assert_eq!(source.matches(field).count(), 1);
+        assert!(matches!(parse(&source.replace(field, "")), Err(e) if e.contains(expected)));
+    }
+}
+
+#[test]
 fn layered_resolution_reports_full_rounds() {
     let scene = parse(include_str!("../../../fixtures/layer-rounds.flame")).unwrap();
     let still = RenderRequest::new(160, 120, 20, PREVIEW_SEED)
