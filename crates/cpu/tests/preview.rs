@@ -2,6 +2,33 @@ mod support;
 use rwildfire_cpu::{render, scene::parse, RenderRequest, PREVIEW_SEED};
 
 #[test]
+fn material_import_accepts_only_finite_zero() {
+    let source = include_str!("../../../fixtures/neutral-fields.flame");
+    assert!(parse(source).is_ok());
+    for key in ["material", "material_speed"] {
+        let attr = format!("{key}=\"0.0\"");
+        let end = source
+            .rfind(&attr)
+            .expect("final transform material attribute");
+        for value in ["0.25", "NaN"] {
+            let mut invalid = source.to_owned();
+            invalid.replace_range(end..end + attr.len(), &format!("{key}=\"{value}\""));
+            let expected = if value == "NaN" {
+                key.to_owned()
+            } else {
+                format!("unsupported nonzero {key}")
+            };
+            assert!(
+                matches!(parse(&invalid), Err(e) if e.contains(&expected)),
+                "{key}={value}"
+            );
+        }
+    }
+    let solid = source.replacen("<flame ", "<flame sld_render_enabled=\"1\" ", 1);
+    assert!(matches!(parse(&solid), Err(e) if e.contains("sld_render_enabled")));
+}
+
+#[test]
 fn color_types_admit_unset_but_reject_unsupported_modes() {
     let source = include_str!("../../../fixtures/final-chain.flame");
     let unset = source.replace("color_type=\"NONE\"", "color_type=\"UNSET\"");

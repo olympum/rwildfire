@@ -84,7 +84,7 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v47", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v48", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -451,6 +451,12 @@ def check(source):
                 raise oracle.OracleError("expected five metadata fields and two transform labels")
             compare(a, field_control("omitted-metadata", no_metadata), "flame metadata and transform names", channels)
             print(f"{name}: metadata and transform labels preserve raster and RGB", flush=True)
+
+            no_material, removed = re.subn(r' material(?:_speed)?="0\.0"', "", text)
+            if removed != 4:
+                raise oracle.OracleError("expected material defaults on ordinary and final transforms")
+            compare(a, field_control("omitted-material", no_material), "zero material defaults", channels)
+            print(f"{name}: zero transform materials preserve raster and RGB", flush=True)
 
             no_curves, removed = re.subn(r' grad_edit_(?:hue|saturation|luminosity)_curve_\w+="[^"]*"', "", text)
             if removed != 39:
