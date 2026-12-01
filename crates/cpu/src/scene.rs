@@ -163,6 +163,13 @@ pub enum VariationKind {
     PrePostMobius {
         coeffs: [f64; 8],
     },
+    W {
+        angle: f64,
+        hypergon: [f64; 3],
+        star: [f64; 3],
+        lituus: [f64; 2],
+        supershape: [f64; 5],
+    },
     Hole2 {
         a: f64,
         b: f64,
@@ -264,6 +271,7 @@ impl VariationKind {
             | Self::Square
             | Self::PlusRecip { .. }
             | Self::Hole2 { .. }
+            | Self::W { .. }
             | Self::Separation { .. }
             | Self::Fan2 { .. }
             | Self::Diamond
@@ -325,6 +333,7 @@ impl VariationKind {
             Self::Mobius { .. } => "mobius",
             Self::Flatten => "flatten",
             Self::Hole2 { .. } => "hole2",
+            Self::W { .. } => "w",
             Self::PreSpherical => "pre_spherical",
             Self::PlusRecip { .. } => "plusrecip",
             Self::PrePostMobius { .. } => "prepost_mobius",
@@ -1137,6 +1146,21 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "square",
                 "mobius",
                 "flatten",
+                "w",
+                "w_angle",
+                "w_hypergon",
+                "w_hypergon_n",
+                "w_hypergon_r",
+                "w_star",
+                "w_star_n",
+                "w_star_slope",
+                "w_lituus",
+                "w_lituus_a",
+                "w_super",
+                "w_super_m",
+                "w_super_n1",
+                "w_super_n2",
+                "w_super_n3",
                 "pre_spherical",
                 "hole2",
                 "hole2_a",
@@ -1377,6 +1401,25 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     "hole2_shape",
                 ][..],
             ),
+            (
+                "w",
+                &[
+                    "w_angle",
+                    "w_hypergon",
+                    "w_hypergon_n",
+                    "w_hypergon_r",
+                    "w_star",
+                    "w_star_n",
+                    "w_star_slope",
+                    "w_lituus",
+                    "w_lituus_a",
+                    "w_super",
+                    "w_super_m",
+                    "w_super_n1",
+                    "w_super_n2",
+                    "w_super_n3",
+                ][..],
+            ),
             ("pre_curl", &["pre_curl_c1", "pre_curl_c2"][..]),
             ("scry2", &["scry2_sides", "scry2_star", "scry2_circle"][..]),
             ("line", &["line_delta", "line_phi"][..]),
@@ -1587,6 +1630,39 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "square" => VariationKind::Square,
                 "flatten" => VariationKind::Flatten,
                 "pre_spherical" => VariationKind::PreSpherical,
+                "w" => {
+                    if c.attribute("w_angle").is_none() || c.attribute("w_hypergon").is_none() {
+                        return Err(
+                            "w requires explicit w_angle and w_hypergon (random Java defaults)"
+                                .into(),
+                        );
+                    }
+                    let n = |key, default| number(c, key, default);
+                    let sides = |key, default| {
+                        n(key, default).map(|v| ((v.abs() + 0.5).copysign(v) as i32).max(3) as f64)
+                    };
+                    VariationKind::W {
+                        angle: n("w_angle", 0.0)?,
+                        hypergon: [
+                            n("w_hypergon", 0.0)?,
+                            sides("w_hypergon_n", 4.0)?,
+                            n("w_hypergon_r", 1.0)?,
+                        ],
+                        star: [
+                            n("w_star", 0.0)?,
+                            sides("w_star_n", 5.0)?,
+                            n("w_star_slope", 2.0)?,
+                        ],
+                        lituus: [n("w_lituus", 0.0)?, n("w_lituus_a", 1.0)?],
+                        supershape: [
+                            n("w_super", 0.0)?,
+                            n("w_super_m", 1.0)?,
+                            n("w_super_n1", 1.0)?,
+                            n("w_super_n2", 1.0)?,
+                            n("w_super_n3", 0.0)?,
+                        ],
+                    }
+                }
                 "hole2" => {
                     let int = |key, upper| {
                         number(c, key, 0.0)

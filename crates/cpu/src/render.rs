@@ -781,6 +781,68 @@ impl Point {
                         z += amount * az;
                     }
                 }
+                VariationKind::W {
+                    angle,
+                    hypergon: [hypergon, hn, hr],
+                    star: [star, sn, ss],
+                    lituus: [lituus, la],
+                    supershape: [sup, m, n1, n2, n3],
+                } => {
+                    use crate::fast_atan::atan2;
+                    use crate::fast_sin::{cos, sin};
+                    use crate::fast_sqrt::sqrt;
+                    use crate::fast_tan::tan;
+                    use std::f64::consts::{PI, TAU};
+                    let a = atan2(ay, ax);
+                    let radius = sqrt(ax * ax + ay * ay);
+                    let mut turned = a + angle;
+                    if turned < -PI {
+                        turned += TAU;
+                    }
+                    if turned > PI {
+                        turned -= TAU;
+                    }
+                    let boundary = |theta: f64| {
+                        let mut total = 0.0;
+                        if hypergon != 0.0 {
+                            let t = tan(theta.abs() % (TAU / hn) - PI / hn);
+                            let test = t * t + 1.0;
+                            let d = sqrt(1.0 + hr * hr);
+                            total += if test >= d * d {
+                                hypergon
+                            } else {
+                                hypergon * (d - sqrt(d * d - test)) / sqrt(test)
+                            };
+                        }
+                        if star != 0.0 {
+                            let t = tan((theta.abs() % (TAU / sn) - PI / sn).abs());
+                            let slope = tan(ss);
+                            let sum = t + slope;
+                            total += star * sqrt(slope * slope * (1.0 + t * t) / (sum * sum));
+                        }
+                        if lituus != 0.0 {
+                            total += lituus * pow_signed(theta / PI + 1.0, -la);
+                        }
+                        if sup != 0.0 {
+                            let t = theta * (m / 4.0);
+                            total += sup
+                                * pow_signed(
+                                    pow_signed(cos(t).abs(), n2) + pow_signed(sin(t).abs(), n3),
+                                    -1.0 / (n1 + 1.0e-300),
+                                );
+                        }
+                        total
+                    };
+                    let limit = boundary(a);
+                    if radius <= limit {
+                        let shifted = amount * boundary(turned) * radius / limit;
+                        x += shifted * cos(turned);
+                        y += shifted * sin(turned);
+                    } else {
+                        x += amount * ax;
+                        y += amount * ay;
+                    }
+                }
                 VariationKind::Hole2 {
                     a,
                     b,

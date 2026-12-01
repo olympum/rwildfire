@@ -16,7 +16,11 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
-## Production CPU stills: whole-render-v60
+## Production CPU stills: whole-render-v61
+
+`w-boundary` exercises all four boundary terms, the unchanged-exterior path,
+and preserve-Z under pitched projection. `w` requires explicit angle and
+hypergon values because JWildfire chooses their defaults randomly.
 
 The ordered orbit trace covers ordinary YZ/ZX pre- and post-affines, including
 sub-tolerance translations on flat and full paths. `preserve-z` covers
