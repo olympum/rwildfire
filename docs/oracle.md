@@ -22,6 +22,8 @@ The ordered orbit trace covers ordinary YZ/ZX pre- and post-affines, including
 sub-tolerance translations on flat and full paths. `preserve-z` covers
 final-transform affine planes under 3D projection. `final-chain` checks
 that omitting final chaos rows leaves the Java raster and RGB unchanged.
+The ordered orbit and `preserve-z` final also exercise `acoth`, `sqrt_atanh`,
+and `separation`.
 
 The RGBA background fixture compares zero gamma, zero threshold, and both
 at zero against Java. Each must change the decoded RGBA but not the raster.
