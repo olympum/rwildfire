@@ -1395,11 +1395,19 @@ fn shade(
     let k1 = scene.contrast * 2.0 * scene.brightness / oversample as f64;
     let k2 = 1.0 / (scene.contrast * area * quality as f64);
     let glow = scene.low_density_brightness * k2 * area / oversample as f64;
-    let gamma = 1.0 / scene.gamma;
+    let gamma = if scene.gamma == 0.0 {
+        scene.gamma
+    } else {
+        1.0 / scene.gamma
+    };
     let vibrancy = (scene.vibrancy * 256.0 + 0.5).trunc().clamp(0.0, 256.0);
     let inverse_vibrancy = 256.0 - vibrancy;
     let threshold = scene.threshold;
-    let threshold_scale = threshold.powf(gamma - 1.0);
+    let threshold_scale = if threshold == 0.0 {
+        0.0
+    } else {
+        threshold.powf(gamma - 1.0)
+    };
     let log_scale = |count: u32| {
         let count = f64::from(count);
         (k1 * (1.0 + count * k2).log10() + glow / (count + 1.0)) / (white_level * count)

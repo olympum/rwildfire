@@ -172,6 +172,8 @@ use the primary filter. This does not change projection jitter.
 Tone controls include `contrast`
 (positive, default 1), `low_density_brightness` (nonnegative, default 0.24),
 and `vibrancy` (default 1, quantized and clamped by Java’s 256-step rule).
+`gamma` and `gamma_threshold` accept finite nonnegative values. Zero gamma
+uses exponent zero; a zero threshold disables the low-intensity blend.
 `saturation` adjusts composited 8-bit RGB in HSL after background blending;
 it leaves alpha and the raster unchanged.
 The `white_level` setting (finite and positive, default 220) sets the
