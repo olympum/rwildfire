@@ -187,11 +187,13 @@ uses exponent zero; a zero threshold disables the low-intensity blend.
 it leaves alpha and the raster unchanged.
 The `white_level` setting (finite and positive, default 220) sets the
 log-density normalization without altering palette accumulation.
-These controls do not change the raw raster. The loader accepts explicit
-`saturation="1.0"` and `estimator_enabled="0"`;
-`smooth_gradient="1"` interpolates adjacent palette colors in raster units
-(on a legacy flame or on individual layers).
-non-default values remain unsupported.
+The loader accepts explicit `estimator_enabled="0"`; active estimation is
+unsupported. In contrast to tone controls, `smooth_gradient="1"` changes the
+raw raster by interpolating adjacent palette colors. Set it on a legacy flame
+or on individual layers, not on the root of a layered document. A layer can
+carry disabled hue, saturation and luminosity gradient-editor curves; its
+serialized RGB palette remains authoritative. Enabled editor curves and
+unknown fields remain unsupported.
 
 `background="r g b"` sets one solid color (black by default). Values are
 scaled by 255, rounded, and clamped. `background_type="GRADIENT_2X2"`

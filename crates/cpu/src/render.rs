@@ -1077,7 +1077,7 @@ pub struct Sample {
     pub point: [f64; 2],
     pub z: f64,
     pub color: f64,
-    /// Palette entry used for plotting; absent before the first diffusion lookup.
+    /// Discrete palette entry; absent before the first diffusion lookup or on smooth layers.
     pub palette_index: Option<usize>,
     palette_color: Option<f64>,
     pub pixel: Option<[usize; 2]>,

@@ -330,20 +330,33 @@ fn allowed_with(
     Ok(())
 }
 fn disabled_gradient_field(n: Element<'_, '_>, key: &str, value: &str) -> Result<bool, String> {
-    let Some((curve, field)) = key.split_once("_curve_") else {
+    let (prefix, field, require_disabled) = if let Some((curve, field)) = key.split_once("_curve_")
+    {
+        if !matches!(
+            curve,
+            "grad_edit_hue" | "grad_edit_saturation" | "grad_edit_luminosity"
+        ) {
+            return Ok(false);
+        }
+        (&key[..curve.len() + "_curve_".len()], field, false)
+    } else if let Some((curve, field)) = key.split_once("Curve_") {
+        if n.tag_name().name() != "layer"
+            || !matches!(
+                curve,
+                "gradientEditorHue" | "gradientEditorSaturation" | "gradientEditorLuminosity"
+            )
+        {
+            return Ok(false);
+        }
+        (&key[..curve.len() + "Curve_".len()], field, true)
+    } else {
         return Ok(false);
     };
-    if !matches!(
-        curve,
-        "grad_edit_hue" | "grad_edit_saturation" | "grad_edit_luminosity"
-    ) {
-        return Ok(false);
-    }
-    let attr = |suffix: &str| n.attribute(format!("{curve}_curve_{suffix}").as_str());
+    let attr = |suffix: &str| n.attribute(format!("{prefix}{suffix}").as_str());
     let invalid = || format!("invalid {key}");
-    if attr("enabled").is_some_and(|flag| flag != "false") {
+    if attr("enabled").map_or(require_disabled, |flag| flag != "false") {
         return Err(format!(
-            "unsupported enabled gradient editor curve: {curve}"
+            "unsupported enabled gradient editor curve or missing disabled flag: {prefix}"
         ));
     }
     match field {
@@ -803,9 +816,16 @@ fn parse_still(xml: &str, density_radius_zero: bool, linux_corpus: bool) -> Resu
                 if node.tag_name().name() != "layer" {
                     return Err("expected layer inside jwf-flame".into());
                 }
-                allowed(
+                allowed_with(
                     node,
                     &["name", "visible", "weight", "density", "smooth_gradient"],
+                    |key, value| {
+                        if key.starts_with("gradientEditor") {
+                            disabled_gradient_field(node, key, value)
+                        } else {
+                            Ok(false)
+                        }
+                    },
                 )?;
                 if node.attribute("visible").is_some_and(|v| v != "1") {
                     return Err("only visible layers are supported".into());
