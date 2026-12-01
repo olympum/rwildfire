@@ -179,6 +179,24 @@ def check(source):
             compare(a, run("omitted-type", QUALITY, source_flame=path), "omitted Mitchell Smooth filter type", channels)
             record["runs"]["omitted-type"]["input_sha256"] = oracle.sha256_file(path)
             print(f"{name}: omitted filter type matches explicit sharpening", flush=True)
+            for label, variant in (
+                ("reverse-final-color", text.replace('<finalxform color_type="DIFFUSION" weight="0"', '<finalxform color_type="NONE" weight="0"').replace('<finalxform color_type="NONE" coefs=', '<finalxform color_type="DIFFUSION" color="0.36" coefs=')),
+                ("initial-black", re.sub(r'<((?:final)?xform)(?: color_type="[^"]*")?', r'<\1 color_type="NONE"', text).replace('background="0 0 0"', 'background="0.3 0.4 0.5"')),
+            ):
+                path = work / f"final-chain-{label}.flame"
+                path.write_text(variant, encoding="utf-8")
+                reference = run(label, QUALITY, source_flame=path)
+                record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
+                prefix = work / f"final-chain-rust-{label}"
+                subprocess.run([
+                    "cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu",
+                    "--example", "capture_whole_render", "--", str(path), str(prefix),
+                    str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS),
+                ], check=True, timeout=120)
+                compare(reference, read_capture(prefix, QUALITY, layers, oversample, radius, channels), label, channels)
+                if label == "initial-black" and any(r or g or b for _, r, g, b in struct.iter_unpack(">ifff", reference[0][8:])):
+                    raise oracle.OracleError("NONE-only orbit must accumulate black samples")
+                print(f"{name}: {label} Rust matches Java raster and RGB", flush=True)
         if name == "zero-radius-sinepow":
             text = scene.read_text(encoding="utf-8")
             omitted, fields = re.subn(r' (?:filter_comparison_line|orientation|swarm_size|hue|lightness|de_radius|de_curve|de_comparison_line)="[^"]*"', "", text)

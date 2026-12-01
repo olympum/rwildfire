@@ -2,6 +2,17 @@ mod support;
 use rwildfire_cpu::{render, scene::parse, RenderRequest, PREVIEW_SEED};
 
 #[test]
+fn color_types_admit_unset_but_reject_unsupported_modes() {
+    let source = include_str!("../../../fixtures/final-chain.flame");
+    let unset = source.replace("color_type=\"NONE\"", "color_type=\"UNSET\"");
+    assert_ne!(source, unset);
+    assert!(parse(&unset).is_ok());
+    let target = source.replace("color_type=\"DIFFUSION\"", "color_type=\"TARGET\"");
+    assert_ne!(source, target);
+    assert!(matches!(parse(&target), Err(e) if e == "unsupported color_type: TARGET"));
+}
+
+#[test]
 fn inactive_dof_configuration_requires_valid_inactive_settings() {
     let fixture = include_str!("../../../fixtures/inactive-dof.flame");
     assert!(parse(fixture).is_ok());
