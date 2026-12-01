@@ -155,6 +155,12 @@ pub enum VariationKind {
         iterations: u8,
     },
     Glynnia,
+    Waves22 {
+        scales: [f64; 2],
+        frequencies: [f64; 2],
+        shift: [bool; 2],
+        powers: [i32; 2],
+    },
     Waves2 {
         sx: f64,
         sy: f64,
@@ -289,6 +295,7 @@ impl VariationKind {
             | Self::Cross
             | Self::Acoth
             | Self::SqrtAtanh
+            | Self::Waves22 { .. }
             | Self::Waves2 { .. }
             | Self::Square
             | Self::PlusRecip { .. }
@@ -354,6 +361,7 @@ impl VariationKind {
             Self::SqrtAtanh => "sqrt_atanh",
             Self::MobiusDragon { .. } => "mobius_dragon_3D",
             Self::Glynnia => "glynnia",
+            Self::Waves22 { .. } => "waves22",
             Self::Waves2 { .. } => "waves2",
             Self::Square => "square",
             Self::Mobius { .. } => "mobius",
@@ -1188,6 +1196,15 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "pre_crop_scatter_area",
                 "pre_crop_zero",
                 "glynnia",
+                "waves22",
+                "waves22_scalex",
+                "waves22_scaley",
+                "waves22_freqx",
+                "waves22_freqy",
+                "waves22_modex",
+                "waves22_modey",
+                "waves22_powerx",
+                "waves22_powery",
                 "waves2",
                 "square",
                 "mobius",
@@ -1605,6 +1622,19 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 ][..],
             ),
             (
+                "waves22",
+                &[
+                    "waves22_scalex",
+                    "waves22_scaley",
+                    "waves22_freqx",
+                    "waves22_freqy",
+                    "waves22_modex",
+                    "waves22_modey",
+                    "waves22_powerx",
+                    "waves22_powery",
+                ][..],
+            ),
+            (
                 "waves2",
                 &[
                     "waves2_scalex",
@@ -1963,6 +1993,15 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                             number(c, "post_mirror_wf_ycolorshift", 0.0)?,
                             number(c, "post_mirror_wf_zcolorshift", 0.0)?,
                         ],
+                    }
+                }
+                "waves22" => {
+                    let param = |name, default| number(c, &format!("waves22_{name}"), default);
+                    VariationKind::Waves22 {
+                        scales: [param("scalex", 0.05)?, param("scaley", 0.05)?],
+                        frequencies: [param("freqx", 7.0)?, param("freqy", 13.0)?],
+                        shift: [param("modex", 0.0)? >= 1.0, param("modey", 0.0)? >= 1.0],
+                        powers: [param("powerx", 2.0)? as i32, param("powery", 2.0)? as i32],
                     }
                 }
                 "waves2" => VariationKind::Waves2 {

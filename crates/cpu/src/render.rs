@@ -1041,6 +1041,20 @@ impl Point {
                     x += amount * (rng.next() - 0.5);
                     y += amount * (rng.next() - 0.5);
                 }
+                VariationKind::Waves22 {
+                    scales,
+                    frequencies,
+                    shift,
+                    powers,
+                } => {
+                    let [ox, oy] = std::array::from_fn(|i| {
+                        let wave = crate::fast_sin::sin([ay, ax][i] * frequencies[i]);
+                        let base = if shift[i] { 0.5 * (1.0 + wave) } else { wave };
+                        pow_signed(base, f64::from(powers[i])) * scales[i]
+                    });
+                    x += amount * (ax + ox);
+                    y += amount * (ay + oy);
+                }
                 VariationKind::Waves2 { sx, sy, fx, fy } => {
                     x += amount * (ax + sx * crate::fast_sin::sin(ay * fx));
                     y += amount * (ay + sy * crate::fast_sin::sin(ax * fy));
