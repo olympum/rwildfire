@@ -392,17 +392,26 @@ impl Scene {
 }
 
 pub fn parse(xml: &str) -> Result<Scene, String> {
-    parse_still(xml, false)
+    parse_still(xml, false, false)
 }
 
 /// Resolve an unchanged input under a still request that explicitly fixes
 /// density estimation radius to zero, as the pinned corpus oracle does.
 /// Invalid density settings and all other unsupported settings still fail.
 pub fn parse_with_density_radius_zero(xml: &str) -> Result<Scene, String> {
-    parse_still(xml, true)
+    parse_still(xml, true, false)
 }
 
-fn parse_still(xml: &str, density_radius_zero: bool) -> Result<Scene, String> {
+/// Resolve an unchanged input under the pinned Linux corpus contract.
+/// JWildfire 9.20 resolves OPTIX and OIDN to NONE on Linux.
+pub fn parse_linux_corpus_still(xml: &str) -> Result<Scene, String> {
+    if !cfg!(target_os = "linux") {
+        return Err("the pinned corpus still contract requires Linux".into());
+    }
+    parse_still(xml, true, true)
+}
+
+fn parse_still(xml: &str, density_radius_zero: bool, linux_corpus: bool) -> Result<Scene, String> {
     let doc = Document::parse(xml).map_err(|err| err.to_string())?;
     let n = doc.root_element();
     let layered = match n.tag_name().name() {
@@ -543,6 +552,15 @@ fn parse_still(xml: &str, density_radius_zero: bool) -> Result<Scene, String> {
     }
     match n.attribute("ai_post_denoiser") {
         Some("NONE") => {
+            number(n, "post_optix_denoiser_blend", 0.0)?;
+        }
+        Some("OPTIX" | "OIDN") | None if linux_corpus => {
+            if !matches!(
+                n.attribute("ai_post_denoiser_only_for_cpu"),
+                None | Some("0" | "1")
+            ) {
+                return Err("invalid ai_post_denoiser_only_for_cpu".into());
+            }
             number(n, "post_optix_denoiser_blend", 0.0)?;
         }
         None if n.attribute("ai_post_denoiser_only_for_cpu").is_none()
@@ -858,7 +876,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
         .map(|&c| (c, false))
         .chain(finals.into_iter().map(|c| (c, true)))
     {
-        allowed(
+        allowed_with(
             c,
             &[
                 "name",
@@ -938,18 +956,14 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "pre_curl",
                 "pre_curl_c1",
                 "pre_curl_c2",
-                "pre_curl_fx_priority",
                 "scry",
-                "scry_fx_priority",
                 "scry2",
                 "scry2_sides",
                 "scry2_star",
                 "scry2_circle",
-                "scry2_fx_priority",
                 "line",
                 "line_delta",
                 "line_phi",
-                "line_fx_priority",
                 "pre_crop",
                 "pre_crop_left",
                 "pre_crop_right",
@@ -957,7 +971,6 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "pre_crop_bottom",
                 "pre_crop_scatter_area",
                 "pre_crop_zero",
-                "pre_crop_fx_priority",
                 "post_crop",
                 "post_crop_left",
                 "post_crop_right",
@@ -965,7 +978,6 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "post_crop_bottom",
                 "post_crop_scatter_area",
                 "post_crop_zero",
-                "post_crop_fx_priority",
                 "julia3D",
                 "julia3D_power",
                 "julian",
@@ -974,6 +986,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "elliptic",
                 "elliptic_mode",
             ],
+            |key, _| Ok(key.ends_with("_fx_priority")),
         )?;
         if !child_elements(c)?.is_empty() {
             return Err("xform children are unsupported".into());
@@ -1096,21 +1109,9 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             return Err("julian parameters require a julian variation".into());
         }
         for (kind, params) in [
-            (
-                "pre_curl",
-                &["pre_curl_c1", "pre_curl_c2", "pre_curl_fx_priority"][..],
-            ),
-            ("scry", &["scry_fx_priority"][..]),
-            (
-                "scry2",
-                &[
-                    "scry2_sides",
-                    "scry2_star",
-                    "scry2_circle",
-                    "scry2_fx_priority",
-                ][..],
-            ),
-            ("line", &["line_delta", "line_phi", "line_fx_priority"][..]),
+            ("pre_curl", &["pre_curl_c1", "pre_curl_c2"][..]),
+            ("scry2", &["scry2_sides", "scry2_star", "scry2_circle"][..]),
+            ("line", &["line_delta", "line_phi"][..]),
             (
                 "nBlur",
                 &[
@@ -1133,15 +1134,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             }
         }
         for name in ["pre_crop", "post_crop"] {
-            for key in [
-                "left",
-                "right",
-                "top",
-                "bottom",
-                "scatter_area",
-                "zero",
-                "fx_priority",
-            ] {
+            for key in ["left", "right", "top", "bottom", "scatter_area", "zero"] {
                 if c.attribute(name).is_none()
                     && c.attribute(format!("{name}_{key}").as_str()).is_some()
                 {
@@ -1149,15 +1142,16 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 }
             }
         }
-        for (name, native) in [("pre_curl", -1), ("line", 0), ("scry", 0), ("scry2", 0)] {
-            if let Some(priority) = c.attribute(format!("{name}_fx_priority").as_str()) {
-                if priority.parse::<i32>().ok() != Some(native) {
-                    return Err(format!("unsupported {name} priority override"));
-                }
-            }
-        }
         // AbstractFlameReader inserts variations as it walks XML attributes;
         // XForm initializes in that order and preserves it within each stage.
+        let mut priorities: Vec<_> = c
+            .attributes()
+            .filter_map(|attr| {
+                attr.name()
+                    .strip_suffix("_fx_priority")
+                    .map(|name| (name, attr.value()))
+            })
+            .collect();
         let mut variations = Vec::new();
         for attr in c.attributes() {
             let kind = match attr.name() {
@@ -1247,12 +1241,6 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 },
                 name @ ("pre_crop" | "post_crop") => {
                     let post = name == "post_crop";
-                    let native = if post { 1 } else { -1 };
-                    if let Some(priority) = c.attribute(format!("{name}_fx_priority").as_str()) {
-                        if priority.parse::<i32>().ok() != Some(native) {
-                            return Err(format!("unsupported {name} priority override"));
-                        }
-                    }
                     let param = |key, default| number(c, &format!("{name}_{key}"), default);
                     let zero = param("zero", 0.0)?;
                     VariationKind::Crop {
@@ -1305,10 +1293,28 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 },
                 _ => continue,
             };
+            if let Some(index) = priorities.iter().position(|(name, _)| *name == attr.name()) {
+                let (name, priority) = priorities.remove(index);
+                let native = match kind {
+                    VariationKind::PreBlur
+                    | VariationKind::PreCurl { .. }
+                    | VariationKind::Crop { post: false, .. } => -1,
+                    VariationKind::Crop { post: true, .. } => 1,
+                    _ => 0,
+                };
+                if priority.parse::<i32>().ok() != Some(native) {
+                    return Err(format!("unsupported {name} priority override"));
+                }
+            }
             variations.push(Variation {
                 kind,
                 amount: finite(attr.value(), attr.name())?,
             });
+        }
+        if let Some((name, _)) = priorities.first() {
+            return Err(format!(
+                "{name}_fx_priority requires a supported {name} variation"
+            ));
         }
         if weight < 0.
             || !(0.0..=1.0).contains(&color)

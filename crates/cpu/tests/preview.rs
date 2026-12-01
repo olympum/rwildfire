@@ -78,6 +78,38 @@ fn splits_rejects_orphan_and_nonfinite_shears() {
 }
 
 #[test]
+fn explicit_priorities_require_present_variations_and_native_values() {
+    let source = include_str!("../../../fixtures/pre-blur.flame");
+    assert!(parse(source).is_ok());
+    for (old, new, diagnostic) in [
+        (
+            "linear3D_fx_priority=\"0\"",
+            "linear3D_fx_priority=\"1\"",
+            "linear3D priority override",
+        ),
+        (
+            "pre_blur_fx_priority=\"-1\"",
+            "pre_blur_fx_priority=\"0\"",
+            "pre_blur priority override",
+        ),
+        (
+            "pre_blur_fx_priority=\"-1\"",
+            "pre_blur_fx_priority=\"bad\"",
+            "pre_blur priority override",
+        ),
+        (
+            "linear3D_fx_priority=\"0\"",
+            "weight_fx_priority=\"0\"",
+            "weight_fx_priority requires",
+        ),
+    ] {
+        let invalid = source.replace(old, new);
+        assert_ne!(source, invalid);
+        assert!(matches!(parse(&invalid), Err(e) if e.contains(diagnostic)));
+    }
+}
+
+#[test]
 fn new_variations_reject_orphans_and_priority_overrides() {
     let source = include_str!("../../../fixtures/ordered-variations.flame");
     assert!(parse(source).is_ok());
@@ -92,7 +124,7 @@ fn new_variations_reject_orphans_and_priority_overrides() {
             "pre_curl=\"0.8\" pre_curl_fx_priority=\"0\"",
             "unsupported pre_curl priority override",
         ),
-        (" line=\"0\"", "", "line parameters require"),
+        (" line=\"0\"", "", "line_fx_priority requires"),
     ] {
         assert_ne!(source, source.replace(old, new));
         assert!(
@@ -234,6 +266,40 @@ fn post_blur_requires_an_inactive_radius_and_finite_parameters() {
             matches!(parse(&scene.replace(from, to)), Err(message) if message.contains(expected)),
             "{expected}"
         );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_corpus_resolves_unavailable_denoisers_without_weakening_preview() {
+    use rwildfire_cpu::scene::{parse_linux_corpus_still, parse_with_density_radius_zero};
+    let source = include_str!("../../../fixtures/neutral-fields.flame");
+    for selector in [
+        " ai_post_denoiser=\"OPTIX\"",
+        " ai_post_denoiser=\"OIDN\"",
+        "",
+    ] {
+        let requested = source.replace(" ai_post_denoiser=\"NONE\"", selector);
+        assert_ne!(source, requested);
+        assert!(parse_linux_corpus_still(&requested).is_ok());
+        assert!(parse(&requested).is_err());
+        assert!(parse_with_density_radius_zero(&requested).is_err());
+        for (old, new, diagnostic) in [
+            (
+                "only_for_cpu=\"1\"",
+                "only_for_cpu=\"2\"",
+                "ai_post_denoiser_only_for_cpu",
+            ),
+            (
+                "blend=\"0.11111\"",
+                "blend=\"NaN\"",
+                "post_optix_denoiser_blend",
+            ),
+        ] {
+            let invalid = requested.replace(old, new);
+            assert_ne!(invalid, requested);
+            assert!(matches!(parse_linux_corpus_still(&invalid), Err(e) if e.contains(diagnostic)));
+        }
     }
 }
 

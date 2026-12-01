@@ -2,7 +2,7 @@
 
 The [#75 milestone](https://github.com/olympum/rwildfire/issues/75) targets 300 distinct unmodified exact files, including 25 from each collection. This opt-in audit uses about 1 GB of input archives; it does not run in regular CI or vendor flame assets.
 
-With Cargo and JDK 8 available, from the repository root:
+On Linux, with Cargo and JDK 8 available, run from the repository root:
 
 ```sh
 mkdir -p artifacts/corpus-v1
@@ -13,5 +13,11 @@ python3 tools/check_corpus.py artifacts/corpus-v1
 ```
 
 The runner verifies both checksums and reads archive members without extracting their paths. It adds two non-TINA files from the pinned JWildfire source. Each file is tested as one document; packs aren't split. The authors are Brad Stefanov (Myflames) and Nic Anderson (Fractal Loot).
+
+The pinned Java reader and renderer resolve OPTIX and OIDN to `NONE` on
+Linux. The audit verifies the effective Java mode without overriding it. Rust
+uses the same fallback only for this Linux audit, including companion fields
+on documents with no selector. Ordinary preview loads still reject active
+denoiser requests.
 
 The runner compares 160×120 production stills at quality 20, using a seeded single worker, projection jitter explicitly overridden to 0.25/0.5 on both renderers (without changing the document bytes), and legacy density estimation disabled. It compares two fresh Java captures before counting a nonempty exact raster and decoded RGB/RGBA match. It reports external assets separately rather than loading them. Two exact TINA controls are mandatory and excluded from the count. The artifact directory holds per-file JSONL and a summary with provenance. Use `--source` for a clean pinned Java checkout and `--require-goal` to enforce the milestone on a clean Rust checkout.
