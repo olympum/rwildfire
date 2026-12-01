@@ -95,6 +95,7 @@ def check(source):
     scenes = {name: export / "resources/flames" / (name + ".flame") for name in SCENES}
     for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "legacy-mitchell", "legacy-mitchell-smooth", "legacy-gaussian", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "zero-radius-sinepow", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank", "preserve-z", "elliptic", "pre-blur", "mobius-dragon", "smooth-palette", "post-stages", "hole-shapes", "w-boundary", "orbit-recovery", "complex-branches"):
         if name == "complex-branches" and (platform.system(), platform.machine()) != ("Linux", "x86_64"):
+            print("complex-branches: not applicable outside Linux x86-64", flush=True)
             continue
         scenes[name] = oracle.ROOT / "fixtures" / (name + ".flame")
     for name, dimensions, rgba in (

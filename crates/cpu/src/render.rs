@@ -240,6 +240,34 @@ fn complex_mag_inv(re: f64, im: f64) -> f64 {
     }
 }
 
+fn java_complex_arg(y: f64, x: f64) -> f64 {
+    // Java rounds back into the negative-x quadrant even when the ratio
+    // is too large to retain a meaningful correction to pi/2.
+    let x_high = (x.abs().to_bits() >> 32) as i32;
+    let y_high = (y.abs().to_bits() >> 32) as i32;
+    if x < 0.0 && x.is_finite() && y.is_finite() && ((y_high - x_high) >> 20) > 60 {
+        return f64::from_bits(std::f64::consts::FRAC_PI_2.to_bits() + 1).copysign(y);
+    }
+    libm::atan2(y, x)
+}
+
+#[test]
+fn complex_argument_keeps_java_extreme_quadrant_rounding() {
+    assert_eq!(
+        java_complex_arg(1e30, -1.0).to_bits(),
+        0x3ff9_21fb_5444_2d19
+    );
+    assert_eq!(
+        java_complex_arg(-1e30, -1.0).to_bits(),
+        0xbff9_21fb_5444_2d19
+    );
+    assert_eq!(java_complex_arg(1e30, 1.0), std::f64::consts::FRAC_PI_2);
+    assert_eq!(
+        java_complex_arg(f64::INFINITY, -1.0),
+        std::f64::consts::FRAC_PI_2
+    );
+}
+
 // Complex.AtanH divides first, then takes the regularized complex log.
 fn complex_atanh(re: f64, im: f64) -> [f64; 2] {
     let dr = -(re - 1.0);
@@ -250,7 +278,7 @@ fn complex_atanh(re: f64, im: f64) -> [f64; 2] {
     let im = (im * dr - nr * di) * inv;
     [
         (0.5 * crate::java_log::log(re * re + im * im + 1e-20)) * 0.5,
-        (0.0 + libm::atan2(im, re)) * 0.5,
+        (0.0 + java_complex_arg(im, re)) * 0.5,
     ]
 }
 
