@@ -198,7 +198,7 @@ fn verify(xml: &str, reference: &str) {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let paths: Vec<_> = std::env::args_os().skip(1).collect();
-    let [source, captures, synthetic] = paths.as_slice() else {
+    let [source, captures, synthetic, extra @ ..] = paths.as_slice() else {
         return Err("usage: check_java_scene UPSTREAM_EXPORT CAPTURE_DIR SYNTHETIC_FLAME".into());
     };
     let source = std::path::Path::new(source).join("resources/flames");
@@ -232,6 +232,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("ordered-variations: comparing Rust against fresh Java scene trace");
     verify(&xml, &trace);
     println!("ordered-variations: model, 256 points and occupied bins match exactly");
+    for flame in extra {
+        let flame = std::path::Path::new(flame);
+        let name = flame
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or("invalid fixture name")?;
+        verify(
+            &std::fs::read_to_string(flame)?,
+            &std::fs::read_to_string(captures.join(format!("{name}.txt")))?,
+        );
+        println!("{name}: model, 256 points and occupied bins match exactly");
+    }
     let singular = std::path::Path::new(synthetic).with_file_name("zero-singular.flame");
     let scene = parse(&std::fs::read_to_string(singular)?)?;
     let trace = std::fs::read_to_string(captures.join("zero-singular.txt"))?;

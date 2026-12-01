@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import platform
 import re
 from pathlib import Path
 import struct
@@ -128,7 +129,10 @@ def capture(source, quality_500):
         scenes[name] = scene
     synthetic = oracle.ROOT / "fixtures" / "ordered-variations.flame"
     singular = synthetic.with_name("zero-singular.flame")
-    for name, scene in [*scenes.items(), (synthetic.stem, synthetic), (singular.stem, singular)]:
+    extras = [synthetic.with_name("complex-branches.flame")] if (
+        platform.system(), platform.machine()) == ("Linux", "x86_64") else []
+    for name, scene in [*scenes.items(), (synthetic.stem, synthetic), (singular.stem, singular),
+                        *((scene.stem, scene) for scene in extras)]:
         trace = work / (name + ".txt")
         with (work / (name + ".stdout")).open("wb") as stdout, (work / (name + ".stderr")).open("wb") as stderr:
             subprocess.run([
@@ -140,7 +144,7 @@ def capture(source, quality_500):
                                                        trace_sha256=oracle.sha256_file(trace))
     subprocess.run([
         "cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example", "check_java_scene",
-        "--", str(export), str(work), str(synthetic),
+        "--", str(export), str(work), str(synthetic), *map(str, extras),
     ], cwd=oracle.ROOT, check=True, timeout=600)
 
     example = ["cargo", "run", "--release", "--locked", "-p", "rwildfire-cpu",

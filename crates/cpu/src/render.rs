@@ -231,6 +231,57 @@ fn pow_signed(base: f64, exponent: f64) -> f64 {
     }
 }
 
+fn complex_mag_inv(re: f64, im: f64) -> f64 {
+    let mag2 = re * re + im * im;
+    if mag2 < 1e-100 {
+        1.0
+    } else {
+        1.0 / mag2
+    }
+}
+
+fn java_complex_arg(y: f64, x: f64) -> f64 {
+    // Java rounds back into the negative-x quadrant even when the ratio
+    // is too large to retain a meaningful correction to pi/2.
+    let x_high = (x.abs().to_bits() >> 32) as i32;
+    let y_high = (y.abs().to_bits() >> 32) as i32;
+    if x < 0.0 && x.is_finite() && y.is_finite() && ((y_high - x_high) >> 20) > 60 {
+        return f64::from_bits(std::f64::consts::FRAC_PI_2.to_bits() + 1).copysign(y);
+    }
+    libm::atan2(y, x)
+}
+
+#[test]
+fn complex_argument_keeps_java_extreme_quadrant_rounding() {
+    assert_eq!(
+        java_complex_arg(1e30, -1.0).to_bits(),
+        0x3ff9_21fb_5444_2d19
+    );
+    assert_eq!(
+        java_complex_arg(-1e30, -1.0).to_bits(),
+        0xbff9_21fb_5444_2d19
+    );
+    assert_eq!(java_complex_arg(1e30, 1.0), std::f64::consts::FRAC_PI_2);
+    assert_eq!(
+        java_complex_arg(f64::INFINITY, -1.0),
+        std::f64::consts::FRAC_PI_2
+    );
+}
+
+// Complex.AtanH divides first, then takes the regularized complex log.
+fn complex_atanh(re: f64, im: f64) -> [f64; 2] {
+    let dr = -(re - 1.0);
+    let di = -im;
+    let nr = re + 1.0;
+    let inv = complex_mag_inv(dr, di);
+    let re = (im * di + nr * dr) * inv;
+    let im = (im * dr - nr * di) * inv;
+    [
+        (0.5 * crate::java_log::log(re * re + im * im + 1e-20)) * 0.5,
+        (0.0 + java_complex_arg(im, re)) * 0.5,
+    ]
+}
+
 fn complex_radius(x: f64, y: f64) -> f64 {
     let (mut lo, mut hi) = (x.abs(), y.abs());
     if lo > hi {
@@ -964,6 +1015,28 @@ impl Point {
                     }
                     if preserve_z {
                         z += amount * az;
+                    }
+                }
+                VariationKind::Acoth => {
+                    let inv = complex_mag_inv(ax, ay);
+                    let [re, im] = complex_atanh(ax * inv, -ay * inv);
+                    let scale = amount * std::f64::consts::FRAC_2_PI;
+                    x += im * scale;
+                    y += re * scale;
+                }
+                VariationKind::SqrtAtanh => {
+                    let rad = complex_radius(ax, ay);
+                    let sign = if ay < 0.0 { -1.0 } else { 1.0 };
+                    let [re, im] =
+                        complex_atanh((0.5 * (rad + ax)).sqrt(), sign * (0.5 * (rad - ax)).sqrt());
+                    let scale = amount * std::f64::consts::FRAC_2_PI;
+                    let (dx, dy) = (re * scale, im * scale);
+                    if rng.next() < 0.5 {
+                        x += dx;
+                        y += dy;
+                    } else {
+                        x += -dx;
+                        y += -dy;
                     }
                 }
                 VariationKind::Separation {

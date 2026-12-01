@@ -16,7 +16,11 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
-## Production CPU stills: whole-render-v62
+## Production CPU stills: whole-render-v63
+
+On Linux x86-64, `complex-branches` checks `acoth` and `sqrt_atanh` in
+exact coordinate traces and pitched production stills with and without AA.
+The Java coordinate probe initializes preserve-Z from the flame.
 
 `orbit-recovery` checks Java’s nonfinite-orbit warm-up against the shared
 production RNG across two layers, with and without projection jitter.

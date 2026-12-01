@@ -134,6 +134,8 @@ pub enum VariationKind {
     Heart,
     Horseshoe,
     Cross,
+    Acoth,
+    SqrtAtanh,
     MobiusDragon {
         divisor: [f64; 2],
         spread: [f64; 3],
@@ -267,6 +269,8 @@ impl VariationKind {
             | Self::Heart
             | Self::Horseshoe
             | Self::Cross
+            | Self::Acoth
+            | Self::SqrtAtanh
             | Self::Waves2 { .. }
             | Self::Square
             | Self::PlusRecip { .. }
@@ -326,6 +330,8 @@ impl VariationKind {
             Self::Heart => "heart",
             Self::Horseshoe => "horseshoe",
             Self::Cross => "cross",
+            Self::Acoth => "acoth",
+            Self::SqrtAtanh => "sqrt_atanh",
             Self::MobiusDragon { .. } => "mobius_dragon_3D",
             Self::Glynnia => "glynnia",
             Self::Waves2 { .. } => "waves2",
@@ -1095,6 +1101,8 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "heart",
                 "horseshoe",
                 "cross",
+                "acoth",
+                "sqrt_atanh",
                 "separation",
                 "mobius_dragon_3D",
                 "mobius_dragon_3D_re",
@@ -1600,6 +1608,16 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "heart" => VariationKind::Heart,
                 "horseshoe" => VariationKind::Horseshoe,
                 "cross" => VariationKind::Cross,
+                key @ ("acoth" | "sqrt_atanh") => {
+                    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+                        return Err(format!("{key} requires the Linux x86-64 Java math backend"));
+                    }
+                    if key == "acoth" {
+                        VariationKind::Acoth
+                    } else {
+                        VariationKind::SqrtAtanh
+                    }
+                }
                 "mobius_dragon_3D" => {
                     let param =
                         |name, default| number(c, &format!("mobius_dragon_3D_{name}"), default);

@@ -22,6 +22,7 @@ public class SceneV1Probe {
     MarsagliaRandomGenerator rng = new MarsagliaRandomGenerator();
     rng.randomize(741103597L);
     FlameTransformationContext ctx = new FlameTransformationContext(null, rng, 0, 0);
+    ctx.setPreserveZCoordinate(f.isPreserveZ());
     layer.refreshModWeightTables(ctx);
     FlameRendererView view = new FlameRendererView(Stereo3dEye.UNSPECIFIED, f, rng, 0, w, h, w, h, ctx, null);
     PrintWriter out = new PrintWriter(args[1], StandardCharsets.UTF_8.name());
