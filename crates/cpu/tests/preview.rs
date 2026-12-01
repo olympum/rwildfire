@@ -755,6 +755,34 @@ fn invalid_chaos_rows_are_rejected_by_the_loader() {
 }
 
 #[test]
+fn layered_editor_curve_metadata_requires_explicit_disabled_flag() {
+    let fixture = include_str!("../../../fixtures/layer-rounds.flame");
+    let insert = |attrs: &str| fixture.replacen("<layer ", &format!("<layer {attrs} "), 1);
+    let disabled = r#"gradientEditorHueCurve_enabled="false" gradientEditorHueCurve_point_count="1" gradientEditorHueCurve_x0="0" gradientEditorHueCurve_y0="87.5""#;
+    assert!(parse(&insert(disabled)).is_ok());
+    for (attrs, expected) in [
+        (
+            disabled.replace("false", "true"),
+            "unsupported enabled gradient editor curve",
+        ),
+        (
+            disabled.replacen(r#"gradientEditorHueCurve_enabled="false" "#, "", 1),
+            "missing disabled flag",
+        ),
+        (disabled.replace("y0", "z0"), "unsupported layer attribute"),
+        (
+            disabled.replace("y0", "y1"),
+            "invalid gradientEditorHueCurve_y1",
+        ),
+    ] {
+        assert!(
+            matches!(parse(&insert(&attrs)), Err(e) if e.contains(expected)),
+            "{attrs}"
+        );
+    }
+}
+
+#[test]
 fn layered_resolution_reports_full_rounds() {
     let scene = parse(include_str!("../../../fixtures/layer-rounds.flame")).unwrap();
     let still = RenderRequest::new(160, 120, 20, PREVIEW_SEED)
