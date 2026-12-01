@@ -194,7 +194,20 @@ impl VariationState {
     }
 }
 
-// Signed finite exponents from the Hole2 document parameters.
+fn waves22([x, y]: [f64; 2], waves: crate::scene::Waves22, amount: f64) -> [f64; 2] {
+    std::array::from_fn(|i| {
+        let wave = crate::fast_sin::sin([y, x][i] * waves.frequencies[i]);
+        let base = if waves.shift[i] {
+            0.5 * (1.0 + wave)
+        } else {
+            wave
+        };
+        let offset = pow_signed(base, f64::from(waves.powers[i])) * waves.scales[i];
+        amount * ([x, y][i] + offset)
+    })
+}
+
+// Signed powers used by Hole2 and Waves22.
 fn pow_signed(base: f64, exponent: f64) -> f64 {
     if exponent == 2.0 {
         return base * base;
@@ -1041,19 +1054,10 @@ impl Point {
                     x += amount * (rng.next() - 0.5);
                     y += amount * (rng.next() - 0.5);
                 }
-                VariationKind::Waves22 {
-                    scales,
-                    frequencies,
-                    shift,
-                    powers,
-                } => {
-                    let [ox, oy] = std::array::from_fn(|i| {
-                        let wave = crate::fast_sin::sin([ay, ax][i] * frequencies[i]);
-                        let base = if shift[i] { 0.5 * (1.0 + wave) } else { wave };
-                        pow_signed(base, f64::from(powers[i])) * scales[i]
-                    });
-                    x += amount * (ax + ox);
-                    y += amount * (ay + oy);
+                VariationKind::Waves22(waves) => {
+                    let [dx, dy] = waves22([ax, ay], waves, amount);
+                    x += dx;
+                    y += dy;
                 }
                 VariationKind::Waves2 { sx, sy, fx, fy } => {
                     x += amount * (ax + sx * crate::fast_sin::sin(ay * fx));
@@ -2293,7 +2297,13 @@ fn transformed_background_at(
                 &[1., 0., 0., 1., 0., 0.],
                 &[1., 0., 0., 1., 0., 0.],
             ];
-            let [ax, ay, _] = AffinePath::new(planes).apply([px, py, 0.0], planes);
+            let [mut ax, mut ay, _] = AffinePath::new(planes).apply([px, py, 0.0], planes);
+            if let Some((amount, waves)) = transform.pre_waves {
+                // Java's enforced-pre copy is read-only; the live affine point is the accumulator.
+                let [dx, dy] = waves22([ax, ay], waves, amount);
+                ax += dx;
+                ay += dy;
+            }
             let radius = crate::fast_sqrt::sqrt(ax * ax + ay * ay) + 1.0e-300;
             let angle = crate::fast_atan::atan2(ay, ax);
             let color = crate::fast_sin::sin(

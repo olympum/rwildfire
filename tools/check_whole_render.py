@@ -188,6 +188,16 @@ def check(source):
         a = run("a", QUALITY)
         if name == "background-swirl":
             text = scene.read_text(encoding="utf-8")
+            waves_omitted, fields = re.subn(r' waves22(?:_\w+)?="[^"]*"', "", text)
+            if fields != 4:
+                raise oracle.OracleError("expected one enforced-pre Waves22 and its settings")
+            waves_path = work / "background-swirl-waves-omitted.flame"
+            waves_path.write_text(waves_omitted, encoding="utf-8")
+            waves_control = run("omitted-background-waves22", QUALITY, source_flame=waves_path)
+            if a[0] != waves_control[0] or a[1] == waves_control[1]:
+                raise oracle.OracleError("background Waves22 must change RGBA but not the orbit raster")
+            record["runs"]["omitted-background-waves22"]["input_sha256"] = oracle.sha256_file(waves_path)
+            print(f"{name}: removing background Waves22 preserves raster and changes RGBA", flush=True)
             omitted, fields = re.subn(r"(?m)^  <bgxform [^\n]+ />\n", "", text)
             if fields != 2:
                 raise oracle.OracleError("expected two background transforms")

@@ -91,7 +91,10 @@ Crop variations accept only their native priorities: -1 for `pre_crop`, and
 `bgxform` supports planar `swirl3D_wf` palette coloring in single-layer
 `jwf-flame` documents with a solid or black gradient backdrop and default
 saturation. Background transform weights must be greater than zero and at
-most 4. Other background variations and modes remain unsupported.
+most 4. `waves22` can precede `swirl3D_wf` in this background pass with
+explicit `waves22_fx_priority="-1"`; active weighting fields remain unsupported.
+Ordinary `waves22` uses native priority and conditional preserve-Z. Other
+background variations and modes remain unsupported.
 The foreground supports standard `inversion` with shape 5 or 6 and the
 circular, static mode of `post_smartcrop` without edge, offset or scatter.
 
