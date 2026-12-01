@@ -2,6 +2,42 @@ mod support;
 use rwildfire_cpu::{render, scene::parse, RenderRequest, PREVIEW_SEED};
 
 #[test]
+fn background_and_inversion_reject_unsupported_modes() {
+    let source = include_str!("../../../fixtures/background-swirl.flame");
+    assert!(parse(source).is_ok());
+    for (old, new, diagnostic) in [
+        (
+            r#"swirl3D_wf="1.33""#,
+            r#"dc_hoshi="1.33""#,
+            "unsupported bgxform:",
+        ),
+        (
+            r#"color_type="DIFFUSION""#,
+            r#"color_type="TARGET""#,
+            "unsupported bgxform variation, color mode or priority",
+        ),
+        (
+            r#"inversion_shape="5""#,
+            r#"inversion_shape="4""#,
+            "unsupported inversion shape",
+        ),
+        (
+            r#"post_smartcrop_distortion="0""#,
+            r#"post_smartcrop_distortion="1""#,
+            "unsupported post_smartcrop settings",
+        ),
+    ] {
+        assert_eq!(source.matches(old).count(), 1);
+        assert!(
+            parse(&source.replace(old, new))
+                .err()
+                .is_some_and(|error| error.starts_with(diagnostic)),
+            "{diagnostic}"
+        );
+    }
+}
+
+#[test]
 fn sampler_uses_affine_planes_mutated_after_parsing() {
     let palette = "808080".repeat(256);
     let source = format!(

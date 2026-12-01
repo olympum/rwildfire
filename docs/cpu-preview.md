@@ -88,6 +88,12 @@ clamp `zero` to [0, 1] after integer conversion and `scatter_area` to [-1, 1].
 Crop variations accept only their native priorities: -1 for `pre_crop`, and
 +1 for `post_crop`, `post_circlecrop`, and `post_point_crop`.
 
+`bgxform` supports planar `swirl3D_wf` palette coloring in single-layer
+`jwf-flame` documents with a solid or black gradient backdrop and default
+saturation. Other background variations and modes remain unsupported.
+The foreground supports standard `inversion` with shape 5 or 6 and the
+circular, static mode of `post_smartcrop` without edge, offset or scatter.
+
 `separation` is supported with native priority and conditional preserve-Z.
 `acoth` and `sqrt_atanh` use the pinned Java complex logarithm on Linux x86-64
 and are rejected on other platforms.

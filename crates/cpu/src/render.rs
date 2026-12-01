@@ -542,6 +542,45 @@ impl Point {
                 | VariationKind::PostCircleCrop { .. }
                 | VariationKind::PostMirror { .. }
                 | VariationKind::PostSpherical => continue,
+                VariationKind::Inversion {
+                    supershape,
+                    scale,
+                    rotation,
+                    shape: [a, b, c, d, e, f],
+                    pnorm_shape,
+                } => {
+                    use crate::fast_pow::pow;
+                    use crate::fast_sin::{cos, sin};
+                    let angle = crate::fast_atan::atan2(ay, ax);
+                    let t = angle - rotation;
+                    let radius = if supershape {
+                        let phase = c * t / 4.0;
+                        pow(
+                            pow((cos(phase) / a).abs(), e) + pow((sin(phase) / b).abs(), f),
+                            -1.0 / d,
+                        )
+                    } else {
+                        (a * b)
+                            / pow(
+                                pow((a * sin(t)).abs(), c) + pow((b * cos(t)).abs(), c),
+                                1.0 / c,
+                            )
+                    } * scale;
+                    let numerator = if pnorm_shape == 2.0 {
+                        radius * radius
+                    } else {
+                        let cx = radius * cos(angle);
+                        let cy = radius * sin(angle);
+                        pow(
+                            pow(cx.abs(), pnorm_shape) + pow(cy.abs(), pnorm_shape),
+                            2.0 / pnorm_shape,
+                        )
+                    };
+                    let ratio = numerator / (ax * ax + ay * ay);
+                    x += amount * (ratio * ax);
+                    y += amount * (ratio * ay);
+                    self.hidden = false;
+                }
                 VariationKind::Scry | VariationKind::Scry2 { .. } => {
                     let (radius, squared) = if let VariationKind::Scry2 {
                         sides,

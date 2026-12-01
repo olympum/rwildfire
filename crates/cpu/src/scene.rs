@@ -189,6 +189,13 @@ pub enum VariationKind {
     },
     PreSpherical,
     Flatten,
+    Inversion {
+        supershape: bool,
+        scale: f64,
+        rotation: f64,
+        shape: [f64; 6],
+        pnorm_shape: f64,
+    },
     PostSmartCrop {
         radius: f64,
         crop_outside: bool,
@@ -293,6 +300,7 @@ impl VariationKind {
             | Self::Popcorn
             | Self::Blur
             | Self::Elliptic { .. }
+            | Self::Inversion { .. }
             | Self::JuliaN { .. } => true,
             Self::Linear3D
             | Self::Glynnia
@@ -355,6 +363,7 @@ impl VariationKind {
             Self::PreSpherical => "pre_spherical",
             Self::PlusRecip { .. } => "plusrecip",
             Self::PrePostMobius { .. } => "prepost_mobius",
+            Self::Inversion { .. } => "inversion",
             Self::PostSmartCrop { .. } => "post_smartcrop",
             Self::PostPointCrop { .. } => "post_point_crop",
             Self::PostCircleCrop { .. } => "post_circlecrop",
@@ -950,9 +959,11 @@ fn parse_still(xml: &str, density_radius_zero: bool, linux_corpus: bool) -> Resu
             || saturation != 1.0
             || n.attribute("background_image")
                 .is_some_and(|v| !v.is_empty())
-            || gradient.is_some())
+            || gradient
+                .as_ref()
+                .is_some_and(|g| g.corners != [[0; 3]; 4] || g.center.is_some_and(|c| c != [0; 3])))
     {
-        return Err("bgxform requires a single-layer jwf-flame with solid background and default saturation".into());
+        return Err("bgxform requires a single-layer jwf-flame with solid or black gradient background and default saturation".into());
     }
     Ok(Scene {
         width,
@@ -1216,6 +1227,32 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "prepost_mobius_im_c",
                 "prepost_mobius_re_d",
                 "prepost_mobius_im_d",
+                "inversion",
+                "inversion_scale",
+                "inversion_rotation",
+                "inversion_shape",
+                "inversion_imode",
+                "inversion_hide_uninverted",
+                "inversion_a",
+                "inversion_b",
+                "inversion_c",
+                "inversion_d",
+                "inversion_e",
+                "inversion_f",
+                "inversion_ring_mode",
+                "inversion_ring_scale",
+                "inversion_pnorm_point",
+                "inversion_pnorm_shape",
+                "inversion_pnorm_pmod",
+                "inversion_pnorm_smod",
+                "inversion_draw_shape",
+                "inversion_shape_thickness",
+                "inversion_passthrough",
+                "inversion_guides_enabled",
+                "inversion_color_measure",
+                "inversion_color_gradient",
+                "inversion_color_low_threshold",
+                "inversion_color_high_threshold",
                 "post_smartcrop",
                 "post_smartcrop_power",
                 "post_smartcrop_radius",
@@ -1481,6 +1518,36 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     "prepost_mobius_im_c",
                     "prepost_mobius_re_d",
                     "prepost_mobius_im_d",
+                ][..],
+            ),
+            (
+                "inversion",
+                &[
+                    "inversion_scale",
+                    "inversion_rotation",
+                    "inversion_shape",
+                    "inversion_imode",
+                    "inversion_hide_uninverted",
+                    "inversion_a",
+                    "inversion_b",
+                    "inversion_c",
+                    "inversion_d",
+                    "inversion_e",
+                    "inversion_f",
+                    "inversion_ring_mode",
+                    "inversion_ring_scale",
+                    "inversion_pnorm_point",
+                    "inversion_pnorm_shape",
+                    "inversion_pnorm_pmod",
+                    "inversion_pnorm_smod",
+                    "inversion_draw_shape",
+                    "inversion_shape_thickness",
+                    "inversion_passthrough",
+                    "inversion_guides_enabled",
+                    "inversion_color_measure",
+                    "inversion_color_gradient",
+                    "inversion_color_low_threshold",
+                    "inversion_color_high_threshold",
                 ][..],
             ),
             (
@@ -1765,6 +1832,53 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     ],
                 },
                 "post_spherical" => VariationKind::PostSpherical,
+                "inversion" => {
+                    let param = |name, default| number(c, &format!("inversion_{name}"), default);
+                    let supershape = match param("shape", 0.0)? {
+                        5.0 => false,
+                        6.0 => true,
+                        _ => return Err("unsupported inversion shape (expected 5 or 6)".into()),
+                    };
+                    for (key, supported) in [
+                        ("imode", 0.0),
+                        ("hide_uninverted", 0.0),
+                        ("ring_mode", 0.0),
+                        ("pnorm_point", 2.0),
+                        ("pnorm_pmod", 1.0),
+                        ("pnorm_smod", 1.0),
+                        ("draw_shape", 0.0),
+                        ("passthrough", 0.0),
+                        ("color_measure", 0.0),
+                    ] {
+                        if param(key, supported)? != supported {
+                            return Err(format!("unsupported inversion_{key}"));
+                        }
+                    }
+                    for (key, default) in [
+                        ("ring_scale", 1.0),
+                        ("shape_thickness", 0.0),
+                        ("guides_enabled", 1.0),
+                        ("color_gradient", 1.0),
+                        ("color_low_threshold", 0.0),
+                        ("color_high_threshold", 1.0),
+                    ] {
+                        param(key, default)?;
+                    }
+                    VariationKind::Inversion {
+                        supershape,
+                        scale: param("scale", 1.0)?,
+                        rotation: param("rotation", 0.0)? * std::f64::consts::PI,
+                        shape: [
+                            param("a", 1.0)?,
+                            param("b", 1.0)?,
+                            param("c", 0.0)?,
+                            param("d", 0.0)?,
+                            param("e", 0.0)?,
+                            param("f", 0.0)?,
+                        ],
+                        pnorm_shape: param("pnorm_shape", 2.0)?,
+                    }
+                }
                 "post_smartcrop" => {
                     let param =
                         |name, default| number(c, &format!("post_smartcrop_{name}"), default);

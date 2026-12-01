@@ -26,7 +26,8 @@ transforms weighted 1, 1, and 0.2. Omitting preserve-Z changes z during
 warm-up and can change which transform is selected at the first trace point.
 
 `background-swirl` exercises two palette background transforms, integer ARGB
-packing, and a circular `post_smartcrop` on the foreground. Omitting both
+packing, circular `post_smartcrop`, and inversion shapes 5 and 6 on the
+foreground. Omitting both
 background transforms must preserve the foreground raster but change RGBA.
 
 `crop-hide-carry` checks hide propagation from a pre-crop through crop-less
