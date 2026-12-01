@@ -16,7 +16,7 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
-## Production CPU stills: whole-render-v63
+## Production CPU stills: whole-render-v64
 
 On Linux x86-64, `complex-branches` checks `acoth` and `sqrt_atanh` in
 exact coordinate traces and pitched production stills with and without AA.
@@ -24,6 +24,11 @@ The Java coordinate probe initializes preserve-Z from the flame. The
 `fractional-preserve-z` coordinate fixture guards this setting with three
 transforms weighted 1, 1, and 0.2. Omitting preserve-Z changes z during
 warm-up and can change which transform is selected at the first trace point.
+
+`crop-hide-carry` checks hide propagation from a pre-crop through crop-less
+orbit and final transforms. Out-of-range `zero` and `scatter_area` inputs
+match their clamped Java controls; scatter differs from hide in both raster
+and RGB.
 
 `orbit-recovery` checks Java’s nonfinite-orbit warm-up against the shared
 production RNG across two layers, with and without projection jitter.
