@@ -1080,6 +1080,19 @@ impl Point {
                     x += amount * (rng.next() - 0.5);
                     y += amount * (rng.next() - 0.5);
                 }
+                VariationKind::DcCarpet { origin } => {
+                    let x0: i32 = if rng.next() < 0.5 { -1 } else { 1 };
+                    let y0: i32 = if rng.next() > 0.5 { -1 } else { 1 };
+                    let xor = f64::from(x0 ^ y0);
+                    let h0 = 0.1 * origin;
+                    let h = -h0 + (1.0 - xor) * h0;
+                    let u = ax + f64::from(x0);
+                    let v = ay + f64::from(y0);
+                    let [a, b, c, d, tx, ty] = t.affine;
+                    x += amount * (a * u + c * v + tx);
+                    y += amount * (b * u + d * v + ty);
+                    color = (color * 0.5 * (1.0 + h) + xor * (1.0 - h) * 0.5).abs() % 1.0;
+                }
                 VariationKind::Waves22(waves) => {
                     let [dx, dy] = waves22([ax, ay], waves, amount);
                     x += dx;
