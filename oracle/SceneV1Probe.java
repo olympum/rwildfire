@@ -31,7 +31,7 @@ public class SceneV1Probe {
       out.printf(Locale.ROOT,"xform %s %s %s %s %s %s %s %s %s%n",x.getWeight(),x.getColor(),x.getColorSymmetry(),x.getXYCoeff00(),x.getXYCoeff01(),x.getXYCoeff10(),x.getXYCoeff11(),x.getXYCoeff20(),x.getXYCoeff21());
       for (Variation v : x.getVariations()) {
         String name = v.getFunc().getName();
-        int priority = (name.equals("pre_blur") || name.equals("pre_crop") || name.equals("pre_curl")) ? -1 : (name.equals("post_crop") || name.equals("flatten")) ? 1 : 0;
+        int priority = name.equals("prepost_mobius") ? 2 : (name.equals("pre_blur") || name.equals("pre_crop") || name.equals("pre_curl")) ? -1 : (name.equals("post_crop") || name.equals("flatten")) ? 1 : 0;
         if (v.getPriority() != priority || v.getFunc().getPriority() != priority) {
           throw new AssertionError("unexpected priority for " + name);
         }

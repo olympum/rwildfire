@@ -156,6 +156,13 @@ pub enum VariationKind {
     Mobius {
         coeffs: [f64; 8],
     },
+    PlusRecip {
+        re: f64,
+        im: f64,
+    },
+    PrePostMobius {
+        coeffs: [f64; 8],
+    },
     Flatten,
     PostPointCrop {
         offset: [f64; 3],
@@ -246,6 +253,7 @@ impl VariationKind {
             | Self::Cross
             | Self::Waves2 { .. }
             | Self::Square
+            | Self::PlusRecip { .. }
             | Self::Separation { .. }
             | Self::Fan2 { .. }
             | Self::Diamond
@@ -257,6 +265,7 @@ impl VariationKind {
             | Self::Glynnia
             | Self::Mobius { .. }
             | Self::Flatten
+            | Self::PrePostMobius { .. }
             | Self::PostPointCrop { .. }
             | Self::PostCircleCrop { .. }
             | Self::PostMirror { .. }
@@ -304,6 +313,8 @@ impl VariationKind {
             Self::Square => "square",
             Self::Mobius { .. } => "mobius",
             Self::Flatten => "flatten",
+            Self::PlusRecip { .. } => "plusrecip",
+            Self::PrePostMobius { .. } => "prepost_mobius",
             Self::PostPointCrop { .. } => "post_point_crop",
             Self::PostCircleCrop { .. } => "post_circlecrop",
             Self::PostMirror { .. } => "post_mirror_wf",
@@ -1113,6 +1124,18 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "square",
                 "mobius",
                 "flatten",
+                "plusrecip",
+                "plusrecip_ar",
+                "plusrecip_ai",
+                "prepost_mobius",
+                "prepost_mobius_re_a",
+                "prepost_mobius_im_a",
+                "prepost_mobius_re_b",
+                "prepost_mobius_im_b",
+                "prepost_mobius_re_c",
+                "prepost_mobius_im_c",
+                "prepost_mobius_re_d",
+                "prepost_mobius_im_d",
                 "post_point_crop",
                 "post_point_crop_x_offset",
                 "post_point_crop_y_offset",
@@ -1325,6 +1348,20 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             ("pre_curl", &["pre_curl_c1", "pre_curl_c2"][..]),
             ("scry2", &["scry2_sides", "scry2_star", "scry2_circle"][..]),
             ("line", &["line_delta", "line_phi"][..]),
+            ("plusrecip", &["plusrecip_ar", "plusrecip_ai"][..]),
+            (
+                "prepost_mobius",
+                &[
+                    "prepost_mobius_re_a",
+                    "prepost_mobius_im_a",
+                    "prepost_mobius_re_b",
+                    "prepost_mobius_im_b",
+                    "prepost_mobius_re_c",
+                    "prepost_mobius_im_c",
+                    "prepost_mobius_re_d",
+                    "prepost_mobius_im_d",
+                ][..],
+            ),
             (
                 "post_point_crop",
                 &[
@@ -1517,6 +1554,22 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "glynnia" => VariationKind::Glynnia,
                 "square" => VariationKind::Square,
                 "flatten" => VariationKind::Flatten,
+                "plusrecip" => VariationKind::PlusRecip {
+                    re: number(c, "plusrecip_ar", 4.0)?,
+                    im: number(c, "plusrecip_ai", 0.0)?,
+                },
+                "prepost_mobius" => VariationKind::PrePostMobius {
+                    coeffs: [
+                        number(c, "prepost_mobius_re_a", 1.0)?,
+                        number(c, "prepost_mobius_im_a", 0.0)?,
+                        number(c, "prepost_mobius_re_b", 0.0)?,
+                        number(c, "prepost_mobius_im_b", 0.0)?,
+                        number(c, "prepost_mobius_re_c", 0.0)?,
+                        number(c, "prepost_mobius_im_c", 0.0)?,
+                        number(c, "prepost_mobius_re_d", 1.0)?,
+                        number(c, "prepost_mobius_im_d", 0.0)?,
+                    ],
+                },
                 "post_spherical" => VariationKind::PostSpherical,
                 "post_point_crop" => VariationKind::PostPointCrop {
                     offset: [
@@ -1686,6 +1739,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             if let Some(index) = priorities.iter().position(|(name, _)| *name == attr.name()) {
                 let (name, priority) = priorities.remove(index);
                 let native = match kind {
+                    VariationKind::PrePostMobius { .. } => 2,
                     VariationKind::PreBlur
                     | VariationKind::PreCurl { .. }
                     | VariationKind::Crop { post: false, .. } => -1,
@@ -1723,6 +1777,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                             | VariationKind::PreCurl { .. }
                             | VariationKind::Crop { .. }
                             | VariationKind::Flatten
+                            | VariationKind::PrePostMobius { .. }
                             | VariationKind::PostPointCrop { .. }
                             | VariationKind::PostCircleCrop { .. }
                             | VariationKind::PostMirror { .. }
@@ -1747,6 +1802,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                             | VariationKind::PreCurl { .. }
                             | VariationKind::Crop { .. }
                             | VariationKind::Flatten
+                            | VariationKind::PrePostMobius { .. }
                             | VariationKind::PostPointCrop { .. }
                             | VariationKind::PostCircleCrop { .. }
                             | VariationKind::PostMirror { .. }

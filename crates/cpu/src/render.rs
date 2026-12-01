@@ -184,6 +184,37 @@ impl VariationState {
     }
 }
 
+fn complex_radius(x: f64, y: f64) -> f64 {
+    let (mut lo, mut hi) = (x.abs(), y.abs());
+    if lo > hi {
+        std::mem::swap(&mut lo, &mut hi);
+    }
+    if lo.is_nan() || hi.is_nan() {
+        return if lo.is_infinite() || hi.is_infinite() {
+            f64::INFINITY
+        } else {
+            f64::NAN
+        };
+    }
+    if hi - lo == hi {
+        return hi;
+    }
+    const BIG: f64 = f64::from_bits((1023 + 750) << 52);
+    const SMALL: f64 = f64::from_bits((1023 - 750) << 52);
+    let scale = if lo > f64::from_bits((1023 + 450) << 52) {
+        lo *= SMALL;
+        hi *= SMALL;
+        BIG
+    } else if hi < f64::from_bits((1023 - 450) << 52) {
+        lo *= BIG;
+        hi *= BIG;
+        SMALL
+    } else {
+        1.0
+    };
+    scale * crate::fast_sqrt::sqrt(lo * lo + hi * hi)
+}
+
 fn curl(x: f64, y: f64, c1: f64, c2: f64, amount: f64) -> [f64; 2] {
     let re = 1.0 + c1 * x + c2 * (x * x - y * y);
     let im = c1 * y + 2.0 * c2 * x * y;
@@ -305,6 +336,19 @@ impl Point {
         // Pre-stage order also determines which variation consumes the next draw.
         for v in &t.variations {
             match v.kind {
+                VariationKind::PrePostMobius {
+                    coeffs: [ar, ai, br, bi, cr, ci, dr, di],
+                } if v.amount != 0.0 => {
+                    let ur = dr * ax - di * ay - br;
+                    let ui = dr * ay + di * ax - bi;
+                    let vr = -cr * ax + ci * ay + ar;
+                    let vi = -cr * ay - ci * ax + ai;
+                    let denom = vr * vr + vi * vi;
+                    if denom != 0.0 {
+                        let scale = 1.0 / (v.amount * denom);
+                        [ax, ay] = [scale * (ur * vr + ui * vi), scale * (ui * vr - ur * vi)];
+                    }
+                }
                 VariationKind::PreCurl { c1, c2 } => {
                     [ax, ay] = curl(ax, ay, c1, c2, v.amount);
                 }
@@ -352,6 +396,7 @@ impl Point {
                 | VariationKind::PreCurl { .. }
                 | VariationKind::Crop { .. }
                 | VariationKind::Flatten
+                | VariationKind::PrePostMobius { .. }
                 | VariationKind::PostPointCrop { .. }
                 | VariationKind::PostCircleCrop { .. }
                 | VariationKind::PostMirror { .. }
@@ -683,6 +728,36 @@ impl Point {
                         z += amount * az;
                     }
                 }
+                VariationKind::PlusRecip { re, im } => {
+                    let aa = crate::fast_sqrt::sqrt(re * re + im * im + 1.0e-20);
+                    let kr = ax * ax - ay * ay - re;
+                    let ki = 2.0 * ax * ay - im;
+                    let radius = complex_radius(kr, ki);
+                    let sign = if ki < 0.0 { -1.0 } else { 1.0 };
+                    let [mut kr, mut ki] = [
+                        (0.5 * (radius + kr)).sqrt() + ax,
+                        sign * (0.5 * (radius - kr)).sqrt() + ay,
+                    ];
+                    let r2 = kr * kr - ki * ki;
+                    let i2 = 2.0 * kr * ki;
+                    if crate::fast_sqrt::sqrt(r2 * r2 + i2 * i2 + 1.0e-20) < aa {
+                        let scale = -1.0 / aa;
+                        let [ar, ai] = [re * scale, im * scale];
+                        ki = -ki;
+                        if ai == 0.0 {
+                            kr *= ar;
+                            ki *= ar;
+                        } else {
+                            [kr, ki] = [kr * ar - ki * ai, kr * ai + ki * ar];
+                        }
+                    }
+                    if kr < 0.0 {
+                        kr = -kr;
+                        ki = -ki;
+                    }
+                    x += kr * amount;
+                    y += ki * amount;
+                }
                 VariationKind::Square => {
                     x += amount * (rng.next() - 0.5);
                     y += amount * (rng.next() - 0.5);
@@ -813,6 +888,19 @@ impl Point {
         for v in &t.variations {
             match v.kind {
                 VariationKind::Flatten => z = 0.0,
+                VariationKind::PrePostMobius {
+                    coeffs: [ar, ai, br, bi, cr, ci, dr, di],
+                } if v.amount != 0.0 => {
+                    let ur = ar * x - ai * y + br;
+                    let ui = ar * y + ai * x + bi;
+                    let vr = cr * x - ci * y + dr;
+                    let vi = cr * y + ci * x + di;
+                    let denom = vr * vr + vi * vi;
+                    if denom != 0.0 {
+                        let scale = v.amount / denom;
+                        [x, y] = [scale * (ur * vr + ui * vi), scale * (ui * vr - ur * vi)];
+                    }
+                }
                 VariationKind::PostSpherical => {
                     let scale = v.amount / (x * x + y * y + 1.0e-300);
                     x *= scale;
