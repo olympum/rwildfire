@@ -88,6 +88,13 @@ clamp `zero` to [0, 1] after integer conversion and `scatter_area` to [-1, 1].
 Crop variations accept only their native priorities: -1 for `pre_crop`, and
 +1 for `post_crop`, `post_circlecrop`, and `post_point_crop`.
 
+`bgxform` supports planar `swirl3D_wf` palette coloring in single-layer
+`jwf-flame` documents with a solid or black gradient backdrop and default
+saturation. Background transform weights must be greater than zero and at
+most 4. Other background variations and modes remain unsupported.
+The foreground supports standard `inversion` with shape 5 or 6 and the
+circular, static mode of `post_smartcrop` without edge, offset or scatter.
+
 `separation` is supported with native priority and conditional preserve-Z.
 `acoth` and `sqrt_atanh` use the pinned Java complex logarithm on Linux x86-64
 and are rejected on other platforms.
@@ -101,7 +108,9 @@ priorities are accepted for these variations.
 
 The CPU still importer accepts transform names and the legacy flame metadata
 fields `meta_info_uuid`, `meta_info_author`, `meta_info_creation_time`,
-`meta_info_comment`, and `meta_info_tags`. They do not affect rendering.
+`meta_info_comment`, and `meta_info_tags`. They do not affect rendering. Disabled layer `gradientEditor*Curve` metadata
+requires the literal `_enabled="false"` flag, and is not accepted on the
+`jwf-flame` root.
 
 The pinned CPU reader ignores legacy `filter_comparison_line`, `orientation`,
 `swarm_size`, `hue`, and `lightness` for stills. `de_curve` and

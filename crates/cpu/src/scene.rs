@@ -53,8 +53,15 @@ pub struct Layer {
     pub(crate) smooth_gradient: bool,
     pub transforms: Vec<Transform>,
     pub(crate) final_transforms: Vec<Transform>,
+    pub(crate) background_transforms: Vec<BackgroundTransform>,
     pub palette: [[u8; 3]; 256],
 }
+pub(crate) struct BackgroundTransform {
+    pub(crate) weight: f64,
+    pub(crate) affine: [f64; 6],
+    pub(crate) swirl_n: i32,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum DrawMode {
     Normal,
@@ -182,6 +189,17 @@ pub enum VariationKind {
     },
     PreSpherical,
     Flatten,
+    Inversion {
+        supershape: bool,
+        scale: f64,
+        rotation: f64,
+        shape: [f64; 6],
+        pnorm_shape: f64,
+    },
+    PostSmartCrop {
+        radius: f64,
+        crop_outside: bool,
+    },
     PostPointCrop {
         offset: [f64; 3],
         width: [f64; 3],
@@ -282,12 +300,14 @@ impl VariationKind {
             | Self::Popcorn
             | Self::Blur
             | Self::Elliptic { .. }
+            | Self::Inversion { .. }
             | Self::JuliaN { .. } => true,
             Self::Linear3D
             | Self::Glynnia
             | Self::Mobius { .. }
             | Self::Flatten
             | Self::PrePostMobius { .. }
+            | Self::PostSmartCrop { .. }
             | Self::PostPointCrop { .. }
             | Self::PostCircleCrop { .. }
             | Self::PostMirror { .. }
@@ -343,6 +363,8 @@ impl VariationKind {
             Self::PreSpherical => "pre_spherical",
             Self::PlusRecip { .. } => "plusrecip",
             Self::PrePostMobius { .. } => "prepost_mobius",
+            Self::Inversion { .. } => "inversion",
+            Self::PostSmartCrop { .. } => "post_smartcrop",
             Self::PostPointCrop { .. } => "post_point_crop",
             Self::PostCircleCrop { .. } => "post_circlecrop",
             Self::PostMirror { .. } => "post_mirror_wf",
@@ -929,6 +951,20 @@ fn parse_still(xml: &str, density_radius_zero: bool, linux_corpus: bool) -> Resu
     } else {
         vec![read_layer(n, 1.0, 1.0)?]
     };
+    if layers
+        .iter()
+        .any(|layer| !layer.background_transforms.is_empty())
+        && (!layered
+            || layers.len() != 1
+            || saturation != 1.0
+            || n.attribute("background_image")
+                .is_some_and(|v| !v.is_empty())
+            || gradient
+                .as_ref()
+                .is_some_and(|g| g.corners != [[0; 3]; 4] || g.center.is_some_and(|c| c != [0; 3])))
+    {
+        return Err("bgxform requires a single-layer jwf-flame with solid or black gradient background and default saturation".into());
+    }
     Ok(Scene {
         width,
         height,
@@ -1006,12 +1042,14 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
     let mut transforms = Vec::new();
     let mut final_transforms = Vec::new();
     let mut finals = Vec::new();
+    let mut background_transforms = Vec::new();
     let mut palette = None;
     let mut xforms = Vec::new();
     for c in child_elements(n)? {
         match c.tag_name().name() {
             "xform" => xforms.push(c),
             "finalxform" => finals.push(c),
+            "bgxform" => background_transforms.push(read_background_transform(c)?),
             "palette" if palette.is_none() => palette = Some(read_palette(c)?),
             name => return Err(format!("unsupported or duplicate flame child: {name}")),
         }
@@ -1189,6 +1227,43 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "prepost_mobius_im_c",
                 "prepost_mobius_re_d",
                 "prepost_mobius_im_d",
+                "inversion",
+                "inversion_scale",
+                "inversion_rotation",
+                "inversion_shape",
+                "inversion_imode",
+                "inversion_hide_uninverted",
+                "inversion_a",
+                "inversion_b",
+                "inversion_c",
+                "inversion_d",
+                "inversion_e",
+                "inversion_f",
+                "inversion_ring_mode",
+                "inversion_ring_scale",
+                "inversion_pnorm_point",
+                "inversion_pnorm_shape",
+                "inversion_pnorm_pmod",
+                "inversion_pnorm_smod",
+                "inversion_draw_shape",
+                "inversion_shape_thickness",
+                "inversion_passthrough",
+                "inversion_guides_enabled",
+                "inversion_color_measure",
+                "inversion_color_gradient",
+                "inversion_color_low_threshold",
+                "inversion_color_high_threshold",
+                "post_smartcrop",
+                "post_smartcrop_power",
+                "post_smartcrop_radius",
+                "post_smartcrop_roundstr",
+                "post_smartcrop_roundwidth",
+                "post_smartcrop_distortion",
+                "post_smartcrop_edge",
+                "post_smartcrop_scatter",
+                "post_smartcrop_offset",
+                "post_smartcrop_cropmode",
+                "post_smartcrop_static",
                 "post_point_crop",
                 "post_point_crop_x_offset",
                 "post_point_crop_y_offset",
@@ -1443,6 +1518,51 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     "prepost_mobius_im_c",
                     "prepost_mobius_re_d",
                     "prepost_mobius_im_d",
+                ][..],
+            ),
+            (
+                "inversion",
+                &[
+                    "inversion_scale",
+                    "inversion_rotation",
+                    "inversion_shape",
+                    "inversion_imode",
+                    "inversion_hide_uninverted",
+                    "inversion_a",
+                    "inversion_b",
+                    "inversion_c",
+                    "inversion_d",
+                    "inversion_e",
+                    "inversion_f",
+                    "inversion_ring_mode",
+                    "inversion_ring_scale",
+                    "inversion_pnorm_point",
+                    "inversion_pnorm_shape",
+                    "inversion_pnorm_pmod",
+                    "inversion_pnorm_smod",
+                    "inversion_draw_shape",
+                    "inversion_shape_thickness",
+                    "inversion_passthrough",
+                    "inversion_guides_enabled",
+                    "inversion_color_measure",
+                    "inversion_color_gradient",
+                    "inversion_color_low_threshold",
+                    "inversion_color_high_threshold",
+                ][..],
+            ),
+            (
+                "post_smartcrop",
+                &[
+                    "post_smartcrop_power",
+                    "post_smartcrop_radius",
+                    "post_smartcrop_roundstr",
+                    "post_smartcrop_roundwidth",
+                    "post_smartcrop_distortion",
+                    "post_smartcrop_edge",
+                    "post_smartcrop_scatter",
+                    "post_smartcrop_offset",
+                    "post_smartcrop_cropmode",
+                    "post_smartcrop_static",
                 ][..],
             ),
             (
@@ -1712,6 +1832,78 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     ],
                 },
                 "post_spherical" => VariationKind::PostSpherical,
+                "inversion" => {
+                    let param = |name, default| number(c, &format!("inversion_{name}"), default);
+                    let supershape = match param("shape", 0.0)? {
+                        5.0 => false,
+                        6.0 => true,
+                        _ => return Err("unsupported inversion shape (expected 5 or 6)".into()),
+                    };
+                    for (key, supported) in [
+                        ("imode", 0.0),
+                        ("hide_uninverted", 0.0),
+                        ("ring_mode", 0.0),
+                        ("pnorm_point", 2.0),
+                        ("pnorm_pmod", 1.0),
+                        ("pnorm_smod", 1.0),
+                        ("draw_shape", 0.0),
+                        ("passthrough", 0.0),
+                        ("color_measure", 0.0),
+                    ] {
+                        if param(key, supported)? != supported {
+                            return Err(format!("unsupported inversion_{key}"));
+                        }
+                    }
+                    for (key, default) in [
+                        ("ring_scale", 1.0),
+                        ("shape_thickness", 0.0),
+                        ("guides_enabled", 1.0),
+                        ("color_gradient", 1.0),
+                        ("color_low_threshold", 0.0),
+                        ("color_high_threshold", 1.0),
+                    ] {
+                        param(key, default)?;
+                    }
+                    VariationKind::Inversion {
+                        supershape,
+                        scale: param("scale", 1.0)?,
+                        rotation: param("rotation", 0.0)? * std::f64::consts::PI,
+                        shape: [
+                            param("a", 1.0)?,
+                            param("b", 1.0)?,
+                            param("c", 0.0)?,
+                            param("d", 0.0)?,
+                            param("e", 0.0)?,
+                            param("f", 0.0)?,
+                        ],
+                        pnorm_shape: param("pnorm_shape", 2.0)?,
+                    }
+                }
+                "post_smartcrop" => {
+                    let param =
+                        |name, default| number(c, &format!("post_smartcrop_{name}"), default);
+                    let power = param("power", 4.0)?;
+                    let radius = param("radius", 1.0)?;
+                    if power.abs() < 2.0
+                        || param("distortion", 1.0)? != 0.0
+                        || param("edge", 0.0)? != 0.0
+                        || param("scatter", 0.0)? != 0.0
+                        || param("offset", 0.0)? != 0.0
+                        || param("cropmode", 1.0)? != 1.0
+                        || param("static", 2.0)? != 2.0
+                    {
+                        return Err(
+                            "unsupported post_smartcrop settings (expected circular static crop)"
+                                .into(),
+                        );
+                    }
+                    param("roundstr", 0.0)?;
+                    param("roundwidth", 1.0)?;
+                    VariationKind::PostSmartCrop {
+                        radius: radius.abs(),
+                        crop_outside: (power > 0.0) == (radius > 0.0),
+                    }
+                }
                 "post_point_crop" => VariationKind::PostPointCrop {
                     offset: [
                         number(c, "post_point_crop_x_offset", 0.0)?,
@@ -1887,6 +2079,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     | VariationKind::Crop { post: false, .. } => -1,
                     VariationKind::Crop { post: true, .. }
                     | VariationKind::Flatten
+                    | VariationKind::PostSmartCrop { .. }
                     | VariationKind::PostPointCrop { .. }
                     | VariationKind::PostCircleCrop { .. }
                     | VariationKind::PostMirror { .. }
@@ -1921,6 +2114,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                             | VariationKind::Crop { .. }
                             | VariationKind::Flatten
                             | VariationKind::PrePostMobius { .. }
+                            | VariationKind::PostSmartCrop { .. }
                             | VariationKind::PostPointCrop { .. }
                             | VariationKind::PostCircleCrop { .. }
                             | VariationKind::PostMirror { .. }
@@ -1947,6 +2141,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                             | VariationKind::Crop { .. }
                             | VariationKind::Flatten
                             | VariationKind::PrePostMobius { .. }
+                            | VariationKind::PostSmartCrop { .. }
                             | VariationKind::PostPointCrop { .. }
                             | VariationKind::PostCircleCrop { .. }
                             | VariationKind::PostMirror { .. }
@@ -2010,9 +2205,72 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
         },
         transforms,
         final_transforms,
+        background_transforms,
         palette: palette.ok_or("missing palette")?,
     })
 }
+fn read_background_transform(n: Element<'_, '_>) -> Result<BackgroundTransform, String> {
+    allowed(
+        n,
+        &[
+            "weight",
+            "color_type",
+            "color",
+            "symmetry",
+            "material",
+            "material_speed",
+            "mod_gamma",
+            "mod_gamma_speed",
+            "mod_contrast",
+            "mod_contrast_speed",
+            "mod_saturation",
+            "mod_saturation_speed",
+            "mod_hue",
+            "mod_hue_speed",
+            "coefs",
+            "swirl3D_wf",
+            "swirl3D_wf_n",
+            "swirl3D_wf_fx_priority",
+        ],
+    )
+    .map_err(|error| format!("unsupported bgxform: {error}"))?;
+    if n.children().any(|child| child.is_element())
+        || !matches!(n.attribute("color_type"), Some("DIFFUSION" | "NONE"))
+        || number(n, "swirl3D_wf_fx_priority", 0.0)? != 0.0
+        || finite(&required(n, "swirl3D_wf")?, "swirl3D_wf")? == 0.0
+    {
+        return Err("unsupported bgxform variation, color mode or priority".into());
+    }
+    for key in [
+        "color",
+        "symmetry",
+        "material",
+        "material_speed",
+        "mod_gamma",
+        "mod_gamma_speed",
+        "mod_contrast",
+        "mod_contrast_speed",
+        "mod_saturation",
+        "mod_saturation_speed",
+        "mod_hue",
+        "mod_hue_speed",
+    ] {
+        let value = number(n, key, 0.0)?;
+        if !matches!(key, "color" | "symmetry") && value != 0.0 {
+            return Err(format!("unsupported bgxform {key}"));
+        }
+    }
+    let weight = finite(&required(n, "weight")?, "weight")?;
+    if !(0.0..=4.0).contains(&weight) || weight == 0.0 {
+        return Err("unsupported bgxform weight (expected 0 < weight <= 4)".into());
+    }
+    Ok(BackgroundTransform {
+        weight,
+        affine: affine_plane(n, "coefs", true)?,
+        swirl_n: number(n, "swirl3D_wf_n", 0.0)? as i32,
+    })
+}
+
 fn read_palette(n: Element<'_, '_>) -> Result<[[u8; 3]; 256], String> {
     allowed(n, &["count", "format"])?;
     if n.attribute("count") != Some("256") || n.attribute("format") != Some("RGB") {
