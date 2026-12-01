@@ -16,11 +16,12 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
-## Production CPU stills: whole-render-v52
+## Production CPU stills: whole-render-v53
 
 The ordered orbit trace covers ordinary YZ/ZX pre- and post-affines, including
 sub-tolerance translations on flat and full paths. `preserve-z` covers
-final-transform affine planes under 3D projection.
+final-transform affine planes under 3D projection. `final-chain` checks
+that omitting final chaos rows leaves the Java raster and RGB unchanged.
 
 The RGBA background fixture compares zero gamma, zero threshold, and both
 at zero against Java. Each must change the decoded RGBA but not the raster.
