@@ -19,7 +19,7 @@ default, or accepts an explicit clean checkout with `--source`.
 ## Production CPU stills: whole-render-v62
 
 `orbit-recovery` checks Java’s nonfinite-orbit warm-up against the shared
-production RNG across three layers, with and without projection jitter.
+production RNG across two layers, with and without projection jitter.
 
 `w-boundary` exercises all four boundary terms, the unchanged-exterior path,
 and preserve-Z under pitched projection. `w` requires explicit angle and
