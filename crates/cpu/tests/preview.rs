@@ -915,6 +915,15 @@ fn invalid_chaos_rows_are_rejected_by_the_loader() {
         };
         assert!(error.contains(expected), "{row}: {error}");
     }
+
+    // Nonzero chaos multipliers do not help if their destination weights are zero.
+    let dead = fixture
+        .replace("weight=\"1.375\"", "weight=\"0\"")
+        .replace("weight=\"1.125\"", "weight=\"0\"");
+    assert!(
+        matches!(parse(&dead), Err(error) if error == "chaos row 0 requires a finite positive outgoing weight")
+    );
+    assert!(parse(&dead.replace("chaos=\"0 1 0.4\"", "chaos=\"1 1 0.4\"")).is_ok());
 }
 
 #[test]
