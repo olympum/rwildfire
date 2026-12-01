@@ -687,6 +687,21 @@ fn resolution_rejects_oversized_jobs_before_rendering() {
 }
 
 #[test]
+fn separation_parameters_reject_orphans_and_nonfinite_values() {
+    let source = include_str!("../../../fixtures/ordered-variations.flame");
+    let amount = " separation=\"0.065\"";
+    assert_eq!(source.matches(amount).count(), 1);
+    assert!(
+        matches!(parse(&source.replace(amount, "")), Err(e) if e.contains("separation parameters require"))
+    );
+    let param = "separation_xinside=\"-0.13\"";
+    assert_eq!(source.matches(param).count(), 1);
+    assert!(
+        matches!(parse(&source.replace(param, "separation_xinside=\"NaN\"")), Err(e) if e.contains("separation_xinside"))
+    );
+}
+
+#[test]
 fn final_chaos_rows_require_one_finite_nonnegative_multiplier_per_xform() {
     let source = include_str!("../../../fixtures/final-chain.flame");
     let field = "chaos=\"0.15 0 2\"";

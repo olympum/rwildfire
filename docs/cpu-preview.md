@@ -84,6 +84,8 @@ the default). The precision mode is unsupported.
 post-affine matrix, respectively. Their `zero` mode hides an out-of-bounds
 point without stopping the orbit. Only native priorities are supported.
 
+`separation` is supported with native priority and conditional preserve-Z.
+
 `scry` and `scry2` preserve Z only when their denominator is nonzero.
 `pre_curl` modifies affine XY before ordinary variations, and `line` adds
 a randomly sampled 3D segment point regardless of preserve-Z. Only native

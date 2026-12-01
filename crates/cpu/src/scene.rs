@@ -133,6 +133,12 @@ pub enum VariationKind {
     Heart,
     Horseshoe,
     Cross,
+    Separation {
+        x: f64,
+        xinside: f64,
+        y: f64,
+        yinside: f64,
+    },
     Fan2 {
         x: f64,
         y: f64,
@@ -195,6 +201,7 @@ impl VariationKind {
             | Self::Heart
             | Self::Horseshoe
             | Self::Cross
+            | Self::Separation { .. }
             | Self::Fan2 { .. }
             | Self::Diamond
             | Self::Popcorn
@@ -238,6 +245,7 @@ impl VariationKind {
             Self::Heart => "heart",
             Self::Horseshoe => "horseshoe",
             Self::Cross => "cross",
+            Self::Separation { .. } => "separation",
             Self::Fan2 { .. } => "fan2",
             Self::Diamond => "diamond",
             Self::Popcorn => "popcorn",
@@ -965,6 +973,11 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "heart",
                 "horseshoe",
                 "cross",
+                "separation",
+                "separation_x",
+                "separation_xinside",
+                "separation_y",
+                "separation_yinside",
                 "fan2",
                 "fan2_x",
                 "fan2_y",
@@ -1115,6 +1128,18 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
         {
             return Err("splits parameters require a splits variation".into());
         }
+        if c.attribute("separation").is_none()
+            && [
+                "separation_x",
+                "separation_xinside",
+                "separation_y",
+                "separation_yinside",
+            ]
+            .iter()
+            .any(|key| c.attribute(*key).is_some())
+        {
+            return Err("separation parameters require a separation variation".into());
+        }
         if c.attribute("elliptic").is_none() && c.attribute("elliptic_mode").is_some() {
             return Err("elliptic_mode requires an elliptic variation".into());
         }
@@ -1231,6 +1256,12 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "heart" => VariationKind::Heart,
                 "horseshoe" => VariationKind::Horseshoe,
                 "cross" => VariationKind::Cross,
+                "separation" => VariationKind::Separation {
+                    x: number(c, "separation_x", 0.5)?,
+                    xinside: number(c, "separation_xinside", 0.05)?,
+                    y: number(c, "separation_y", 0.25)?,
+                    yinside: number(c, "separation_yinside", 0.025)?,
+                },
                 "fan2" => VariationKind::Fan2 {
                     x: number(c, "fan2_x", 0.5)?,
                     y: number(c, "fan2_y", 1.2)?,

@@ -615,6 +615,25 @@ impl Point {
                     x += amount * (ax / radius) * crate::fast_sin::cos(radius);
                     y += amount * (ay / radius) * crate::fast_sin::sin(radius);
                 }
+                VariationKind::Separation {
+                    x: sx,
+                    xinside,
+                    y: sy,
+                    yinside,
+                } => {
+                    let rx = crate::fast_sqrt::sqrt(ax * ax + sx * sx);
+                    let ry = crate::fast_sqrt::sqrt(ay * ay + sy * sy);
+                    if ax > 0.0 {
+                        x += amount * (rx - ax * xinside);
+                    } else {
+                        x -= amount * (rx + ax * xinside);
+                    }
+                    if ay > 0.0 {
+                        y += amount * (ry - ay * yinside);
+                    } else {
+                        y -= amount * (ry + ay * yinside);
+                    }
+                }
                 VariationKind::Cross => {
                     let s = ax * ax - ay * ay;
                     let r = amount * crate::fast_sqrt::sqrt(1.0 / (s * s + 1.0e-300));
