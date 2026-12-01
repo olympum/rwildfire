@@ -85,7 +85,10 @@ def check(source):
         "-sourcepath", str(export / "src"), "-d", str(classes), str(probe),
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
+    host = {"system": platform.system(), "machine": platform.machine()}
+    linux_x86_64 = (host["system"], host["machine"]) == ("Linux", "x86_64")
     provenance = {
+        "platform": host, "conditional_checks": {},
         "suite": "whole-render-v63", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
@@ -94,7 +97,8 @@ def check(source):
     }
     scenes = {name: export / "resources/flames" / (name + ".flame") for name in SCENES}
     for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "legacy-mitchell", "legacy-mitchell-smooth", "legacy-gaussian", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "zero-radius-sinepow", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank", "preserve-z", "elliptic", "pre-blur", "mobius-dragon", "smooth-palette", "post-stages", "hole-shapes", "w-boundary", "orbit-recovery", "complex-branches"):
-        if name == "complex-branches" and (platform.system(), platform.machine()) != ("Linux", "x86_64"):
+        if name == "complex-branches" and not linux_x86_64:
+            provenance["conditional_checks"]["complex-branches"] = "not_applicable"
             print("complex-branches: not applicable outside Linux x86-64", flush=True)
             continue
         scenes[name] = oracle.ROOT / "fixtures" / (name + ".flame")
@@ -527,7 +531,7 @@ def check(source):
                 ' ai_post_denoiser_only_for_cpu="1" post_optix_denoiser_blend="0.11111"', ""))
             compare(a, none_only, f"{name} disabled denoiser companion fields", channels)
             print(f"{name}: disabled denoiser companion fields match omission", flush=True)
-            if sys.platform == "linux":
+            if host["system"] == "Linux":
                 selector = ' ai_post_denoiser="NONE"'
                 if text.count(selector) != 1:
                     raise oracle.OracleError("expected one explicit denoiser selector")
@@ -548,6 +552,10 @@ def check(source):
                     compare(reference, read_capture(prefix, QUALITY, layers, oversample, radius, channels), label, channels)
                     record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
                     print(f"{name}: {label} matches Java NONE raster and RGB", flush=True)
+                provenance["conditional_checks"]["linux-denoiser-fallbacks"] = "passed"
+            else:
+                provenance["conditional_checks"]["linux-denoiser-fallbacks"] = "not_applicable"
+                print(f"{name}: denoiser fallback controls not applicable outside Linux", flush=True)
             omitted = field_control("omitted-defaults", text.replace(
                 ' smooth_gradient="0" saturation="1.0" estimator_enabled="0"', ""))
             compare(a, omitted, f"{name} explicit versus omitted", channels)
@@ -770,6 +778,8 @@ def check(source):
             }
             print(f"{name} {mode}: Rust matches Java in {bins:,} bins and {WIDTH * HEIGHT:,} {pixel_format.upper()} pixels", flush=True)
         provenance["scenes"][name] = record
+        if name == "complex-branches":
+            provenance["conditional_checks"][name] = "passed"
     (work / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
 
 
