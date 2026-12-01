@@ -169,16 +169,6 @@ def check(source):
                 if a[0] == control[0] or a[1] == control[1] or a[2] != control[2]:
                     raise oracle.OracleError(f"{label}: expected color change at fixed hit count")
                 print(f"{name}: {label} changes raster color and RGB at fixed hit count", flush=True)
-        if name == "legacy-mitchell-smooth":
-            text = scene.read_text(encoding="utf-8")
-            omitted = text.replace(' filter_type="GLOBAL_SHARPENING"', "")
-            if omitted == text:
-                raise oracle.OracleError("missing fixed sharpening type")
-            path = work / "legacy-mitchell-smooth-omitted-type.flame"
-            path.write_text(omitted, encoding="utf-8")
-            compare(a, run("omitted-type", QUALITY, source_flame=path), "omitted Mitchell Smooth filter type", channels)
-            record["runs"]["omitted-type"]["input_sha256"] = oracle.sha256_file(path)
-            print(f"{name}: omitted filter type matches explicit sharpening", flush=True)
             for label, variant in (
                 ("reverse-final-color", text.replace('<finalxform color_type="DIFFUSION" weight="0"', '<finalxform color_type="NONE" weight="0"').replace('<finalxform color_type="NONE" coefs=', '<finalxform color_type="DIFFUSION" color="0.36" coefs=')),
                 ("initial-black", re.sub(r'<((?:final)?xform)(?: color_type="[^"]*")?', r'<\1 color_type="NONE"', text).replace('background="0 0 0"', 'background="0.3 0.4 0.5"')),
@@ -197,6 +187,16 @@ def check(source):
                 if label == "initial-black" and any(r or g or b for _, r, g, b in struct.iter_unpack(">ifff", reference[0][8:])):
                     raise oracle.OracleError("NONE-only orbit must accumulate black samples")
                 print(f"{name}: {label} Rust matches Java raster and RGB", flush=True)
+        if name == "legacy-mitchell-smooth":
+            text = scene.read_text(encoding="utf-8")
+            omitted = text.replace(' filter_type="GLOBAL_SHARPENING"', "")
+            if omitted == text:
+                raise oracle.OracleError("missing fixed sharpening type")
+            path = work / "legacy-mitchell-smooth-omitted-type.flame"
+            path.write_text(omitted, encoding="utf-8")
+            compare(a, run("omitted-type", QUALITY, source_flame=path), "omitted Mitchell Smooth filter type", channels)
+            record["runs"]["omitted-type"]["input_sha256"] = oracle.sha256_file(path)
+            print(f"{name}: omitted filter type matches explicit sharpening", flush=True)
         if name == "zero-radius-sinepow":
             text = scene.read_text(encoding="utf-8")
             omitted, fields = re.subn(r' (?:filter_comparison_line|orientation|swarm_size|hue|lightness|de_radius|de_curve|de_comparison_line)="[^"]*"', "", text)
