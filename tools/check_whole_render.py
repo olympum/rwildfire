@@ -85,7 +85,7 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v49", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v50", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -644,6 +644,32 @@ def check(source):
                        for i in range(0, len(a[1]), 4)):
                 raise oracle.OracleError("saturation must also affect background-only pixels")
             print(f"{name}: saturation changes RGB, including background, but not raster or alpha", flush=True)
+            if text.count(' gamma="4.0"') != 1 or text.count(' gamma_threshold="0.04"') != 1:
+                raise oracle.OracleError("expected one positive gamma and gamma threshold")
+            outputs = [a[1]]
+            for label, zero_gamma, zero_threshold in (("zero-gamma", True, False),
+                                                       ("zero-threshold", False, True),
+                                                       ("both-zero", True, True)):
+                variant = text
+                if zero_gamma:
+                    variant = variant.replace(' gamma="4.0"', ' gamma="0"')
+                if zero_threshold:
+                    variant = variant.replace(' gamma_threshold="0.04"', ' gamma_threshold="0"')
+                path = work / f"{name}-{label}.flame"
+                path.write_text(variant, encoding="utf-8")
+                reference = run(label, QUALITY, source_flame=path)
+                if reference[0] != a[0] or reference[1] in outputs:
+                    raise oracle.OracleError(f"{label}: expected distinct RGBA with unchanged raster")
+                outputs.append(reference[1])
+                prefix = work / f"{name}-rust-{label}"
+                subprocess.run([
+                    "cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu",
+                    "--example", "capture_whole_render", "--", str(path), str(prefix),
+                    str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS),
+                ], check=True, timeout=120)
+                compare(reference, read_capture(prefix, QUALITY, layers, oversample, radius, channels), label, channels)
+                record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
+                print(f"{name}: {label} changes RGBA without changing the raster; Rust matches Java", flush=True)
         if name == "transparent-alpha":
             default = work / "default-opacity.flame"
             default.write_text(scene.read_text(encoding="utf-8").replace(' fg_opacity="0.62"', ""), encoding="utf-8")

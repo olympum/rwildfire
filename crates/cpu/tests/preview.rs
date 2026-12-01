@@ -2,6 +2,22 @@ mod support;
 use rwildfire_cpu::{render, scene::parse, RenderRequest, PREVIEW_SEED};
 
 #[test]
+fn gamma_and_threshold_reject_negative_and_nonfinite_values() {
+    let source = include_str!("../../../fixtures/solid-background-rgba.flame");
+    for (field, original) in [("gamma", "4.0"), ("gamma_threshold", "0.04")] {
+        let attr = format!("{field}=\"{original}\"");
+        assert_eq!(source.matches(&attr).count(), 1);
+        assert!(parse(&source.replace(&attr, &format!("{field}=\"0\""))).is_ok());
+        for invalid in ["-0.1", "NaN"] {
+            assert!(
+                parse(&source.replace(&attr, &format!("{field}=\"{invalid}\""))).is_err(),
+                "{field}={invalid}"
+            );
+        }
+    }
+}
+
+#[test]
 fn material_import_accepts_only_finite_zero() {
     let source = include_str!("../../../fixtures/neutral-fields.flame");
     assert!(parse(source).is_ok());

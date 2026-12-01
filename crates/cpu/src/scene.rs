@@ -754,8 +754,8 @@ fn parse_still(xml: &str, density_radius_zero: bool, linux_corpus: bool) -> Resu
         || white_level <= 0.
         || contrast <= 0.
         || low_density_brightness < 0.
-        || gamma <= 0.
-        || threshold <= 0.
+        || gamma < 0.
+        || threshold < 0.
         || !(ppu * zoom).is_finite()
         || [roll_degrees, bank_degrees, pitch_degrees, yaw_degrees]
             .iter()
