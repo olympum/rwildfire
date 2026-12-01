@@ -687,6 +687,27 @@ fn resolution_rejects_oversized_jobs_before_rendering() {
 }
 
 #[test]
+fn dragon_rejects_mixed_normal_variations_and_invalid_parameters() {
+    let source = include_str!("../../../fixtures/mobius-dragon.flame");
+    let field = "mobius_dragon_3D=\"0.65\"";
+    assert!(parse(source).is_ok());
+    assert_eq!(source.matches(field).count(), 1);
+    for (replacement, reason) in [
+        ("", "parameters require"),
+        (
+            "mobius_dragon_3D=\"0.65\" linear3D=\"0.25\"",
+            "sole ordinary variation",
+        ),
+        (
+            "mobius_dragon_3D=\"0.65\" mobius_dragon_3D_x_add=\"NaN\"",
+            "mobius_dragon_3D_x_add",
+        ),
+    ] {
+        assert!(matches!(parse(&source.replace(field, replacement)), Err(e) if e.contains(reason)));
+    }
+}
+
+#[test]
 fn separation_parameters_reject_orphans_and_nonfinite_values() {
     let source = include_str!("../../../fixtures/ordered-variations.flame");
     let amount = " separation=\"0.065\"";

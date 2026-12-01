@@ -16,13 +16,16 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
-## Production CPU stills: whole-render-v54
+## Production CPU stills: whole-render-v55
 
 The ordered orbit trace covers ordinary YZ/ZX pre- and post-affines, including
 sub-tolerance translations on flat and full paths. `preserve-z` covers
 final-transform affine planes under 3D projection. `final-chain` checks
 that omitting final chaos rows leaves the Java raster and RGB unchanged.
 The ordered orbit and `preserve-z` final also exercise `separation`.
+The ordered orbit checks Möbius Dragon coordinates and scalar color. The
+`mobius-dragon` still covers preserve-Z, zero and clamped iteration counts,
+and scalar color carried from a NONE final into a DIFFUSION final.
 
 The RGBA background fixture compares zero gamma, zero threshold, and both
 at zero against Java. Each must change the decoded RGBA but not the raster.

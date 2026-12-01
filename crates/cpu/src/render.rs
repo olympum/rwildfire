@@ -334,6 +334,13 @@ impl Point {
                 _ => {}
             }
         }
+        let mut color = if t.diffuse_color {
+            let c1 = (1.0 + t.symmetry) * 0.5;
+            let c2 = t.color * (1.0 - t.symmetry) * 0.5;
+            self.color * c1 + c2
+        } else {
+            self.color
+        };
         let mut x = 0.0;
         let mut y = 0.0;
         let mut z = 0.0;
@@ -615,6 +622,61 @@ impl Point {
                     x += amount * (ax / radius) * crate::fast_sin::cos(radius);
                     y += amount * (ay / radius) * crate::fast_sin::sin(radius);
                 }
+                VariationKind::MobiusDragon {
+                    divisor: [re, im],
+                    spread,
+                    offset: [dx, dy],
+                    log_spread,
+                    line_enable,
+                    line_weight,
+                    mag_color,
+                    mag_color_scale,
+                    iterations,
+                } => {
+                    let branch = rng.next();
+                    let [mut u, mut v] = [ax, ay + 1.0];
+                    let mag2 = re * re + im * im;
+                    let inv = if mag2 < 1e-100 { 1.0 } else { 1.0 / mag2 };
+                    for _ in 0..iterations {
+                        let vy = ay + 1.0;
+                        u = (vy * im + ax * re) * inv;
+                        v = (vy * re - ax * im) * inv;
+                        let scale = amount / (u * u + v * v + az * az);
+                        u *= scale;
+                        v = -v * scale;
+                        z = -az * scale;
+                        u *= amount;
+                        v *= amount;
+                        ax = u;
+                        ay = v + 1.0;
+                        if line_enable && branch < line_weight {
+                            u = rng.next() * -spread[0];
+                            v = 0.0;
+                            z = 0.0;
+                        }
+                    }
+                    let signed = spread.map(|s| if rng.next() < 0.5 { s } else { -s });
+                    let log_base = log_spread.ln();
+                    let [sx, sy, sz] = signed
+                        .map(|s| s * ((rng.next().ln() / log_base + 0.5).floor() as i64) as f64);
+                    if branch < 0.5 {
+                        x = amount * dx + (u + sx);
+                        y = amount * (dy + (v + sy)) + 1.0;
+                        z = amount * (z + sz);
+                    } else {
+                        x = amount * (-u + sx);
+                        y = amount * (-2.0 - (v + sy)) + 1.0;
+                        z = amount * (-z + sz);
+                    }
+                    if mag_color {
+                        let mag = crate::fast_sqrt::sqrt(x * x + y * y + az * az)
+                            * (mag_color_scale / 6.0);
+                        color += crate::dragon_tanh::tanh(mag);
+                    }
+                    if preserve_z {
+                        z += amount * az;
+                    }
+                }
                 VariationKind::Separation {
                     x: sx,
                     xinside,
@@ -700,10 +762,8 @@ impl Point {
             }
         }
         [self.x, self.y, self.z] = affine_planes([x, y, z], t.post);
+        self.color = color;
         if t.diffuse_color {
-            let c1 = (1.0 + t.symmetry) * 0.5;
-            let c2 = t.color * (1.0 - t.symmetry) * 0.5;
-            self.color = self.color * c1 + c2;
             self.palette_index = Some(((self.color * 254.0 + 0.5) as usize).min(255));
         }
     }
