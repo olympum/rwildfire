@@ -194,6 +194,32 @@ impl VariationState {
     }
 }
 
+// Numerical Recipes Chebyshev fit, as evaluated by JWildfire MathLib.erf.
+fn xerf_component(value: f64, radius_sq: f64) -> f64 {
+    if value.abs() >= 2.0 {
+        return value / radius_sq;
+    }
+    let t = 1.0 / (1.0 + 0.5 * value.abs());
+    let polynomial = [
+        -0.82215223,
+        1.48851587,
+        -1.13520398,
+        0.27886807,
+        -0.18628806,
+        0.09678418,
+        0.37409196,
+        1.00002368,
+    ]
+    .into_iter()
+    .fold(0.17087277, |tail, coefficient| coefficient + t * tail);
+    let magnitude = 1.0 - t * crate::fast_pow::exp(-value * value - 1.26551223 + t * polynomial);
+    if value >= 0.0 {
+        magnitude
+    } else {
+        -magnitude
+    }
+}
+
 fn waves22([x, y]: [f64; 2], waves: crate::scene::Waves22, amount: f64) -> [f64; 2] {
     std::array::from_fn(|i| {
         let wave = crate::fast_sin::sin([y, x][i] * waves.frequencies[i]);
@@ -1080,6 +1106,17 @@ impl Point {
                     if preserve_z {
                         z += amount * az;
                     }
+                }
+                VariationKind::Xerf => {
+                    let radius_sq = ax * ax + ay * ay + az * az;
+                    let radius_sq = if radius_sq <= 1.0e-300 {
+                        1.0e-300
+                    } else {
+                        radius_sq
+                    };
+                    x += xerf_component(ax, radius_sq) * amount;
+                    y += xerf_component(ay, radius_sq) * amount;
+                    z += xerf_component(az, radius_sq) * amount;
                 }
                 VariationKind::Glynnia => {
                     use crate::fast_sqrt::sqrt;

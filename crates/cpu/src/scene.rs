@@ -193,6 +193,7 @@ pub enum VariationKind {
         mag_color_scale: f64,
         iterations: u8,
     },
+    Xerf,
     Glynnia,
     Waves22(Waves22),
     Waves2 {
@@ -344,6 +345,7 @@ impl VariationKind {
             | Self::Inversion { .. }
             | Self::JuliaN { .. } => true,
             Self::Linear3D
+            | Self::Xerf
             | Self::Glynnia
             | Self::Mobius { .. }
             | Self::Flatten
@@ -394,6 +396,7 @@ impl VariationKind {
             Self::Acoth => "acoth",
             Self::SqrtAtanh => "sqrt_atanh",
             Self::MobiusDragon { .. } => "mobius_dragon_3D",
+            Self::Xerf => "xerf",
             Self::Glynnia => "glynnia",
             Self::Waves22(_) => "waves22",
             Self::Waves2 { .. } => "waves2",
@@ -1229,6 +1232,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "pre_crop_bottom",
                 "pre_crop_scatter_area",
                 "pre_crop_zero",
+                "xerf",
                 "glynnia",
                 "waves22",
                 "waves22_scalex",
@@ -1828,6 +1832,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                         iterations: bounded("iterations", 1.0, 24)? as u8,
                     }
                 }
+                "xerf" => VariationKind::Xerf,
                 "glynnia" => VariationKind::Glynnia,
                 "square" => VariationKind::Square,
                 "flatten" => VariationKind::Flatten,
