@@ -21,7 +21,7 @@ CD6238CD6339CE6339CE6339CF6339CF6439D06439D06439D16439D1643AD2653AD2653AD2653AD3
 D4663BD5663BD5673BD6673BD6673BD7673BD7673BD8683BD8683CD9683CD9683CDA693CDA693CDB693CDB693CDC6A3D
     </palette>
   </layer>
-  <layer name="Layer 2" visible="1" weight="0.813" density="0.83">
+  <layer name="Layer 2" smooth_gradient="1" visible="1" weight="0.813" density="0.83">
     <xform weight="1" color="0.13" coefs="0.58 0.14 -0.14 0.58 -0.22 -0.09" linear3D="1" blur3D="0.08" />
     <xform weight="1.3" color="0.83" coefs="0.59 -0.18 0.18 0.59 0.23 0.17" linear3D="1" />
     <finalxform coefs="0.94 0.08 -0.12 0.96 0.03 -0.02" linear3D="1" blur3D="0.045" />

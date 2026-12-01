@@ -50,6 +50,7 @@ pub(crate) struct Gradient {
 pub struct Layer {
     pub(crate) weight: f64,
     pub(crate) density: f64,
+    pub(crate) smooth_gradient: bool,
     pub transforms: Vec<Transform>,
     pub(crate) final_transforms: Vec<Transform>,
     pub palette: [[u8; 3]; 256],
@@ -558,7 +559,7 @@ fn parse_still(xml: &str, density_radius_zero: bool, linux_corpus: bool) -> Resu
         ],
         |key, value| disabled_gradient_field(n, key, value),
     )?;
-    for key in ["smooth_gradient", "estimator_enabled", "filter_indicator"] {
+    for key in ["estimator_enabled", "filter_indicator"] {
         if n.attribute(key).is_some_and(|value| value != "0") {
             return Err(format!("unsupported non-default {key}"));
         }
@@ -789,6 +790,9 @@ fn parse_still(xml: &str, density_radius_zero: bool, linux_corpus: bool) -> Resu
         return Err("invalid size, camera or tone settings".into());
     }
     let layers = if layered {
+        if n.attribute("smooth_gradient").is_some_and(|v| v != "0") {
+            return Err("smooth_gradient belongs on individual layers of a jwf-flame".into());
+        }
         let nodes = child_elements(n)?;
         if !(1..=16).contains(&nodes.len()) {
             return Err("expected 1..=16 layers".into());
@@ -799,7 +803,10 @@ fn parse_still(xml: &str, density_radius_zero: bool, linux_corpus: bool) -> Resu
                 if node.tag_name().name() != "layer" {
                     return Err("expected layer inside jwf-flame".into());
                 }
-                allowed(node, &["name", "visible", "weight", "density"])?;
+                allowed(
+                    node,
+                    &["name", "visible", "weight", "density", "smooth_gradient"],
+                )?;
                 if node.attribute("visible").is_some_and(|v| v != "1") {
                     return Err("only visible layers are supported".into());
                 }
@@ -1523,6 +1530,11 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
     Ok(Layer {
         weight,
         density,
+        smooth_gradient: match n.attribute("smooth_gradient") {
+            None | Some("0") => false,
+            Some("1") => true,
+            Some(_) => return Err("expected smooth_gradient 0 or 1".into()),
+        },
         transforms,
         final_transforms,
         palette: palette.ok_or("missing palette")?,

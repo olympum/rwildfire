@@ -188,7 +188,9 @@ it leaves alpha and the raster unchanged.
 The `white_level` setting (finite and positive, default 220) sets the
 log-density normalization without altering palette accumulation.
 These controls do not change the raw raster. The loader accepts explicit
-`smooth_gradient="0"`, `saturation="1.0"`, and `estimator_enabled="0"`;
+`saturation="1.0"` and `estimator_enabled="0"`;
+`smooth_gradient="1"` interpolates adjacent palette colors in raster units
+(on a legacy flame or on individual layers).
 non-default values remain unsupported.
 
 `background="r g b"` sets one solid color (black by default). Values are

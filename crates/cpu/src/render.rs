@@ -51,7 +51,7 @@ fn table(transforms: &[Transform], chaos: Option<&[f64]>) -> [usize; TABLE_SIZE]
 #[derive(Clone, Copy)]
 struct Point {
     hidden: bool,
-    palette_index: Option<usize>,
+    palette_color: Option<f64>,
     x: f64,
     y: f64,
     z: f64,
@@ -764,7 +764,7 @@ impl Point {
         [self.x, self.y, self.z] = affine_planes([x, y, z], t.post);
         self.color = color;
         if t.diffuse_color {
-            self.palette_index = Some(((self.color * 254.0 + 0.5) as usize).min(255));
+            self.palette_color = Some(self.color);
         }
     }
 }
@@ -883,7 +883,7 @@ impl<'a> Orbit<'a> {
             preserve_z,
             state: Point {
                 hidden: false,
-                palette_index: None,
+                palette_color: None,
                 x: 0.0,
                 y: 0.0,
                 z: 0.0,
@@ -899,7 +899,7 @@ impl<'a> Orbit<'a> {
     fn warm_up(&mut self, rng: &mut Marsaglia) {
         let mut state = Point {
             hidden: false,
-            palette_index: None,
+            palette_color: None,
             x: 2.0 * rng.next() - 1.0,
             y: 2.0 * rng.next() - 1.0,
             z: 0.0,
@@ -938,7 +938,7 @@ impl<'a> Orbit<'a> {
         );
         let point = [self.state.x, self.state.y];
         let color = self.state.color;
-        let mut palette_index = self.state.palette_index;
+        let mut palette_color = self.state.palette_color;
         // The orbit advances even when this sample is not drawn. Only a
         // stochastic draw consumes RNG here, before finals and projection.
         let draw = match self.layer.transforms[transform].draw_mode {
@@ -956,7 +956,7 @@ impl<'a> Orbit<'a> {
             {
                 plot.apply(final_xform, rng, state, self.preserve_z);
             }
-            palette_index = plot.palette_index;
+            palette_color = plot.palette_color;
             (!plot.hidden)
                 .then(|| view.project([plot.x, plot.y, plot.z]))
                 .flatten()
@@ -972,7 +972,10 @@ impl<'a> Orbit<'a> {
             point,
             z: self.state.z,
             color,
-            palette_index,
+            palette_index: palette_color
+                .filter(|_| !self.layer.smooth_gradient)
+                .map(palette_index),
+            palette_color,
             pixel,
         }
     }
@@ -1076,6 +1079,7 @@ pub struct Sample {
     pub color: f64,
     /// Palette entry used for plotting; absent before the first diffusion lookup.
     pub palette_index: Option<usize>,
+    palette_color: Option<f64>,
     pub pixel: Option<[usize; 2]>,
 }
 
@@ -1095,18 +1099,42 @@ pub struct Bin {
 }
 impl Bin {
     pub fn add(&mut self, color: [u8; 3]) {
-        self.add_weighted(color, 1.0);
+        self.add_weighted(color.map(raster_channel), 1.0);
     }
 
-    fn add_weighted(&mut self, color: [u8; 3], weight: f64) {
+    fn add_weighted(&mut self, color: [f64; 3], weight: f64) {
         self.count += 1;
         for (sum, channel) in self.rgb.iter_mut().zip(color) {
-            *sum += (f64::from(channel) * (200.0 / 256.0) * weight) as f32;
+            *sum += (channel * weight) as f32;
         }
     }
 }
 
-fn flush_layer(raster: &mut [Bin], buffer: &mut Vec<(usize, [u8; 3])>, weight: f64) {
+fn palette_index(color: f64) -> usize {
+    ((color * 254.0 + 0.5) as usize).min(255)
+}
+
+fn raster_channel(channel: u8) -> f64 {
+    f64::from(channel) * (200.0 / 256.0)
+}
+
+fn plotted_color(layer: &Layer, sample: &Sample) -> [f64; 3] {
+    if let Some(i) = sample.palette_index {
+        return layer.palette[i].map(raster_channel);
+    }
+    let Some(color) = sample.palette_color else {
+        return [0.0; 3];
+    };
+    let index = color * 254.0;
+    let left = index as i32;
+    let fraction = index - index.trunc();
+    let entry = |i: i32| layer.palette.get(i as usize).copied().unwrap_or([0; 3]);
+    let start = entry(left).map(raster_channel);
+    let end = entry(left.wrapping_add(1)).map(raster_channel);
+    std::array::from_fn(|i| start[i] + (end[i] - start[i]) * fraction)
+}
+
+fn flush_layer(raster: &mut [Bin], buffer: &mut Vec<(usize, [f64; 3])>, weight: f64) {
     for (index, color) in buffer.drain(..) {
         raster[index].add_weighted(color, weight);
     }
@@ -1285,7 +1313,7 @@ impl ResolvedStill<'_> {
                 let sample = orbit.step(&view, &mut rng);
                 if let Some([x, y]) = sample.pixel {
                     let index = y * raster_width + x;
-                    let color = sample.palette_index.map_or([0; 3], |i| layer.palette[i]);
+                    let color = plotted_color(layer, &sample);
                     if self.scene.layers.len() == 1 {
                         raster[index].add_weighted(color, layer.weight);
                     } else {
