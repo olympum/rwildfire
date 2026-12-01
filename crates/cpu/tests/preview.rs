@@ -2,6 +2,23 @@ mod support;
 use rwildfire_cpu::{render, scene::parse, RenderRequest, PREVIEW_SEED};
 
 #[test]
+fn affine_planes_reject_nonfinite_and_incomplete_coefficients() {
+    let source = include_str!("../../../fixtures/preserve-z.flame");
+    assert!(parse(source).is_ok());
+    for (old, new, key) in [
+        ("zxPost=\"0.91", "zxPost=\"NaN", "zxPost"),
+        (
+            "yzCoefs=\"0.98 0.12 -0.08 0.93 0.02 -0.03\"",
+            "yzCoefs=\"1 0 0 1 0\"",
+            "yzCoefs",
+        ),
+    ] {
+        assert_eq!(source.matches(old).count(), 1);
+        assert!(matches!(parse(&source.replace(old, new)), Err(e) if e.contains(key)));
+    }
+}
+
+#[test]
 fn cross_is_finite_on_the_exact_diagonal() {
     let source = include_str!("../../../fixtures/zero-singular.flame");
     let old = "coefs=\"0 0 0 0 -1 0\" linear3D=\"1.0\" curl3D=\"0.0\" curl3D_cx=\"1.0\" curl3D_cy=\"0.0\" curl3D_cz=\"0.0\"";
