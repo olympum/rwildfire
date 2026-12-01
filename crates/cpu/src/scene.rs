@@ -1344,7 +1344,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     )
             })
         {
-            return Err("invalid xform weight, color, coefficients or variation amounts".into());
+            return Err("invalid xform weight, color or variation amounts".into());
         }
         let target = if is_final {
             &mut final_transforms

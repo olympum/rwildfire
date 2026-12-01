@@ -275,6 +275,21 @@ fn affine_planes([mut x, mut y, mut z]: [f64; 3], [xy, yz, zx]: [[f64; 6]; 3]) -
     [x + xy[4] + zx[4], y + xy[5] + yz[4], z + yz[5] + zx[5]]
 }
 
+#[cfg(test)]
+#[test]
+fn affine_identity_tolerance_controls_linear_path_but_not_full_translations() {
+    let point = [0.25, 0.5, 0.75];
+    let near = [1.0, 0.0, 0.0, 1.0, 5e-9, -5e-9];
+    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    assert_eq!(affine_planes(point, [near, identity, identity]), point);
+    let flat = [2.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    assert_eq!(affine_planes(point, [flat, near, near]), [0.5, 0.5, 0.75]);
+    assert_eq!(
+        affine_planes(point, [near, flat, near]),
+        [0.25 + 5e-9 + 5e-9, 1.0 - 5e-9, 0.75 - 5e-9]
+    );
+}
+
 impl Point {
     fn apply(
         &mut self,

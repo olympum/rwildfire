@@ -132,11 +132,10 @@ before selection. Omitting a row leaves all multipliers at one. An explicit
 row must have a finite positive effective total; partial and zero-total rows
 are unsupported.
 
-Ordinary transforms may specify six finite XY `post` coefficients in the
-same order as `coefs`. They act on the accumulated variation output before
-projection and before the point feeds the next iteration; Z is unchanged.
-JWildfire skips the entire post stage when every coefficient is within
-`1e-8` of identity. `yzCoefs` and `zxCoefs` add YZ and ZX pre-affine
+Ordinary and final transforms may specify six finite coefficients per
+plane, in the same order as XY `coefs`. Post-affines act on accumulated
+variation output; the XY-only path leaves Z unchanged. Both affine stages
+are skipped if all their planes are within `1e-8` of identity. `yzCoefs` and `zxCoefs` add YZ and ZX pre-affine
 planes; `yzPost` and `zxPost` add post-affine planes. The full path applies
 active XY, YZ and ZX linear parts in that order, then adds all plane
 translations, including those from planes within the identity tolerance.
