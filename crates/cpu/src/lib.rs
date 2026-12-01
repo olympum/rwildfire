@@ -8,6 +8,7 @@ mod fast_sin;
 mod fast_sqrt;
 mod fast_tan;
 mod filter;
+mod java_log;
 mod render;
 pub mod scene;
 pub use render::{
