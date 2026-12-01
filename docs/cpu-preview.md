@@ -116,6 +116,11 @@ with `Math.random()`, outside the seeded sampler. The comparisons establish
 parity at those explicit powers, not repeatability of unmodified Java loads.
 The gate records the original and modified input hashes.
 
+`color_type="DIFFUSION"` updates the palette index; `NONE` carries the
+previous color (initially black). Missing or `UNSET` means diffusion on
+ordinary transforms and none on final transforms. Finals may change the
+plotted color without changing the orbit color. Other modes are rejected.
+
 The `chaos` attribute takes one nonnegative multiplier per ordinary transform,
 in XML order. The previous transform’s row multiplies the destination weights
 before selection. Omitting a row leaves all multipliers at one. An explicit

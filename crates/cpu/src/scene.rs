@@ -63,6 +63,7 @@ pub(crate) enum DrawMode {
 
 pub struct Transform {
     pub(crate) draw_mode: DrawMode,
+    pub(crate) diffuse_color: bool,
     pub weight: f64,
     pub(crate) chaos: Option<Vec<f64>>,
     pub color: f64,
@@ -864,6 +865,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "weight",
                 "color",
                 "symmetry",
+                "color_type",
                 "opacity",
                 "mod_gamma",
                 "mod_gamma_speed",
@@ -1012,6 +1014,12 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             )
         };
         let symmetry = number(c, "symmetry", 0.)?;
+        let diffuse_color = match c.attribute("color_type") {
+            None | Some("UNSET") => !is_final,
+            Some("DIFFUSION") => true,
+            Some("NONE") => false,
+            Some(mode) => return Err(format!("unsupported color_type: {mode}")),
+        };
         let affine = vector::<f64, 6>(c, "coefs")?;
         let post = if c.attribute("post").is_some() {
             let coefficients = vector::<f64, 6>(c, "post")?;
@@ -1325,6 +1333,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
         };
         target.push(Transform {
             draw_mode,
+            diffuse_color,
             weight,
             chaos,
             color,

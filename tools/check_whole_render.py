@@ -84,7 +84,7 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v46", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v47", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -156,6 +156,19 @@ def check(source):
             return raster, rgb, hits, budget
 
         a = run("a", QUALITY)
+        if name == "final-chain":
+            text = scene.read_text(encoding="utf-8")
+            for label, attr in (("omit-final-diffusion", '<finalxform color_type="DIFFUSION"'),
+                                ("omit-orbit-none", '<xform color_type="NONE"')):
+                if text.count(attr) != 1:
+                    raise oracle.OracleError(f"{label}: expected unique color mode")
+                path = work / f"final-chain-{label}.flame"
+                path.write_text(text.replace(attr, attr.split()[0]), encoding="utf-8")
+                control = run(label, QUALITY, source_flame=path)
+                record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
+                if a[0] == control[0] or a[1] == control[1] or a[2] != control[2]:
+                    raise oracle.OracleError(f"{label}: expected color change at fixed hit count")
+                print(f"{name}: {label} changes raster color and RGB at fixed hit count", flush=True)
         if name == "legacy-mitchell-smooth":
             text = scene.read_text(encoding="utf-8")
             omitted = text.replace(' filter_type="GLOBAL_SHARPENING"', "")
