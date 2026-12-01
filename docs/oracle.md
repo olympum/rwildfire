@@ -132,6 +132,12 @@ semitransparent pixels. Resetting foreground opacity in Java must leave
 the raster and RGB unchanged while changing alpha. The two
 `solid-background` scenes compare RGB and RGBA with a colored backdrop.
 Black controls must preserve the raster (and RGBA alpha) while changing RGB.
+The `neutral-fields` RGB control sets saturation to 0.5: Java must change RGB
+without changing the raster, and Rust must match both exactly. The
+`solid-background-rgba` fixture compares saturation 1.23 with the omitted
+default in Java: RGB must change even in at least one fully transparent
+background pixel, while the raster and every alpha byte stay identical.
+Rust must match the active RGBA capture exactly.
 The gradient fixtures check four-corner RGB and center-point RGBA with the
 same black-background control. Generated RGB8 PNG fixtures cover native-sized
 and bilinearly resized image backgrounds. A resized RGBA8 PNG also exercises

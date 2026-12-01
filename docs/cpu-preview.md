@@ -185,8 +185,9 @@ Tone controls include `contrast`
 and `vibrancy` (default 1, quantized and clamped by Java’s 256-step rule).
 `gamma` and `gamma_threshold` accept finite nonnegative values. Zero gamma
 uses exponent zero; a zero threshold disables the low-intensity blend.
-`saturation` adjusts composited 8-bit RGB in HSL after background blending;
-it leaves alpha and the raster unchanged.
+`saturation` accepts finite values (default 1). It adjusts composited 8-bit
+RGB in HSL after background blending, including the RGB bytes of transparent
+background pixels. It leaves alpha and the raster unchanged.
 The `white_level` setting (finite and positive, default 220) sets the
 log-density normalization without altering palette accumulation.
 The loader accepts explicit `estimator_enabled="0"`; active estimation is
