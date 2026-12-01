@@ -10,6 +10,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 
@@ -113,6 +114,8 @@ def audit(item, work, rust, java, cp, control_captures):
 
 
 def check(args):
+    if sys.platform != "linux":
+        raise oracle.OracleError("the pinned corpus audit requires Linux")
     root = oracle.ROOT
     info = oracle.resolve_source(args.source)
     export = oracle.CACHE / info['export']

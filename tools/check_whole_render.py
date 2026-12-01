@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 import zlib
 
@@ -84,7 +85,7 @@ def check(source):
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
-        "suite": "whole-render-v48", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v49", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -133,7 +134,7 @@ def check(source):
             record["expected_border"] = expected_border
         record["filter_kernel"] = kernel
 
-        def run(label, quality, amount=AA_AMOUNT, source_flame=scene, expected_kernel=kernel, aa_radius=AA_RADIUS, *, hits_per_sample=1):
+        def run(label, quality, amount=AA_AMOUNT, source_flame=scene, expected_kernel=kernel, aa_radius=AA_RADIUS, *, hits_per_sample=1, corpus=False):
             prefix = work / f"{name}-{label}"
             home = prefix.with_suffix(".home")
             home.mkdir()
@@ -142,7 +143,8 @@ def check(source):
                     jdk["java"], "-Djava.awt.headless=true", f"-Duser.home={home}",
                     "-cp", runtime_cp, "WholeRenderProbe", str(source_flame), str(prefix),
                     str(WIDTH), str(HEIGHT), str(quality), str(SEED), str(amount), str(aa_radius),
-                    str(layers), str(oversample), str(radius), expected_kernel, str(channels == 4).lower(),
+                    *(["--corpus"] if corpus else [str(layers), str(oversample), str(radius),
+                       expected_kernel, str(channels == 4).lower()]),
                 ], stdout=log, stderr=subprocess.STDOUT, check=True, timeout=120, cwd=source_flame.parent if image_backdrop else None)
             raster, rgb, hits, budget = read_capture(
                 prefix, quality, layers, oversample, radius, channels,
@@ -156,6 +158,16 @@ def check(source):
             return raster, rgb, hits, budget
 
         a = run("a", QUALITY)
+        if name == "pre-blur":
+            text = scene.read_text(encoding="utf-8")
+            omitted, fields = re.subn(r' (?:linear3D|pre_blur)_fx_priority="[^"]*"', "", text)
+            if fields != 2:
+                raise oracle.OracleError("expected two explicit native priorities")
+            path = work / "pre-blur-omitted-priorities.flame"
+            path.write_text(omitted, encoding="utf-8")
+            compare(a, run("omitted-priorities", QUALITY, source_flame=path), "explicit native priorities", channels)
+            record["runs"]["omitted-priorities"]["input_sha256"] = oracle.sha256_file(path)
+            print(f"{name}: default priorities match omission", flush=True)
         if name == "final-chain":
             text = scene.read_text(encoding="utf-8")
             for label, attr in (("omit-final-diffusion", '<finalxform color_type="DIFFUSION"'),
@@ -483,6 +495,27 @@ def check(source):
                 ' ai_post_denoiser_only_for_cpu="1" post_optix_denoiser_blend="0.11111"', ""))
             compare(a, none_only, f"{name} disabled denoiser companion fields", channels)
             print(f"{name}: disabled denoiser companion fields match omission", flush=True)
+            if sys.platform == "linux":
+                selector = ' ai_post_denoiser="NONE"'
+                if text.count(selector) != 1:
+                    raise oracle.OracleError("expected one explicit denoiser selector")
+                for label, replacement in (("optix", ' ai_post_denoiser="OPTIX"'),
+                                           ("oidn", ' ai_post_denoiser="OIDN"'),
+                                           ("default", "")):
+                    label = f"linux-denoiser-{label}"
+                    path = work / f"{name}-{label}.flame"
+                    path.write_text(text.replace(selector, replacement), encoding="utf-8")
+                    reference = run(label, QUALITY, source_flame=path, corpus=True)
+                    compare(a, reference, label + " Java fallback", channels)
+                    prefix = work / f"{name}-rust-{label}"
+                    subprocess.run([
+                        "cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu",
+                        "--example", "capture_whole_render", "--", str(path), str(prefix),
+                        str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--corpus",
+                    ], check=True, timeout=120)
+                    compare(reference, read_capture(prefix, QUALITY, layers, oversample, radius, channels), label, channels)
+                    record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
+                    print(f"{name}: {label} matches Java NONE raster and RGB", flush=True)
             omitted = field_control("omitted-defaults", text.replace(
                 ' smooth_gradient="0" saturation="1.0" estimator_enabled="0"', ""))
             compare(a, omitted, f"{name} explicit versus omitted", channels)

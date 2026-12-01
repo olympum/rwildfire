@@ -19,8 +19,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         let bytes = fs::read(flame)?;
         let scene = match std::str::from_utf8(&bytes)
             .map_err(|err| err.to_string())
-            .and_then(scene::parse_with_density_radius_zero)
-        {
+            .and_then(if cfg!(target_os = "linux") {
+                scene::parse_linux_corpus_still
+            } else {
+                scene::parse_with_density_radius_zero
+            }) {
             Ok(scene) => scene,
             Err(err) => {
                 eprintln!("{err}");

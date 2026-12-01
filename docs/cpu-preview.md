@@ -22,8 +22,8 @@ own Z formulas.
 roll in degrees), and a nonzero bank can activate 3D projection on its own.
 
 Explicit `ai_post_denoiser="NONE"` permits the CPU-only flag and finite blend.
-Active and legacy denoiser requests remain unsupported, even on hosts without
-a denoiser installed.
+Ordinary preview loads reject active and legacy requests. The Linux corpus
+audit alone matches the pinned Java fallback to `NONE`.
 
 Transform `opacity` controls whether an orbit step is plotted, not whether it
 advances. As in JWildfire, final transforms do not use opacity to gate drawing.
@@ -119,7 +119,9 @@ The gate records the original and modified input hashes.
 `color_type="DIFFUSION"` updates the palette index; `NONE` carries the
 previous color (initially black). Missing or `UNSET` means diffusion on
 ordinary transforms and none on final transforms. Finals may change the
-plotted color without changing the orbit color. Other modes are rejected.
+plotted color without changing the orbit color. Other modes are rejected. A supported variation may explicitly specify its
+native `*_fx_priority`. Overrides and priority fields without their
+corresponding supported variation are rejected.
 For ordinary and final transforms, `material` and `material_speed` may be
 omitted or set to finite zero. Nonzero material settings and solid rendering
 remain unsupported.
