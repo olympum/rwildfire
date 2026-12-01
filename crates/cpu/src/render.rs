@@ -1687,7 +1687,17 @@ impl ResolvedStill<'_> {
         }
         let mut raster = vec![Bin::default(); raster_width * raster_height];
         let mut buffers = vec![Vec::new(); orbits.len()];
-        for _ in (0..sample_budget).step_by(orbits.len()) {
+        for iteration in (0..sample_budget).step_by(orbits.len()) {
+            // Java checks the shared sample counter, not the layer-round count,
+            // and finishes every recovery before drawing from any layer.
+            if iteration % 1000 == 0 {
+                for orbit in &mut orbits {
+                    let Point { x, y, z, .. } = orbit.state;
+                    if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                        orbit.warm_up(&mut rng);
+                    }
+                }
+            }
             for (orbit, buffer) in orbits.iter_mut().zip(&mut buffers) {
                 let layer = orbit.layer;
                 if layer.density < 1.0 && rng.next() > layer.density * layer.density {
