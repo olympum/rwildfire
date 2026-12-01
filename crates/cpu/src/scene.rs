@@ -196,6 +196,9 @@ pub enum VariationKind {
     Xerf,
     Glynnia,
     Waves22(Waves22),
+    DcCarpet {
+        origin: f64,
+    },
     Waves2 {
         sx: f64,
         sy: f64,
@@ -330,6 +333,7 @@ impl VariationKind {
             | Self::Cross
             | Self::Acoth
             | Self::SqrtAtanh
+            | Self::DcCarpet { .. }
             | Self::Waves22(_)
             | Self::Waves2 { .. }
             | Self::Square
@@ -398,6 +402,7 @@ impl VariationKind {
             Self::MobiusDragon { .. } => "mobius_dragon_3D",
             Self::Xerf => "xerf",
             Self::Glynnia => "glynnia",
+            Self::DcCarpet { .. } => "dc_carpet",
             Self::Waves22(_) => "waves22",
             Self::Waves2 { .. } => "waves2",
             Self::Square => "square",
@@ -1234,6 +1239,8 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "pre_crop_zero",
                 "xerf",
                 "glynnia",
+                "dc_carpet",
+                "dc_carpet_origin",
                 "waves22",
                 "waves22_scalex",
                 "waves22_scaley",
@@ -1659,6 +1666,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     "post_mirror_wf_zcolorshift",
                 ][..],
             ),
+            ("dc_carpet", &["dc_carpet_origin"][..]),
             (
                 "waves22",
                 &[
@@ -2034,6 +2042,9 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                         ],
                     }
                 }
+                "dc_carpet" => VariationKind::DcCarpet {
+                    origin: number(c, "dc_carpet_origin", 1.0)?,
+                },
                 "waves22" => VariationKind::Waves22(read_waves22(c)?),
                 "waves2" => VariationKind::Waves2 {
                     sx: number(c, "waves2_scalex", 0.25)?,
