@@ -110,8 +110,16 @@ The white-level fixture also checks that zero transform color modifiers and spee
 and that active gamma, contrast, saturation and hue change raster colors and RGB. The 2×
 `adaptive-mitchell` fixture also compares with a fixed Mitchell Smooth Java
 control: the entire raster must stay identical while reconstructed RGB changes.
-The neutral-fields fixture compares explicit `NONE` and its denoiser companion
-fields against explicit `NONE` alone, without changing Java preferences.
+The `pre-blur` fixture verifies that explicit native priorities for `linear3D`
+and `pre_blur` produce the same raster and RGB as omitting both priorities.
+The `neutral-fields` fixture compares explicit `NONE` and its denoiser companion
+fields against explicit `NONE` alone, without changing Java preferences. On
+Linux the corpus-still path also checks `OPTIX`, `OIDN`, and the omitted default
+against explicit `NONE` in Java, then compares each fallback with Rust.
+The still and scene provenance records include host system and architecture.
+Platform-specific checks report `passed` only after comparison and
+`not_applicable` on other hosts. The Linux x86-64 jitter-log trace hash is
+recorded only when the values were compared.
 The adaptive fixture checks omitted versus disabled filter indicators and omitted
 versus legacy color oversampling (`1` and `3`). Removing obsolete shading,
 jittering, density kernel, post-noise and UUID attributes must preserve both

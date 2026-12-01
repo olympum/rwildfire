@@ -70,7 +70,10 @@ def capture(source, quality_500):
         "-sourcepath", str(export / "src"), "-d", str(classes), str(probe), str(image_probe), str(raster_probe), str(trig_probe), str(pow_probe), str(log_probe),
     ], cwd=oracle.ROOT, check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
+    host = {"system": platform.system(), "machine": platform.machine()}
+    linux_x86_64 = (host["system"], host["machine"]) == ("Linux", "x86_64")
     provenance = {
+        "platform": host, "conditional_checks": {},
         "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"],
         "source_digest_sha256": info["source_digest_sha256"],
@@ -98,15 +101,20 @@ def capture(source, quality_500):
                    cwd=oracle.ROOT, check=True, timeout=120)
     provenance["julia_pow"] = {"probe_sha256": oracle.sha256_file(pow_probe),
                                "trace_sha256": oracle.sha256_file(pow_trace)}
-    log_trace = work / "jitter-log.bin"
-    with log_trace.open("wb") as stdout:
-        subprocess.run([jdk["java"], "-cp", runtime_cp, "JitterLogProbe"], stdout=stdout,
-                       cwd=oracle.ROOT, check=True, timeout=30)
-    subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
-                    "check_java_jitter_log", "--", str(log_trace)],
-                   cwd=oracle.ROOT, check=True, timeout=120)
-    provenance["jitter_log"] = {"probe_sha256": oracle.sha256_file(log_probe),
-                                "trace_sha256": oracle.sha256_file(log_trace)}
+    if linux_x86_64:
+        log_trace = work / "jitter-log.bin"
+        with log_trace.open("wb") as stdout:
+            subprocess.run([jdk["java"], "-cp", runtime_cp, "JitterLogProbe"], stdout=stdout,
+                           cwd=oracle.ROOT, check=True, timeout=30)
+        subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
+                        "check_java_jitter_log", "--", str(log_trace)],
+                       cwd=oracle.ROOT, check=True, timeout=120)
+        provenance["jitter_log"] = {"probe_sha256": oracle.sha256_file(log_probe),
+                                    "trace_sha256": oracle.sha256_file(log_trace)}
+        provenance["jitter_log"]["status"] = "passed"
+    else:
+        provenance["jitter_log"] = {"status": "not_applicable"}
+        print("Java Math.log: not applicable outside Linux x86-64", flush=True)
     names = ("TINA0010", "TINA0004", "TINA0006", "TINA0008", "TINA0011", "TINA0021", "TINA0009", "TINA0018", "TINA0013", "TINA0016", "TINA0003", "TINA0001", "TINA0007", "TINA0005", "TINA0015", "TINA0023", "TINA0025", "TINA0032", "TINA0002", "TINA0012", "TINA0017", "TINA0020", "TINA0022", "TINA0014", "TINA0019", "TINA0024", "TINA0026")
     powers = {"TINA0014": 2, "TINA0019": -3, "TINA0024": 5}
     inputs = work / "inputs"
@@ -130,8 +138,11 @@ def capture(source, quality_500):
     synthetic = oracle.ROOT / "fixtures" / "ordered-variations.flame"
     singular = synthetic.with_name("zero-singular.flame")
     extras = [synthetic.with_name("fractional-preserve-z.flame")]
-    if (platform.system(), platform.machine()) == ("Linux", "x86_64"):
+    if linux_x86_64:
         extras.append(synthetic.with_name("complex-branches.flame"))
+    else:
+        provenance["conditional_checks"]["complex-branches"] = "not_applicable"
+        print("complex-branches coordinates: not applicable outside Linux x86-64", flush=True)
     for name, scene in [*scenes.items(), (synthetic.stem, synthetic), (singular.stem, singular),
                         *((scene.stem, scene) for scene in extras)]:
         trace = work / (name + ".txt")
@@ -147,6 +158,9 @@ def capture(source, quality_500):
         "cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example", "check_java_scene",
         "--", str(export), str(work), str(synthetic), *map(str, extras),
     ], cwd=oracle.ROOT, check=True, timeout=600)
+
+    if linux_x86_64:
+        provenance["conditional_checks"]["complex-branches"] = "passed"
 
     example = ["cargo", "run", "--release", "--locked", "-p", "rwildfire-cpu",
                "--example", "check_java_image", "--"]

@@ -29,5 +29,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 fn main() {
-    println!("Java Math.log: x86-64 Linux value comparison not applicable");
+    panic!("Java Math.log comparison requires a Linux x86-64 Rust target");
 }
