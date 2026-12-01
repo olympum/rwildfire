@@ -135,7 +135,7 @@ def check(source):
         scenes[name].write_text(modified, encoding="utf-8")
     for name, scene in scenes.items():
         layers = {"layer-rounds": 3, "orbit-recovery": 2}.get(name, 1)
-        oversample, radius = {"oversample-2": (2, 1), "oversample-3": (3, 0), "neutral-fields": (3, 0), "white-level": (3, 0), "perspective-alias": (3, 0), "inactive-dof": (3, 0), "camera-translation": (3, 0), "translation-only": (3, 0), "camera-bank": (3, 0), "preserve-z": (3, 0), "crop-hide-carry": (3, 0), "elliptic": (3, 0), "pre-blur": (3, 0), "zero-radius-gaussian": (3, 0), "zero-radius-sinepow": (3, 0), "oversample-3-filtered": (3, 1), "adaptive-mitchell": (2, 1), "tone-controls": (2, 1), "hole-shapes": (1, 0), "w-boundary": (1, 0), "orbit-recovery": (1, 0), "complex-branches": (1, 0)}.get(name, (1, 1))
+        oversample, radius = {"background-swirl": (2, 1), "oversample-2": (2, 1), "oversample-3": (3, 0), "neutral-fields": (3, 0), "white-level": (3, 0), "perspective-alias": (3, 0), "inactive-dof": (3, 0), "camera-translation": (3, 0), "translation-only": (3, 0), "camera-bank": (3, 0), "preserve-z": (3, 0), "crop-hide-carry": (3, 0), "elliptic": (3, 0), "pre-blur": (3, 0), "zero-radius-gaussian": (3, 0), "zero-radius-sinepow": (3, 0), "oversample-3-filtered": (3, 1), "adaptive-mitchell": (2, 1), "tone-controls": (2, 1), "hole-shapes": (1, 0), "w-boundary": (1, 0), "orbit-recovery": (1, 0), "complex-branches": (1, 0)}.get(name, (1, 1))
         legacy_filter = {"legacy-mitchell": (0.75, "MITCHELL", 4),
                          "legacy-mitchell-smooth": (0.75, "MITCHELL_SMOOTH", 4),
                          "legacy-gaussian": (0.5, "GAUSSIAN", 1)}.get(name)

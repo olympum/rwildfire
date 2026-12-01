@@ -2241,6 +2241,10 @@ fn shade(
                 } else {
                     scaled
                 };
+                if scene.layers[0].background_transforms.is_empty() {
+                    let backdrop = (u16::from(255 - alpha_byte) * background as u16) >> 8;
+                    return ((mixed + 0.5) as u8).saturating_add(backdrop as u8);
+                }
                 let backdrop = i32::from(255 - alpha_byte).wrapping_mul(background) >> 8;
                 ((mixed + 0.5) as i32).wrapping_add(backdrop).clamp(0, 255) as u8
             });

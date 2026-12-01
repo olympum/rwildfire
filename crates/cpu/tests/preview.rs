@@ -8,6 +8,52 @@ fn background_and_inversion_reject_unsupported_modes() {
     for (old, new, diagnostic) in [
         (
             r#"weight="1.1""#,
+            r#"weight="0""#,
+            "unsupported bgxform weight",
+        ),
+        (
+            r#"weight="1.1""#,
+            r#"weight="4.01""#,
+            "unsupported bgxform weight",
+        ),
+        (r#"weight="1.1""#, "", "missing weight"),
+        (
+            r#"swirl3D_wf="1.33""#,
+            r#"swirl3D_wf="0""#,
+            "unsupported bgxform variation",
+        ),
+        (
+            r#"swirl3D_wf_n="7.6""#,
+            r#"swirl3D_wf_n="7.6" swirl3D_wf_fx_priority="1""#,
+            "unsupported bgxform variation",
+        ),
+        (
+            r#"swirl3D_wf_n="7.6""#,
+            r#"swirl3D_wf_n="7.6" mod_gamma="0.5""#,
+            "unsupported bgxform mod_gamma",
+        ),
+        (
+            r#"coefs="1 0 0 1 0.21 0.19" />"#,
+            r#"coefs="1 0 0 1 0.21 0.19"><unknown /></bgxform>"#,
+            "unsupported bgxform variation",
+        ),
+        (
+            r#"background_type="SINGLE_COLOR""#,
+            r#"background_type="SINGLE_COLOR" background_image="unused.png""#,
+            "bgxform requires a single-layer",
+        ),
+        (
+            r#"background_type="SINGLE_COLOR""#,
+            r#"background_type="GRADIENT_2X2" background_ul="0.5 0 0" background_ur="0 0 0" background_ll="0 0 0" background_lr="0 0 0""#,
+            "bgxform requires a single-layer",
+        ),
+        (
+            r#"cam_zoom="0.83""#,
+            r#"cam_zoom="0.83" gradientEditorHueCurve_enabled="false""#,
+            "unsupported jwf-flame attribute: gradientEditorHueCurve_enabled",
+        ),
+        (
+            r#"weight="1.1""#,
             r#"weight="-1.1""#,
             "unsupported bgxform weight",
         ),
@@ -32,8 +78,8 @@ fn background_and_inversion_reject_unsupported_modes() {
             "unsupported inversion shape",
         ),
         (
-            r#"post_smartcrop_distortion="0""#,
-            r#"post_smartcrop_distortion="1""#,
+            r#"post_smartcrop_radius="-0.42" post_smartcrop_distortion="0""#,
+            r#"post_smartcrop_radius="-0.42" post_smartcrop_distortion="1""#,
             "unsupported post_smartcrop settings",
         ),
     ] {
@@ -43,6 +89,41 @@ fn background_and_inversion_reject_unsupported_modes() {
                 .err()
                 .is_some_and(|error| error.starts_with(diagnostic)),
             "{diagnostic}"
+        );
+    }
+    let (header, tail) = source.split_once(" <layer ").unwrap();
+    let (layer, _) = tail.split_once(" </layer>").unwrap();
+    let two_layers =
+        format!("{header} <layer {layer} </layer> <layer {layer} </layer></jwf-flame>");
+    let inner = layer.split_once('>').unwrap().1;
+    let legacy = format!(
+        "{}{inner}</flame>",
+        header.replacen("<jwf-flame", "<flame", 1)
+    );
+    for unsupported in [two_layers, legacy] {
+        assert!(parse(&unsupported)
+            .err()
+            .unwrap()
+            .starts_with("bgxform requires a single-layer"));
+    }
+    for (key, value) in [
+        ("imode", 1.0),
+        ("hide_uninverted", 1.0),
+        ("ring_mode", 1.0),
+        ("pnorm_point", 1.0),
+        ("pnorm_pmod", 2.0),
+        ("pnorm_smod", 2.0),
+        ("draw_shape", 0.1),
+        ("passthrough", 0.1),
+        ("color_measure", 1.0),
+    ] {
+        let source = source.replace(
+            r#"inversion_shape="5""#,
+            &format!(r#"inversion_shape="5" inversion_{key}="{value}""#),
+        );
+        assert_eq!(
+            parse(&source).err().unwrap(),
+            format!("unsupported inversion_{key}")
         );
     }
 }
