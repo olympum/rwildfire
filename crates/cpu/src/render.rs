@@ -537,6 +537,7 @@ impl Point {
                 | VariationKind::Crop { .. }
                 | VariationKind::Flatten
                 | VariationKind::PrePostMobius { .. }
+                | VariationKind::PostSmartCrop { .. }
                 | VariationKind::PostPointCrop { .. }
                 | VariationKind::PostCircleCrop { .. }
                 | VariationKind::PostMirror { .. }
@@ -1161,6 +1162,23 @@ impl Point {
                         let scale = v.amount / denom;
                         [x, y] = [scale * (ur * vr + ui * vi), scale * (ui * vr - ur * vi)];
                     }
+                }
+                VariationKind::PostSmartCrop {
+                    radius,
+                    crop_outside,
+                } => {
+                    let rad = crate::fast_sqrt::sqrt(x * x + y * y);
+                    if (rad > radius) == crop_outside {
+                        let angle = crate::fast_atan::atan2(y, x);
+                        // Java still draws when scatter is zero.
+                        rng.next();
+                        x = v.amount * radius * crate::fast_sin::cos(angle);
+                        y = v.amount * radius * crate::fast_sin::sin(angle);
+                    } else {
+                        x *= v.amount;
+                        y *= v.amount;
+                    }
+                    z *= v.amount;
                 }
                 VariationKind::PostSpherical => {
                     let scale = v.amount / (x * x + y * y + 1.0e-300);

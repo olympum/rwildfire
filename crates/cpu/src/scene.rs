@@ -189,6 +189,10 @@ pub enum VariationKind {
     },
     PreSpherical,
     Flatten,
+    PostSmartCrop {
+        radius: f64,
+        crop_outside: bool,
+    },
     PostPointCrop {
         offset: [f64; 3],
         width: [f64; 3],
@@ -295,6 +299,7 @@ impl VariationKind {
             | Self::Mobius { .. }
             | Self::Flatten
             | Self::PrePostMobius { .. }
+            | Self::PostSmartCrop { .. }
             | Self::PostPointCrop { .. }
             | Self::PostCircleCrop { .. }
             | Self::PostMirror { .. }
@@ -350,6 +355,7 @@ impl VariationKind {
             Self::PreSpherical => "pre_spherical",
             Self::PlusRecip { .. } => "plusrecip",
             Self::PrePostMobius { .. } => "prepost_mobius",
+            Self::PostSmartCrop { .. } => "post_smartcrop",
             Self::PostPointCrop { .. } => "post_point_crop",
             Self::PostCircleCrop { .. } => "post_circlecrop",
             Self::PostMirror { .. } => "post_mirror_wf",
@@ -1210,6 +1216,17 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "prepost_mobius_im_c",
                 "prepost_mobius_re_d",
                 "prepost_mobius_im_d",
+                "post_smartcrop",
+                "post_smartcrop_power",
+                "post_smartcrop_radius",
+                "post_smartcrop_roundstr",
+                "post_smartcrop_roundwidth",
+                "post_smartcrop_distortion",
+                "post_smartcrop_edge",
+                "post_smartcrop_scatter",
+                "post_smartcrop_offset",
+                "post_smartcrop_cropmode",
+                "post_smartcrop_static",
                 "post_point_crop",
                 "post_point_crop_x_offset",
                 "post_point_crop_y_offset",
@@ -1464,6 +1481,21 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     "prepost_mobius_im_c",
                     "prepost_mobius_re_d",
                     "prepost_mobius_im_d",
+                ][..],
+            ),
+            (
+                "post_smartcrop",
+                &[
+                    "post_smartcrop_power",
+                    "post_smartcrop_radius",
+                    "post_smartcrop_roundstr",
+                    "post_smartcrop_roundwidth",
+                    "post_smartcrop_distortion",
+                    "post_smartcrop_edge",
+                    "post_smartcrop_scatter",
+                    "post_smartcrop_offset",
+                    "post_smartcrop_cropmode",
+                    "post_smartcrop_static",
                 ][..],
             ),
             (
@@ -1733,6 +1765,31 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     ],
                 },
                 "post_spherical" => VariationKind::PostSpherical,
+                "post_smartcrop" => {
+                    let param =
+                        |name, default| number(c, &format!("post_smartcrop_{name}"), default);
+                    let power = param("power", 4.0)?;
+                    let radius = param("radius", 1.0)?;
+                    if power.abs() < 2.0
+                        || param("distortion", 1.0)? != 0.0
+                        || param("edge", 0.0)? != 0.0
+                        || param("scatter", 0.0)? != 0.0
+                        || param("offset", 0.0)? != 0.0
+                        || param("cropmode", 1.0)? != 1.0
+                        || param("static", 2.0)? != 2.0
+                    {
+                        return Err(
+                            "unsupported post_smartcrop settings (expected circular static crop)"
+                                .into(),
+                        );
+                    }
+                    param("roundstr", 0.0)?;
+                    param("roundwidth", 1.0)?;
+                    VariationKind::PostSmartCrop {
+                        radius: radius.abs(),
+                        crop_outside: (power > 0.0) == (radius > 0.0),
+                    }
+                }
                 "post_point_crop" => VariationKind::PostPointCrop {
                     offset: [
                         number(c, "post_point_crop_x_offset", 0.0)?,
@@ -1908,6 +1965,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     | VariationKind::Crop { post: false, .. } => -1,
                     VariationKind::Crop { post: true, .. }
                     | VariationKind::Flatten
+                    | VariationKind::PostSmartCrop { .. }
                     | VariationKind::PostPointCrop { .. }
                     | VariationKind::PostCircleCrop { .. }
                     | VariationKind::PostMirror { .. }
@@ -1942,6 +2000,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                             | VariationKind::Crop { .. }
                             | VariationKind::Flatten
                             | VariationKind::PrePostMobius { .. }
+                            | VariationKind::PostSmartCrop { .. }
                             | VariationKind::PostPointCrop { .. }
                             | VariationKind::PostCircleCrop { .. }
                             | VariationKind::PostMirror { .. }
@@ -1968,6 +2027,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                             | VariationKind::Crop { .. }
                             | VariationKind::Flatten
                             | VariationKind::PrePostMobius { .. }
+                            | VariationKind::PostSmartCrop { .. }
                             | VariationKind::PostPointCrop { .. }
                             | VariationKind::PostCircleCrop { .. }
                             | VariationKind::PostMirror { .. }

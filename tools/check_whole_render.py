@@ -89,14 +89,14 @@ def check(source):
     linux_x86_64 = (host["system"], host["machine"]) == ("Linux", "x86_64")
     provenance = {
         "platform": host, "conditional_checks": {},
-        "suite": "whole-render-v64", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v65", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
         "width": WIDTH, "height": HEIGHT, "quality": QUALITY, "scenes": {},
     }
     scenes = {name: export / "resources/flames" / (name + ".flame") for name in SCENES}
-    for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "legacy-mitchell", "legacy-mitchell-smooth", "legacy-gaussian", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "zero-radius-sinepow", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank", "preserve-z", "elliptic", "pre-blur", "mobius-dragon", "smooth-palette", "post-stages", "hole-shapes", "w-boundary", "orbit-recovery", "complex-branches", "crop-hide-carry"):
+    for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "legacy-mitchell", "legacy-mitchell-smooth", "legacy-gaussian", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "zero-radius-sinepow", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank", "preserve-z", "elliptic", "pre-blur", "mobius-dragon", "smooth-palette", "post-stages", "hole-shapes", "w-boundary", "orbit-recovery", "complex-branches", "crop-hide-carry", "background-swirl"):
         if name == "complex-branches" and not linux_x86_64:
             provenance["conditional_checks"]["complex-branches"] = "not_applicable"
             print("complex-branches: not applicable outside Linux x86-64", flush=True)
@@ -147,7 +147,7 @@ def check(source):
                   "oversample": oversample, "filter_radius": radius, "runs": {}}
 
         image_backdrop = name.startswith("image-backdrop-")
-        channels = 4 if image_backdrop or name in ("transparent-alpha", "solid-background-rgba", "gradient-center") else 3
+        channels = 4 if image_backdrop or name in ("transparent-alpha", "solid-background-rgba", "gradient-center", "background-swirl") else 3
         if image_backdrop:
             record["background_png_sha256"] = oracle.sha256_file(scene.parent / "backdrop.png")
         pixel_format = "rgba" if channels == 4 else "rgb"
@@ -186,6 +186,18 @@ def check(source):
             return raster, rgb, hits, budget
 
         a = run("a", QUALITY)
+        if name == "background-swirl":
+            text = scene.read_text(encoding="utf-8")
+            omitted, fields = re.subn(r"(?m)^  <bgxform [^\n]+ />\n", "", text)
+            if fields != 2:
+                raise oracle.OracleError("expected two background transforms")
+            path = work / "background-swirl-omitted.flame"
+            path.write_text(omitted, encoding="utf-8")
+            control = run("omitted-background-transforms", QUALITY, source_flame=path)
+            if a[0] != control[0] or a[1] == control[1]:
+                raise oracle.OracleError("background transforms must change RGBA but not the orbit raster")
+            record["runs"]["omitted-background-transforms"]["input_sha256"] = oracle.sha256_file(path)
+            print(f"{name}: removing background transforms preserves raster and changes RGBA", flush=True)
         if name == "crop-hide-carry":
             text = scene.read_text(encoding="utf-8")
             selector = 'pre_crop_zero="2"'
