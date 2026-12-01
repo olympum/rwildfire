@@ -116,6 +116,11 @@ with `Math.random()`, outside the seeded sampler. The comparisons establish
 parity at those explicit powers, not repeatability of unmodified Java loads.
 The gate records the original and modified input hashes.
 
+`color_type="DIFFUSION"` updates the palette index; `NONE` carries the
+previous color (initially black). Missing or `UNSET` means diffusion on
+ordinary transforms and none on final transforms. Finals may change the
+plotted color without changing the orbit color. Other modes are rejected.
+
 The `chaos` attribute takes one nonnegative multiplier per ordinary transform,
 in XML order. The previous transform’s row multiplies the destination weights
 before selection. Omitting a row leaves all multipliers at one. An explicit
@@ -128,9 +133,8 @@ projection and before the point feeds the next iteration; Z is unchanged.
 JWildfire skips the entire post stage when every coefficient is within
 `1e-8` of identity. Other affine planes are unsupported. Ordered `finalxform`
 elements run on a plotting copy after each ordinary sample, never during
-warmup or as orbit feedback. They inherit the ordinary point’s RGB color
-and use the same RNG stream. This preview does not support explicit final
-color modes or chaos on finals.
+warmup or as orbit feedback. They start with the ordinary point’s RGB color
+and use the same RNG stream. Chaos on finals is unsupported.
 
 A `jwf-flame` may contain one to 16 visible layers in XML order, each with its
 own palette and ordinary and final transforms. Layer weight scales RGB, while

@@ -51,6 +51,7 @@ fn table(transforms: &[Transform], chaos: Option<&[f64]>) -> [usize; TABLE_SIZE]
 #[derive(Clone, Copy)]
 struct Point {
     hidden: bool,
+    palette_index: Option<usize>,
     x: f64,
     y: f64,
     z: f64,
@@ -634,9 +635,12 @@ impl Point {
             [x, y]
         };
         self.z = z;
-        let c1 = (1.0 + t.symmetry) * 0.5;
-        let c2 = t.color * (1.0 - t.symmetry) * 0.5;
-        self.color = self.color * c1 + c2;
+        if t.diffuse_color {
+            let c1 = (1.0 + t.symmetry) * 0.5;
+            let c2 = t.color * (1.0 - t.symmetry) * 0.5;
+            self.color = self.color * c1 + c2;
+            self.palette_index = Some(((self.color * 254.0 + 0.5) as usize).min(255));
+        }
     }
 }
 
@@ -754,6 +758,7 @@ impl<'a> Orbit<'a> {
             preserve_z,
             state: Point {
                 hidden: false,
+                palette_index: None,
                 x: 0.0,
                 y: 0.0,
                 z: 0.0,
@@ -769,6 +774,7 @@ impl<'a> Orbit<'a> {
     fn warm_up(&mut self, rng: &mut Marsaglia) {
         let mut state = Point {
             hidden: false,
+            palette_index: None,
             x: 2.0 * rng.next() - 1.0,
             y: 2.0 * rng.next() - 1.0,
             z: 0.0,
@@ -807,7 +813,7 @@ impl<'a> Orbit<'a> {
         );
         let point = [self.state.x, self.state.y];
         let color = self.state.color;
-        let palette_index = ((color * 254.0 + 0.5) as usize).min(255);
+        let mut palette_index = self.state.palette_index;
         // The orbit advances even when this sample is not drawn. Only a
         // stochastic draw consumes RNG here, before finals and projection.
         let draw = match self.layer.transforms[transform].draw_mode {
@@ -825,6 +831,7 @@ impl<'a> Orbit<'a> {
             {
                 plot.apply(final_xform, rng, state, self.preserve_z);
             }
+            palette_index = plot.palette_index;
             (!plot.hidden)
                 .then(|| view.project([plot.x, plot.y, plot.z]))
                 .flatten()
@@ -942,7 +949,8 @@ pub struct Sample {
     pub point: [f64; 2],
     pub z: f64,
     pub color: f64,
-    pub palette_index: usize,
+    /// Palette entry used for plotting; absent before the first diffusion lookup.
+    pub palette_index: Option<usize>,
     pub pixel: Option<[usize; 2]>,
 }
 
@@ -1152,7 +1160,7 @@ impl ResolvedStill<'_> {
                 let sample = orbit.step(&view, &mut rng);
                 if let Some([x, y]) = sample.pixel {
                     let index = y * raster_width + x;
-                    let color = layer.palette[sample.palette_index];
+                    let color = sample.palette_index.map_or([0; 3], |i| layer.palette[i]);
                     if self.scene.layers.len() == 1 {
                         raster[index].add_weighted(color, layer.weight);
                     } else {

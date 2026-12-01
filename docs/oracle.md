@@ -16,7 +16,7 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
-## Production CPU stills: whole-render-v46
+## Production CPU stills: whole-render-v47
 
 After preparing the pinned source, run `python3 tools/check_whole_render.py`
 (or append the path to a clean pinned checkout). The standard gate also runs it.
@@ -116,7 +116,9 @@ for these fixtures, not reproducibility under Java's default worker and RNG sett
 The same comparisons also cover the repository-owned `chaos-transitions` fixture,
 with nonuniform destination weights and an omitted (all-ones) row. The
 `post-affine` fixture exercises an asymmetric XY matrix; `final-chain`
-exercises ordered stochastic and nonlinear final transforms. `layer-rounds`
+exercises ordered stochastic and nonlinear final transforms and both orders
+of final color carry and diffusion. The all-NONE control confirms black
+raster RGB before any palette lookup. `layer-rounds`
 uses overlapping weighted layers with different palettes and densities to check
 shared RNG, Java’s full-round budget and buffered raster addition order.
 

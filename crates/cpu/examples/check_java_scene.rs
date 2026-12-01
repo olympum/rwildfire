@@ -174,9 +174,10 @@ fn verify(xml: &str, reference: &str) {
             &format!("point {i}"),
         );
         if let Some([x, y]) = step.pixel {
-            bins.entry(y * w + x)
-                .or_default()
-                .add(sc.layers[0].palette[step.palette_index]);
+            bins.entry(y * w + x).or_default().add(
+                step.palette_index
+                    .map_or([0; 3], |i| sc.layers[0].palette[i]),
+            );
         }
     }
     assert!(bins.len() > 100, "too few occupied raster bins");
