@@ -32,6 +32,11 @@ of the solid Waves22 corpus witnesses, with both sparse depth and missing
 normals. This checks AO buffer generation, not the application of AO to
 lighting or full solid rendering.
 
+On Linux x86-64, the FAST shadow replay checks binary64 light projection and
+receiver visibility against two fresh Java traces. It covers the 40,960-point
+map warmup, the dropped initialization sample, subsequent depth updates, and
+noncasting and partially shadowed lights. It does not enable Rust solid rendering.
+
 ## Production CPU stills: whole-render-v78
 
 On Linux x86-64, `solid-waves22` checks pinned Java repeatability only. It
