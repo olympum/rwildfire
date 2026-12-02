@@ -27,6 +27,16 @@ fn simplex_amount_weighting_rejects_unimplemented_modes() {
             "unsupported Rhodonea period or p-norm",
         ),
         (
+            r#"inversion_a="0.16" inversion_b="0.78" inversion_c="0.99""#,
+            r#"inversion_a="3" inversion_b="1" inversion_c="0""#,
+            "unsupported Rhodonea period or p-norm",
+        ),
+        (
+            r#"inversion_a="0.16" inversion_b="0.78""#,
+            r#"inversion_a="1" inversion_b="2""#,
+            "unsupported Rhodonea period or p-norm",
+        ),
+        (
             r#"inversion_b="0.78""#,
             r#"inversion_b="0""#,
             "unsupported Rhodonea period or p-norm",
