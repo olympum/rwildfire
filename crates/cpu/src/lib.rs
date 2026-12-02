@@ -14,6 +14,7 @@ mod filter;
 mod java_log;
 mod marsaglia;
 mod render;
+mod saturation;
 pub mod scene;
 mod simplex_noise;
 pub use render::{

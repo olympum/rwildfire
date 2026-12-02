@@ -37,7 +37,7 @@ receiver visibility against two fresh Java traces. It covers the 40,960-point
 map warmup, the dropped initialization sample, subsequent depth updates, and
 noncasting and partially shadowed lights. It does not enable Rust solid rendering.
 
-## Production CPU stills: whole-render-v80
+## Production CPU stills: whole-render-v81
 
 On Linux x86-64, `solid-waves22` first checks pinned Java repeatability. It
 captures two fresh JVMs. A Waves22 mode control changes solid occupancy and
@@ -53,7 +53,10 @@ The shading probe invokes native per-bin lighting on the replayed raster
 and on AO-off, shadows-off, and lighting edge controls (distinct materials
 and channel balances, grazing specular angles, and NaN AO). Rust matches the weighted COSA RGB
 contributions before filtering and tone mapping. Rust does not yet generate
-these batches from a flame or turn the solid raster into decoded pixels.
+these batches from a flame. The pixel replay applies solid filtering and
+tone mapping, comparing decoded RGB from the replayed fixture raster and
+a Gaussian/2× oversampled control. Post-DOF, transparent output, and
+background transforms are outside the replay.
 
 Use the existing WholeRenderProbe arguments with `--solid` in place of
 `--corpus` for an enabled solid flame. This mode writes `.solid` instead of

@@ -189,7 +189,47 @@ def check_solid(jdk, runtime_cp, work, export):
                         "check_java_solid_shading", "--", str(traces[0])],
                        cwd=oracle.ROOT, check=True, timeout=120)
         shading["trace_sha256"][variant] = [oracle.sha256_file(p) for p in traces]
-    return {"status": "rust_raster_replay", "runs": results, "batches": trace_provenance, "shading": shading}
+    gaussian = work / "solid-gaussian.flame"
+    gaussian.write_text(text.replace('oversample="1" filter="1.0"',
+                                     'oversample="2" filter="0.5" filter_kernel="GAUSSIAN"'), encoding="utf-8")
+    if gaussian.read_text(encoding="utf-8") == text:
+        raise oracle.OracleError("expected solid Gaussian fixture settings")
+    # Use distinct subdirectories: the Gaussian witness pads to different dimensions.
+    pixel_proof = {}
+    for variant, flame, source, expected in (
+        ("fixture", scene, rust_raster, rgb),
+        ("gaussian", gaussian, None, None),
+    ):
+        captures = []
+        for tag in ("a", "b"):
+            prefix = work / f"solid-pixels-{variant}-{tag}"
+            home = prefix.with_suffix(".home")
+            home.mkdir()
+            java_cmd = [java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", shade_cp]
+            raster_path = source if source is not None else prefix.with_suffix(".solid")
+            if source is None:
+                subprocess.run(java_cmd + ["WholeRenderProbe", str(flame), str(prefix), str(WIDTH), str(HEIGHT),
+                                           str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--solid"],
+                               cwd=oracle.ROOT, check=True, timeout=120)
+            settings = prefix.with_suffix(".settings")
+            subprocess.run(java_cmd + ["SolidShadingProbe", str(flame), str(raster_path), str(settings), "--pixels"],
+                           cwd=oracle.ROOT, check=True, timeout=120)
+            captures.append((settings.read_bytes(), raster_path.read_bytes(),
+                             expected if expected is not None else prefix.with_suffix(".rgb").read_bytes()))
+        if captures[0] != captures[1]:
+            raise oracle.OracleError(f"{variant}: solid settings, raster or decoded RGB differs across JVMs")
+        stem = work / f"solid-pixels-{variant}-a"
+        output = work / f"solid-pixels-{variant}-rust.rgb"
+        subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example", "replay_solid_pixels", "--",
+                        str(stem.with_suffix(".settings")), str(source or stem.with_suffix(".solid")), str(output)],
+                       cwd=oracle.ROOT, check=True, timeout=120)
+        if output.read_bytes() != captures[0][2]:
+            raise oracle.OracleError(f"{variant}: Rust solid pixel replay differs from decoded Java RGB")
+        pixel_proof[variant] = {"settings_sha256": oracle.sha256_file(stem.with_suffix(".settings")),
+                                "rgb_sha256": oracle.sha256_file(output)}
+        print(f"solid-waves22 {variant}: Rust pixel replay matches decoded Java RGB byte-for-byte", flush=True)
+    return {"status": "rust_pixel_replay", "runs": results, "batches": trace_provenance, "shading": shading,
+            "pixels": pixel_proof}
 
 
 def check(source):
@@ -213,7 +253,7 @@ def check(source):
     linux_x86_64 = (host["system"], host["machine"]) == ("Linux", "x86_64")
     provenance = {
         "platform": host, "conditional_checks": {},
-        "suite": "whole-render-v80", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v81", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
