@@ -655,7 +655,7 @@ impl Point {
                     let angle = crate::fast_atan::atan2(ay, ax);
                     let t = angle - rotation;
                     let radius = if shape_id == 4 {
-                        (cos((a / b) * ((angle + 0.0) - rotation)) + c) * scale
+                        cos((a / b) * ((angle + 0.0) - rotation)) + c
                     } else if shape_id == 6 {
                         let phase = c * t / 4.0;
                         pow(
