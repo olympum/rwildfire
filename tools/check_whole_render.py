@@ -831,7 +831,7 @@ def check(source):
             }
             print(f"{name} {mode}: Rust matches Java in {bins:,} bins and {WIDTH * HEIGHT:,} {pixel_format.upper()} pixels", flush=True)
         provenance["scenes"][name] = record
-        if name == "complex-branches":
+        if name in ("complex-branches", "pre-waves22"):
             provenance["conditional_checks"][name] = "passed"
     (work / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
 

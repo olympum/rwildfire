@@ -2,6 +2,22 @@ mod support;
 use rwildfire_cpu::{render, scene::parse, RenderRequest, PREVIEW_SEED};
 
 #[test]
+fn pre_waves22_does_not_count_as_an_ordinary_variation() {
+    let source = include_str!("../../../fixtures/waves22.flame").replace(
+        r#"waves22="0.75""#,
+        r#"waves22="0.75" waves22_fx_priority="-1""#,
+    );
+    assert!(parse(&source).is_ok());
+    let ordinary = r#"bubble="0.25""#;
+    assert_eq!(source.matches(ordinary).count(), 1);
+    assert_eq!(
+        parse(&source.replace(ordinary, "")).err().as_deref(),
+        Some("invalid xform weight, color or variation amounts")
+    );
+    assert!(parse(&source.replace(ordinary, r#"mobius_dragon_3D="0.25""#)).is_ok());
+}
+
+#[test]
 fn bwraps7_rejects_non_native_priority_and_orphan_parameters() {
     let source = include_str!("../../../fixtures/bwraps7.flame");
     let selector = r#"bwraps7="0.65""#;

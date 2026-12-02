@@ -2270,7 +2270,8 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 .filter(|v| {
                     !matches!(
                         v.kind,
-                        VariationKind::PreBlur
+                        VariationKind::PreWaves22(_)
+                            | VariationKind::PreBlur
                             | VariationKind::PreCurl { .. }
                             | VariationKind::PreSpherical
                             | VariationKind::Crop { .. }
@@ -2297,7 +2298,8 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 v.amount == 0.0
                     || matches!(
                         v.kind,
-                        VariationKind::PreBlur
+                        VariationKind::PreWaves22(_)
+                            | VariationKind::PreBlur
                             | VariationKind::PreCurl { .. }
                             | VariationKind::PreSpherical
                             | VariationKind::Crop { .. }
