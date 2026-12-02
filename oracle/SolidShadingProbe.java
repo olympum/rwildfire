@@ -51,6 +51,36 @@ public final class SolidShadingProbe {
         }
         doubles(out, m.getAmbient(), m.getDiffuse(), m.getPhong(), m.getPhongSize(), m.getPhongRed(), m.getPhongGreen(), m.getPhongBlue(), m.getReflMapIntensity());
       }
+      if (args.length == 4 && args[3].equals("--pixels")) {
+        out.writeInt(flame.getSpatialOversampling());
+        out.writeDouble(flame.getSpatialFilterRadius());
+        switch (flame.getSpatialFilterKernel()) {
+          case MITCHELL_SMOOTH: out.writeByte(0); break;
+          case GAUSSIAN: out.writeByte(1); break;
+          default: throw new IllegalArgumentException("unsupported solid pixel kernel: " + flame.getSpatialFilterKernel());
+        }
+        switch (flame.getBgColorType()) {
+          case SINGLE_COLOR:
+            out.writeInt(flame.getBgColorRed()); out.writeInt(flame.getBgColorGreen()); out.writeInt(flame.getBgColorBlue());
+            break;
+          case GRADIENT_2X2_C:
+            if ((flame.getBgColorULRed() | flame.getBgColorULGreen() | flame.getBgColorULBlue()
+                | flame.getBgColorURRed() | flame.getBgColorURGreen() | flame.getBgColorURBlue()
+                | flame.getBgColorLLRed() | flame.getBgColorLLGreen() | flame.getBgColorLLBlue()
+                | flame.getBgColorLRRed() | flame.getBgColorLRGreen() | flame.getBgColorLRBlue()
+                | flame.getBgColorCCRed() | flame.getBgColorCCGreen() | flame.getBgColorCCBlue()) != 0) {
+              throw new IllegalArgumentException("expected black gradient");
+            }
+            out.writeInt(0); out.writeInt(0); out.writeInt(0);
+            break;
+          default: throw new IllegalArgumentException("unsupported background");
+        }
+        if (flame.getCamDOF() > 1e-8 || flame.isBGTransparency() || flame.hasBGTransforms() || !flame.getBGImageFilename().isEmpty()) {
+          throw new IllegalArgumentException("DOF, transparency and background transforms/images are outside pixel replay");
+        }
+        doubles(out, flame.getGamma(), flame.getForegroundOpacity(), flame.getSaturation());
+        return;
+      }
       double[] controls = {-1.0, 0.0, 0.005, 0.25, 0.995, 1.0, 1.25, 1.995, 2.0, 4.0};
       out.writeInt(w * h + controls.length * 2 + (edges ? 4 : 0));
       RasterPoint p = new RasterPoint(lights);
