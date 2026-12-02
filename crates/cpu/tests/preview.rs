@@ -2,6 +2,25 @@ mod support;
 use rwildfire_cpu::{render, scene::parse, RenderRequest, PREVIEW_SEED};
 
 #[test]
+fn inactive_cellular_metadata_does_not_enable_weighting() {
+    let source = include_str!("../../../fixtures/waves22.flame").replace(
+        r#"waves22="0.75""#,
+        r#"waves22="0.75" wfield_type="CELLULAR_NOISE" wfield_color_intensity="0" wfield_noise_frequency="0.7224""#,
+    );
+    assert!(parse(&source).is_ok());
+    let active = source.replace(
+        r#"wfield_color_intensity="0""#,
+        r#"wfield_color_intensity="0.1""#,
+    );
+    assert_eq!(
+        parse(&active).err().as_deref(),
+        Some("unsupported active weighting field: wfield_color_intensity")
+    );
+    let unknown = source.replace("CELLULAR_NOISE", "CUBIC_FRACTAL_NOISE");
+    assert!(parse(&unknown).is_err());
+}
+
+#[test]
 fn pre_waves22_does_not_count_as_an_ordinary_variation() {
     let source = include_str!("../../../fixtures/waves22.flame").replace(
         r#"waves22="0.75""#,
