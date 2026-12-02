@@ -2,6 +2,33 @@ mod support;
 use rwildfire_cpu::{render, scene::parse, RenderRequest, PREVIEW_SEED};
 
 #[test]
+fn bwraps7_rejects_non_native_priority_and_orphan_parameters() {
+    let source = include_str!("../../../fixtures/bwraps7.flame");
+    let selector = r#"bwraps7="0.65""#;
+    assert_eq!(source.matches(selector).count(), 1);
+    assert!(parse(source).is_ok());
+    assert!(parse(&source.replace(selector, r#"bwraps7="0.65" bwraps7_fx_priority="0""#)).is_ok());
+    for (replacement, expected) in [
+        ("", "bwraps7 parameters require a bwraps7 variation"),
+        (
+            r#"bwraps7="0.65" bwraps7_fx_priority="-1""#,
+            "unsupported bwraps7 priority override",
+        ),
+        (
+            r#"bwraps7="0.65" bwraps7_fx_priority="1""#,
+            "unsupported bwraps7 priority override",
+        ),
+    ] {
+        assert_eq!(
+            parse(&source.replace(selector, replacement))
+                .err()
+                .as_deref(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
 fn radial_waves_require_native_priority_and_a_variation_for_parameters() {
     let source = include_str!("../../../fixtures/waves2-radial.flame");
     let selector = r#"waves2_radial="0.65""#;

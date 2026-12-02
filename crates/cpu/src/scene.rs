@@ -158,6 +158,12 @@ pub enum VariationKind {
     },
     Waves,
     Bubble,
+    BWraps7 {
+        cell: f64,
+        space: f64,
+        gain: f64,
+        twist: [f64; 2],
+    },
     Spiral,
     Pdj {
         a: f64,
@@ -341,6 +347,7 @@ impl VariationKind {
             | Self::SqrtAtanh
             | Self::DcCarpet { .. }
             | Self::Waves2Radial { .. }
+            | Self::BWraps7 { .. }
             | Self::Waves22(_)
             | Self::Waves2 { .. }
             | Self::Square
@@ -393,6 +400,7 @@ impl VariationKind {
             Self::GaussianBlur => "gaussian_blur",
             Self::Splits { .. } => "splits",
             Self::Waves => "waves",
+            Self::BWraps7 { .. } => "bwraps7",
             Self::Bubble => "bubble",
             Self::Spiral => "spiral",
             Self::Pdj { .. } => "pdj",
@@ -1178,6 +1186,12 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "splits_dshear",
                 "waves",
                 "bubble",
+                "bwraps7",
+                "bwraps7_cellsize",
+                "bwraps7_space",
+                "bwraps7_gain",
+                "bwraps7_inner_twist",
+                "bwraps7_outer_twist",
                 "spiral",
                 "pdj",
                 "pdj_a",
@@ -1694,6 +1708,16 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 ][..],
             ),
             (
+                "bwraps7",
+                &[
+                    "bwraps7_cellsize",
+                    "bwraps7_space",
+                    "bwraps7_gain",
+                    "bwraps7_inner_twist",
+                    "bwraps7_outer_twist",
+                ][..],
+            ),
+            (
                 "waves22",
                 &[
                     "waves22_scalex",
@@ -1816,6 +1840,15 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     dshear: number(c, "splits_dshear", 0.0)?,
                 },
                 "waves" => VariationKind::Waves,
+                "bwraps7" => VariationKind::BWraps7 {
+                    cell: number(c, "bwraps7_cellsize", 1.0)?,
+                    space: number(c, "bwraps7_space", 0.0)?,
+                    gain: number(c, "bwraps7_gain", 2.0)?,
+                    twist: [
+                        number(c, "bwraps7_inner_twist", 0.0)?,
+                        number(c, "bwraps7_outer_twist", 0.0)?,
+                    ],
+                },
                 "bubble" => VariationKind::Bubble,
                 "spiral" => VariationKind::Spiral,
                 "pdj" => VariationKind::Pdj {

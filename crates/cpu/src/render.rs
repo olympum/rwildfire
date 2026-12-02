@@ -220,6 +220,44 @@ fn xerf_component(value: f64, radius_sq: f64) -> f64 {
     }
 }
 
+fn bwraps7(
+    [x, y]: [f64; 2],
+    cell: f64,
+    space: f64,
+    gain: f64,
+    [inner, outer]: [f64; 2],
+) -> [f64; 2] {
+    if cell.abs() < 1.0e-300 {
+        return [x, y];
+    }
+    let radius = 0.5 * (cell / (1.0 + space * space));
+    let r2 = radius * radius;
+    let cx = ((x / cell).floor() + 0.5) * cell;
+    let cy = ((y / cell).floor() + 0.5) * cell;
+    let mut u = x - cx;
+    let mut v = y - cy;
+    if u * u + v * v > r2 {
+        return [x, y];
+    }
+    let g2 = gain * gain + 1.0e-6;
+    let max = g2 * radius;
+    let max = if max > 2.0 {
+        1.0
+    } else {
+        max * (1.0 / (max * max / 4.0 + 1.0))
+    };
+    u *= g2;
+    v *= g2;
+    let scale = (radius / max) / ((u * u + v * v) / 4.0 + 1.0);
+    u *= scale;
+    v *= scale;
+    let r = (u * u + v * v) / r2;
+    let theta = inner * (1.0 - r) + outer * r;
+    let sin = crate::fast_sin::sin(theta);
+    let cos = crate::fast_sin::cos(theta);
+    [cx + cos * u + sin * v, cy - sin * u + cos * v]
+}
+
 fn waves22([x, y]: [f64; 2], waves: crate::scene::Waves22, amount: f64) -> [f64; 2] {
     std::array::from_fn(|i| {
         let wave = crate::fast_sin::sin([y, x][i] * waves.frequencies[i]);
@@ -752,6 +790,16 @@ impl Point {
                 VariationKind::Waves => {
                     x += amount * (ax + d * crate::fast_sin::sin(ay / (tx * tx + 1.0e-300)));
                     y += amount * (ay + e * crate::fast_sin::sin(ax / (ty * ty + 1.0e-300)));
+                }
+                VariationKind::BWraps7 {
+                    cell,
+                    space,
+                    gain,
+                    twist,
+                } => {
+                    let [u, v] = bwraps7([ax, ay], cell, space, gain, twist);
+                    x += amount * u;
+                    y += amount * v;
                 }
                 VariationKind::Bubble => {
                     let radius = (ax * ax + ay * ay) / 4.0 + 1.0;
