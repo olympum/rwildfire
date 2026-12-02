@@ -1,6 +1,24 @@
 mod support;
 use rwildfire_cpu::{render, scene::parse, RenderRequest, PREVIEW_SEED};
 
+#[cfg(target_os = "linux")]
+#[test]
+fn gradient_map_fallback_is_scoped_to_missing_windows_resources() {
+    use rwildfire_cpu::scene::parse_linux_corpus_still;
+    let source = include_str!("../../../fixtures/fallback-gradient-map.flame");
+    let path = r"Z:\rwildfire-missing-gradient-map.png";
+    assert!(parse_linux_corpus_still(source).is_ok());
+    assert_eq!(
+        parse(source).err().as_deref(),
+        Some("unsupported flame attribute: gradient_map")
+    );
+    let local = source.replace(path, "backdrop.png");
+    assert_eq!(
+        parse_linux_corpus_still(&local).err().as_deref(),
+        Some("unsupported gradient map resource (expected a missing Windows path)")
+    );
+}
+
 #[test]
 fn circlize_rejects_non_native_priority_and_staged_peers() {
     let source = include_str!("../../../fixtures/circlize-modulus.flame");

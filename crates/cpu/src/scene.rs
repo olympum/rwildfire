@@ -51,11 +51,19 @@ pub struct Layer {
     pub(crate) weight: f64,
     pub(crate) density: f64,
     pub(crate) smooth_gradient: bool,
+    pub(crate) fallback_gradient_map: Option<FallbackGradientMap>,
     pub transforms: Vec<Transform>,
     pub(crate) final_transforms: Vec<Transform>,
     pub(crate) background_transforms: Vec<BackgroundTransform>,
     pub palette: [[u8; 3]; 256],
 }
+pub(crate) struct FallbackGradientMap {
+    pub(crate) offset: [f64; 2],
+    pub(crate) scale: [f64; 2],
+    pub(crate) local_add: f64,
+    pub(crate) local_scale: f64,
+}
+
 pub(crate) struct BackgroundTransform {
     pub(crate) weight: f64,
     pub(crate) affine: [f64; 6],
@@ -821,7 +829,26 @@ fn parse_still(xml: &str, density_radius_zero: bool, linux_corpus: bool) -> Resu
             "cam_pos_y",
             "cam_pos_z",
         ],
-        |key, value| disabled_gradient_field(n, key, value),
+        |key, value| {
+            if linux_corpus
+                && !layered
+                && n.attribute("gradient_map").is_some()
+                && matches!(
+                    key,
+                    "gradient_map"
+                        | "gradient_map_hoffset"
+                        | "gradient_map_hscale"
+                        | "gradient_map_voffset"
+                        | "gradient_map_vscale"
+                        | "gradient_map_lcolor_add"
+                        | "gradient_map_lcolor_scale"
+                )
+            {
+                Ok(true)
+            } else {
+                disabled_gradient_field(n, key, value)
+            }
+        },
     )?;
     for key in ["estimator_enabled", "filter_indicator"] {
         if n.attribute(key).is_some_and(|value| value != "0") {
@@ -2671,6 +2698,40 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             }
         }
     }
+    let fallback_gradient_map = if let Some(path) = n.attribute("gradient_map") {
+        // On Linux a Windows absolute path without forward slashes is a single
+        // relative filename. Do not silently substitute for a present resource.
+        let bytes = path.as_bytes();
+        let windows_path = matches!(bytes, [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic())
+            && !path.contains('/');
+        if !windows_path
+            || !matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Err(
+                "unsupported gradient map resource (expected a missing Windows path)".into(),
+            );
+        }
+        if !final_transforms.is_empty()
+            || !background_transforms.is_empty()
+            || transforms.iter().any(|t| !t.diffuse_color)
+        {
+            return Err("unsupported transform layout for fallback gradient map".into());
+        }
+        Some(FallbackGradientMap {
+            offset: [
+                number(n, "gradient_map_hoffset", 0.0)?,
+                number(n, "gradient_map_voffset", 0.0)?,
+            ],
+            scale: [
+                number(n, "gradient_map_hscale", 1.0)?,
+                number(n, "gradient_map_vscale", 1.0)?,
+            ],
+            local_add: number(n, "gradient_map_lcolor_add", 0.8)?,
+            local_scale: number(n, "gradient_map_lcolor_scale", 0.2)?,
+        })
+    } else {
+        None
+    };
     Ok(Layer {
         weight,
         density,
@@ -2679,6 +2740,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             Some("1") => true,
             Some(_) => return Err("expected smooth_gradient 0 or 1".into()),
         },
+        fallback_gradient_map,
         transforms,
         final_transforms,
         background_transforms,

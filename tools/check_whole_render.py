@@ -89,7 +89,7 @@ def check(source):
     linux_x86_64 = (host["system"], host["machine"]) == ("Linux", "x86_64")
     provenance = {
         "platform": host, "conditional_checks": {},
-        "suite": "whole-render-v74", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v75", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -102,6 +102,10 @@ def check(source):
             print(f"{name}: not applicable outside Linux x86-64", flush=True)
             continue
         scenes[name] = oracle.ROOT / "fixtures" / (name + ".flame")
+    if host["system"] == "Linux":
+        scenes["fallback-gradient-map"] = oracle.ROOT / "fixtures/fallback-gradient-map.flame"
+    else:
+        provenance["conditional_checks"]["fallback-gradient-map"] = "not_applicable"
     for name, dimensions, rgba in (
         ("image-backdrop-scaled", (7, 5), False),
         ("image-backdrop-native", (WIDTH, HEIGHT), False),
@@ -162,7 +166,7 @@ def check(source):
             record["expected_border"] = expected_border
         record["filter_kernel"] = kernel
 
-        def run(label, quality, amount=AA_AMOUNT, source_flame=scene, expected_kernel=kernel, aa_radius=AA_RADIUS, *, hits_per_sample=1, corpus=False):
+        def run(label, quality, amount=AA_AMOUNT, source_flame=scene, expected_kernel=kernel, aa_radius=AA_RADIUS, *, hits_per_sample=1, corpus=(name == "fallback-gradient-map")):
             prefix = work / f"{name}-{label}"
             home = prefix.with_suffix(".home")
             home.mkdir()
@@ -186,6 +190,17 @@ def check(source):
             return raster, rgb, hits, budget
 
         a = run("a", QUALITY)
+        if name == "fallback-gradient-map":
+            text = scene.read_text(encoding="utf-8")
+            changed, fields = re.subn(r' gradient_map(?:_\w+)?="[^"]*"', "", text)
+            if fields != 5:
+                raise oracle.OracleError("expected one fallback map and four settings")
+            control_path = work / "fallback-gradient-map-omitted.flame"
+            control_path.write_text(changed, encoding="utf-8")
+            control = run("omitted-map", QUALITY, source_flame=control_path)
+            if a[2] != control[2] or a[0] == control[0] or a[1] == control[1]:
+                raise oracle.OracleError("omitting fallback map must keep hits but change raster colors and pixels")
+            record["runs"]["omitted-map"]["input_sha256"] = oracle.sha256_file(control_path)
         if name == "background-swirl":
             text = scene.read_text(encoding="utf-8")
             waves_omitted, fields = re.subn(r' waves22(?:_\w+)?="[^"]*"', "", text)
@@ -819,6 +834,7 @@ def check(source):
                 "cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu",
                 "--example", "capture_whole_render", "--", str(scene), str(prefix),
                 str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(amount), str(request_radius),
+                *(["--corpus"] if name == "fallback-gradient-map" else []),
             ], check=True, timeout=120)
             candidate = read_capture(prefix, QUALITY, layers, oversample, radius, channels,
                                      expected_border=expected_border)
@@ -831,7 +847,7 @@ def check(source):
             }
             print(f"{name} {mode}: Rust matches Java in {bins:,} bins and {WIDTH * HEIGHT:,} {pixel_format.upper()} pixels", flush=True)
         provenance["scenes"][name] = record
-        if name in ("complex-branches", "pre-waves22", "bipolar-ejulia"):
+        if name in ("complex-branches", "pre-waves22", "bipolar-ejulia", "fallback-gradient-map"):
             provenance["conditional_checks"][name] = "passed"
     (work / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
 
