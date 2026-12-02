@@ -96,8 +96,9 @@ explicit `waves22_fx_priority="-1"`; active weighting fields and other
 background variations remain unsupported. Foreground transforms accept the
 observed inactive cellular metadata, plus affine `DISTANCE2` cellular color
 weighting (squared Euclidean or Manhattan) on ordinary diffuse transforms.
-Other active cellular channels, position input, and final transforms with
-active cellular color are rejected.
+Other active cellular channels, cellular position input, and final transforms
+with active cellular color are rejected. Cubic fractal noise supports only FBM
+color weighting at the incoming orbit position on ordinary diffuse transforms.
 Nonzero intensities and unrecognized weighting settings still fail closed.
 
 `waves2_radial` uses native priority and conditional preserve-Z. Foreground

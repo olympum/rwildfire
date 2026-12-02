@@ -160,6 +160,30 @@ fn bipolar_and_ejulia_fail_closed_at_import_boundaries() {
 }
 
 #[test]
+fn cubic_color_rejects_other_inputs_modes_and_channels() {
+    let source = include_str!("../../../fixtures/cubic-color.flame");
+    assert!(parse(source).is_ok());
+    for (old, new) in [
+        (r#"wfield_input="POSITION""#, r#"wfield_input="AFFINE""#),
+        (
+            r#"wfield_fract_noise_fract_type="FBM""#,
+            r#"wfield_fract_noise_fract_type="BILLOW""#,
+        ),
+        (
+            r#"wfield_fract_noise_octaves="3""#,
+            r#"wfield_fract_noise_octaves="17""#,
+        ),
+        (
+            r#"wfield_color_intensity="4.2""#,
+            r#"wfield_color_intensity="4.2" wfield_jitter_intensity="0.2""#,
+        ),
+    ] {
+        assert_eq!(source.matches(old).count(), 1);
+        assert!(parse(&source.replace(old, new)).is_err(), "accepted {new}");
+    }
+}
+
+#[test]
 fn cellular_color_accepts_affine_and_rejects_amount_weighting() {
     let source = include_str!("../../../fixtures/waves22.flame");
     assert!(parse(source).is_ok());

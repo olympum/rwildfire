@@ -2,6 +2,7 @@ mod angle_reduce;
 pub mod backdrop;
 pub use backdrop::BackdropImage;
 mod cellular_noise;
+mod cubic_noise;
 mod dragon_tanh;
 mod fast_atan;
 mod fast_ejulia;
