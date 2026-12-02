@@ -158,6 +158,12 @@ pub enum VariationKind {
     },
     Waves,
     Bubble,
+    LazySusan {
+        space: f64,
+        twist: f64,
+        spin: f64,
+        center: [f64; 2],
+    },
     BWraps7 {
         cell: f64,
         space: f64,
@@ -381,6 +387,7 @@ impl VariationKind {
             | Self::Blur
             | Self::Elliptic { .. }
             | Self::Inversion { .. }
+            | Self::LazySusan { .. }
             | Self::JuliaN { .. } => true,
             Self::Linear3D
             | Self::Xerf
@@ -423,6 +430,7 @@ impl VariationKind {
             Self::Splits { .. } => "splits",
             Self::Waves => "waves",
             Self::BWraps7 { .. } => "bwraps7",
+            Self::LazySusan { .. } => "lazysusan",
             Self::Bubble => "bubble",
             Self::Spiral => "spiral",
             Self::Pdj { .. } => "pdj",
@@ -1212,6 +1220,12 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "splits_dshear",
                 "waves",
                 "bubble",
+                "lazysusan",
+                "lazysusan_space",
+                "lazysusan_twist",
+                "lazysusan_spin",
+                "lazysusan_x",
+                "lazysusan_y",
                 "bwraps7",
                 "bwraps7_cellsize",
                 "bwraps7_space",
@@ -1779,6 +1793,16 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     "waveblur_wf_color_offset",
                 ][..],
             ),
+            (
+                "lazysusan",
+                &[
+                    "lazysusan_space",
+                    "lazysusan_twist",
+                    "lazysusan_spin",
+                    "lazysusan_x",
+                    "lazysusan_y",
+                ][..],
+            ),
             ("dc_carpet", &["dc_carpet_origin"][..]),
             (
                 "waves2_radial",
@@ -1933,6 +1957,15 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     twist: [
                         number(c, "bwraps7_inner_twist", 0.0)?,
                         number(c, "bwraps7_outer_twist", 0.0)?,
+                    ],
+                },
+                "lazysusan" => VariationKind::LazySusan {
+                    space: number(c, "lazysusan_space", 0.4)?,
+                    twist: number(c, "lazysusan_twist", 0.2)?,
+                    spin: number(c, "lazysusan_spin", 0.1)?,
+                    center: [
+                        number(c, "lazysusan_x", 0.1)?,
+                        number(c, "lazysusan_y", 0.2)?,
                     ],
                 },
                 "bubble" => VariationKind::Bubble,

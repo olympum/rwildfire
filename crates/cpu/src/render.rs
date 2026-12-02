@@ -810,6 +810,27 @@ impl Point {
                     x += amount * u;
                     y += amount * v;
                 }
+                VariationKind::LazySusan {
+                    space,
+                    twist,
+                    spin,
+                    center: [cx, cy],
+                } => {
+                    let u = ax - cx;
+                    let v = ay + cy;
+                    let radius = crate::fast_sqrt::sqrt(u * u + v * v);
+                    if radius < amount {
+                        let angle =
+                            crate::fast_atan::atan2(v, u) + spin + twist * (amount - radius);
+                        let scaled = amount * radius;
+                        x += scaled * crate::fast_sin::cos(angle) + cx;
+                        y += scaled * crate::fast_sin::sin(angle) - cy;
+                    } else {
+                        let scaled = amount * (1.0 + space / radius);
+                        x += scaled * u + cx;
+                        y += scaled * v - cy;
+                    }
+                }
                 VariationKind::Bubble => {
                     let radius = (ax * ax + ay * ay) / 4.0 + 1.0;
                     let scale = amount / radius;
