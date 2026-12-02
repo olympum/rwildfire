@@ -2,6 +2,30 @@ mod support;
 use rwildfire_cpu::{render, scene::parse, RenderRequest, PREVIEW_SEED};
 
 #[test]
+fn circlize_rejects_non_native_priority_and_staged_peers() {
+    let source = include_str!("../../../fixtures/circlize-modulus.flame");
+    assert!(parse(source).is_ok());
+    for (old, new, diagnostic) in [
+        (
+            r#"prepost_circlize_fx_priority="2""#,
+            r#"prepost_circlize_fx_priority="0""#,
+            "unsupported prepost_circlize priority override",
+        ),
+        (
+            r#"prepost_circlize_fx_priority="2""#,
+            r#"prepost_circlize_fx_priority="2" pre_blur="0.2""#,
+            "prepost_circlize requires an ordinary xform and no other staged variations",
+        ),
+    ] {
+        assert_eq!(source.matches(old).count(), 1);
+        assert_eq!(
+            parse(&source.replace(old, new)).err().as_deref(),
+            Some(diagnostic)
+        );
+    }
+}
+
+#[test]
 fn simplex_amount_weighting_rejects_unimplemented_modes() {
     let source = include_str!("../../../fixtures/weighted-rhodonea.flame");
     assert!(parse(source).is_ok());
