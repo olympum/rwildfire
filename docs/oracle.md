@@ -37,13 +37,19 @@ receiver visibility against two fresh Java traces. It covers the 40,960-point
 map warmup, the dropped initialization sample, subsequent depth updates, and
 noncasting and partially shadowed lights. It does not enable Rust solid rendering.
 
-## Production CPU stills: whole-render-v78
+## Production CPU stills: whole-render-v79
 
-On Linux x86-64, `solid-waves22` checks pinned Java repeatability only. It
+On Linux x86-64, `solid-waves22` first checks pinned Java repeatability. It
 captures two fresh JVMs. A Waves22 mode control changes solid occupancy and
 decoded RGB. Disabling AO or FAST shadows must change the corresponding
 raster fields and decoded RGB without changing other raster fields. This is not a Rust parity result: Rust still rejects
 enabled solid rendering, and the density corpus audit is unchanged.
+
+An isolated build adds read-only hooks to the native raster calls. Its two
+batch traces must agree, and both instrumented captures must match the
+uninstrumented native raster and decoded RGB. Rust uses the recorded camera
+and light batches to independently build the entire native-format raster.
+Rust does not yet generate these batches from a flame or shade the raster.
 
 Use the existing WholeRenderProbe arguments with `--solid` in place of
 `--corpus` for an enabled solid flame. This mode writes `.solid` instead of
