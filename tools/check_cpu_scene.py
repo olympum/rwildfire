@@ -65,13 +65,14 @@ def capture(source, quality_500):
     pow_probe = oracle.ROOT / "oracle/JuliaPowProbe.java"
     log_probe = oracle.ROOT / "oracle/JitterLogProbe.java"
     ejulia_probe = oracle.ROOT / "oracle/EJuliaMathProbe.java"
+    solid_geometry_probe = oracle.ROOT / "oracle/SolidGeometryProbe.java"
     cubic_probe = oracle.ROOT / "oracle/CubicNoiseProbe.java"
     cellular_probe = oracle.ROOT / "oracle/CellularNoiseProbe.java"
     simplex_probe = oracle.ROOT / "oracle/SimplexNoiseProbe.java"
     cp = oracle.classpath(export)
     subprocess.run([
         jdk["javac"], "-encoding", "ISO-8859-1", "-proc:none", "-cp", cp,
-        "-sourcepath", str(export / "src"), "-d", str(classes), str(probe), str(image_probe), str(raster_probe), str(trig_probe), str(pow_probe), str(log_probe), str(ejulia_probe), str(simplex_probe), str(cellular_probe), str(cubic_probe),
+        "-sourcepath", str(export / "src"), "-d", str(classes), str(probe), str(image_probe), str(raster_probe), str(trig_probe), str(pow_probe), str(log_probe), str(ejulia_probe), str(simplex_probe), str(cellular_probe), str(cubic_probe), str(solid_geometry_probe),
     ], cwd=oracle.ROOT, check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     host = {"system": platform.system(), "machine": platform.machine()}
@@ -141,6 +142,22 @@ def capture(source, quality_500):
                    cwd=oracle.ROOT, check=True, timeout=120)
     provenance["cubic_noise"] = {"probe_sha256": oracle.sha256_file(cubic_probe),
                                  "trace_sha256": oracle.sha256_file(cubic_trace)}
+    geometry_traces = []
+    for tag in ("a", "b"):
+        geometry_trace = work / f"solid-geometry-{tag}.bin"
+        geometry_home = work / f"solid-geometry-{tag}.home"
+        geometry_home.mkdir()
+        subprocess.run([jdk["java"], "-Djava.awt.headless=true", f"-Duser.home={geometry_home}",
+                        "-cp", runtime_cp, "SolidGeometryProbe", str(geometry_trace)],
+                       cwd=oracle.ROOT, check=True, timeout=30)
+        geometry_traces.append(geometry_trace)
+    if geometry_traces[0].read_bytes() != geometry_traces[1].read_bytes():
+        raise oracle.OracleError("solid geometry trace differs across fresh JVMs")
+    subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
+                    "check_java_solid_geometry", "--", str(geometry_traces[0])],
+                   cwd=oracle.ROOT, check=True, timeout=120)
+    provenance["solid_geometry"] = {"probe_sha256": oracle.sha256_file(solid_geometry_probe),
+                                    "trace_sha256": [oracle.sha256_file(p) for p in geometry_traces]}
     if linux_x86_64:
         log_trace = work / "jitter-log.bin"
         with log_trace.open("wb") as stdout:

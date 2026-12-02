@@ -16,6 +16,15 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
+The solid-geometry replay feeds ordered projected samples into Java's native
+solid raster and the Rust geometry component. It compares binary32 winning
+depth and final normals, including present/absent flags, in every bin. The
+trace includes sparse neighbors, degenerate geometry, farther samples, and
+distinct binary64 depths that tie after narrowing to binary32. Final normals
+use the winning world-space origins; the pinned Java finalizer overwrites
+interim normals and does not apply the commented-out median filter.
+This component is not connected to the public renderer yet.
+
 ## Production CPU stills: whole-render-v78
 
 On Linux x86-64, `solid-waves22` checks pinned Java repeatability only. It
