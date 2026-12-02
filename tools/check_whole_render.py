@@ -194,7 +194,7 @@ def check_solid(jdk, runtime_cp, work, export):
                                      'oversample="2" filter="0.5" filter_kernel="GAUSSIAN"'), encoding="utf-8")
     if gaussian.read_text(encoding="utf-8") == text:
         raise oracle.OracleError("expected solid Gaussian fixture settings")
-    # Use distinct subdirectories: the Gaussian witness pads to different dimensions.
+    # The Gaussian control uses its own native raster rather than fixture batches.
     pixel_proof = {}
     for variant, flame, source, expected in (
         ("fixture", scene, rust_raster, rgb),

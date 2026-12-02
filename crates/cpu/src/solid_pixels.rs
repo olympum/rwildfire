@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Solid branch of JWildfire 9.20 LogDensityFilter and GammaCorrectionFilter.
+// Adapted from JWildfire 9.20 LogDensityFilter and GammaCorrectionFilter
+// (Andreas Maschke, LGPL-2.1-or-later). See NOTICE.md.
 use crate::{
     fast_atan::atan,
     fast_pow::pow,

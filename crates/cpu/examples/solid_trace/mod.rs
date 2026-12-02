@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 pub struct Trace<'a>(pub &'a [u8]);
 impl Trace<'_> {
     pub fn take<const N: usize>(&mut self) -> [u8; N] {

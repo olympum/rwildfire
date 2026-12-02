@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// JWildfire GammaCorrectionFilter.HSLRGBConverter operates on composited bytes.
+// Adapted from JWildfire 9.20 GammaCorrectionFilter.HSLRGBConverter
+// (Andreas Maschke, LGPL-2.1-or-later). See NOTICE.md.
 pub(crate) fn saturate(rgb: [u8; 3], adjustment: f64) -> [u8; 3] {
     if adjustment == 0.0 {
         return rgb;
