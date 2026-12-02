@@ -2,6 +2,34 @@ mod support;
 use rwildfire_cpu::{render, scene::parse, RenderRequest, PREVIEW_SEED};
 
 #[test]
+fn radial_waves_require_native_priority_and_a_variation_for_parameters() {
+    let source = include_str!("../../../fixtures/waves2-radial.flame");
+    let selector = r#"waves2_radial="0.65""#;
+    assert_eq!(source.matches(selector).count(), 1);
+    assert!(parse(source).is_ok());
+    for (replacement, diagnostic) in [
+        (
+            "",
+            "waves2_radial parameters require a waves2_radial variation",
+        ),
+        (
+            r#"waves2_radial="0.65" waves2_radial_fx_priority="-1""#,
+            "unsupported waves2_radial priority override",
+        ),
+        (
+            r#"waves2_radial="0.65" waves2_radial_fx_priority="1""#,
+            "unsupported waves2_radial priority override",
+        ),
+    ] {
+        let mutated = source.replace(selector, replacement);
+        assert!(
+            matches!(parse(&mutated), Err(error) if error == diagnostic),
+            "{diagnostic}"
+        );
+    }
+}
+
+#[test]
 fn waves22_rejects_unsupported_priorities_and_orphan_settings() {
     let foreground = include_str!("../../../fixtures/waves22.flame");
     let background = include_str!("../../../fixtures/background-swirl.flame");
