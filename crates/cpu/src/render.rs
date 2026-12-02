@@ -615,6 +615,21 @@ impl Point {
         let mut z = 0.0;
         for variation in &t.variations {
             let mut amount = variation.amount;
+            if let Some(field) = &t.simplex_amount {
+                if field.intensity.abs() > 1e-8 {
+                    let value = crate::simplex_noise::fbm(
+                        [ax, ay, az],
+                        field.seed,
+                        field.frequency,
+                        field.gain,
+                        field.lacunarity,
+                        field.octaves,
+                    );
+                    if value.abs() > 1e-8 {
+                        amount *= 1.0 + value * field.intensity;
+                    }
+                }
+            }
             match variation.kind {
                 VariationKind::PreBlur
                 | VariationKind::PreWaves22(_)
@@ -629,7 +644,7 @@ impl Point {
                 | VariationKind::PostMirror { .. }
                 | VariationKind::PostSpherical => continue,
                 VariationKind::Inversion {
-                    supershape,
+                    shape_id,
                     scale,
                     rotation,
                     shape: [a, b, c, d, e, f],
@@ -639,7 +654,9 @@ impl Point {
                     use crate::fast_sin::{cos, sin};
                     let angle = crate::fast_atan::atan2(ay, ax);
                     let t = angle - rotation;
-                    let radius = if supershape {
+                    let radius = if shape_id == 4 {
+                        cos((a / b) * ((angle + 0.0) - rotation)) + c
+                    } else if shape_id == 6 {
                         let phase = c * t / 4.0;
                         pow(
                             pow((cos(phase) / a).abs(), e) + pow((sin(phase) / b).abs(), f),
@@ -809,6 +826,27 @@ impl Point {
                     let [u, v] = bwraps7([ax, ay], cell, space, gain, twist);
                     x += amount * u;
                     y += amount * v;
+                }
+                VariationKind::LazySusan {
+                    space,
+                    twist,
+                    spin,
+                    center: [cx, cy],
+                } => {
+                    let u = ax - cx;
+                    let v = ay + cy;
+                    let radius = crate::fast_sqrt::sqrt(u * u + v * v);
+                    if radius < amount {
+                        let angle =
+                            crate::fast_atan::atan2(v, u) + spin + twist * (amount - radius);
+                        let scaled = amount * radius;
+                        x += scaled * crate::fast_sin::cos(angle) + cx;
+                        y += scaled * crate::fast_sin::sin(angle) - cy;
+                    } else {
+                        let scaled = amount * (1.0 + space / radius);
+                        x += scaled * u + cx;
+                        y += scaled * v - cy;
+                    }
                 }
                 VariationKind::Bubble => {
                     let radius = (ax * ax + ay * ay) / 4.0 + 1.0;

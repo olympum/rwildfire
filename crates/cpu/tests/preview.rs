@@ -2,6 +2,60 @@ mod support;
 use rwildfire_cpu::{render, scene::parse, RenderRequest, PREVIEW_SEED};
 
 #[test]
+fn simplex_amount_weighting_rejects_unimplemented_modes() {
+    let source = include_str!("../../../fixtures/weighted-rhodonea.flame");
+    assert!(parse(source).is_ok());
+    for (old, new, diagnostic) in [
+        (
+            r#"wfield_input="AFFINE""#,
+            r#"wfield_input="POSITION""#,
+            "unsupported xform attribute: wfield_input",
+        ),
+        (
+            r#"wfield_fract_noise_fract_type="FBM""#,
+            r#"wfield_fract_noise_fract_type="BILLOW""#,
+            "unsupported xform attribute: wfield_fract_noise_fract_type",
+        ),
+        (
+            r#"wfield_input="AFFINE""#,
+            r#"wfield_input="AFFINE" wfield_color_intensity="0.4""#,
+            "unsupported xform attribute: wfield_color_intensity",
+        ),
+        (
+            r#"inversion_shape="4""#,
+            r#"inversion_shape="4" inversion_pnorm_shape="3""#,
+            "unsupported Rhodonea period or p-norm",
+        ),
+        (
+            r#"inversion_a="0.16" inversion_b="0.78" inversion_c="0.99""#,
+            r#"inversion_a="3" inversion_b="1" inversion_c="0""#,
+            "unsupported Rhodonea period or p-norm",
+        ),
+        (
+            r#"inversion_a="0.16" inversion_b="0.78""#,
+            r#"inversion_a="1" inversion_b="2""#,
+            "unsupported Rhodonea period or p-norm",
+        ),
+        (
+            r#"inversion_b="0.78""#,
+            r#"inversion_b="0""#,
+            "unsupported Rhodonea period or p-norm",
+        ),
+        (
+            r#"inversion="0.16""#,
+            r#"inversion="0.16" linear3D="0.2""#,
+            "simplex amount weighting requires a sole Rhodonea variation",
+        ),
+    ] {
+        assert_eq!(source.matches(old).count(), 1);
+        assert_eq!(
+            parse(&source.replace(old, new)).err().as_deref(),
+            Some(diagnostic)
+        );
+    }
+}
+
+#[test]
 fn waveblur_rejects_non_native_priority_and_orphan_parameters() {
     let source = include_str!("../../../fixtures/waveblur.flame");
     let variation = r#"waveblur_wf="0.25""#;
@@ -268,7 +322,7 @@ fn background_and_inversion_reject_unsupported_modes() {
         ),
         (
             r#"inversion_shape="5""#,
-            r#"inversion_shape="4""#,
+            r#"inversion_shape="7""#,
             "unsupported inversion shape",
         ),
         (

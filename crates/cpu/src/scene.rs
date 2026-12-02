@@ -119,7 +119,17 @@ pub struct Transform {
     pub(crate) affine_yz_zx: [[f64; 6]; 2],
     pub(crate) post: [[f64; 6]; 3],
     pub variations: Vec<Variation>,
+    pub(crate) simplex_amount: Option<SimplexAmount>,
 }
+pub(crate) struct SimplexAmount {
+    pub intensity: f64,
+    pub seed: i32,
+    pub frequency: f64,
+    pub gain: f64,
+    pub lacunarity: f64,
+    pub octaves: i32,
+}
+
 pub struct Variation {
     pub amount: f64,
     pub kind: VariationKind,
@@ -158,6 +168,12 @@ pub enum VariationKind {
     },
     Waves,
     Bubble,
+    LazySusan {
+        space: f64,
+        twist: f64,
+        spin: f64,
+        center: [f64; 2],
+    },
     BWraps7 {
         cell: f64,
         space: f64,
@@ -263,7 +279,7 @@ pub enum VariationKind {
     PreSpherical,
     Flatten,
     Inversion {
-        supershape: bool,
+        shape_id: u8,
         scale: f64,
         rotation: f64,
         shape: [f64; 6],
@@ -381,6 +397,7 @@ impl VariationKind {
             | Self::Blur
             | Self::Elliptic { .. }
             | Self::Inversion { .. }
+            | Self::LazySusan { .. }
             | Self::JuliaN { .. } => true,
             Self::Linear3D
             | Self::Xerf
@@ -423,6 +440,7 @@ impl VariationKind {
             Self::Splits { .. } => "splits",
             Self::Waves => "waves",
             Self::BWraps7 { .. } => "bwraps7",
+            Self::LazySusan { .. } => "lazysusan",
             Self::Bubble => "bubble",
             Self::Spiral => "spiral",
             Self::Pdj { .. } => "pdj",
@@ -1212,6 +1230,12 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "splits_dshear",
                 "waves",
                 "bubble",
+                "lazysusan",
+                "lazysusan_space",
+                "lazysusan_twist",
+                "lazysusan_spin",
+                "lazysusan_x",
+                "lazysusan_y",
                 "bwraps7",
                 "bwraps7_cellsize",
                 "bwraps7_space",
@@ -1451,6 +1475,25 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             ],
             |key, value| {
                 if key.starts_with("wfield_") {
+                    if !is_final && c.attribute("wfield_type") == Some("SIMPLEX_FRACTAL_NOISE") {
+                        return match key {
+                            "wfield_type"
+                            | "wfield_var_amount_intensity"
+                            | "wfield_noise_seed"
+                            | "wfield_noise_frequency"
+                            | "wfield_fract_noise_gain"
+                            | "wfield_fract_noise_lacunarity"
+                            | "wfield_fract_noise_octaves" => Ok(true),
+                            "wfield_input" => Ok(value == "AFFINE"),
+                            "wfield_fract_noise_fract_type" => Ok(value == "FBM"),
+                            "wfield_color_intensity"
+                            | "wfield_jitter_intensity"
+                            | "wfield_var_param1_intensity"
+                            | "wfield_var_param2_intensity"
+                            | "wfield_var_param3_intensity" => Ok(finite(value, key)? == 0.0),
+                            _ => Ok(false),
+                        };
+                    }
                     if c.attribute("wfield_type") != Some("CELLULAR_NOISE") {
                         return Ok(false);
                     }
@@ -1779,6 +1822,16 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     "waveblur_wf_color_offset",
                 ][..],
             ),
+            (
+                "lazysusan",
+                &[
+                    "lazysusan_space",
+                    "lazysusan_twist",
+                    "lazysusan_spin",
+                    "lazysusan_x",
+                    "lazysusan_y",
+                ][..],
+            ),
             ("dc_carpet", &["dc_carpet_origin"][..]),
             (
                 "waves2_radial",
@@ -1935,6 +1988,15 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                         number(c, "bwraps7_outer_twist", 0.0)?,
                     ],
                 },
+                "lazysusan" => VariationKind::LazySusan {
+                    space: number(c, "lazysusan_space", 0.4)?,
+                    twist: number(c, "lazysusan_twist", 0.2)?,
+                    spin: number(c, "lazysusan_spin", 0.1)?,
+                    center: [
+                        number(c, "lazysusan_x", 0.1)?,
+                        number(c, "lazysusan_y", 0.2)?,
+                    ],
+                },
                 "bubble" => VariationKind::Bubble,
                 "spiral" => VariationKind::Spiral,
                 "pdj" => VariationKind::Pdj {
@@ -2075,10 +2137,11 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "post_spherical" => VariationKind::PostSpherical,
                 "inversion" => {
                     let param = |name, default| number(c, &format!("inversion_{name}"), default);
-                    let supershape = match param("shape", 0.0)? {
-                        5.0 => false,
-                        6.0 => true,
-                        _ => return Err("unsupported inversion shape (expected 5 or 6)".into()),
+                    let shape_id = match param("shape", 0.0)? {
+                        4.0 => 4,
+                        5.0 => 5,
+                        6.0 => 6,
+                        _ => return Err("unsupported inversion shape (expected 4, 5 or 6)".into()),
                     };
                     for (key, supported) in [
                         ("imode", 0.0),
@@ -2105,19 +2168,34 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     ] {
                         param(key, default)?;
                     }
+                    let a = param("a", 1.0)?;
+                    let b = param("b", 1.0)?;
+                    let offset = param("c", 0.0)?;
+                    let pnorm_shape = param("pnorm_shape", 2.0)?;
+                    if shape_id == 4 {
+                        let k = a / b;
+                        let single_ray = if k.fract() == 0.0 {
+                            k % 2.0 == 0.0 || offset != 0.0
+                        } else {
+                            a.fract() != 0.0 || b.fract() != 0.0
+                        };
+                        if !k.is_finite() || !single_ray || pnorm_shape != 2.0 {
+                            return Err("unsupported Rhodonea period or p-norm".into());
+                        }
+                    }
                     VariationKind::Inversion {
-                        supershape,
+                        shape_id,
                         scale: param("scale", 1.0)?,
                         rotation: param("rotation", 0.0)? * std::f64::consts::PI,
                         shape: [
-                            param("a", 1.0)?,
-                            param("b", 1.0)?,
-                            param("c", 0.0)?,
+                            a,
+                            b,
+                            offset,
                             param("d", 0.0)?,
                             param("e", 0.0)?,
                             param("f", 0.0)?,
                         ],
-                        pnorm_shape: param("pnorm_shape", 2.0)?,
+                        pnorm_shape,
                     }
                 }
                 "post_smartcrop" => {
@@ -2442,6 +2520,45 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
         } else {
             DrawMode::Normal
         };
+        let simplex_amount = if c.attribute("wfield_type") == Some("SIMPLEX_FRACTAL_NOISE") {
+            if !matches!(
+                variations.as_slice(),
+                [Variation {
+                    kind: VariationKind::Inversion { shape_id: 4, .. },
+                    ..
+                }]
+            ) {
+                return Err("simplex amount weighting requires a sole Rhodonea variation".into());
+            }
+            let integer = |key, default| -> Result<i32, String> {
+                c.attribute(key).map_or(Ok(default), |v| {
+                    v.parse::<i32>().map_err(|_| format!("invalid {key}"))
+                })
+            };
+            let octaves = integer("wfield_fract_noise_octaves", 3)?;
+            let frequency = number(c, "wfield_noise_frequency", 1.0)?;
+            let gain = number(c, "wfield_fract_noise_gain", 0.5)?;
+            let lacunarity = number(c, "wfield_fract_noise_lacunarity", 2.0)?;
+            if !(1..=16).contains(&octaves)
+                || !(0.0..=1.0).contains(&gain)
+                || !(0.0..=16.0).contains(&lacunarity)
+                || !(0.0..=1024.0).contains(&frequency)
+            {
+                return Err(
+                    "unsupported simplex octave, gain, lacunarity or frequency range".into(),
+                );
+            }
+            Some(SimplexAmount {
+                intensity: number(c, "wfield_var_amount_intensity", 0.0)?,
+                seed: integer("wfield_noise_seed", 1337)?,
+                frequency,
+                gain,
+                lacunarity,
+                octaves,
+            })
+        } else {
+            None
+        };
         target.push(Transform {
             draw_mode,
             diffuse_color,
@@ -2453,6 +2570,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             affine_yz_zx,
             post,
             variations,
+            simplex_amount,
         });
     }
     let total = transforms.iter().map(|t| t.weight).sum::<f64>();

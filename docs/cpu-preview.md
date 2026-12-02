@@ -103,7 +103,10 @@ affine coordinates before ordinary variations. `waves2_radial` fades its displac
 `dc_carpet` reapplies the XY affine after its random offsets and overwrites
 transform color; `NONE` retains the plotted palette color. Its `origin` defaults
 to 1 and preserve-Z is conditional.
-The foreground supports standard `inversion` with shape 5 or 6 and the
+The foreground supports standard `inversion` with shape 5 or 6, or shape 4
+(Rhodonea) when it selects a single ray and uses shape p-norm 2. A sole
+Rhodonea variation on an ordinary transform can use affine simplex FBM
+amount weighting; other active weighting settings are rejected. It also supports the
 circular, static mode of `post_smartcrop` without edge, offset or scatter.
 
 `separation` is supported with native priority and conditional preserve-Z.
