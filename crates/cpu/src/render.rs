@@ -577,6 +577,19 @@ impl Point {
             );
             1.0 + value * field.scale
         });
+        let color_weight = color_weight.or_else(|| {
+            t.cubic_color.as_ref().map(|field| {
+                let value = crate::cubic_noise::fbm(
+                    [self.x, self.y, self.z],
+                    field.seed,
+                    field.frequency,
+                    field.gain,
+                    field.lacunarity,
+                    field.octaves,
+                );
+                1.0 + value * field.scale
+            })
+        });
         // Pre-stage order also determines which variation consumes the next draw.
         for v in &t.variations {
             match v.kind {

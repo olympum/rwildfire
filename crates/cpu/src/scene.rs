@@ -129,12 +129,22 @@ pub struct Transform {
     pub variations: Vec<Variation>,
     pub(crate) simplex_amount: Option<SimplexAmount>,
     pub(crate) cellular_color: Option<CellularColor>,
+    pub(crate) cubic_color: Option<CubicColor>,
 }
 pub(crate) struct CellularColor {
     pub(crate) scale: f64,
     pub(crate) seed: i32,
     pub(crate) frequency: f64,
     pub(crate) manhattan: bool,
+}
+
+pub(crate) struct CubicColor {
+    pub(crate) scale: f64,
+    pub(crate) seed: i32,
+    pub(crate) frequency: f64,
+    pub(crate) gain: f64,
+    pub(crate) lacunarity: f64,
+    pub(crate) octaves: i32,
 }
 
 pub(crate) struct SimplexAmount {
@@ -1567,6 +1577,25 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                             _ => Ok(false),
                         };
                     }
+                    if c.attribute("wfield_type") == Some("CUBIC_FRACTAL_NOISE") {
+                        return match key {
+                            "wfield_type"
+                            | "wfield_color_intensity"
+                            | "wfield_noise_seed"
+                            | "wfield_noise_frequency"
+                            | "wfield_fract_noise_gain"
+                            | "wfield_fract_noise_lacunarity"
+                            | "wfield_fract_noise_octaves" => Ok(true),
+                            "wfield_input" => Ok(value == "POSITION"),
+                            "wfield_fract_noise_fract_type" => Ok(value == "FBM"),
+                            "wfield_var_amount_intensity"
+                            | "wfield_jitter_intensity"
+                            | "wfield_var_param1_intensity"
+                            | "wfield_var_param2_intensity"
+                            | "wfield_var_param3_intensity" => Ok(finite(value, key)? == 0.0),
+                            _ => Ok(false),
+                        };
+                    }
                     if c.attribute("wfield_type") != Some("CELLULAR_NOISE") {
                         return Ok(false);
                     }
@@ -2703,6 +2732,41 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
         } else {
             None
         };
+        let cubic_color = if c.attribute("wfield_type") == Some("CUBIC_FRACTAL_NOISE") {
+            if is_final || !diffuse_color || c.attribute("wfield_input") != Some("POSITION") {
+                return Err(
+                    "cubic color weighting requires POSITION on a diffuse ordinary xform".into(),
+                );
+            }
+            let integer = |key, default| -> Result<i32, String> {
+                c.attribute(key).map_or(Ok(default), |v| {
+                    v.parse::<i32>().map_err(|_| format!("invalid {key}"))
+                })
+            };
+            let octaves = integer("wfield_fract_noise_octaves", 3)?;
+            let frequency = number(c, "wfield_noise_frequency", 1.0)?;
+            let gain = number(c, "wfield_fract_noise_gain", 0.5)?;
+            let lacunarity = number(c, "wfield_fract_noise_lacunarity", 2.0)?;
+            if !(1..=16).contains(&octaves)
+                || !(0.0..=1.0).contains(&gain)
+                || !(0.0..=16.0).contains(&lacunarity)
+                || !(0.0..=1024.0).contains(&frequency)
+            {
+                return Err("unsupported cubic octave, gain, lacunarity or frequency range".into());
+            }
+            let seed = integer("wfield_noise_seed", 1337)?;
+            let intensity = number(c, "wfield_color_intensity", 0.0)?;
+            (intensity.abs() > 1e-8).then_some(CubicColor {
+                scale: intensity * 0.1,
+                seed,
+                frequency,
+                gain,
+                lacunarity,
+                octaves,
+            })
+        } else {
+            None
+        };
         target.push(Transform {
             draw_mode,
             diffuse_color,
@@ -2716,6 +2780,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             variations,
             simplex_amount,
             cellular_color,
+            cubic_color,
         });
     }
     let total = transforms.iter().map(|t| t.weight).sum::<f64>();

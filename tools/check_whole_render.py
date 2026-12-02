@@ -89,14 +89,14 @@ def check(source):
     linux_x86_64 = (host["system"], host["machine"]) == ("Linux", "x86_64")
     provenance = {
         "platform": host, "conditional_checks": {},
-        "suite": "whole-render-v76", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v77", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
         "width": WIDTH, "height": HEIGHT, "quality": QUALITY, "scenes": {},
     }
     scenes = {name: export / "resources/flames" / (name + ".flame") for name in SCENES}
-    for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "legacy-mitchell", "legacy-mitchell-smooth", "legacy-gaussian", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "zero-radius-sinepow", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank", "preserve-z", "elliptic", "pre-blur", "mobius-dragon", "smooth-palette", "post-stages", "hole-shapes", "w-boundary", "orbit-recovery", "complex-branches", "crop-hide-carry", "background-swirl", "waves22", "dc-carpet", "waves2-radial", "bwraps7", "pre-waves22", "bipolar-ejulia", "waveblur", "lazysusan", "weighted-rhodonea", "circlize-modulus", "cellular-color"):
+    for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "legacy-mitchell", "legacy-mitchell-smooth", "legacy-gaussian", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "zero-radius-sinepow", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank", "preserve-z", "elliptic", "pre-blur", "mobius-dragon", "smooth-palette", "post-stages", "hole-shapes", "w-boundary", "orbit-recovery", "complex-branches", "crop-hide-carry", "background-swirl", "waves22", "dc-carpet", "waves2-radial", "bwraps7", "pre-waves22", "bipolar-ejulia", "waveblur", "lazysusan", "weighted-rhodonea", "circlize-modulus", "cellular-color", "cubic-color"):
         if name in ("complex-branches", "pre-waves22", "bipolar-ejulia") and not linux_x86_64:
             provenance["conditional_checks"][name] = "not_applicable"
             print(f"{name}: not applicable outside Linux x86-64", flush=True)
@@ -159,7 +159,7 @@ def check(source):
                   "oversample": oversample, "filter_radius": radius, "runs": {}}
 
         image_backdrop = name.startswith("image-backdrop-")
-        channels = 4 if image_backdrop or name in ("transparent-alpha", "solid-background-rgba", "gradient-center", "background-swirl", "waves22", "dc-carpet", "waves2-radial", "bwraps7", "pre-waves22", "bipolar-ejulia", "waveblur", "lazysusan", "weighted-rhodonea", "circlize-modulus", "cellular-color") else 3
+        channels = 4 if image_backdrop or name in ("transparent-alpha", "solid-background-rgba", "gradient-center", "background-swirl", "waves22", "dc-carpet", "waves2-radial", "bwraps7", "pre-waves22", "bipolar-ejulia", "waveblur", "lazysusan", "weighted-rhodonea", "circlize-modulus", "cellular-color", "cubic-color") else 3
         if image_backdrop:
             record["background_png_sha256"] = oracle.sha256_file(scene.parent / "backdrop.png")
         pixel_format = "rgba" if channels == 4 else "rgb"
@@ -198,6 +198,20 @@ def check(source):
             return raster, rgb, hits, budget
 
         a = run("a", QUALITY)
+        if name == "cubic-color":
+            text = scene.read_text(encoding="utf-8")
+            for tag, old, new in (
+                ("disabled-cubic", 'wfield_color_intensity="4.2"', 'wfield_color_intensity="0"'),
+                ("affine-cubic", 'wfield_input="POSITION"', 'wfield_input="AFFINE"'),
+            ):
+                if text.count(old) != 1:
+                    raise oracle.OracleError(f"expected one cubic control attribute: {old}")
+                control_path = work / f"{tag}.flame"
+                control_path.write_text(text.replace(old, new), encoding="utf-8")
+                control = run(tag, QUALITY, source_flame=control_path)
+                if control[2] != a[2] or control[0] == a[0] or control[1] == a[1]:
+                    raise oracle.OracleError(f"{tag} must change raster colors and pixels, not hit totals")
+                record["runs"][tag]["input_sha256"] = oracle.sha256_file(control_path)
         if name == "cellular-color":
             text = scene.read_text(encoding="utf-8")
             modified, fields = re.subn(r'wfield_color_intensity="[^"]*"', 'wfield_color_intensity="0"', text)
