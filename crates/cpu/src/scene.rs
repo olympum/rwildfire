@@ -1430,7 +1430,40 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "elliptic",
                 "elliptic_mode",
             ],
-            |key, _| Ok(key.ends_with("_fx_priority")),
+            |key, value| {
+                if key.starts_with("wfield_") {
+                    if c.attribute("wfield_type") != Some("CELLULAR_NOISE") {
+                        return Ok(false);
+                    }
+                    return match key {
+                        "wfield_type" => Ok(true),
+                        "wfield_input" => Ok(value == "AFFINE"),
+                        "wfield_color_intensity"
+                        | "wfield_var_amount_intensity"
+                        | "wfield_var_param1_intensity"
+                        | "wfield_var_param2_intensity"
+                        | "wfield_var_param3_intensity"
+                        | "wfield_jitter_intensity" => {
+                            if finite(value, key)? == 0.0 {
+                                Ok(true)
+                            } else {
+                                Err(format!("unsupported active weighting field: {key}"))
+                            }
+                        }
+                        "wfield_noise_seed" => Ok(value.parse::<i32>().is_ok()),
+                        "wfield_noise_frequency" => {
+                            finite(value, key)?;
+                            Ok(true)
+                        }
+                        "wfield_cell_noise_return_type" => Ok(value == "DISTANCE2"),
+                        "wfield_cell_noise_dist_function" => {
+                            Ok(matches!(value, "EUCLIDIAN" | "MANHATTAN"))
+                        }
+                        _ => Ok(false),
+                    };
+                }
+                Ok(key.ends_with("_fx_priority"))
+            },
         )?;
         if !child_elements(c)?.is_empty() {
             return Err("xform children are unsupported".into());

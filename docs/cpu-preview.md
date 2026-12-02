@@ -93,7 +93,9 @@ Crop variations accept only their native priorities: -1 for `pre_crop`, and
 saturation. Background transform weights must be greater than zero and at
 most 4. `waves22` can precede `swirl3D_wf` in this background pass with
 explicit `waves22_fx_priority="-1"`; active weighting fields and other
-background variations remain unsupported.
+background variations remain unsupported. Foreground transforms accept the
+observed cellular-noise metadata when all weighting intensities are zero.
+Nonzero intensities and unrecognized weighting settings still fail closed.
 
 `waves2_radial` uses native priority and conditional preserve-Z. Foreground
 `waves22` supports native priority and explicit `-1`, which adds to the live
