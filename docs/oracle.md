@@ -16,7 +16,7 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
-## Production CPU stills: whole-render-v74
+## Production CPU stills: whole-render-v75
 
 On Linux x86-64, `complex-branches` checks `acoth` and `sqrt_atanh` in
 exact coordinate traces and pitched production stills with and without AA.
@@ -26,6 +26,10 @@ transforms weighted 1, 1, and 0.2. Omitting preserve-Z changes z during
 warm-up and can change which transform is selected at the first trace point.
 
 `lazysusan` exercises inner twist, outer expansion, and preserve-Z.
+`fallback-gradient-map` checks the pinned Linux corpus behavior for a missing
+Windows map filename. Omitting the map preserves hit totals but changes raster
+colors and decoded pixels.
+
 `circlize-modulus` exercises both directions of native paired Circlize,
 including non-unit interpolation, and ordinary Modulus with preserve-Z.
 `weighted-rhodonea` exercises a single-ray inversion with affine simplex FBM

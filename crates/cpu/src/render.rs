@@ -1996,7 +1996,47 @@ fn raster_channel(channel: u8) -> f64 {
     f64::from(channel) * (200.0 / 256.0)
 }
 
+fn mapped_color(map: &crate::scene::FallbackGradientMap, sample: &Sample) -> [f64; 3] {
+    let uv: [f64; 2] = std::array::from_fn(|i| {
+        let v = sample.point[i];
+        let color = sample.color;
+        let f =
+            ((v * (1.0 - map.local_scale) + v * map.local_scale * color + map.local_add * color)
+                * map.scale[i]
+                + map.offset[i])
+                .abs();
+        let image = (f * 254.0) % 254.0;
+        if (f as i32) % 2 != 0 {
+            254.0 - image
+        } else {
+            image
+        }
+    });
+    let [x, y] = uv.map(|v| v as i32);
+    let [tx, ty] = uv.map(f64::fract);
+    let lerp = |a, b, t| a + (b - a) * t;
+    std::array::from_fn(|c| {
+        let ramp = |a: i32, b: i32, i: i32| match i {
+            255 => b,
+            _ => a + ((i * (((b - a) << 10) / 255)) >> 10),
+        };
+        let texel = |x, y| {
+            let left = ramp([255, 0, 0][c], [0, 255, 255][c], y);
+            let right = ramp([255, 255, 0][c], [0, 0, 255][c], y);
+            f64::from(ramp(left, right, x))
+        };
+        lerp(
+            lerp(texel(x, y), texel(x + 1, y), tx),
+            lerp(texel(x, y + 1), texel(x + 1, y + 1), tx),
+            ty,
+        )
+    })
+}
+
 fn plotted_color(layer: &Layer, sample: &Sample) -> [f64; 3] {
+    if let Some(map) = &layer.fallback_gradient_map {
+        return mapped_color(map, sample);
+    }
     if let Some(i) = sample.palette_index {
         return layer.palette[i].map(raster_channel);
     }
