@@ -50,7 +50,8 @@ batch traces must agree, and both instrumented captures must match the
 uninstrumented native raster and decoded RGB. Rust uses the recorded camera
 and light batches to independently build the entire native-format raster.
 The shading probe invokes native per-bin lighting on the replayed raster
-and on AO-off and shadows-off controls. Rust matches the weighted COSA RGB
+and on AO-off, shadows-off, and lighting edge controls (distinct materials
+and channel balances, grazing specular angles, and NaN AO). Rust matches the weighted COSA RGB
 contributions before filtering and tone mapping. Rust does not yet generate
 these batches from a flame or turn the solid raster into decoded pixels.
 

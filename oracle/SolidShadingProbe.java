@@ -52,7 +52,7 @@ public final class SolidShadingProbe {
         doubles(out, m.getAmbient(), m.getDiffuse(), m.getPhong(), m.getPhongSize(), m.getPhongRed(), m.getPhongGreen(), m.getPhongBlue(), m.getReflMapIntensity());
       }
       double[] controls = {-1.0, 0.0, 0.005, 0.25, 0.995, 1.0, 1.25, 1.995, 2.0, 4.0};
-      out.writeInt(w * h + controls.length * 2 + (edges ? 2 : 0));
+      out.writeInt(w * h + controls.length * 2 + (edges ? 4 : 0));
       RasterPoint p = new RasterPoint(lights);
       for (int i = 0; i < w * h; i++) {
         in.readBoolean(); p.hasNormals = in.readBoolean(); in.readBoolean(); in.readBoolean(); p.hasShadows = in.readBoolean();
@@ -76,6 +76,12 @@ public final class SolidShadingProbe {
         p.solidRed = p.solidGreen = p.solidBlue = 0.0;
         p.material = 0.0; capture(out, filter, add, p, lights, 1.0);
         p.material = 1.0; capture(out, filter, add, p, lights, 1.0);
+        p.material = 0.0; p.nx = 0.2; p.ny = -0.3; p.nz = -0.9327379053088815;
+        p.solidRed = 43; p.solidGreen = 114; p.solidBlue = 231;
+        p.ao = Double.NaN;
+        capture(out, filter, add, p, lights, 1.0);
+        p.hasShadows = false;
+        capture(out, filter, add, p, lights, 1.0);
       }
     }
   }
