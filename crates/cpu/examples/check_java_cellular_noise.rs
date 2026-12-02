@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#[path = "../src/cellular_noise.rs"]
+mod cellular_noise;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let input = std::env::args_os()
+        .nth(1)
+        .ok_or("expected Java cellular trace")?;
+    let data = std::fs::read(input)?;
+    assert_eq!(data.len(), 16_384 * 32);
+    for (i, row) in data.as_chunks::<32>().0.iter().enumerate() {
+        let values = row.as_chunks::<8>().0;
+        let [x, y, z, expected] = std::array::from_fn(|j| f64::from_be_bytes(values[j]));
+        let (seed, frequency) = if i < 8192 {
+            (1337, 1.0)
+        } else {
+            (1331, 11.6184)
+        };
+        let actual = cellular_noise::distance2([x, y, z], seed, frequency, i >= 8192);
+        assert_eq!(
+            actual.to_bits(),
+            expected.to_bits(),
+            "row {i}: ({x}, {y}, {z})"
+        );
+    }
+    println!("Cellular DISTANCE2: 16384 input points match Java bit-for-bit");
+    Ok(())
+}

@@ -160,17 +160,42 @@ fn bipolar_and_ejulia_fail_closed_at_import_boundaries() {
 }
 
 #[test]
-fn inactive_cellular_metadata_does_not_enable_weighting() {
+fn cellular_color_accepts_affine_and_rejects_amount_weighting() {
     let source = include_str!("../../../fixtures/waves22.flame");
     assert!(parse(source).is_ok());
     assert_eq!(source.matches(r#"wfield_color_intensity="0""#).count(), 1);
+    let colored = include_str!("../../../fixtures/cellular-color.flame");
+    assert!(parse(colored).is_ok());
+    for (old, new, diagnostic) in [
+        (
+            r#"wfield_input="AFFINE""#,
+            r#"wfield_input="POSITION""#,
+            "unsupported xform attribute: wfield_input",
+        ),
+        (
+            r#"wfield_cell_noise_return_type="DISTANCE2""#,
+            r#"wfield_cell_noise_return_type="DISTANCE""#,
+            "unsupported xform attribute: wfield_cell_noise_return_type",
+        ),
+        (
+            r#"<xform weight="1""#,
+            r#"<xform color_type="NONE" weight="1""#,
+            "cellular color weighting requires a diffuse ordinary xform",
+        ),
+    ] {
+        assert_eq!(colored.matches(old).count(), 1);
+        assert_eq!(
+            parse(&colored.replace(old, new)).err().as_deref(),
+            Some(diagnostic)
+        );
+    }
     let active = source.replace(
-        r#"wfield_color_intensity="0""#,
-        r#"wfield_color_intensity="0.1""#,
+        r#"wfield_var_amount_intensity="0""#,
+        r#"wfield_var_amount_intensity="0.1""#,
     );
     assert_eq!(
         parse(&active).err().as_deref(),
-        Some("unsupported active weighting field: wfield_color_intensity")
+        Some("unsupported active weighting field: wfield_var_amount_intensity")
     );
     let unknown = source.replace("CELLULAR_NOISE", "CUBIC_FRACTAL_NOISE");
     assert!(parse(&unknown).is_err());

@@ -128,7 +128,15 @@ pub struct Transform {
     pub(crate) post: [[f64; 6]; 3],
     pub variations: Vec<Variation>,
     pub(crate) simplex_amount: Option<SimplexAmount>,
+    pub(crate) cellular_color: Option<CellularColor>,
 }
+pub(crate) struct CellularColor {
+    pub(crate) scale: f64,
+    pub(crate) seed: i32,
+    pub(crate) frequency: f64,
+    pub(crate) manhattan: bool,
+}
+
 pub(crate) struct SimplexAmount {
     pub intensity: f64,
     pub seed: i32,
@@ -1565,8 +1573,11 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     return match key {
                         "wfield_type" => Ok(true),
                         "wfield_input" => Ok(value == "AFFINE"),
-                        "wfield_color_intensity"
-                        | "wfield_var_amount_intensity"
+                        "wfield_color_intensity" => {
+                            finite(value, key)?;
+                            Ok(true)
+                        }
+                        "wfield_var_amount_intensity"
                         | "wfield_var_param1_intensity"
                         | "wfield_var_param2_intensity"
                         | "wfield_var_param3_intensity"
@@ -2666,6 +2677,32 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
         } else {
             None
         };
+        let cellular_color = if c.attribute("wfield_type") == Some("CELLULAR_NOISE") {
+            let intensity = number(c, "wfield_color_intensity", 0.0)?;
+            if intensity.abs() > 1e-8 {
+                if is_final || !diffuse_color {
+                    return Err("cellular color weighting requires a diffuse ordinary xform".into());
+                }
+                let frequency = number(c, "wfield_noise_frequency", 1.0)?;
+                if !(frequency as f32).is_finite() {
+                    return Err("cellular noise frequency must fit Java float".into());
+                }
+                Some(CellularColor {
+                    scale: intensity * 0.1,
+                    seed: c
+                        .attribute("wfield_noise_seed")
+                        .unwrap_or("1337")
+                        .parse::<i32>()
+                        .map_err(|_| "invalid cellular noise seed")?,
+                    frequency,
+                    manhattan: c.attribute("wfield_cell_noise_dist_function") == Some("MANHATTAN"),
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         target.push(Transform {
             draw_mode,
             diffuse_color,
@@ -2678,6 +2715,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             post,
             variations,
             simplex_amount,
+            cellular_color,
         });
     }
     let total = transforms.iter().map(|t| t.weight).sum::<f64>();

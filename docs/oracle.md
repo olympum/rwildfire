@@ -16,7 +16,7 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
-## Production CPU stills: whole-render-v75
+## Production CPU stills: whole-render-v76
 
 On Linux x86-64, `complex-branches` checks `acoth` and `sqrt_atanh` in
 exact coordinate traces and pitched production stills with and without AA.
@@ -29,6 +29,9 @@ warm-up and can change which transform is selected at the first trace point.
 `fallback-gradient-map` checks the pinned Linux corpus behavior for a missing
 Windows map filename. Omitting the map preserves hit totals but changes raster
 colors and decoded pixels.
+
+`cellular-color` exercises squared Euclidean and Manhattan DISTANCE2 noise
+on affine coordinates, with color updates after the variations.
 
 `circlize-modulus` exercises both directions of native paired Circlize,
 including non-unit interpolation, and ordinary Modulus with preserve-Z.

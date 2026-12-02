@@ -94,7 +94,10 @@ saturation. Background transform weights must be greater than zero and at
 most 4. `waves22` can precede `swirl3D_wf` in this background pass with
 explicit `waves22_fx_priority="-1"`; active weighting fields and other
 background variations remain unsupported. Foreground transforms accept the
-observed cellular-noise metadata when all weighting intensities are zero.
+observed inactive cellular metadata, plus affine `DISTANCE2` cellular color
+weighting (squared Euclidean or Manhattan) on ordinary diffuse transforms.
+Other active cellular channels, position input, and final transforms with
+active cellular color are rejected.
 Nonzero intensities and unrecognized weighting settings still fail closed.
 
 `waves2_radial` uses native priority and conditional preserve-Z. Foreground
