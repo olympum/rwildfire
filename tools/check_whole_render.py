@@ -103,7 +103,15 @@ def check(source):
             continue
         scenes[name] = oracle.ROOT / "fixtures" / (name + ".flame")
     if host["system"] == "Linux":
-        scenes["fallback-gradient-map"] = oracle.ROOT / "fixtures/fallback-gradient-map.flame"
+        scene = oracle.ROOT / "fixtures/fallback-gradient-map.flame"
+        scenes["fallback-gradient-map"] = scene
+        text = scene.read_text(encoding="utf-8")
+        complement, fields = re.subn(r' gradient_map_\w+="[^"]*"', "", text)
+        if fields != 4:
+            raise oracle.OracleError("expected four explicit fallback settings")
+        path = work / "fallback-gradient-map-complement.flame"
+        path.write_text(complement.replace("<flame ", '<flame smooth_gradient="1" gradient_map_hoffset="0.29" gradient_map_lcolor_scale="0.61" ', 1), encoding="utf-8")
+        scenes["fallback-gradient-map-complement"] = path
     else:
         provenance["conditional_checks"]["fallback-gradient-map"] = "not_applicable"
     for name, dimensions, rgba in (
@@ -166,7 +174,7 @@ def check(source):
             record["expected_border"] = expected_border
         record["filter_kernel"] = kernel
 
-        def run(label, quality, amount=AA_AMOUNT, source_flame=scene, expected_kernel=kernel, aa_radius=AA_RADIUS, *, hits_per_sample=1, corpus=(name == "fallback-gradient-map")):
+        def run(label, quality, amount=AA_AMOUNT, source_flame=scene, expected_kernel=kernel, aa_radius=AA_RADIUS, *, hits_per_sample=1, corpus=name.startswith("fallback-gradient-map")):
             prefix = work / f"{name}-{label}"
             home = prefix.with_suffix(".home")
             home.mkdir()
@@ -834,7 +842,7 @@ def check(source):
                 "cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu",
                 "--example", "capture_whole_render", "--", str(scene), str(prefix),
                 str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(amount), str(request_radius),
-                *(["--corpus"] if name == "fallback-gradient-map" else []),
+                *(["--corpus"] if name.startswith("fallback-gradient-map") else []),
             ], check=True, timeout=120)
             candidate = read_capture(prefix, QUALITY, layers, oversample, radius, channels,
                                      expected_border=expected_border)

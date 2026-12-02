@@ -18,6 +18,8 @@ The pinned Java reader and renderer resolve OPTIX and OIDN to `NONE` on
 Linux. The audit verifies the effective Java mode without overriding it. Rust
 uses the same fallback only for this Linux audit, including companion fields
 on documents with no selector. Ordinary preview loads still reject active
-denoiser requests.
+denoiser requests. The Linux audit also reproduces Java’s procedural fallback
+for a missing Windows gradient-map filename on a single diffuse layer.
+Present maps and other resource layouts are not supported.
 
 The runner compares 160×120 production stills at quality 20, using a seeded single worker, projection jitter explicitly overridden to 0.25/0.5 on both renderers (without changing the document bytes), and legacy density estimation disabled. It compares two fresh Java captures before counting a nonempty exact raster and decoded RGB/RGBA match. It reports external assets separately rather than loading them. Two exact TINA controls are mandatory and excluded from the count. The artifact directory holds per-file JSONL and a summary with provenance. Use `--source` for a clean pinned Java checkout and `--require-goal` to enforce the milestone on a clean Rust checkout.
