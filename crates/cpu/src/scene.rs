@@ -2244,18 +2244,12 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     | VariationKind::PostSpherical => 1,
                     _ => 0,
                 };
-                if let VariationKind::Waves22(waves) = kind {
-                    if priority.parse::<i32>().ok() == Some(-1) {
+                match (kind, priority.parse::<i32>().ok()) {
+                    (VariationKind::Waves22(waves), Some(-1)) => {
                         kind = VariationKind::PreWaves22(waves);
-                        variations.push(Variation {
-                            kind,
-                            amount: finite(attr.value(), attr.name())?,
-                        });
-                        continue;
                     }
-                }
-                if priority.parse::<i32>().ok() != Some(native) {
-                    return Err(format!("unsupported {name} priority override"));
+                    (_, Some(priority)) if priority == native => {}
+                    _ => return Err(format!("unsupported {name} priority override")),
                 }
             }
             variations.push(Variation {

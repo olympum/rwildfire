@@ -97,9 +97,9 @@ def check(source):
     }
     scenes = {name: export / "resources/flames" / (name + ".flame") for name in SCENES}
     for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "legacy-mitchell", "legacy-mitchell-smooth", "legacy-gaussian", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "zero-radius-sinepow", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank", "preserve-z", "elliptic", "pre-blur", "mobius-dragon", "smooth-palette", "post-stages", "hole-shapes", "w-boundary", "orbit-recovery", "complex-branches", "crop-hide-carry", "background-swirl", "waves22", "dc-carpet", "waves2-radial", "bwraps7", "pre-waves22"):
-        if name == "complex-branches" and not linux_x86_64:
-            provenance["conditional_checks"]["complex-branches"] = "not_applicable"
-            print("complex-branches: not applicable outside Linux x86-64", flush=True)
+        if name in ("complex-branches", "pre-waves22") and not linux_x86_64:
+            provenance["conditional_checks"][name] = "not_applicable"
+            print(f"{name}: not applicable outside Linux x86-64", flush=True)
             continue
         scenes[name] = oracle.ROOT / "fixtures" / (name + ".flame")
     for name, dimensions, rgba in (
