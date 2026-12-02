@@ -3,6 +3,9 @@
 mod angle_reduce;
 #[path = "../src/fast_atan.rs"]
 mod fast_atan;
+#[allow(dead_code)] // Only exp is needed by AO.
+#[path = "../src/fast_pow.rs"]
+mod fast_pow;
 #[path = "../src/fast_sin.rs"]
 mod fast_sin;
 #[path = "../src/fast_sqrt.rs"]
@@ -27,7 +30,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (width, height) = (words[0] as usize, words[1] as usize);
     assert_eq!((width, height), (322, 242));
     let n = width * height;
-    assert_eq!(data.len(), (2 + 6 * n) * 4);
+    let exp_offset = (2 + 6 * n) * 4;
+    assert_eq!(data.len(), exp_offset + 8192 * 16);
+    for (i, row) in data[exp_offset..].as_chunks::<16>().0.iter().enumerate() {
+        let [arg, expected] = row.as_chunks::<8>().0 else {
+            unreachable!()
+        };
+        let arg = f64::from_be_bytes(*arg);
+        assert_eq!(
+            solid_ao::exp(arg).to_bits(),
+            u64::from_be_bytes(*expected),
+            "AO exp row {i}: {arg}"
+        );
+    }
+    println!("Solid AO exp: 8192 binary64 results match Java bit-for-bit");
     let (mut depth, mut normals) = (Vec::with_capacity(n), Vec::with_capacity(n));
     for [z, nx, ny, nz] in words[2..2 + 4 * n]
         .as_chunks::<4>()

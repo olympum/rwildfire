@@ -4,6 +4,7 @@ import java.io.DataOutputStream;
 import java.io.FileOutputStream;
 import java.util.Random;
 import org.jwildfire.base.Prefs;
+import org.jwildfire.base.mathlib.MathLib;
 import org.jwildfire.create.tina.base.Flame;
 import org.jwildfire.create.tina.base.raster.NormalsCalculator;
 import org.jwildfire.create.tina.base.solidrender.AOCalculator;
@@ -44,6 +45,11 @@ public final class SolidAoProbe {
         float[][] result = new float[w][h];
         new AOCalculator(flame, w, h, z, nx, ny, nz).refreshAO(result);
         for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) out.writeFloat(result[x][y]);
+      }
+      for (int i = 0; i < 8192; i++) {
+        double arg = -(i < 4096 ? 0.6 : 20.0) * rng.nextDouble();
+        out.writeDouble(arg);
+        out.writeDouble(MathLib.exp(arg));
       }
     }
   }

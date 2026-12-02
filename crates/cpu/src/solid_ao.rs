@@ -7,6 +7,8 @@ use crate::{
     marsaglia::Marsaglia,
 };
 
+pub(crate) use crate::fast_pow::exp;
+
 pub(crate) struct AoSettings {
     pub(crate) search_radius: f64,
     pub(crate) blur_radius: f64,
@@ -74,7 +76,7 @@ pub(crate) fn calculate(
                 if ao > prev {
                     prev = ao;
                     let dist = r / radius;
-                    *dst = (f64::from(*dst) + ao * (-dist * dist * falloff).exp() * 0.5) as f32;
+                    *dst = (f64::from(*dst) + ao * exp(-dist * dist * falloff) * 0.5) as f32;
                 }
                 r0 += dr;
             }
@@ -99,7 +101,7 @@ fn smooth(width: usize, height: usize, source: &[f32], radius: f64) -> Vec<f32> 
             let u = ((2.0 * x as f64 + 1.0) / size as f64 - 1.0) * adjust;
             let v = ((2.0 * y as f64 + 1.0) / size as f64 - 1.0) * adjust;
             let t = sqrt(u * u + v * v);
-            let weight = (-2.0 * t * t).exp() * sqrt(2.0 / std::f64::consts::PI);
+            let weight = exp(-2.0 * t * t) * sqrt(2.0 / std::f64::consts::PI);
             sum += weight;
             weights.push(weight);
         }
