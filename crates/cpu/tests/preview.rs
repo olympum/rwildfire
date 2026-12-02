@@ -1,6 +1,28 @@
 mod support;
 use rwildfire_cpu::{render, scene::parse, RenderRequest, PREVIEW_SEED};
 
+#[test]
+fn waveblur_rejects_non_native_priority_and_orphan_parameters() {
+    let source = include_str!("../../../fixtures/waveblur.flame");
+    let variation = r#"waveblur_wf="0.25""#;
+    assert_eq!(source.matches(variation).count(), 1);
+    assert!(parse(source).is_ok());
+    for (replacement, expected) in [
+        ("", "waveblur_wf parameters require a waveblur_wf variation"),
+        (
+            r#"waveblur_wf="0.25" waveblur_wf_fx_priority="-1""#,
+            "unsupported waveblur_wf priority override",
+        ),
+    ] {
+        assert_eq!(
+            parse(&source.replace(variation, replacement))
+                .err()
+                .as_deref(),
+            Some(expected)
+        );
+    }
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn bipolar_and_ejulia_fail_closed_at_import_boundaries() {

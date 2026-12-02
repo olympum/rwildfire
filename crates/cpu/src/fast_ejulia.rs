@@ -155,7 +155,7 @@ pub(crate) fn cosh(mut value: f64) -> f64 {
 // Exact port of odk.lang.FastMath.exp.  sinh/cosh only reach the
 // nonnegative branch, but the negative branch is kept so expm1's fallback
 // and future callers retain the pinned behavior.
-fn exp(value: f64) -> f64 {
+pub(crate) fn exp(value: f64) -> f64 {
     if value.is_nan() {
         return value;
     }
