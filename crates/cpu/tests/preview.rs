@@ -88,7 +88,7 @@ fn waves22_rejects_unsupported_priorities_and_orphan_settings() {
         (
             foreground,
             " waves22=\"0.75\"",
-            " waves22=\"0.75\" waves22_fx_priority=\"-1\"",
+            " waves22=\"0.75\" waves22_fx_priority=\"1\"",
             "unsupported waves22 priority override",
         ),
     ] {

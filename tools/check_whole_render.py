@@ -89,14 +89,14 @@ def check(source):
     linux_x86_64 = (host["system"], host["machine"]) == ("Linux", "x86_64")
     provenance = {
         "platform": host, "conditional_checks": {},
-        "suite": "whole-render-v69", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v70", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
         "width": WIDTH, "height": HEIGHT, "quality": QUALITY, "scenes": {},
     }
     scenes = {name: export / "resources/flames" / (name + ".flame") for name in SCENES}
-    for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "legacy-mitchell", "legacy-mitchell-smooth", "legacy-gaussian", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "zero-radius-sinepow", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank", "preserve-z", "elliptic", "pre-blur", "mobius-dragon", "smooth-palette", "post-stages", "hole-shapes", "w-boundary", "orbit-recovery", "complex-branches", "crop-hide-carry", "background-swirl", "waves22", "dc-carpet", "waves2-radial", "bwraps7"):
+    for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "legacy-mitchell", "legacy-mitchell-smooth", "legacy-gaussian", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "zero-radius-sinepow", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank", "preserve-z", "elliptic", "pre-blur", "mobius-dragon", "smooth-palette", "post-stages", "hole-shapes", "w-boundary", "orbit-recovery", "complex-branches", "crop-hide-carry", "background-swirl", "waves22", "dc-carpet", "waves2-radial", "bwraps7", "pre-waves22"):
         if name == "complex-branches" and not linux_x86_64:
             provenance["conditional_checks"]["complex-branches"] = "not_applicable"
             print("complex-branches: not applicable outside Linux x86-64", flush=True)
@@ -147,7 +147,7 @@ def check(source):
                   "oversample": oversample, "filter_radius": radius, "runs": {}}
 
         image_backdrop = name.startswith("image-backdrop-")
-        channels = 4 if image_backdrop or name in ("transparent-alpha", "solid-background-rgba", "gradient-center", "background-swirl", "waves22", "dc-carpet", "waves2-radial", "bwraps7") else 3
+        channels = 4 if image_backdrop or name in ("transparent-alpha", "solid-background-rgba", "gradient-center", "background-swirl", "waves22", "dc-carpet", "waves2-radial", "bwraps7", "pre-waves22") else 3
         if image_backdrop:
             record["background_png_sha256"] = oracle.sha256_file(scene.parent / "backdrop.png")
         pixel_format = "rgba" if channels == 4 else "rgb"

@@ -541,7 +541,7 @@ impl Point {
     ) {
         let [_, _, d, e, tx, ty] = t.affine;
         let [yz, zx] = t.affine_yz_zx.each_ref();
-        let [mut ax, mut ay, az] = variation_state
+        let [mut ax, mut ay, mut az] = variation_state
             .affine
             .apply([self.x, self.y, self.z], [&t.affine, yz, zx]);
         // Pre-stage order also determines which variation consumes the next draw.
@@ -558,6 +558,14 @@ impl Point {
                     if denom != 0.0 {
                         let scale = 1.0 / (v.amount * denom);
                         [ax, ay] = [scale * (ur * vr + ui * vi), scale * (ui * vr - ur * vi)];
+                    }
+                }
+                VariationKind::PreWaves22(waves) => {
+                    let [u, w] = waves22([ax, ay], waves, v.amount);
+                    ax += u;
+                    ay += w;
+                    if preserve_z {
+                        az += v.amount * az;
                     }
                 }
                 VariationKind::PreSpherical => {
@@ -609,6 +617,7 @@ impl Point {
             let mut amount = variation.amount;
             match variation.kind {
                 VariationKind::PreBlur
+                | VariationKind::PreWaves22(_)
                 | VariationKind::PreCurl { .. }
                 | VariationKind::PreSpherical
                 | VariationKind::Crop { .. }
@@ -1224,6 +1233,24 @@ impl Point {
                     }
                     if preserve_z {
                         z += amount * az;
+                    }
+                }
+                VariationKind::Acosh => {
+                    let re = ax * ax - ay * ay - 1.0;
+                    let im = 2.0 * ax * ay;
+                    let radius = complex_radius(re, im);
+                    let sign = if im < 0.0 { -1.0 } else { 1.0 };
+                    let im = ay + sign * (0.5 * (radius - re)).sqrt();
+                    let re = ax + (0.5 * (radius + re)).sqrt();
+                    let scale = amount * std::f64::consts::FRAC_2_PI;
+                    let u = (0.5 * crate::java_log::log(re * re + im * im + 1e-20)) * scale;
+                    let v = (0.0 + java_complex_arg(im, re)) * scale;
+                    if rng.next() < 0.5 {
+                        y += v;
+                        x += u;
+                    } else {
+                        y += -v;
+                        x += -u;
                     }
                 }
                 VariationKind::Acoth => {

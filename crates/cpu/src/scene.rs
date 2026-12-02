@@ -186,6 +186,7 @@ pub enum VariationKind {
     Heart,
     Horseshoe,
     Cross,
+    Acosh,
     Acoth,
     SqrtAtanh,
     MobiusDragon {
@@ -202,6 +203,7 @@ pub enum VariationKind {
     Xerf,
     Glynnia,
     Waves22(Waves22),
+    PreWaves22(Waves22),
     Waves2Radial {
         scales: [f64; 2],
         frequencies: [f64; 2],
@@ -343,6 +345,7 @@ impl VariationKind {
             | Self::Heart
             | Self::Horseshoe
             | Self::Cross
+            | Self::Acosh
             | Self::Acoth
             | Self::SqrtAtanh
             | Self::DcCarpet { .. }
@@ -379,6 +382,7 @@ impl VariationKind {
             | Self::Hemisphere
             | Self::Curl3D { .. }
             | Self::Crop { .. }
+            | Self::PreWaves22(_)
             | Self::PreBlur
             | Self::PreCurl { .. }
             | Self::PreSpherical
@@ -412,6 +416,7 @@ impl VariationKind {
             Self::Heart => "heart",
             Self::Horseshoe => "horseshoe",
             Self::Cross => "cross",
+            Self::Acosh => "acosh",
             Self::Acoth => "acoth",
             Self::SqrtAtanh => "sqrt_atanh",
             Self::MobiusDragon { .. } => "mobius_dragon_3D",
@@ -419,7 +424,7 @@ impl VariationKind {
             Self::Glynnia => "glynnia",
             Self::DcCarpet { .. } => "dc_carpet",
             Self::Waves2Radial { .. } => "waves2_radial",
-            Self::Waves22(_) => "waves22",
+            Self::Waves22(_) | Self::PreWaves22(_) => "waves22",
             Self::Waves2 { .. } => "waves2",
             Self::Square => "square",
             Self::Mobius { .. } => "mobius",
@@ -1211,6 +1216,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "heart",
                 "horseshoe",
                 "cross",
+                "acosh",
                 "acoth",
                 "sqrt_atanh",
                 "separation",
@@ -1794,7 +1800,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             .collect();
         let mut variations = Vec::new();
         for attr in c.attributes() {
-            let kind = match attr.name() {
+            let mut kind = match attr.name() {
                 "linear3D" => VariationKind::Linear3D,
                 "spherical3D" => VariationKind::Spherical3D,
                 "spherical" => VariationKind::Spherical,
@@ -1863,14 +1869,14 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "heart" => VariationKind::Heart,
                 "horseshoe" => VariationKind::Horseshoe,
                 "cross" => VariationKind::Cross,
-                key @ ("acoth" | "sqrt_atanh") => {
+                key @ ("acosh" | "acoth" | "sqrt_atanh") => {
                     if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
                         return Err(format!("{key} requires the Linux x86-64 Java math backend"));
                     }
-                    if key == "acoth" {
-                        VariationKind::Acoth
-                    } else {
-                        VariationKind::SqrtAtanh
+                    match key {
+                        "acosh" => VariationKind::Acosh,
+                        "acoth" => VariationKind::Acoth,
+                        _ => VariationKind::SqrtAtanh,
                     }
                 }
                 "mobius_dragon_3D" => {
@@ -2238,6 +2244,16 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     | VariationKind::PostSpherical => 1,
                     _ => 0,
                 };
+                if let VariationKind::Waves22(waves) = kind {
+                    if priority.parse::<i32>().ok() == Some(-1) {
+                        kind = VariationKind::PreWaves22(waves);
+                        variations.push(Variation {
+                            kind,
+                            amount: finite(attr.value(), attr.name())?,
+                        });
+                        continue;
+                    }
+                }
                 if priority.parse::<i32>().ok() != Some(native) {
                     return Err(format!("unsupported {name} priority override"));
                 }
