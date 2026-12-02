@@ -3,16 +3,10 @@
 // LGPL-2.1-or-later). See NOTICE.md.
 use crate::camera_matrix::matrix;
 
-pub(crate) struct Focus {
-    pub(crate) area: f64,
-    pub(crate) center: [f64; 3],
-}
-
 pub(crate) struct Camera {
     pub(crate) orientation: [f64; 4], // pitch, yaw, roll, bank in degrees
     pub(crate) perspective: f64,
     pub(crate) position: [f64; 3],
-    pub(crate) focus: Option<Focus>, // New DOF, exponent 2 only.
 }
 
 pub(crate) struct View {
@@ -50,7 +44,7 @@ impl View {
 
     // Camera-space depth is scaled like x. The unprojected point is kept by
     // the caller for shadow projection and the solid raster's world origin.
-    pub(crate) fn project(&self, [x, y, z]: [f64; 3]) -> Option<[f64; 4]> {
+    pub(crate) fn project(&self, [x, y, z]: [f64; 3]) -> Option<[f64; 3]> {
         let [cx, cy, cz] = self.matrix.map(|[a, b, c]| a * x + b * y + c * z);
         let [tx, ty, tz] = self.camera.position;
         let (cx, cy, cz) = (cx + tx, cy + ty, cz + tz);
@@ -65,26 +59,6 @@ impl View {
         if !(sx >= 0.0 && sx <= self.span[0] && sy >= 0.0 && sy <= self.span[1]) {
             return None;
         }
-        let distance = self.camera.focus.as_ref().map_or(0.0, |f| {
-            let [fx, fy, fz] = f.center;
-            let (dx, dy, dz) = (cx - fx, cy - fy, cz - fz);
-            let distance = (dx * dx + dy * dy + dz * dz).sqrt();
-            let fade = f.area / 2.25;
-            let near = f.area - fade;
-            if distance > f.area {
-                distance
-            } else if distance > near {
-                let t = ((distance - near) / fade).clamp(0.0, 1.0);
-                (t * t * t * (t * (t * 6.0 - 15.0) + 10.0)) * distance
-            } else {
-                0.0
-            }
-        });
-        Some([
-            self.scale[0] * sx,
-            self.scale[1] * sy,
-            cz * self.scale[0],
-            distance,
-        ])
+        Some([self.scale[0] * sx, self.scale[1] * sy, cz * self.scale[0]])
     }
 }

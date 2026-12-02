@@ -203,9 +203,9 @@ def capture(source, quality_500):
         camera_traces = []
         for tag in ("a", "b"):
             trace = work / f"solid-camera-{tag}.bin"
-            home = trace.with_suffix(".home")
-            home.mkdir()
-            subprocess.run([jdk["java"], "-Djava.awt.headless=true", f"-Duser.home={home}",
+            camera_home = trace.with_suffix(".home")
+            camera_home.mkdir()
+            subprocess.run([jdk["java"], "-Djava.awt.headless=true", f"-Duser.home={camera_home}",
                             "-cp", runtime_cp, "SolidCameraProbe", str(trace)],
                            cwd=oracle.ROOT, check=True, timeout=120)
             camera_traces.append(trace)

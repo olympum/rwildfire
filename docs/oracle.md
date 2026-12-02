@@ -38,8 +38,9 @@ map warmup, the dropped initialization sample, subsequent depth updates, and
 noncasting and partially shadowed lights. It does not enable Rust solid rendering.
 
 On Linux x86-64 the solid camera oracle compares accepted scaled XY,
-scaled depth, focus distance, and rejections against two fresh Java traces.
-This covers camera geometry, not orbit generation, jitter, or light batches.
+scaled depth and rejections against two fresh Java traces.
+This covers camera geometry without active DOF, not orbit generation, jitter,
+or light batches.
 
 ## Production CPU stills: whole-render-v82
 
