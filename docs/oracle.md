@@ -25,6 +25,13 @@ use the winning world-space origins; the pinned Java finalizer overwrites
 interim normals and does not apply the commented-out median filter.
 This component is not connected to the public renderer yet.
 
+On Linux x86-64, the solid AO replay compares every binary32 output bin in
+both the direct and Gaussian-smoothed paths against two fresh single-worker
+Java traces. The synthetic grid uses the dimensions and AO sampling settings
+of the solid Waves22 corpus witnesses, with both sparse depth and missing
+normals. This checks AO buffer generation, not the application of AO to
+lighting or full solid rendering.
+
 ## Production CPU stills: whole-render-v78
 
 On Linux x86-64, `solid-waves22` checks pinned Java repeatability only. It

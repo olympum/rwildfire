@@ -12,6 +12,7 @@ mod fast_sqrt;
 mod fast_tan;
 mod filter;
 mod java_log;
+mod marsaglia;
 mod render;
 pub mod scene;
 mod simplex_noise;

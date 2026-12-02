@@ -2,29 +2,13 @@
 // This Rust port is distributed under GPL-3.0-or-later.
 use crate::{
     filter::Kernel,
+    marsaglia::Marsaglia,
     scene::{DrawMode, Layer, Scene, Transform, VariationKind},
 };
 
 const TABLE_SIZE: usize = 1024;
 const PLOT_BUFFER_SIZE: usize = 8192;
 pub const PREVIEW_SEED: i64 = 741103597;
-
-struct Marsaglia(i32, i32);
-impl Marsaglia {
-    fn seeded(seed: i64) -> Self {
-        let u = (seed << 16) as i32;
-        Self(u, u >> 16)
-    }
-    fn next(&mut self) -> f64 {
-        self.1 = 36969i32
-            .wrapping_mul(self.1 & 65535)
-            .wrapping_add(self.1 >> 16);
-        self.0 = 18000i32
-            .wrapping_mul(self.0 & 65535)
-            .wrapping_add(self.0 >> 16);
-        (f64::from((self.1 << 16).wrapping_add(self.0)) * (1.0 / 2147483647.0)).abs()
-    }
-}
 
 fn table(transforms: &[Transform], chaos: Option<&[f64]>) -> [usize; TABLE_SIZE] {
     let weights: Vec<_> = transforms
