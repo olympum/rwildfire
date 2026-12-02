@@ -1,6 +1,46 @@
 mod support;
 use rwildfire_cpu::{render, scene::parse, RenderRequest, PREVIEW_SEED};
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn bipolar_and_ejulia_fail_closed_at_import_boundaries() {
+    let source = include_str!("../../../fixtures/bipolar-ejulia.flame");
+    assert!(parse(source).is_ok());
+    for (old, new, diagnostic) in [
+        (
+            r#"bipolar="0.25""#,
+            "",
+            "bipolar parameters require a bipolar variation",
+        ),
+        (
+            r#"bipolar="0.25""#,
+            r#"bipolar="0.25" bipolar_fx_priority="-1""#,
+            "unsupported bipolar priority override",
+        ),
+        (
+            r#"eJulia="0.8""#,
+            "",
+            "eJulia parameters require a eJulia variation",
+        ),
+        (
+            r#"eJulia="0.8""#,
+            r#"eJulia="0.8" eJulia_fx_priority="1""#,
+            "unsupported eJulia priority override",
+        ),
+        (
+            r#"eJulia_power="-3.6""#,
+            r#"eJulia_power="0.49""#,
+            "unsupported zero eJulia power",
+        ),
+    ] {
+        assert_eq!(source.matches(old).count(), 1);
+        assert_eq!(
+            parse(&source.replace(old, new)).err().as_deref(),
+            Some(diagnostic)
+        );
+    }
+}
+
 #[test]
 fn inactive_cellular_metadata_does_not_enable_weighting() {
     let source = include_str!("../../../fixtures/waves22.flame");

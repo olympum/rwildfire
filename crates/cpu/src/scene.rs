@@ -186,6 +186,12 @@ pub enum VariationKind {
     Heart,
     Horseshoe,
     Cross,
+    Bipolar {
+        shift: f64,
+    },
+    EJulia {
+        power: i32,
+    },
     Acosh,
     Acoth,
     SqrtAtanh,
@@ -345,6 +351,8 @@ impl VariationKind {
             | Self::Heart
             | Self::Horseshoe
             | Self::Cross
+            | Self::Bipolar { .. }
+            | Self::EJulia { .. }
             | Self::Acosh
             | Self::Acoth
             | Self::SqrtAtanh
@@ -416,6 +424,8 @@ impl VariationKind {
             Self::Heart => "heart",
             Self::Horseshoe => "horseshoe",
             Self::Cross => "cross",
+            Self::Bipolar { .. } => "bipolar",
+            Self::EJulia { .. } => "eJulia",
             Self::Acosh => "acosh",
             Self::Acoth => "acoth",
             Self::SqrtAtanh => "sqrt_atanh",
@@ -1216,6 +1226,10 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "heart",
                 "horseshoe",
                 "cross",
+                "bipolar",
+                "bipolar_shift",
+                "eJulia",
+                "eJulia_power",
                 "acosh",
                 "acoth",
                 "sqrt_atanh",
@@ -1746,6 +1760,8 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     "waves2_radial_w2r_distance",
                 ][..],
             ),
+            ("eJulia", &["eJulia_power"][..]),
+            ("bipolar", &["bipolar_shift"][..]),
             (
                 "bwraps7",
                 &[
@@ -1902,6 +1918,25 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "heart" => VariationKind::Heart,
                 "horseshoe" => VariationKind::Horseshoe,
                 "cross" => VariationKind::Cross,
+                "eJulia" => {
+                    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+                        return Err("eJulia requires the Linux x86-64 Java math backend".into());
+                    }
+                    let raw = number(c, "eJulia_power", 2.0)?;
+                    let power = (raw.abs() + 0.5).copysign(raw) as i32;
+                    if power == 0 {
+                        return Err("unsupported zero eJulia power".into());
+                    }
+                    VariationKind::EJulia { power }
+                }
+                "bipolar" => {
+                    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+                        return Err("bipolar requires the Linux x86-64 Java math backend".into());
+                    }
+                    VariationKind::Bipolar {
+                        shift: number(c, "bipolar_shift", 0.0)?,
+                    }
+                }
                 key @ ("acosh" | "acoth" | "sqrt_atanh") => {
                     if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
                         return Err(format!("{key} requires the Linux x86-64 Java math backend"));

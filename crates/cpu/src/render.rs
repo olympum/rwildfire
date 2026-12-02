@@ -1235,6 +1235,54 @@ impl Point {
                         z += amount * az;
                     }
                 }
+                VariationKind::Bipolar { shift } => {
+                    use std::f64::consts::{FRAC_2_PI, FRAC_PI_2, PI};
+                    let r2 = ax * ax + ay * ay;
+                    let t = r2 + 1.0;
+                    let twice_x = 2.0 * ax;
+                    let mut angle =
+                        0.5 * crate::fast_atan::atan2(2.0 * ay, r2 - 1.0) + (-FRAC_PI_2 * shift);
+                    if angle > FRAC_PI_2 {
+                        angle = -FRAC_PI_2 + (angle + FRAC_PI_2) % PI;
+                    } else if angle < -FRAC_PI_2 {
+                        angle = FRAC_PI_2 - (FRAC_PI_2 - angle) % PI;
+                    }
+                    let f = t + twice_x;
+                    let g = t - twice_x;
+                    if g == 0.0 || f / g <= 0.0 {
+                        continue;
+                    }
+                    x += amount * 0.25 * FRAC_2_PI * crate::java_log::log(f / g);
+                    y += amount * FRAC_2_PI * angle;
+                }
+                VariationKind::EJulia { power } => {
+                    let power_f = f64::from(power);
+                    let r2 = ay * ay + ax * ax;
+                    let (r2, u) = if power < 0 {
+                        (1.0 / r2, ax * (1.0 / r2))
+                    } else {
+                        (r2, ax)
+                    };
+                    let sqrt = |a| {
+                        if a <= 0.0 {
+                            0.0
+                        } else {
+                            crate::fast_sqrt::sqrt(a)
+                        }
+                    };
+                    let xmax = (sqrt(r2 + 1.0 + 2.0 * u) + sqrt(r2 + 1.0 - 2.0 * u)) * 0.5;
+                    let xmax = if xmax < 1.0 { 1.0 } else { xmax };
+                    let mu = crate::java_log::log(crate::fast_sqrt::sqrt(xmax * xmax - 1.0) + xmax)
+                        / power_f;
+                    let mut nu = crate::fast_ejulia::acos((u / xmax).clamp(-1.0, 1.0));
+                    if ay < 0.0 {
+                        nu *= -1.0;
+                    }
+                    let nu = nu / power_f
+                        + std::f64::consts::TAU / power_f * (rng.next() * power_f).floor();
+                    x += amount * crate::fast_ejulia::cosh(mu) * crate::fast_sin::cos(nu);
+                    y += amount * crate::fast_ejulia::sinh(mu) * crate::fast_sin::sin(nu);
+                }
                 VariationKind::Acosh => {
                     let re = ax * ax - ay * ay - 1.0;
                     let im = 2.0 * ax * ay;

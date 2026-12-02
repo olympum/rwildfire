@@ -64,10 +64,11 @@ def capture(source, quality_500):
     trig_probe = oracle.ROOT / "oracle/TrigProbe.java"
     pow_probe = oracle.ROOT / "oracle/JuliaPowProbe.java"
     log_probe = oracle.ROOT / "oracle/JitterLogProbe.java"
+    ejulia_probe = oracle.ROOT / "oracle/EJuliaMathProbe.java"
     cp = oracle.classpath(export)
     subprocess.run([
         jdk["javac"], "-encoding", "ISO-8859-1", "-proc:none", "-cp", cp,
-        "-sourcepath", str(export / "src"), "-d", str(classes), str(probe), str(image_probe), str(raster_probe), str(trig_probe), str(pow_probe), str(log_probe),
+        "-sourcepath", str(export / "src"), "-d", str(classes), str(probe), str(image_probe), str(raster_probe), str(trig_probe), str(pow_probe), str(log_probe), str(ejulia_probe),
     ], cwd=oracle.ROOT, check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     host = {"system": platform.system(), "machine": platform.machine()}
@@ -101,6 +102,15 @@ def capture(source, quality_500):
                    cwd=oracle.ROOT, check=True, timeout=120)
     provenance["julia_pow"] = {"probe_sha256": oracle.sha256_file(pow_probe),
                                "trace_sha256": oracle.sha256_file(pow_trace)}
+    ejulia_trace = work / "ejulia-math.bin"
+    with ejulia_trace.open("wb") as stdout:
+        subprocess.run([jdk["java"], "-cp", runtime_cp, "EJuliaMathProbe"], stdout=stdout,
+                       cwd=oracle.ROOT, check=True, timeout=30)
+    subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
+                    "check_java_ejulia_math", "--", str(ejulia_trace)],
+                   cwd=oracle.ROOT, check=True, timeout=120)
+    provenance["ejulia_math"] = {"probe_sha256": oracle.sha256_file(ejulia_probe),
+                                 "trace_sha256": oracle.sha256_file(ejulia_trace)}
     if linux_x86_64:
         log_trace = work / "jitter-log.bin"
         with log_trace.open("wb") as stdout:
