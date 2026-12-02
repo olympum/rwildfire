@@ -568,6 +568,15 @@ impl Point {
         let [mut ax, mut ay, mut az] = variation_state
             .affine
             .apply([self.x, self.y, self.z], [&t.affine, yz, zx]);
+        let color_weight = t.cellular_color.as_ref().map(|field| {
+            let value = crate::cellular_noise::distance2(
+                [ax, ay, az],
+                field.seed,
+                field.frequency,
+                field.manhattan,
+            );
+            1.0 + value * field.scale
+        });
         // Pre-stage order also determines which variation consumes the next draw.
         for v in &t.variations {
             match v.kind {
@@ -1640,7 +1649,7 @@ impl Point {
             }
         }
         [self.x, self.y, self.z] = variation_state.post.apply([x, y, z], t.post.each_ref());
-        self.color = color;
+        self.color = color_weight.map_or(color, |factor| color * factor);
         if t.diffuse_color {
             self.palette_color = Some(self.color);
         }
