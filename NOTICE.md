@@ -15,4 +15,6 @@ The JuliaN and Julia3D radial power in [fast_pow.rs](crates/cpu/src/fast_pow.rs)
 
 The [simplex](crates/cpu/src/simplex_noise.rs) [cellular](crates/cpu/src/cellular_noise.rs), and [cubic](crates/cpu/src/cubic_noise.rs) weighting ports adapt `fastnoise/FastNoise.java` from the pinned JWildfire tree, copyright © 2017 Jordan Peck, under the [MIT license](LICENSE-FASTNOISE).
 
+[Solid bin lighting](crates/cpu/src/solid_shading.rs) adapts the pinned JWildfire `LogDensityFilter`, `SolidRenderSettings`, and `LightViewCalculator` (Andreas Maschke, LGPL-2.1-or-later) under the same GPL-3.0-or-later terms.
+
 The Java reference, its sample flames, and all upstream libraries and binaries stay external. Dependencies fetched by Cargo retain their own licenses. No third-party executables or built artifacts are included in this source snapshot.
