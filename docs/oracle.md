@@ -16,7 +16,23 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
-## Production CPU stills: whole-render-v77
+## Production CPU stills: whole-render-v78
+
+On Linux x86-64, `solid-waves22` checks pinned Java repeatability only. It
+captures two fresh JVMs. A Waves22 mode control changes solid occupancy and
+decoded RGB. Disabling AO or FAST shadows must change the corresponding
+raster fields and decoded RGB without changing other raster fields. This is not a Rust parity result: Rust still rejects
+enabled solid rendering, and the density corpus audit is unchanged.
+
+Use the existing WholeRenderProbe arguments with `--solid` in place of
+`--corpus` for an enabled solid flame. This mode writes `.solid` instead of
+`.raster` and writes PNG and decoded RGB/RGBA as usual. The solid file has
+three big-endian u32 values (padded width, padded height, light count), then
+row-major bins. Each bin contains five one-byte flags (solid color, normals,
+SSAO, material, shadows), followed by ten big-endian f64 values (solid RGB,
+normal XYZ, depth, AO, material, DOF distance), then one big-endian f64
+visibility per light in document order. Absent shadow data is written as zero
+per light. Count occupied bins using the solid color flag, not density hits.
 
 On Linux x86-64, `complex-branches` checks `acoth` and `sqrt_atanh` in
 exact coordinate traces and pitched production stills with and without AA.
