@@ -26,6 +26,8 @@ transforms weighted 1, 1, and 0.2. Omitting preserve-Z changes z during
 warm-up and can change which transform is selected at the first trace point.
 
 `lazysusan` exercises inner twist, outer expansion, and preserve-Z.
+`weighted-rhodonea` exercises a single-ray inversion with affine simplex FBM
+amount weighting; the CPU scene gate separately compares 16,384 noise samples.
 
 `waveblur` exercises its ordered draws, angle bands, direct color, and
 exponential Z damping.

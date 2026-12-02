@@ -615,6 +615,21 @@ impl Point {
         let mut z = 0.0;
         for variation in &t.variations {
             let mut amount = variation.amount;
+            if let Some(field) = &t.simplex_amount {
+                if field.intensity.abs() > 1e-8 {
+                    let value = crate::simplex_noise::fbm(
+                        [ax, ay, az],
+                        field.seed,
+                        field.frequency,
+                        field.gain,
+                        field.lacunarity,
+                        field.octaves,
+                    );
+                    if value.abs() > 1e-8 {
+                        amount *= 1.0 + value * field.intensity;
+                    }
+                }
+            }
             match variation.kind {
                 VariationKind::PreBlur
                 | VariationKind::PreWaves22(_)
@@ -629,7 +644,7 @@ impl Point {
                 | VariationKind::PostMirror { .. }
                 | VariationKind::PostSpherical => continue,
                 VariationKind::Inversion {
-                    supershape,
+                    shape_id,
                     scale,
                     rotation,
                     shape: [a, b, c, d, e, f],
@@ -639,7 +654,9 @@ impl Point {
                     use crate::fast_sin::{cos, sin};
                     let angle = crate::fast_atan::atan2(ay, ax);
                     let t = angle - rotation;
-                    let radius = if supershape {
+                    let radius = if shape_id == 4 {
+                        (cos((a / b) * ((angle + 0.0) - rotation)) + c) * scale
+                    } else if shape_id == 6 {
                         let phase = c * t / 4.0;
                         pow(
                             pow((cos(phase) / a).abs(), e) + pow((sin(phase) / b).abs(), f),

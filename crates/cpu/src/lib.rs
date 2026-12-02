@@ -12,6 +12,7 @@ mod filter;
 mod java_log;
 mod render;
 pub mod scene;
+mod simplex_noise;
 pub use render::{
     render, render_quality_500_with_raster, render_with_raster, Antialias, Bin, RenderRequest,
     ResolvedStill, Sample, Sampler, StillSettings, PREVIEW_SEED,
