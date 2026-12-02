@@ -9,6 +9,7 @@ import org.jwildfire.create.tina.base.Flame;
 import org.jwildfire.create.tina.base.raster.AbstractRaster;
 import org.jwildfire.create.tina.base.raster.RasterCreator;
 import org.jwildfire.create.tina.base.raster.RasterFloatInt;
+import org.jwildfire.create.tina.base.raster.RasterFloatIntForSolidRendering;
 import org.jwildfire.create.tina.io.FlameReader;
 import org.jwildfire.create.tina.random.RandomGeneratorFactory;
 import org.jwildfire.create.tina.random.RandomGeneratorType;
@@ -30,11 +31,15 @@ public final class WholeRenderProbe {
     prefs.setTinaRandomNumberGenerator(RandomGeneratorType.MARSAGLIA);
     prefs.setTinaRasterType(RasterCreator.FLOAT_INT_RASTER);
     if (prefs.getTinaRenderThreads() != 1) throw new AssertionError("expected one worker");
-    boolean corpus = args.length == 9 && args[8].equals("--corpus");
+    boolean solid = args.length == 9 && args[8].equals("--solid");
+    boolean corpus = solid || (args.length == 9 && args[8].equals("--corpus"));
     if (corpus && Tools.getOSType() != Tools.OSType.LINUX) throw new IllegalStateException("expected Linux corpus host");
     java.util.List<Flame> flames = new FlameReader(prefs).readFlames(args[0]);
     if (corpus && flames.size() != 1) throw new IllegalArgumentException("expected one scene");
     Flame flame = flames.get(0);
+    if (solid && !flame.getSolidRenderSettings().isSolidRenderingEnabled()) {
+      throw new IllegalArgumentException("expected enabled solid rendering");
+    }
     if (corpus && flame.getAiPostDenoiser() != AIPostDenoiserType.NONE) throw new AssertionError("expected unavailable denoiser backends");
     if (corpus && !flame.getBGImageFilename().isEmpty()) throw new IllegalArgumentException("external backdrop");
     flame.setSampleDensity(quality);
@@ -59,23 +64,12 @@ public final class WholeRenderProbe {
     info.setStoreRaster(true);
     RenderedFlame result = new FlameRenderer(flame, prefs, withAlpha, false).renderFlame(info);
     AbstractRaster raster = result.getRaster();
-    if (raster == null || raster.getClass() != RasterFloatInt.class) {
-      throw new AssertionError("expected retained float/int raster");
+    if (solid) {
+      writeSolidRaster(args[1], raster, flame.getSolidRenderSettings().getLights().size());
+    } else {
+      writeDensityRaster(args[1], raster);
     }
-    RasterPoint bin = new RasterPoint(0);
-    try (DataOutputStream out = output(args[1], ".raster")) {
-      out.writeInt(raster.getRasterWidth());
-      out.writeInt(raster.getRasterHeight());
-      for (int y = 0; y < raster.getRasterHeight(); y++) {
-        for (int x = 0; x < raster.getRasterWidth(); x++) {
-          raster.readRasterPoint(x, y, bin);
-          out.writeInt(Math.toIntExact(bin.count));
-          out.writeFloat((float) bin.red);
-          out.writeFloat((float) bin.green);
-          out.writeFloat((float) bin.blue);
-        }
-      }
-    }
+
     File png = new File(args[1] + ".png");
     if (! ImageIO.write(result.getImage().getBufferedImg(), "png", png)) {
       throw new AssertionError("no PNG writer");
@@ -92,6 +86,61 @@ public final class WholeRenderProbe {
           out.writeByte(rgb >>> 8);
           out.writeByte(rgb);
           if (withAlpha) out.writeByte(rgb >>> 24);
+        }
+      }
+    }
+  }
+
+  private static void writeDensityRaster(String prefix, AbstractRaster raster) throws Exception {
+    if (raster == null || raster.getClass() != RasterFloatInt.class) {
+      throw new AssertionError("expected retained float/int raster");
+    }
+    RasterPoint bin = new RasterPoint(0);
+    try (DataOutputStream out = output(prefix, ".raster")) {
+      out.writeInt(raster.getRasterWidth());
+      out.writeInt(raster.getRasterHeight());
+      for (int y = 0; y < raster.getRasterHeight(); y++) {
+        for (int x = 0; x < raster.getRasterWidth(); x++) {
+          raster.readRasterPoint(x, y, bin);
+          out.writeInt(Math.toIntExact(bin.count));
+          out.writeFloat((float) bin.red);
+          out.writeFloat((float) bin.green);
+          out.writeFloat((float) bin.blue);
+        }
+      }
+    }
+  }
+
+  private static void writeSolidRaster(String prefix, AbstractRaster raster, int lights) throws Exception {
+    if (raster == null || raster.getClass() != RasterFloatIntForSolidRendering.class) {
+      throw new AssertionError("expected retained native solid raster");
+    }
+    RasterPoint bin = new RasterPoint(lights);
+    try (DataOutputStream out = output(prefix, ".solid")) {
+      out.writeInt(raster.getRasterWidth());
+      out.writeInt(raster.getRasterHeight());
+      out.writeInt(lights);
+      for (int y = 0; y < raster.getRasterHeight(); y++) {
+        for (int x = 0; x < raster.getRasterWidth(); x++) {
+          raster.readRasterPoint(x, y, bin);
+          out.writeBoolean(bin.hasSolidColors);
+          out.writeBoolean(bin.hasNormals);
+          out.writeBoolean(bin.hasSSAO);
+          out.writeBoolean(bin.hasMaterial);
+          out.writeBoolean(bin.hasShadows);
+          out.writeDouble(bin.solidRed);
+          out.writeDouble(bin.solidGreen);
+          out.writeDouble(bin.solidBlue);
+          out.writeDouble(bin.nx);
+          out.writeDouble(bin.ny);
+          out.writeDouble(bin.nz);
+          out.writeDouble(bin.zBuf);
+          out.writeDouble(bin.ao);
+          out.writeDouble(bin.material);
+          out.writeDouble(bin.dofDist);
+          for (int light = 0; light < lights; light++) {
+            out.writeDouble(bin.hasShadows ? bin.visibility[light] : 0.0);
+          }
         }
       }
     }

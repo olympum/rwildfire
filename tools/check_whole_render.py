@@ -68,6 +68,68 @@ def write_backdrop(path, width, height, rgba=False):
                      + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
+def check_solid(java, runtime_cp, work):
+    scene = oracle.ROOT / "fixtures/solid-waves22.flame"
+    bindings = struct.Struct(">5B12d")  # Five flags, ten fields, two visibility values.
+    bits = struct.Struct(">5B12Q")
+    header = struct.pack(">III", 164, 124, 2)
+    results = {}
+
+    def run(tag, source):
+        prefix = work / f"solid-{tag}"
+        home = prefix.with_suffix(".home")
+        home.mkdir()
+        subprocess.run([
+            java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", runtime_cp,
+            "WholeRenderProbe", str(source), str(prefix), str(WIDTH), str(HEIGHT),
+            str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--solid",
+        ], cwd=oracle.ROOT, check=True, timeout=120)
+        solid_path, rgb_path = prefix.with_suffix(".solid"), prefix.with_suffix(".rgb")
+        solid, rgb = solid_path.read_bytes(), rgb_path.read_bytes()
+        if solid[:12] != header or len(solid) != 12 + 164 * 124 * bindings.size:
+            raise oracle.OracleError(f"{tag}: unexpected solid raster layout")
+        if len(rgb) != 3 * WIDTH * HEIGHT or not any(rgb):
+            raise oracle.OracleError(f"{tag}: missing solid RGB")
+        occupied = 0
+        for row in bindings.iter_unpack(memoryview(solid)[12:]):
+            if any(flag > 1 for flag in row[:5]) or not all(map(math.isfinite, row[5:])):
+                raise oracle.OracleError(f"{tag}: invalid solid bin")
+            occupied += row[0]
+        if not 0 < occupied < 164 * 124:
+            raise oracle.OracleError(f"{tag}: expected occupied and empty solid bins")
+        results[tag] = {"input_sha256": oracle.sha256_file(source),
+                        "solid_sha256": oracle.sha256_file(solid_path),
+                        "rgb_sha256": oracle.sha256_file(rgb_path), "occupied": occupied}
+        return solid, rgb
+
+    raster, rgb = run("a", scene)
+    if (raster, rgb) != run("b", scene):
+        raise oracle.OracleError("solid-waves22: native raster or RGB differs across JVMs")
+    text = scene.read_text(encoding="utf-8")
+    for tag, old, new, fields in (
+        ("mode-x", 'waves22_modex="1.7"', 'waves22_modex="0"', None),
+        ("no-ao", 'sld_render_ao_enabled="1"', 'sld_render_ao_enabled="0"', {12}),
+        ("no-shadows", 'sld_render_shadow_type="FAST"', 'sld_render_shadow_type="OFF"', {4, 15, 16}),
+    ):
+        if text.count(old) != 1:
+            raise oracle.OracleError(f"{tag}: expected exactly one solid control setting")
+        control = work / f"solid-{tag}.flame"
+        control.write_text(text.replace(old, new), encoding="utf-8")
+        candidate, pixels = run(tag, control)
+        changed = set()
+        for a, b in zip(bits.iter_unpack(memoryview(raster)[12:]),
+                        bits.iter_unpack(memoryview(candidate)[12:]), strict=True):
+            changed.update(i for i, (x, y) in enumerate(zip(a, b)) if x != y)
+        if fields is None:
+            if 0 not in changed or pixels == rgb:
+                raise oracle.OracleError(f"{tag}: expected changed solid occupancy and RGB")
+        elif changed != fields or pixels == rgb:
+            raise oracle.OracleError(f"{tag}: expected changed solid fields {sorted(fields)} and different RGB; got fields {sorted(changed)}")
+        print(f"solid-waves22 {tag}: changed fields {sorted(changed)} and decoded RGB", flush=True)
+    print(f"solid-waves22: native raster ({results['a']['occupied']:,} occupied bins) and RGB match across JVMs", flush=True)
+    return {"status": "java_only", "runs": results}
+
+
 def check(source):
     info = oracle.resolve_source(source)
     export = oracle.CACHE / info["export"]
@@ -89,7 +151,7 @@ def check(source):
     linux_x86_64 = (host["system"], host["machine"]) == ("Linux", "x86_64")
     provenance = {
         "platform": host, "conditional_checks": {},
-        "suite": "whole-render-v77", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v78", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -882,6 +944,11 @@ def check(source):
         provenance["scenes"][name] = record
         if name in ("complex-branches", "pre-waves22", "bipolar-ejulia", "fallback-gradient-map"):
             provenance["conditional_checks"][name] = "passed"
+    if linux_x86_64:
+        provenance["solid_waves22"] = check_solid(jdk["java"], runtime_cp, work)
+    else:
+        provenance["solid_waves22"] = {"status": "not_applicable"}
+        print("solid-waves22: Java-only check scoped to Linux x86-64", flush=True)
     (work / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
 
 

@@ -160,6 +160,15 @@ fn bipolar_and_ejulia_fail_closed_at_import_boundaries() {
 }
 
 #[test]
+fn solid_waves22_remains_unsupported() {
+    let source = include_str!("../../../fixtures/solid-waves22.flame");
+    assert_eq!(
+        parse(source).err().as_deref(),
+        Some("unsupported flame attribute: sld_render_enabled")
+    );
+}
+
+#[test]
 fn cubic_color_rejects_other_inputs_modes_and_channels() {
     let source = include_str!("../../../fixtures/cubic-color.flame");
     assert!(parse(source).is_ok());
