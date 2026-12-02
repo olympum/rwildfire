@@ -532,6 +532,30 @@ fn affine_identity_tolerance_controls_linear_path_but_not_full_translations() {
 }
 
 impl Point {
+    fn circlize(
+        [x, y]: [f64; 2],
+        sides: f64,
+        rotation: f64,
+        amount: f64,
+        to_circle: bool,
+    ) -> [f64; 2] {
+        use crate::fast_sin::{cos, sin};
+        use std::f64::consts::{PI, TAU};
+        let angle = crate::fast_atan::atan2(y, x);
+        let radius = crate::fast_sqrt::sqrt(x * x + y * y) + 1e-300;
+        let delta = angle - rotation;
+        let sector = PI / sides;
+        let factor =
+            cos(sector) / cos(delta - sector * (2.0 * ((sides * delta) / TAU).floor() + 1.0));
+        let target = if to_circle {
+            radius / factor
+        } else {
+            radius * factor
+        };
+        let radius = (1.0 - amount) * radius + amount * target;
+        [radius * cos(angle), radius * sin(angle)]
+    }
+
     fn apply(
         &mut self,
         t: &Transform,
@@ -547,6 +571,13 @@ impl Point {
         // Pre-stage order also determines which variation consumes the next draw.
         for v in &t.variations {
             match v.kind {
+                VariationKind::PrePostCirclize {
+                    sides,
+                    rotation,
+                    reverse,
+                } => {
+                    [ax, ay] = Self::circlize([ax, ay], sides, rotation, v.amount, !reverse);
+                }
                 VariationKind::PrePostMobius {
                     coeffs: [ar, ai, br, bi, cr, ci, dr, di],
                 } if v.amount != 0.0 => {
@@ -637,6 +668,7 @@ impl Point {
                 | VariationKind::PreSpherical
                 | VariationKind::Crop { .. }
                 | VariationKind::Flatten
+                | VariationKind::PrePostCirclize { .. }
                 | VariationKind::PrePostMobius { .. }
                 | VariationKind::PostSmartCrop { .. }
                 | VariationKind::PostPointCrop { .. }
@@ -826,6 +858,19 @@ impl Point {
                     let [u, v] = bwraps7([ax, ay], cell, space, gain, twist);
                     x += amount * u;
                     y += amount * v;
+                }
+                VariationKind::Modulus { limits: [lx, ly] } => {
+                    let wrap = |v: f64, limit: f64| {
+                        if v > limit {
+                            -limit + (v + limit) % (2.0 * limit)
+                        } else if v < -limit {
+                            limit - (limit - v) % (2.0 * limit)
+                        } else {
+                            v
+                        }
+                    };
+                    x += amount * wrap(ax, lx);
+                    y += amount * wrap(ay, ly);
                 }
                 VariationKind::LazySusan {
                     space,
@@ -1466,6 +1511,13 @@ impl Point {
         for v in &t.variations {
             match v.kind {
                 VariationKind::Flatten => z = 0.0,
+                VariationKind::PrePostCirclize {
+                    sides,
+                    rotation,
+                    reverse,
+                } => {
+                    [x, y] = Self::circlize([x, y], sides, rotation, v.amount, reverse);
+                }
                 VariationKind::PrePostMobius {
                     coeffs: [ar, ai, br, bi, cr, ci, dr, di],
                 } if v.amount != 0.0 => {

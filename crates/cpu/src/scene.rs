@@ -258,6 +258,14 @@ pub enum VariationKind {
         re: f64,
         im: f64,
     },
+    PrePostCirclize {
+        sides: f64,
+        rotation: f64,
+        reverse: bool,
+    },
+    Modulus {
+        limits: [f64; 2],
+    },
     PrePostMobius {
         coeffs: [f64; 8],
     },
@@ -356,6 +364,25 @@ pub enum VariationKind {
 }
 
 impl VariationKind {
+    fn is_ordinary(self) -> bool {
+        !matches!(
+            self,
+            Self::PrePostCirclize { .. }
+                | Self::PrePostMobius { .. }
+                | Self::PreWaves22(_)
+                | Self::PreBlur
+                | Self::PreCurl { .. }
+                | Self::PreSpherical
+                | Self::Crop { .. }
+                | Self::Flatten
+                | Self::PostSmartCrop { .. }
+                | Self::PostPointCrop { .. }
+                | Self::PostCircleCrop { .. }
+                | Self::PostMirror { .. }
+                | Self::PostSpherical
+        )
+    }
+
     pub(crate) fn has_conditional_z(self) -> bool {
         match self {
             Self::Spherical
@@ -397,6 +424,7 @@ impl VariationKind {
             | Self::Blur
             | Self::Elliptic { .. }
             | Self::Inversion { .. }
+            | Self::Modulus { .. }
             | Self::LazySusan { .. }
             | Self::JuliaN { .. } => true,
             Self::Linear3D
@@ -404,6 +432,7 @@ impl VariationKind {
             | Self::Glynnia
             | Self::Mobius { .. }
             | Self::Flatten
+            | Self::PrePostCirclize { .. }
             | Self::PrePostMobius { .. }
             | Self::PostSmartCrop { .. }
             | Self::PostPointCrop { .. }
@@ -472,6 +501,8 @@ impl VariationKind {
             Self::W { .. } => "w",
             Self::PreSpherical => "pre_spherical",
             Self::PlusRecip { .. } => "plusrecip",
+            Self::PrePostCirclize { .. } => "prepost_circlize",
+            Self::Modulus { .. } => "modulus",
             Self::PrePostMobius { .. } => "prepost_mobius",
             Self::Inversion { .. } => "inversion",
             Self::PostSmartCrop { .. } => "post_smartcrop",
@@ -1372,6 +1403,13 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "plusrecip",
                 "plusrecip_ar",
                 "plusrecip_ai",
+                "prepost_circlize",
+                "prepost_circlize_n",
+                "prepost_circlize_rotation",
+                "prepost_circlize_reverse",
+                "modulus",
+                "modulus_x",
+                "modulus_y",
                 "prepost_mobius",
                 "prepost_mobius_re_a",
                 "prepost_mobius_im_a",
@@ -1713,6 +1751,15 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             ("scry2", &["scry2_sides", "scry2_star", "scry2_circle"][..]),
             ("line", &["line_delta", "line_phi"][..]),
             ("plusrecip", &["plusrecip_ar", "plusrecip_ai"][..]),
+            (
+                "prepost_circlize",
+                &[
+                    "prepost_circlize_n",
+                    "prepost_circlize_rotation",
+                    "prepost_circlize_reverse",
+                ][..],
+            ),
+            ("modulus", &["modulus_x", "modulus_y"][..]),
             (
                 "prepost_mobius",
                 &[
@@ -2122,6 +2169,26 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     re: number(c, "plusrecip_ar", 4.0)?,
                     im: number(c, "plusrecip_ai", 0.0)?,
                 },
+                "prepost_circlize" => {
+                    let integer = |key, default| -> Result<i32, String> {
+                        let raw = number(c, key, default)?;
+                        Ok((raw.abs() + 0.5).copysign(raw) as i32)
+                    };
+                    VariationKind::PrePostCirclize {
+                        sides: f64::from(integer("prepost_circlize_n", 4.0)?.clamp(3, 50)),
+                        rotation: match c.attribute("prepost_circlize_rotation") {
+                            Some(v) => {
+                                finite(v, "prepost_circlize_rotation")? * std::f64::consts::PI
+                                    / 180.0
+                            }
+                            None => std::f64::consts::FRAC_PI_4,
+                        },
+                        reverse: integer("prepost_circlize_reverse", 0.0)? > 0,
+                    }
+                }
+                "modulus" => VariationKind::Modulus {
+                    limits: [number(c, "modulus_x", 0.2)?, number(c, "modulus_y", 0.5)?],
+                },
                 "prepost_mobius" => VariationKind::PrePostMobius {
                     coeffs: [
                         number(c, "prepost_mobius_re_a", 1.0)?,
@@ -2422,7 +2489,9 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             if let Some(index) = priorities.iter().position(|(name, _)| *name == attr.name()) {
                 let (name, priority) = priorities.remove(index);
                 let native = match kind {
-                    VariationKind::PrePostMobius { .. } => 2,
+                    VariationKind::PrePostCirclize { .. } | VariationKind::PrePostMobius { .. } => {
+                        2
+                    }
                     VariationKind::PreBlur
                     | VariationKind::PreCurl { .. }
                     | VariationKind::PreSpherical
@@ -2468,6 +2537,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                             | VariationKind::PreSpherical
                             | VariationKind::Crop { .. }
                             | VariationKind::Flatten
+                            | VariationKind::PrePostCirclize { .. }
                             | VariationKind::PrePostMobius { .. }
                             | VariationKind::PostSmartCrop { .. }
                             | VariationKind::PostPointCrop { .. }
@@ -2483,6 +2553,15 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "mobius_dragon_3D must be the sole ordinary variation on its transform".into(),
             );
         }
+        if variations
+            .iter()
+            .any(|v| matches!(v.kind, VariationKind::PrePostCirclize { .. }))
+            && (is_final || variations.iter().filter(|v| !v.kind.is_ordinary()).count() != 1)
+        {
+            return Err(
+                "prepost_circlize requires an ordinary xform and no other staged variations".into(),
+            );
+        }
         if weight < 0.
             || !(0.0..=1.0).contains(&color)
             || !(-1.0..=1.0).contains(&symmetry)
@@ -2496,6 +2575,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                             | VariationKind::PreSpherical
                             | VariationKind::Crop { .. }
                             | VariationKind::Flatten
+                            | VariationKind::PrePostCirclize { .. }
                             | VariationKind::PrePostMobius { .. }
                             | VariationKind::PostSmartCrop { .. }
                             | VariationKind::PostPointCrop { .. }
