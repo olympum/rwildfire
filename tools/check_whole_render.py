@@ -160,7 +160,36 @@ def check_solid(jdk, runtime_cp, work, export):
     print("solid-waves22: Rust batch replay matches the native raster byte-for-byte", flush=True)
     trace_provenance["trace_sha256"] = [oracle.sha256_file(p) for p in batch_traces]
     trace_provenance["rust_raster_sha256"] = oracle.sha256_file(rust_raster)
-    return {"status": "rust_raster_replay", "runs": results, "batches": trace_provenance}
+    probe = oracle.ROOT / "oracle/SolidShadingProbe.java"
+    shade_classes = work / "solid-shading-classes"
+    shade_classes.mkdir()
+    subprocess.run([jdk["javac"], "-proc:none", "-cp", runtime_cp, "-d", str(shade_classes), str(probe)],
+                   cwd=oracle.ROOT, check=True, timeout=120)
+    shade_cp = os.pathsep.join((str(shade_classes), runtime_cp))
+    shading = {"probe_sha256": oracle.sha256_file(probe), "trace_sha256": {}}
+    for variant, flame, source in (
+        ("fixture", scene, rust_raster),
+        ("edges", scene, rust_raster),
+        ("no-ao", work / "solid-no-ao.flame", work / "solid-no-ao.solid"),
+        ("no-shadows", work / "solid-no-shadows.flame", work / "solid-no-shadows.solid"),
+    ):
+        traces = []
+        for tag in ("a", "b"):
+            trace = work / f"solid-shading-{variant}-{tag}.bin"
+            home = trace.with_suffix(".home")
+            home.mkdir()
+            subprocess.run([java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", shade_cp,
+                            "SolidShadingProbe", str(flame), str(source), str(trace),
+                            *(["--edges"] if variant == "edges" else [])],
+                           cwd=oracle.ROOT, check=True, timeout=120)
+            traces.append(trace)
+        if traces[0].read_bytes() != traces[1].read_bytes():
+            raise oracle.OracleError(f"{variant}: solid shading differs across JVMs")
+        subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
+                        "check_java_solid_shading", "--", str(traces[0])],
+                       cwd=oracle.ROOT, check=True, timeout=120)
+        shading["trace_sha256"][variant] = [oracle.sha256_file(p) for p in traces]
+    return {"status": "rust_raster_replay", "runs": results, "batches": trace_provenance, "shading": shading}
 
 
 def check(source):
@@ -184,7 +213,7 @@ def check(source):
     linux_x86_64 = (host["system"], host["machine"]) == ("Linux", "x86_64")
     provenance = {
         "platform": host, "conditional_checks": {},
-        "suite": "whole-render-v79", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v80", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
