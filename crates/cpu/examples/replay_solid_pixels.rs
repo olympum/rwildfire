@@ -6,6 +6,9 @@ mod angle_reduce;
 #[path = "../src/fast_atan.rs"]
 mod fast_atan;
 #[allow(dead_code)]
+#[path = "../src/fast_ejulia.rs"]
+mod fast_ejulia;
+#[allow(dead_code)]
 #[path = "../src/fast_pow.rs"]
 mod fast_pow;
 #[allow(dead_code)]
@@ -18,11 +21,17 @@ mod fast_sqrt;
 #[path = "../src/filter.rs"]
 mod filter;
 #[allow(dead_code)]
+#[path = "../src/marsaglia.rs"]
+mod marsaglia;
+#[allow(dead_code)]
 #[path = "../src/saturation.rs"]
 mod saturation;
 #[allow(dead_code)]
 #[path = "../src/solid_pixels.rs"]
 mod solid_pixels;
+#[allow(dead_code)]
+#[path = "../src/solid_post_dof.rs"]
+mod solid_post_dof;
 #[allow(dead_code)]
 #[path = "../src/solid_shading.rs"]
 mod solid_shading;
@@ -57,6 +66,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         opacity: t.double(),
         saturation: t.double(),
     };
+    let bokeh = t.flag().then(|| solid_post_dof::Bokeh {
+        intensity: t.double(),
+        brightness: t.double(),
+        size: t.double(),
+        activation: t.double(),
+    });
     assert!(t.0.is_empty());
     let bytes = std::fs::read(args.next().ok_or("expected solid raster")?)?;
     let mut t = Trace(&bytes);
@@ -70,6 +85,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (width, height) = (dim(w), dim(h));
     let mut vis = Vec::new();
     let mut raster = Vec::new();
+    let mut distances = Vec::new();
     for _ in 0..w * h {
         let (has_color, has_normal, _, _, has_shadows) =
             (t.flag(), t.flag(), t.flag(), t.flag(), t.flag());
@@ -81,7 +97,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             t.double(),
             t.double(),
         );
-        assert_eq!(dof, 0.0, "DOF outside this replay");
+        assert!(dof.is_finite() && (0.0..=10.0).contains(&dof));
+        assert!(bokeh.is_some() || dof == 0.0, "unexpected DOF distance");
+        distances.push(dof);
         vis.extend((0..nlights).map(|_| t.double()));
         raster.push((has_color && has_normal).then_some((
             rgb,
@@ -111,17 +129,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     let render = SolidPixels {
         raster: &raster,
+        distances: &distances,
         stride: w,
         lighting: &lighting,
         filter: &filter,
         oversample,
     };
     let mut pixels = Vec::new();
+    let mut filtered_distances = Vec::new();
     for y in 0..height {
         for x in 0..width {
-            pixels.extend_from_slice(&tone.pixel(render.shade(x, y)));
+            let (solid, distance) = render.shade(x, y);
+            pixels.push(tone.pixel(solid));
+            filtered_distances.push(distance);
         }
     }
-    std::fs::write(args.next().ok_or("expected pixel output path")?, pixels)?;
+    if let Some(bokeh) = bokeh {
+        solid_post_dof::apply(width, height, &mut pixels, &filtered_distances, &bokeh);
+    }
+    std::fs::write(
+        args.next().ok_or("expected pixel output path")?,
+        pixels.as_flattened(),
+    )?;
     Ok(())
 }

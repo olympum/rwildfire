@@ -2,6 +2,11 @@
 // JWildfire 9.20 MarsagliaRandomGenerator translation; see NOTICE.md.
 pub(crate) struct Marsaglia(i32, i32);
 impl Marsaglia {
+    #[allow(dead_code)] // The post-DOF replay is not connected to the public renderer yet.
+    pub(crate) fn unseeded() -> Self {
+        Self(12_244_355, 34_384)
+    }
+
     pub(crate) fn seeded(seed: i64) -> Self {
         let u = (seed << 16) as i32;
         Self(u, u >> 16)
