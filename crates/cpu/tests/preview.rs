@@ -3,11 +3,9 @@ use rwildfire_cpu::{render, scene::parse, RenderRequest, PREVIEW_SEED};
 
 #[test]
 fn inactive_cellular_metadata_does_not_enable_weighting() {
-    let source = include_str!("../../../fixtures/waves22.flame").replace(
-        r#"waves22="0.75""#,
-        r#"waves22="0.75" wfield_type="CELLULAR_NOISE" wfield_color_intensity="0" wfield_noise_frequency="0.7224""#,
-    );
-    assert!(parse(&source).is_ok());
+    let source = include_str!("../../../fixtures/waves22.flame");
+    assert!(parse(source).is_ok());
+    assert_eq!(source.matches(r#"wfield_color_intensity="0""#).count(), 1);
     let active = source.replace(
         r#"wfield_color_intensity="0""#,
         r#"wfield_color_intensity="0.1""#,
