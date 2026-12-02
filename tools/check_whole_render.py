@@ -14,6 +14,7 @@ import tempfile
 import zlib
 
 import oracle
+from solid_batch_trace import compile_trace_raster
 
 
 WIDTH, HEIGHT, QUALITY, SEED = 160, 120, 20, 741103597
@@ -68,7 +69,8 @@ def write_backdrop(path, width, height, rgba=False):
                      + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
-def check_solid(java, runtime_cp, work):
+def check_solid(jdk, runtime_cp, work, export):
+    java = jdk["java"]
     scene = oracle.ROOT / "fixtures/solid-waves22.flame"
     bindings = struct.Struct(">5B12d")  # Five flags, ten fields, two visibility values.
     bits = struct.Struct(">5B12Q")
@@ -127,7 +129,38 @@ def check_solid(java, runtime_cp, work):
             raise oracle.OracleError(f"{tag}: expected changed solid fields {sorted(fields)} and different RGB; got fields {sorted(changed)}")
         print(f"solid-waves22 {tag}: changed fields {sorted(changed)} and decoded RGB", flush=True)
     print(f"solid-waves22: native raster ({results['a']['occupied']:,} occupied bins) and RGB match across JVMs", flush=True)
-    return {"status": "java_only", "runs": results}
+    trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
+    batch_traces = []
+    for tag in ("a", "b"):
+        prefix = work / f"solid-batches-{tag}"
+        home = prefix.with_suffix(".home")
+        home.mkdir()
+        batch = prefix.with_suffix(".batches")
+        subprocess.run([
+            java, "-Djava.awt.headless=true", f"-Duser.home={home}", f"-Drwildfire.solid.trace={batch}",
+            "-cp", trace_cp, "WholeRenderProbe", str(scene), str(prefix), str(WIDTH), str(HEIGHT),
+            str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--solid",
+        ], cwd=oracle.ROOT, check=True, timeout=120)
+        if prefix.with_suffix(".solid").read_bytes() != raster or prefix.with_suffix(".rgb").read_bytes() != rgb:
+            raise oracle.OracleError(f"{tag}: adding batch hooks changed native raster or RGB")
+        batch_traces.append(batch)
+    if batch_traces[0].read_bytes() != batch_traces[1].read_bytes():
+        raise oracle.OracleError("solid batch traces differ across fresh JVMs")
+    rust_raster = work / "solid-batches-rust.solid"
+    subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
+                    "replay_java_solid_batches", "--", str(batch_traces[0]), str(rust_raster)],
+                   cwd=oracle.ROOT, check=True, timeout=120)
+    candidate = rust_raster.read_bytes()
+    if candidate != raster:
+        if len(candidate) != len(raster) or candidate[:12] != raster[:12]:
+            raise oracle.OracleError("Rust solid batch replay produced a different raster layout")
+        first = next(i for i, (a, b) in enumerate(zip(candidate, raster, strict=True)) if a != b)
+        y, x = divmod((first - 12) // bindings.size, 164)
+        raise oracle.OracleError(f"Rust solid batch replay differs at ({x}, {y}), raster byte {first}")
+    print("solid-waves22: Rust batch replay matches the native raster byte-for-byte", flush=True)
+    trace_provenance["trace_sha256"] = [oracle.sha256_file(p) for p in batch_traces]
+    trace_provenance["rust_raster_sha256"] = oracle.sha256_file(rust_raster)
+    return {"status": "rust_raster_replay", "runs": results, "batches": trace_provenance}
 
 
 def check(source):
@@ -151,7 +184,7 @@ def check(source):
     linux_x86_64 = (host["system"], host["machine"]) == ("Linux", "x86_64")
     provenance = {
         "platform": host, "conditional_checks": {},
-        "suite": "whole-render-v78", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v79", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -945,7 +978,7 @@ def check(source):
         if name in ("complex-branches", "pre-waves22", "bipolar-ejulia", "fallback-gradient-map"):
             provenance["conditional_checks"][name] = "passed"
     if linux_x86_64:
-        provenance["solid_waves22"] = check_solid(jdk["java"], runtime_cp, work)
+        provenance["solid_waves22"] = check_solid(jdk, runtime_cp, work, export)
     else:
         provenance["solid_waves22"] = {"status": "not_applicable"}
         print("solid-waves22: Java-only check scoped to Linux x86-64", flush=True)

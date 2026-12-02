@@ -48,12 +48,15 @@ impl SolidGeometry {
     }
 
     // Java compares depths after narrowing to float; equal depth retains the first sample.
-    pub(crate) fn plot(&mut self, x: usize, y: usize, depth: f64, origin: [f64; 3]) {
+    pub(crate) fn plot(&mut self, x: usize, y: usize, depth: f64, origin: [f64; 3]) -> bool {
         let i = self.index(x, y);
         let depth = depth as f32;
         if depth > self.depth[i] {
             self.depth[i] = depth;
             self.origins[i] = origin.map(|v| v as f32);
+            true
+        } else {
+            false
         }
     }
 
