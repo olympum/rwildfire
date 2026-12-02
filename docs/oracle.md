@@ -16,7 +16,7 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
-## Production CPU stills: whole-render-v68
+## Production CPU stills: whole-render-v69
 
 On Linux x86-64, `complex-branches` checks `acoth` and `sqrt_atanh` in
 exact coordinate traces and pitched production stills with and without AA.
@@ -24,6 +24,8 @@ The Java coordinate probe initializes preserve-Z from the flame. The
 `fractional-preserve-z` coordinate fixture guards this setting with three
 transforms weighted 1, 1, and 0.2. Omitting preserve-Z changes z during
 warm-up and can change which transform is selected at the first trace point.
+
+`bwraps7` exercises cell-local distortion, gain normalization, and twist.
 
 `waves2-radial` exercises the radius-dependent fade, independent axes, and
 conditional preserve-Z under camera pitch.
