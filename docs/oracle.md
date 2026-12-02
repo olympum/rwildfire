@@ -25,8 +25,8 @@ The Java coordinate probe initializes preserve-Z from the flame. The
 transforms weighted 1, 1, and 0.2. Omitting preserve-Z changes z during
 warm-up and can change which transform is selected at the first trace point.
 
-`bipolar-ejulia` exercises Bipolar angle wrapping and final eJulia with a
-negative power and seeded branch selection on Linux x86-64. This is a
+`bipolar-ejulia` exercises multiple-turn Bipolar wrapping, ordinary eJulia
+with default power, and final eJulia with a negative power on Linux x86-64. This is a
 whole-render check, not a primitive-level bit identity claim for the host
 `acos`, `sinh`, and `cosh` used by CPU eJulia.
 

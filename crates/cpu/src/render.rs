@@ -1272,9 +1272,8 @@ impl Point {
                     };
                     let xmax = (sqrt(r2 + 1.0 + 2.0 * u) + sqrt(r2 + 1.0 - 2.0 * u)) * 0.5;
                     let xmax = if xmax < 1.0 { 1.0 } else { xmax };
-                    let mu = crate::java_log::log(
-                        crate::fast_sqrt::sqrt(crate::fast_pow::pow(xmax, 2.0) - 1.0) + xmax,
-                    ) / power_f;
+                    let mu = crate::java_log::log(crate::fast_sqrt::sqrt(xmax * xmax - 1.0) + xmax)
+                        / power_f;
                     let mut nu = (u / xmax).clamp(-1.0, 1.0).acos();
                     if ay < 0.0 {
                         nu *= -1.0;

@@ -1,7 +1,7 @@
 <flame name="Bipolar and eJulia" size="160 120" center="0 0" scale="50" cam_pitch="0.25" preserve_z="1" quality="20" oversample="1" filter="1.0" brightness="4.0" gamma="4.0" gamma_threshold="0.04" background="0.2 0.51 0.9" background_type="SINGLE_COLOR" bg_transparency="1" fg_opacity="1.2" vibrancy="0.82" saturation="1.23">
-  <xform weight="1" color="0.1" coefs="0.55 0.12 -0.12 0.55 -0.48 -0.22" waves22="0.75" waves22_fx_priority="-1" waves22_freqx="8.7" waves22_freqy="10.3" waves22_modex="1.7" waves22_modey="0.8" waves22_powerx="2.9" waves22_powery="1.9999999999999998" bipolar="0.25" bipolar_shift="1.7" post="0.85 0.19 -0.27 0.74 -0.18 0.13" />
-  <xform weight="1.2" color="0.9" coefs="0.52 -0.16 0.16 0.52 0.45 -0.25" waves22="0.8" waves22_fx_priority="-1" yzCoefs="1 0 0 1 0 2.4" bipolar="0.45" bipolar_shift="-1.6" post="1 0 0 1 0.00000001 0" />
-  <xform weight="0.9" color="0.5" coefs="0.58 0.09 -0.09 0.58 0.05 0.45" linear3D="1" />
+  <xform weight="1" color="0.1" coefs="0.55 0.12 -0.12 0.55 -0.48 -0.22" waves22="0.75" waves22_fx_priority="-1" waves22_freqx="8.7" waves22_freqy="10.3" waves22_modex="1.7" waves22_modey="0.8" waves22_powerx="2.9" waves22_powery="1.9999999999999998" bipolar="0.25" bipolar_shift="3.3" post="0.85 0.19 -0.27 0.74 -0.18 0.13" />
+  <xform weight="1.2" color="0.9" coefs="0.52 -0.16 0.16 0.52 0.45 -0.25" waves22="0.8" waves22_fx_priority="-1" yzCoefs="1 0 0 1 0 2.4" bipolar="0.45" bipolar_shift="-3.4" post="1 0 0 1 0.00000001 0" />
+  <xform weight="0.9" color="0.5" coefs="0.58 0.09 -0.09 0.58 0.05 0.45" linear3D="0.92" eJulia="0.08" />
   <finalxform weight="0" eJulia="0.8" eJulia_power="-3.6" coefs="0.85 0.18 -0.18 0.85 0.1 0.13" />
   <palette count="256" format="RGB">
 0000000101010202020303030404040505050606060707070808080909090A0A0A0B0B0B0C0C0C0D0D0D0E0E0E0F0F0F
