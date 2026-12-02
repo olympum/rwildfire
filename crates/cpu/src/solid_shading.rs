@@ -2,9 +2,48 @@
 // Port of JWildfire 9.20 LogDensityFilter.addSolidColors and COSA materials
 // (Andreas Maschke, LGPL-2.1-or-later). Reflection maps are outside this slice.
 use crate::{
-    fast_pow::pow,
+    fast_pow::{exp, log, pow},
     fast_sin::{cos, sin},
 };
+
+// ODK has distinct square, signed-zero and negative-base paths.
+fn specular_pow(base: f64, exponent: f64) -> f64 {
+    if exponent == 2.0 {
+        return base * base;
+    }
+    if base > 0.0 || exponent == 0.0 || exponent == 1.0 {
+        return pow(base, exponent);
+    }
+    let odd = exponent.abs() % 2.0 == 1.0;
+    if base == 0.0 {
+        return if exponent.is_nan() {
+            f64::NAN
+        } else if exponent < 0.0 {
+            if odd {
+                1.0 / base
+            } else {
+                f64::INFINITY
+            }
+        } else if odd {
+            base
+        } else {
+            0.0
+        };
+    }
+    if base == f64::NEG_INFINITY && !exponent.is_nan() {
+        let magnitude = if exponent < 0.0 { 0.0 } else { f64::INFINITY };
+        return if odd { -magnitude } else { magnitude };
+    }
+    if exponent.fract() != 0.0 && !exponent.is_infinite() {
+        return f64::NAN;
+    }
+    let positive = exp(exponent * log(-base));
+    if odd {
+        -positive
+    } else {
+        positive
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Material {
@@ -105,8 +144,9 @@ impl Lighting {
                 ambient -= a;
                 diffuse -= a * affect_diffuse;
             }
-            ambient = ambient.max(0.0);
-            diffuse = diffuse.max(0.0);
+            let nonnegative = |v| if v <= 0.0 { 0.0 } else { v };
+            ambient = nonnegative(ambient);
+            diffuse = nonnegative(diffuse);
             let obj: [f64; 3] = std::array::from_fn(|i| surface.rgb[i] * self.balance[i] * scale);
             let mut raw = obj.map(|v| v * (ambient * avg));
             for (i, light) in self.lights.iter().enumerate() {
@@ -124,7 +164,8 @@ impl Lighting {
                     let reflected = [x - 2.0 * dot * nx, y - 2.0 * dot * ny, z - 2.0 * dot * nz];
                     let vr = 0.0 * reflected[0] + 0.0 * reflected[1] + reflected[2];
                     if vr < 1e-8 {
-                        let amount = vis * pow(-vr, m.exponent) * m.phong * light.intensity;
+                        let amount =
+                            vis * specular_pow(-vr, m.exponent) * m.phong * light.intensity;
                         for (dst, src) in raw.iter_mut().zip(m.phong_rgb) {
                             *dst += src * amount;
                         }

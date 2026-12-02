@@ -102,7 +102,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(rgb) = actual {
             shaded += 1;
             assert_eq!(
-                rgb.map(f64::to_bits),
+                rgb.map(|v| if v.is_nan() {
+                    0x7ff8_0000_0000_0000
+                } else {
+                    v.to_bits()
+                }),
                 colors.map(f64::to_bits),
                 "shading row {i}, material {material}, Java {colors:?}, Rust {rgb:?}"
             );

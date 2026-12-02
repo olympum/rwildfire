@@ -169,6 +169,7 @@ def check_solid(jdk, runtime_cp, work, export):
     shading = {"probe_sha256": oracle.sha256_file(probe), "trace_sha256": {}}
     for variant, flame, source in (
         ("fixture", scene, rust_raster),
+        ("edges", scene, rust_raster),
         ("no-ao", work / "solid-no-ao.flame", work / "solid-no-ao.solid"),
         ("no-shadows", work / "solid-no-shadows.flame", work / "solid-no-shadows.solid"),
     ):
@@ -178,7 +179,8 @@ def check_solid(jdk, runtime_cp, work, export):
             home = trace.with_suffix(".home")
             home.mkdir()
             subprocess.run([java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", shade_cp,
-                            "SolidShadingProbe", str(flame), str(source), str(trace)],
+                            "SolidShadingProbe", str(flame), str(source), str(trace),
+                            *(["--edges"] if variant == "edges" else [])],
                            cwd=oracle.ROOT, check=True, timeout=120)
             traces.append(trace)
         if traces[0].read_bytes() != traces[1].read_bytes():

@@ -15,6 +15,18 @@ public final class SolidShadingProbe {
     Flame flame = new FlameReader(Prefs.getPrefs()).readFlames(args[0]).get(0);
     SolidRenderSettings s = flame.getSolidRenderSettings();
     if (!s.isSolidRenderingEnabled()) throw new IllegalArgumentException("expected solid flame");
+    boolean edges = args.length == 4 && args[3].equals("--edges");
+    if (edges) {
+      flame.setBalanceRed(0.8); flame.setBalanceGreen(1.17); flame.setBalanceBlue(0.93);
+      MaterialSettings second = new MaterialSettings();
+      second.setAmbient(0.81); second.setDiffuse(0.48); second.setPhong(0.9); second.setPhongSize(7.5);
+      second.setPhongRed(0.6); second.setPhongGreen(0.9); second.setPhongBlue(0.34);
+      second.setReflMapIntensity(0.2);
+      s.getMaterials().add(second);
+      s.getLights().get(0).setAzimuth(90.0);
+      s.getLights().get(0).setRed(0.72);
+      s.getLights().get(1).setAltitude(-55.0);
+    }
     LogDensityFilter filter = new LogDensityFilter(flame, new MarsagliaRandomGenerator());
     RasterFloatIntForSolidRendering raster = new RasterFloatIntForSolidRendering();
     raster.notifyInit(new LightViewCalculator(flame));
@@ -40,7 +52,7 @@ public final class SolidShadingProbe {
         doubles(out, m.getAmbient(), m.getDiffuse(), m.getPhong(), m.getPhongSize(), m.getPhongRed(), m.getPhongGreen(), m.getPhongBlue(), m.getReflMapIntensity());
       }
       double[] controls = {-1.0, 0.0, 0.005, 0.25, 0.995, 1.0, 1.25, 1.995, 2.0, 4.0};
-      out.writeInt(w * h + controls.length * 2);
+      out.writeInt(w * h + controls.length * 2 + (edges ? 2 : 0));
       RasterPoint p = new RasterPoint(lights);
       for (int i = 0; i < w * h; i++) {
         in.readBoolean(); p.hasNormals = in.readBoolean(); in.readBoolean(); in.readBoolean(); p.hasShadows = in.readBoolean();
@@ -57,6 +69,13 @@ public final class SolidShadingProbe {
         p.hasShadows = hasShadows;
         for (int i = 0; i < lights; i++) p.visibility[i] = 0.1 + 0.15 * i;
         for (double m : controls) { p.material = m; capture(out, filter, add, p, lights, 0.375); }
+      }
+      if (edges) {
+        // At azimuth 90 the first light reflects a tiny positive view dot.
+        p.nx = p.ny = 0.0; p.nz = 1.0; p.ao = 0;
+        p.solidRed = p.solidGreen = p.solidBlue = 0.0;
+        p.material = 0.0; capture(out, filter, add, p, lights, 1.0);
+        p.material = 1.0; capture(out, filter, add, p, lights, 1.0);
       }
     }
   }
