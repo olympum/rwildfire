@@ -66,6 +66,7 @@ def capture(source, quality_500):
     log_probe = oracle.ROOT / "oracle/JitterLogProbe.java"
     ejulia_probe = oracle.ROOT / "oracle/EJuliaMathProbe.java"
     fast_shadow_probe = oracle.ROOT / "oracle/FastShadowProbe.java"
+    solid_camera_probe = oracle.ROOT / "oracle/SolidCameraProbe.java"
     solid_ao_probe = oracle.ROOT / "oracle/SolidAoProbe.java"
     solid_geometry_probe = oracle.ROOT / "oracle/SolidGeometryProbe.java"
     cubic_probe = oracle.ROOT / "oracle/CubicNoiseProbe.java"
@@ -74,7 +75,7 @@ def capture(source, quality_500):
     cp = oracle.classpath(export)
     subprocess.run([
         jdk["javac"], "-encoding", "ISO-8859-1", "-proc:none", "-cp", cp,
-        "-sourcepath", str(export / "src"), "-d", str(classes), str(probe), str(image_probe), str(raster_probe), str(trig_probe), str(pow_probe), str(log_probe), str(ejulia_probe), str(simplex_probe), str(cellular_probe), str(cubic_probe), str(solid_geometry_probe), str(solid_ao_probe), str(fast_shadow_probe),
+        "-sourcepath", str(export / "src"), "-d", str(classes), str(probe), str(image_probe), str(raster_probe), str(trig_probe), str(pow_probe), str(log_probe), str(ejulia_probe), str(simplex_probe), str(cellular_probe), str(cubic_probe), str(solid_geometry_probe), str(solid_ao_probe), str(fast_shadow_probe), str(solid_camera_probe),
     ], cwd=oracle.ROOT, check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     host = {"system": platform.system(), "machine": platform.machine()}
@@ -198,6 +199,25 @@ def capture(source, quality_500):
                                      "trace_sha256": [oracle.sha256_file(p) for p in shadow_traces]}
     else:
         provenance["conditional_checks"]["fast_shadows"] = "not_applicable"
+    if linux_x86_64:
+        camera_traces = []
+        for tag in ("a", "b"):
+            trace = work / f"solid-camera-{tag}.bin"
+            home = trace.with_suffix(".home")
+            home.mkdir()
+            subprocess.run([jdk["java"], "-Djava.awt.headless=true", f"-Duser.home={home}",
+                            "-cp", runtime_cp, "SolidCameraProbe", str(trace)],
+                           cwd=oracle.ROOT, check=True, timeout=120)
+            camera_traces.append(trace)
+        if camera_traces[0].read_bytes() != camera_traces[1].read_bytes():
+            raise oracle.OracleError("solid camera traces differ across fresh JVMs")
+        subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
+                        "check_java_solid_camera", "--", str(camera_traces[0])],
+                       cwd=oracle.ROOT, check=True, timeout=120)
+        provenance["solid_camera"] = {"probe_sha256": oracle.sha256_file(solid_camera_probe),
+                                      "trace_sha256": [oracle.sha256_file(p) for p in camera_traces]}
+    else:
+        provenance["conditional_checks"]["solid_camera"] = "not_applicable"
     if linux_x86_64:
         log_trace = work / "jitter-log.bin"
         with log_trace.open("wb") as stdout:

@@ -1,5 +1,6 @@
 mod angle_reduce;
 pub mod backdrop;
+mod camera_matrix;
 pub use backdrop::BackdropImage;
 mod cellular_noise;
 mod cubic_noise;

@@ -37,6 +37,10 @@ receiver visibility against two fresh Java traces. It covers the 40,960-point
 map warmup, the dropped initialization sample, subsequent depth updates, and
 noncasting and partially shadowed lights. It does not enable Rust solid rendering.
 
+On Linux x86-64 the solid camera oracle compares accepted scaled XY,
+scaled depth, focus distance, and rejections against two fresh Java traces.
+This covers camera geometry, not orbit generation, jitter, or light batches.
+
 ## Production CPU stills: whole-render-v82
 
 On Linux x86-64, `solid-waves22` first checks pinned Java repeatability. It
