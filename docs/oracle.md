@@ -16,7 +16,7 @@ The checkout is external. Nothing from upstream is vendored into this
 repository. `prepare` fetches the pinned commit into an ignored bare cache by
 default, or accepts an explicit clean checkout with `--source`.
 
-## Production CPU stills: whole-render-v70
+## Production CPU stills: whole-render-v71
 
 On Linux x86-64, `complex-branches` checks `acoth` and `sqrt_atanh` in
 exact coordinate traces and pitched production stills with and without AA.
@@ -24,6 +24,11 @@ The Java coordinate probe initializes preserve-Z from the flame. The
 `fractional-preserve-z` coordinate fixture guards this setting with three
 transforms weighted 1, 1, and 0.2. Omitting preserve-Z changes z during
 warm-up and can change which transform is selected at the first trace point.
+
+`bipolar-ejulia` exercises Bipolar angle wrapping and final eJulia with a
+negative power and seeded branch selection on Linux x86-64. This is a
+whole-render check, not a primitive-level bit identity claim for the host
+`acos`, `sinh`, and `cosh` used by CPU eJulia.
 
 `pre-waves22` exercises foreground priority -1, conditional affine Z, and
 Acosh’s seeded sign choice.
