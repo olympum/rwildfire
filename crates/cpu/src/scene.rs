@@ -216,6 +216,15 @@ pub enum VariationKind {
         inner: f64,
         outer: f64,
     },
+    WaveBlur {
+        count: i32,
+        phase: f64,
+        amplitude_z: f64,
+        damping_z: f64,
+        direct_color: bool,
+        color_scale: f64,
+        color_offset: f64,
+    },
     DcCarpet {
         origin: f64,
     },
@@ -390,6 +399,7 @@ impl VariationKind {
             | Self::Hemisphere
             | Self::Curl3D { .. }
             | Self::Crop { .. }
+            | Self::WaveBlur { .. }
             | Self::PreWaves22(_)
             | Self::PreBlur
             | Self::PreCurl { .. }
@@ -432,6 +442,7 @@ impl VariationKind {
             Self::MobiusDragon { .. } => "mobius_dragon_3D",
             Self::Xerf => "xerf",
             Self::Glynnia => "glynnia",
+            Self::WaveBlur { .. } => "waveblur_wf",
             Self::DcCarpet { .. } => "dc_carpet",
             Self::Waves2Radial { .. } => "waves2_radial",
             Self::Waves22(_) | Self::PreWaves22(_) => "waves22",
@@ -1281,6 +1292,14 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "pre_crop_zero",
                 "xerf",
                 "glynnia",
+                "waveblur_wf",
+                "waveblur_wf_count",
+                "waveblur_wf_phase",
+                "waveblur_wf_amplitude_z",
+                "waveblur_wf_damping_z",
+                "waveblur_wf_direct_color",
+                "waveblur_wf_color_scale",
+                "waveblur_wf_color_offset",
                 "dc_carpet",
                 "dc_carpet_origin",
                 "waves2_radial",
@@ -1748,6 +1767,18 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     "post_mirror_wf_zcolorshift",
                 ][..],
             ),
+            (
+                "waveblur_wf",
+                &[
+                    "waveblur_wf_count",
+                    "waveblur_wf_phase",
+                    "waveblur_wf_amplitude_z",
+                    "waveblur_wf_damping_z",
+                    "waveblur_wf_direct_color",
+                    "waveblur_wf_color_scale",
+                    "waveblur_wf_color_offset",
+                ][..],
+            ),
             ("dc_carpet", &["dc_carpet_origin"][..]),
             (
                 "waves2_radial",
@@ -2173,6 +2204,21 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                             number(c, "post_mirror_wf_ycolorshift", 0.0)?,
                             number(c, "post_mirror_wf_zcolorshift", 0.0)?,
                         ],
+                    }
+                }
+                "waveblur_wf" => {
+                    let integer = |key, default| -> Result<i32, String> {
+                        let raw = number(c, key, default)?;
+                        Ok((raw.abs() + 0.5).copysign(raw) as i32)
+                    };
+                    VariationKind::WaveBlur {
+                        count: integer("waveblur_wf_count", 5.0)?.max(1),
+                        phase: number(c, "waveblur_wf_phase", 0.0)?,
+                        amplitude_z: number(c, "waveblur_wf_amplitude_z", 0.5)?,
+                        damping_z: number(c, "waveblur_wf_damping_z", 0.0)?.max(0.0),
+                        direct_color: integer("waveblur_wf_direct_color", 0.0)? > 0,
+                        color_scale: number(c, "waveblur_wf_color_scale", 0.5)?,
+                        color_offset: number(c, "waveblur_wf_color_offset", 0.0)?,
                     }
                 }
                 "dc_carpet" => VariationKind::DcCarpet {

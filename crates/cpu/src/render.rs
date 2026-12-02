@@ -1137,6 +1137,37 @@ impl Point {
                     x += amount * (rng.next() - 0.5);
                     y += amount * (rng.next() - 0.5);
                 }
+                VariationKind::WaveBlur {
+                    count,
+                    phase,
+                    amplitude_z,
+                    damping_z,
+                    direct_color,
+                    color_scale,
+                    color_offset,
+                } => {
+                    use crate::fast_ejulia::acos;
+                    use crate::fast_sin::{cos, sin};
+                    use std::f64::consts::{PI, TAU};
+                    let angle = rng.next() * TAU;
+                    let sample = 1.0 - 2.0 * rng.next();
+                    let signed = if rng.next() < 0.5 { sample } else { -sample };
+                    let band = ((rng.next() * f64::from(count)) as i32).min(count - 1) + 1;
+                    let radius = (acos(signed) - f64::from(band) * PI + phase)
+                        * (amount / (f64::from(count) * PI));
+                    x += radius * cos(angle);
+                    y += radius * sin(angle);
+                    if direct_color {
+                        color = (acos(sample) * color_scale + color_offset).clamp(0.0, 1.0);
+                    }
+                    if amplitude_z != 0.0 {
+                        let mut height = (cos(sample) - 0.5) * amplitude_z;
+                        if damping_z > 1e-300 {
+                            height *= crate::fast_ejulia::exp(radius * damping_z);
+                        }
+                        z += amount * height;
+                    }
+                }
                 VariationKind::DcCarpet { origin } => {
                     let x0: i32 = if rng.next() < 0.5 { -1 } else { 1 };
                     let y0: i32 = if rng.next() > 0.5 { -1 } else { 1 };
