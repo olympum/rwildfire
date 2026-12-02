@@ -194,11 +194,18 @@ def check_solid(jdk, runtime_cp, work, export):
                                      'oversample="2" filter="0.5" filter_kernel="GAUSSIAN"'), encoding="utf-8")
     if gaussian.read_text(encoding="utf-8") == text:
         raise oracle.OracleError("expected solid Gaussian fixture settings")
-    # The Gaussian control uses its own native raster rather than fixture batches.
+    dof = work / "solid-post-dof.flame"
+    dof.write_text(gaussian.read_text(encoding="utf-8").replace(
+        "<flame ", '<flame cam_dof="0.35" new_dof="1" focus_z="5.0" post_bokeh_filter_kernel="SINEPOW15" '
+        'post_bokeh_intensity="0.005" post_bokeh_brightness="1.0" '
+        'post_bokeh_size="2.0" post_bokeh_activation="0.2" ', 1), encoding="utf-8")
+    # The Gaussian and post-DOF controls use native rasters.
     pixel_proof = {}
+    gaussian_rgb = None
     for variant, flame, source, expected in (
         ("fixture", scene, rust_raster, rgb),
         ("gaussian", gaussian, None, None),
+        ("post-dof", dof, None, None),
     ):
         captures = []
         for tag in ("a", "b"):
@@ -225,6 +232,10 @@ def check_solid(jdk, runtime_cp, work, export):
                        cwd=oracle.ROOT, check=True, timeout=120)
         if output.read_bytes() != captures[0][2]:
             raise oracle.OracleError(f"{variant}: Rust solid pixel replay differs from decoded Java RGB")
+        if variant == "post-dof" and captures[0][2] == gaussian_rgb:
+            raise oracle.OracleError("post-DOF control did not change decoded RGB")
+        if variant == "gaussian":
+            gaussian_rgb = captures[0][2]
         pixel_proof[variant] = {"settings_sha256": oracle.sha256_file(stem.with_suffix(".settings")),
                                 "rgb_sha256": oracle.sha256_file(output)}
         print(f"solid-waves22 {variant}: Rust pixel replay matches decoded Java RGB byte-for-byte", flush=True)
@@ -253,7 +264,7 @@ def check(source):
     linux_x86_64 = (host["system"], host["machine"]) == ("Linux", "x86_64")
     provenance = {
         "platform": host, "conditional_checks": {},
-        "suite": "whole-render-v81", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v82", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,

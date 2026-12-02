@@ -40,18 +40,20 @@ impl Tone {
 
 pub(crate) struct SolidPixels<'a, 'b> {
     pub(crate) raster: &'a [Option<Surface<'b>>],
+    pub(crate) distances: &'a [f64],
     pub(crate) stride: usize,
     pub(crate) lighting: &'a Lighting,
     pub(crate) filter: &'a Kernel,
     pub(crate) oversample: usize,
 }
 impl SolidPixels<'_, '_> {
-    pub(crate) fn shade(&self, x: usize, y: usize) -> Option<([f64; 3], f64)> {
+    pub(crate) fn shade(&self, x: usize, y: usize) -> (Option<([f64; 3], f64)>, f64) {
         let os = self.oversample;
         let border = self.filter.border(os);
         let mut rgb = [0.0; 3];
         let mut coverage = 0.0;
         let mut count = 0;
+        let mut distance = 0.0;
         let mut add = |x: usize, y: usize, weight| {
             if x >= self.stride {
                 return;
@@ -64,12 +66,13 @@ impl SolidPixels<'_, '_> {
                     *sum += v;
                 }
                 coverage += weight;
+                distance += weight * self.distances[y * self.stride + x];
                 count += 1;
             }
         };
         for (sx, sy, weight) in self.filter.taps(x * os, y * os, border) {
             add(sx, sy, weight / (os * os) as f64);
         }
-        (count > 0).then_some((rgb, coverage))
+        ((count > 0).then_some((rgb, coverage)), distance)
     }
 }

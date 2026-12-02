@@ -75,10 +75,18 @@ public final class SolidShadingProbe {
             break;
           default: throw new IllegalArgumentException("unsupported background");
         }
-        if (flame.getCamDOF() > 1e-8 || flame.isBGTransparency() || flame.hasBGTransforms() || !flame.getBGImageFilename().isEmpty()) {
-          throw new IllegalArgumentException("DOF, transparency and background transforms/images are outside pixel replay");
+        if (flame.isBGTransparency() || flame.hasBGTransforms() || !flame.getBGImageFilename().isEmpty()) {
+          throw new IllegalArgumentException("Transparency and background transforms/images are outside pixel replay");
         }
         doubles(out, flame.getGamma(), flame.getForegroundOpacity(), flame.getSaturation());
+        boolean dof = flame.getCamDOF() > 1e-8;
+        out.writeBoolean(dof);
+        if (dof) {
+          if (!s.getPostBokehFilterKernel().name().equals("SINEPOW15")) {
+            throw new IllegalArgumentException("expected SINEPOW15 post-DOF");
+          }
+          doubles(out, s.getPostBokehIntensity(), s.getPostBokehBrightness(), s.getPostBokehSize(), s.getPostBokehActivation());
+        }
         return;
       }
       double[] controls = {-1.0, 0.0, 0.005, 0.25, 0.995, 1.0, 1.25, 1.995, 2.0, 4.0};
