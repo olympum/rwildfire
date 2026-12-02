@@ -26,9 +26,9 @@ transforms weighted 1, 1, and 0.2. Omitting preserve-Z changes z during
 warm-up and can change which transform is selected at the first trace point.
 
 `bipolar-ejulia` exercises multiple-turn Bipolar wrapping, ordinary eJulia
-with default power, and final eJulia with a negative power on Linux x86-64. This is a
-whole-render check, not a primitive-level bit identity claim for the host
-`acos`, `sinh`, and `cosh` used by CPU eJulia.
+with default power, and final eJulia with a negative power on Linux x86-64. The CPU scene gate
+also compares eJulia’s pinned `acos`, `sinh`, and `cosh` bit patterns over
+seeded and boundary inputs.
 
 `pre-waves22` exercises foreground priority -1, conditional affine Z, and
 Acosh’s seeded sign choice.

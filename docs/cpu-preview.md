@@ -95,8 +95,9 @@ most 4. `waves22` can precede `swirl3D_wf` in this background pass with
 explicit `waves22_fx_priority="-1"`; active weighting fields and other
 background variations remain unsupported.
 
-Ordinary `waves22` and `waves2_radial` use native priority and conditional
-preserve-Z. `waves2_radial` fades its displacement between two radii. Foreground
+`waves2_radial` uses native priority and conditional preserve-Z. Foreground
+`waves22` supports native priority and explicit `-1`, which adds to the live
+affine coordinates before ordinary variations. `waves2_radial` fades its displacement between two radii. Foreground
 `dc_carpet` reapplies the XY affine after its random offsets and overwrites
 transform color; `NONE` retains the plotted palette color. Its `origin` defaults
 to 1 and preserve-Z is conditional.
@@ -104,8 +105,9 @@ The foreground supports standard `inversion` with shape 5 or 6 and the
 circular, static mode of `post_smartcrop` without edge, offset or scatter.
 
 `separation` is supported with native priority and conditional preserve-Z.
-`acoth` and `sqrt_atanh` use the pinned Java complex logarithm on Linux x86-64
-and are rejected on other platforms.
+`acosh`, `acoth`, `sqrt_atanh`, `bipolar`, and `eJulia` use Java-compatible
+math on Linux x86-64 and are rejected on other platforms. `eJulia` defaults to
+power 2 and rejects powers that round to zero.
 `mobius_dragon_3D` supports ordinary and final transforms as their sole
 ordinary variation, with supported pre/post variations allowed.
 
@@ -147,8 +149,9 @@ The gate records the original and modified input hashes.
 previous color (initially black). Missing or `UNSET` means diffusion on
 ordinary transforms and none on final transforms. Finals may change the
 plotted color without changing the orbit color. Other modes are rejected. A supported variation may explicitly specify its
-native `*_fx_priority`. Overrides and priority fields without their
-corresponding supported variation are rejected.
+native `*_fx_priority`. Apart from the documented Waves22 pre-stage override,
+non-native priorities and priority fields without their corresponding variation
+are rejected.
 For ordinary and final transforms, `material` and `material_speed` may be
 omitted or set to finite zero. Nonzero material settings and solid rendering
 remain unsupported.

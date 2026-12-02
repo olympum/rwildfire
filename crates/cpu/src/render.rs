@@ -1274,14 +1274,14 @@ impl Point {
                     let xmax = if xmax < 1.0 { 1.0 } else { xmax };
                     let mu = crate::java_log::log(crate::fast_sqrt::sqrt(xmax * xmax - 1.0) + xmax)
                         / power_f;
-                    let mut nu = (u / xmax).clamp(-1.0, 1.0).acos();
+                    let mut nu = crate::fast_ejulia::acos((u / xmax).clamp(-1.0, 1.0));
                     if ay < 0.0 {
                         nu *= -1.0;
                     }
                     let nu = nu / power_f
                         + std::f64::consts::TAU / power_f * (rng.next() * power_f).floor();
-                    x += amount * mu.cosh() * crate::fast_sin::cos(nu);
-                    y += amount * mu.sinh() * crate::fast_sin::sin(nu);
+                    x += amount * crate::fast_ejulia::cosh(mu) * crate::fast_sin::cos(nu);
+                    y += amount * crate::fast_ejulia::sinh(mu) * crate::fast_sin::sin(nu);
                 }
                 VariationKind::Acosh => {
                     let re = ax * ax - ay * ay - 1.0;
