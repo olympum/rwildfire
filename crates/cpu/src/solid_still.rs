@@ -13,6 +13,7 @@ pub(crate) fn render_resolved(
     stride: usize,
     filter: &filter::Kernel,
     settings: &pixel_xml::PixelSettings,
+    bokeh: Option<&crate::solid_post_dof::Bokeh>,
 ) -> Vec<[u8; 3]> {
     let nlights = settings.lighting.lights.len();
     let surfaces: Vec<_> = raster
@@ -39,10 +40,13 @@ pub(crate) fn render_resolved(
         filter,
         oversample: settings.oversample,
     }
-    .render(dimensions, &settings.tone, None)
+    .render(dimensions, &settings.tone, bokeh)
 }
 
 struct RasterSettings {
+    dof: f64,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    focus: Option<crate::solid_camera::Focus>,
     ao_enabled: bool,
     ao: solid_ao::AoSettings,
     lights: [[f64; 3]; 2],
@@ -57,7 +61,7 @@ impl RasterSettings {
         for size in dims {
             out.extend((size as u32).to_be_bytes());
         }
-        out.extend(0.0_f64.to_be_bytes());
+        out.extend(self.dof.to_be_bytes());
         out.extend((oversample as u32).to_be_bytes());
         out.push(u8::from(self.ao_enabled));
         for v in [self.ao.search_radius, self.ao.blur_radius, self.ao.falloff] {
@@ -124,7 +128,29 @@ fn raster_settings(
             real(&format!("sld_render_light_shadow_intensity{i}"), 0.8)?,
         ];
     }
+    let dof = real("cam_dof", 0.0)?;
+    if dof != 0.0
+        && (!(1e-8..=1.0).contains(&dof)
+            || root.attribute("new_dof") != Some("1")
+            || real("cam_dof_exponent", 2.0)? != 2.0)
+    {
+        return Err("active camera depth of field requires new exponent-two focus".into());
+    }
+    let area = real("cam_dof_area", 0.5)?;
+    let center = [
+        real("cam_xfocus", 0.0)?,
+        real("cam_yfocus", 0.0)?,
+        real("cam_zfocus", 0.0)?,
+    ];
+    if dof != 0.0 && !(0.0..=1.0).contains(&area) {
+        return Err("unsupported focus area".into());
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    let _ = center;
     Ok(RasterSettings {
+        dof,
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        focus: (dof != 0.0).then_some(crate::solid_camera::Focus { center, area }),
         ao_enabled,
         ao,
         lights,
@@ -156,7 +182,7 @@ fn prepare(xml: &str) -> Result<Prepared, Error> {
     {
         return Err("expected FAST shadows with two lights, first casting".into());
     }
-    let scene = scene::parse_still_root(root, true, true, |key, _| {
+    let scene = scene::parse_still_root(root, true, true, true, |key, _| {
         // These settings are parsed or used by the downstream native
         // raster/pixel replay, not by the direct orbit sampler.
         const GLOBAL: &[&str] = &[
@@ -233,7 +259,32 @@ pub fn render_solid_oracle(xml: &str, raster_output: impl Write) -> Result<Vec<[
     let [altitude, azimuth, intensity] = config.lights[0];
     let project = || solid_shadow::LightProjection::new(altitude, azimuth);
     let lights = [Some(project()), None];
-    let pixels = pixel_xml::resolve(xml)?;
+    let pixels = pixel_xml::resolve(xml, true)?;
+    let doc = roxmltree::Document::parse(xml)?;
+    let root = doc.root_element();
+    let bokeh = if config.dof != 0.0 {
+        if !matches!(
+            root.attribute("post_bokeh_filter_kernel"),
+            None | Some("SINEPOW15")
+        ) {
+            return Err("unsupported post-bokeh filter kernel".into());
+        }
+        let value = |key, default, max| -> Result<f64, Error> {
+            let v = root.attribute(key).map_or(Ok(default), str::parse)?;
+            if !(0.0..=max).contains(&v) {
+                return Err(format!("unsupported {key}").into());
+            }
+            Ok(v)
+        };
+        Some(crate::solid_post_dof::Bokeh {
+            intensity: value("post_bokeh_intensity", 0.005, 1.0)?,
+            brightness: value("post_bokeh_brightness", 1.0, 16.0)?,
+            size: value("post_bokeh_size", 2.0, 8.0)?,
+            activation: value("post_bokeh_activation", 0.2, 1.0)?,
+        })
+    } else {
+        None
+    };
     let filter = pixels.kernel.build(pixels.radius, pixels.oversample);
     if pixels.oversample != settings.oversample
         || filter.border(pixels.oversample) != settings.border
@@ -258,6 +309,8 @@ pub fn render_solid_oracle(xml: &str, raster_output: impl Write) -> Result<Vec<[
     render::sample_solid(
         &scene,
         &lights,
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        config.focus,
         |hits| {
             let mut r = raster.borrow_mut();
             for &hit in hits {
@@ -273,10 +326,17 @@ pub fn render_solid_oracle(xml: &str, raster_output: impl Write) -> Result<Vec<[
     )?;
     let raster = raster.into_inner().finish(
         config.ao_enabled.then_some(&config.ao),
-        0.0,
+        config.dof,
         settings.oversample,
     );
-    let rgb = render_resolved(&raster, [160, 120], dims[0], &filter, &pixels);
+    let rgb = render_resolved(
+        &raster,
+        [160, 120],
+        dims[0],
+        &filter,
+        &pixels,
+        bokeh.as_ref(),
+    );
     write_raster(raster_output, dims, &raster)?;
     Ok(rgb)
 }
@@ -299,6 +359,8 @@ pub fn solid_oracle_batches(xml: &str) -> Result<Vec<u8>, Error> {
     render::sample_solid(
         &scene,
         &lights,
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        config.focus,
         |hits| {
             let mut out = batches.borrow_mut();
             out.extend((-1_i32).to_be_bytes());

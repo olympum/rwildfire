@@ -13,7 +13,10 @@ pub(super) struct PixelSettings {
     pub tone: Tone,
 }
 
-pub(super) fn resolve(xml: &str) -> Result<PixelSettings, Box<dyn std::error::Error>> {
+pub(super) fn resolve(
+    xml: &str,
+    focus_validated: bool,
+) -> Result<PixelSettings, Box<dyn std::error::Error>> {
     let doc = roxmltree::Document::parse(xml)?;
     let n = doc.root_element();
     let attr = |key: &str| n.attribute(key);
@@ -38,7 +41,7 @@ pub(super) fn resolve(xml: &str) -> Result<PixelSettings, Box<dyn std::error::Er
                 "xform" | "finalxform" | "palette" | "color"
             )
         })
-        || real("cam_dof", 0.0)? != 0.0
+        || (!focus_validated && real("cam_dof", 0.0)? != 0.0)
     {
         return Err("expected opaque single-layer FAST solid without active DOF or background transforms/images".into());
     }

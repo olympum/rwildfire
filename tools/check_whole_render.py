@@ -69,6 +69,83 @@ def write_backdrop(path, width, height, rgba=False):
                      + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
+def check_background_cellular(java, runtime_cp, work, *, spacefold=False):
+    text = (oracle.ROOT / "fixtures/background-swirl.flame").read_text(encoding="utf-8")
+    anchor = ' waves22_fx_priority="-1"'
+    if text.count(anchor) != 1:
+        raise oracle.OracleError("expected one enforced-pre Waves22 background")
+    fields = (' wfield_type="CELLULAR_NOISE" wfield_input="AFFINE" '
+              'wfield_var_amount_intensity="0.5" wfield_noise_seed="1338" '
+              'wfield_noise_frequency="7.02" wfield_cell_noise_return_type="DISTANCE2" '
+              'wfield_cell_noise_dist_function="EUCLIDIAN"')
+    name = "background-spacefold" if spacefold else "background-cellular"
+    if spacefold:
+        text, count = re.subn(r' swirl3D_wf(?:_\w+)?="[^"]*"(?=[^\n]* waves22=)', '', text)
+        if count == 0:
+            raise oracle.OracleError("expected swirl on Waves22 background")
+        text = text.replace(anchor, anchor + ' dc_spacefold="0.54" dc_spacefold_time="8412.7" '
+                            'dc_spacefold_zoom="2.5" dc_spacefold_Gradient="1" dc_spacefold_ColorOnly="0"')
+    args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS))) + ["--corpus"]
+    captures = {}
+    for tag in ("a", "b", "unweighted"):
+        scene = work / f"{name}-{tag}.flame"
+        scene.write_text(text.replace(anchor, anchor + fields) if tag != "unweighted" else text, encoding="utf-8")
+        prefix = scene.with_suffix("")
+        home = prefix.with_suffix(".home")
+        home.mkdir()
+        subprocess.run([java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", runtime_cp,
+                        "WholeRenderProbe", str(scene), str(prefix), *args],
+                       cwd=oracle.ROOT, check=True, timeout=120, capture_output=True)
+        captures[tag] = read_capture(prefix, QUALITY, oversample=2, channels=4)
+    prefix = work / f"{name}-rust"
+    subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
+                    "capture_whole_render", "--", str(work / f"{name}-a.flame"), str(prefix), *args],
+                   cwd=oracle.ROOT, check=True, timeout=120)
+    candidate = read_capture(prefix, QUALITY, oversample=2, channels=4)
+    compare(captures["a"], captures["b"], f"{name} Java repeat", channels=4)
+    compare(captures["a"], candidate, f"{name} Rust", channels=4)
+    if captures["a"][0] != captures["unweighted"][0] or captures["a"][1] == captures["unweighted"][1]:
+        raise oracle.OracleError("background cellular weight must change RGBA but not the orbit raster")
+    return {"hits": candidate[2], "raster_sha256": oracle.sha256_file(prefix.with_suffix(".raster")),
+            "rgba_sha256": oracle.sha256_file(prefix.with_suffix(".rgba"))}
+
+
+def check_null_chaos(java, runtime_cp, work, *, layered=False):
+    if layered:
+        name, fixture, layers = "layered-null-chaos", "layer-rounds", 3
+        anchor = 'coefs="0.58 0.14 -0.14 0.58 -0.22 -0.09"'
+        replacement = anchor + ' chaos="0 0"'
+    else:
+        name, fixture, layers = "null-chaos", "chaos-transitions", 1
+        anchor, replacement = 'chaos="0.5 0.15 1.6"', 'chaos="0 0 0"'
+    text = (oracle.ROOT / f"fixtures/{fixture}.flame").read_text(encoding="utf-8")
+    if text.count(anchor) != 1:
+        raise oracle.OracleError(f"{name}: expected one xform anchor for null-transition control")
+    scene = work / f"{name}.flame"
+    scene.write_text(text.replace(anchor, replacement), encoding="utf-8")
+    args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS))) + ["--corpus"]
+    captures = []
+    for tag in ("a", "b"):
+        prefix = work / f"{name}-{tag}"
+        home = prefix.with_suffix(".home")
+        home.mkdir()
+        run = subprocess.run([java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", runtime_cp,
+                              "WholeRenderProbe", str(scene), str(prefix), *args],
+                             cwd=oracle.ROOT, check=True, timeout=120, capture_output=True)
+        if b"INVALID FLAME" not in run.stdout.splitlines():
+            raise oracle.OracleError(f"{name}: did not reach the native iteration error cap")
+        captures.append(read_capture(prefix, QUALITY, layers=layers))
+    prefix = work / f"{name}-rust"
+    subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
+                    "capture_whole_render", "--", str(scene), str(prefix), *args],
+                   cwd=oracle.ROOT, check=True, timeout=120)
+    candidate = read_capture(prefix, QUALITY, layers=layers)
+    compare(captures[0], captures[1], f"{name} Java repeat")
+    compare(captures[0], candidate, f"{name} Rust")
+    return {"hits": candidate[2], "raster_sha256": oracle.sha256_file(prefix.with_suffix(".raster")),
+            "rgb_sha256": oracle.sha256_file(prefix.with_suffix(".rgb"))}
+
+
 def check_solid(jdk, runtime_cp, work, export):
     java = jdk["java"]
     scene = oracle.ROOT / "fixtures/solid-waves22.flame"
@@ -214,16 +291,24 @@ def check_solid(jdk, runtime_cp, work, export):
         raise oracle.OracleError("expected solid Gaussian fixture settings")
     dof = work / "solid-post-dof.flame"
     dof.write_text(gaussian.read_text(encoding="utf-8").replace(
-        "<flame ", '<flame cam_dof="0.35" new_dof="1" focus_z="5.0" post_bokeh_filter_kernel="SINEPOW15" '
+        "<flame ", '<flame cam_dof="0.35" new_dof="1" cam_dof_exponent="2.0" post_bokeh_filter_kernel="SINEPOW15" '
         'post_bokeh_intensity="0.005" post_bokeh_brightness="1.0" '
         'post_bokeh_size="2.0" post_bokeh_activation="0.2" ', 1), encoding="utf-8")
-    # The Gaussian and post-DOF controls use native rasters.
+    attractor = work / "solid-attractor.flame"
+    attrs = (oracle.ROOT / "fixtures/solid-attractor-attributes.txt").read_text(encoding="utf-8").splitlines()
+    if text.count(' linear3D="1"') != 1:
+        raise oracle.OracleError("expected one linear transform for attractor substitution")
+    attractor.write_text(text.replace(' linear3D="1"', ' ' + ' '.join(attrs) + ' dc_perlin="0.0"', 1).replace(
+        "<flame ", '<flame cam_dof="0.0892" new_dof="1" cam_dof_area="0.5" cam_dof_exponent="2.0" ', 1),
+        encoding="utf-8")
+    # These controls use native rasters.
     pixel_proof = {}
     gaussian_rgb = None
     for variant, flame, source, expected in (
         ("fixture", scene, rust_raster, rgb),
         ("gaussian", gaussian, None, None),
         ("post-dof", dof, None, None),
+        ("attractor", attractor, None, None),
     ):
         captures = []
         for tag in ("a", "b"):
@@ -250,13 +335,21 @@ def check_solid(jdk, runtime_cp, work, export):
                        cwd=oracle.ROOT, check=True, timeout=120)
         if output.read_bytes() != captures[0][2]:
             raise oracle.OracleError(f"{variant}: Rust solid pixel replay differs from decoded Java RGB")
-        if variant != "post-dof":
+        if variant in ("fixture", "gaussian"):
             xml_output = work / f"solid-pixels-{variant}-xml.rgb"
             subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example", "replay_solid_pixels", "--",
                             "--flame", str(flame), str(source or stem.with_suffix(".solid")), str(xml_output)],
                            cwd=oracle.ROOT, check=True, timeout=120)
             if xml_output.read_bytes() != captures[0][2]:
                 raise oracle.OracleError(f"{variant}: XML-configured solid pixels differ from decoded Java RGB")
+        if variant in ("post-dof", "attractor") and platform.system() == "Linux" and platform.machine() == "x86_64":
+            direct_raster = work / f"solid-{variant}-direct.solid"
+            direct_rgb = work / f"solid-{variant}-direct.rgb"
+            subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
+                            "check_direct_solid_geometry", "--", str(flame), "--render",
+                            str(direct_raster), str(direct_rgb)], cwd=oracle.ROOT, check=True, timeout=120)
+            if (direct_raster.read_bytes(), direct_rgb.read_bytes()) != captures[0][1:]:
+                raise oracle.OracleError(f"{variant}: direct solid render differs from native raster or decoded RGB")
         if variant == "post-dof" and captures[0][2] == gaussian_rgb:
             raise oracle.OracleError("post-DOF control did not change decoded RGB")
         if variant == "gaussian":
@@ -289,7 +382,7 @@ def check(source):
     linux_x86_64 = (host["system"], host["machine"]) == ("Linux", "x86_64")
     provenance = {
         "platform": host, "conditional_checks": {},
-        "suite": "whole-render-v82", "upstream_commit": info["upstream_commit"],
+        "suite": "whole-render-v84", "upstream_commit": info["upstream_commit"],
         "source_tree": info["source_tree"], "source_digest_sha256": info["source_digest_sha256"],
         "java_version": jdk["java_version"], "javac_version": jdk["javac_version"],
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
@@ -302,6 +395,7 @@ def check(source):
             print(f"{name}: not applicable outside Linux x86-64", flush=True)
             continue
         scenes[name] = oracle.ROOT / "fixtures" / (name + ".flame")
+    scenes["affine3d"] = oracle.ROOT / "fixtures/affine3d.flame"
     if host["system"] == "Linux":
         scene = oracle.ROOT / "fixtures/fallback-gradient-map.flame"
         scenes["fallback-gradient-map"] = scene
@@ -325,6 +419,31 @@ def check(source):
         scene.write_bytes((oracle.ROOT / "fixtures/image-backdrop.flame").read_bytes())
         write_backdrop(directory / "backdrop.png", *dimensions, rgba=rgba)
         scenes[name] = scene
+    base = scenes["chaos-transitions"].read_text(encoding="utf-8")
+    if host["system"] == "Linux":
+        scenes["point-symmetry"] = work / "point-symmetry.flame"
+        scenes["point-symmetry"].write_text(base.replace('<flame ',
+            '<flame cam_pitch="17" cam_yaw="23" cam_persp="-0.21" post_symmetry_type="POINT" '
+            'post_symmetry_order="5" post_symmetry_centre_x="-0.19" post_symmetry_centre_y="-0.35" ', 1), encoding="utf-8")
+        motion = ('frame="3" motion_blur_length="6" motion_blur_timestep="0.29" motion_blur_decay="0.32" '
+                  'camYawCurve_enabled="true" camYawCurve_interpolation="SPLINE" camYawCurve_point_count="2" '
+                  'camYawCurve_x0="2" camYawCurve_y0="-25" camYawCurve_x1="5" camYawCurve_y1="65" '
+                  'camBankCurve_enabled="true" camBankCurve_interpolation="LINEAR" camBankCurve_point_count="2" '
+                  'camBankCurve_x0="2" camBankCurve_y0="13" camBankCurve_x1="5" camBankCurve_y1="-39" ')
+        scenes["motion-packets"] = work / "motion-packets.flame"
+        scenes["motion-packets"].write_text(base.replace('<flame ', '<flame ' + motion +
+            'cam_pitch="0.2" cam_persp="-0.18" post_symmetry_type="POINT" post_symmetry_order="5" ', 1), encoding="utf-8")
+    else:
+        for name in ("point-symmetry", "motion-packets"):
+            provenance["conditional_checks"][name] = "not_applicable"
+    waves3 = base
+    waves3, count = re.subn(r'linear3D="1"',
+        'linear3D="0.79" waves3="0.21" waves3_scalex="2.446" waves3_scaley="0.05" '
+        'waves3_freqx="7" waves3_freqy="13" waves3_sx_freq="0" waves3_sy_freq="2"', waves3, count=1)
+    if count != 1:
+        raise oracle.OracleError("expected a linear transform for the Waves3 control")
+    scenes["waves3"] = work / "waves3.flame"
+    scenes["waves3"].write_text(waves3, encoding="utf-8")
     post = scenes["post-stages"].read_text(encoding="utf-8")
     point_hide, removed = re.subn(r"(?m)^  <finalxform .*\n", "", post)
     if removed != 1:
@@ -346,7 +465,7 @@ def check(source):
         scenes[name] = work / f"{name}.flame"
         scenes[name].write_text(modified, encoding="utf-8")
     for name, scene in scenes.items():
-        layers = {"layer-rounds": 3, "orbit-recovery": 2}.get(name, 1)
+        layers = {"layer-rounds": 3, "orbit-recovery": 2, "motion-packets": 7}.get(name, 1)
         oversample, radius = {"background-swirl": (2, 1), "oversample-2": (2, 1), "oversample-3": (3, 0), "neutral-fields": (3, 0), "white-level": (3, 0), "perspective-alias": (3, 0), "inactive-dof": (3, 0), "camera-translation": (3, 0), "translation-only": (3, 0), "camera-bank": (3, 0), "preserve-z": (3, 0), "crop-hide-carry": (3, 0), "elliptic": (3, 0), "pre-blur": (3, 0), "zero-radius-gaussian": (3, 0), "zero-radius-sinepow": (3, 0), "oversample-3-filtered": (3, 1), "adaptive-mitchell": (2, 1), "tone-controls": (2, 1), "hole-shapes": (1, 0), "w-boundary": (1, 0), "orbit-recovery": (1, 0), "complex-branches": (1, 0)}.get(name, (1, 1))
         legacy_filter = {"legacy-mitchell": (0.75, "MITCHELL", 4),
                          "legacy-mitchell-smooth": (0.75, "MITCHELL_SMOOTH", 4),
@@ -374,7 +493,7 @@ def check(source):
             record["expected_border"] = expected_border
         record["filter_kernel"] = kernel
 
-        def run(label, quality, amount=AA_AMOUNT, source_flame=scene, expected_kernel=kernel, aa_radius=AA_RADIUS, *, hits_per_sample=1, corpus=name.startswith("fallback-gradient-map")):
+        def run(label, quality, amount=AA_AMOUNT, source_flame=scene, expected_kernel=kernel, aa_radius=AA_RADIUS, *, hits_per_sample=6 if name in ("point-symmetry", "motion-packets") else 1, corpus=name.startswith("fallback-gradient-map") or name in ("point-symmetry", "motion-packets")):
             prefix = work / f"{name}-{label}"
             home = prefix.with_suffix(".home")
             home.mkdir()
@@ -1067,10 +1186,10 @@ def check(source):
                 "cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu",
                 "--example", "capture_whole_render", "--", str(scene), str(prefix),
                 str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(amount), str(request_radius),
-                *(["--corpus"] if name.startswith("fallback-gradient-map") else []),
+                *(["--corpus"] if name.startswith("fallback-gradient-map") or name in ("point-symmetry", "motion-packets") else []),
             ], check=True, timeout=120)
             candidate = read_capture(prefix, QUALITY, layers, oversample, radius, channels,
-                                     expected_border=expected_border)
+                                     hits_per_sample=6 if name in ("point-symmetry", "motion-packets") else 1, expected_border=expected_border)
             compare(reference, candidate, f"{name} {mode}", channels)
             record["runs"][f"rust-{mode}"] = {
                 "quality": QUALITY, "hits": candidate[2], "sample_budget": candidate[3],
@@ -1083,6 +1202,10 @@ def check(source):
         if name in ("complex-branches", "pre-waves22", "bipolar-ejulia", "fallback-gradient-map"):
             provenance["conditional_checks"][name] = "passed"
     if linux_x86_64:
+        provenance["background_cellular"] = check_background_cellular(jdk["java"], runtime_cp, work)
+        provenance["background_spacefold"] = check_background_cellular(jdk["java"], runtime_cp, work, spacefold=True)
+        provenance["null_chaos"] = check_null_chaos(jdk["java"], runtime_cp, work)
+        provenance["layered_null_chaos"] = check_null_chaos(jdk["java"], runtime_cp, work, layered=True)
         provenance["solid_waves22"] = check_solid(jdk, runtime_cp, work, export)
     else:
         provenance["solid_waves22"] = {"status": "not_applicable"}

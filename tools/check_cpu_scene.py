@@ -69,6 +69,7 @@ def capture(source, quality_500):
     solid_camera_probe = oracle.ROOT / "oracle/SolidCameraProbe.java"
     half_power_probe = oracle.ROOT / "oracle/FocusHalfPowerProbe.java"
     solid_plot_probe = oracle.ROOT / "oracle/SolidPlotProbe.java"
+    attractor_probe = oracle.ROOT / "oracle/StrangeAttractorProbe.java"
     solid_ao_probe = oracle.ROOT / "oracle/SolidAoProbe.java"
     solid_geometry_probe = oracle.ROOT / "oracle/SolidGeometryProbe.java"
     cubic_probe = oracle.ROOT / "oracle/CubicNoiseProbe.java"
@@ -77,7 +78,7 @@ def capture(source, quality_500):
     cp = oracle.classpath(export)
     subprocess.run([
         jdk["javac"], "-encoding", "ISO-8859-1", "-proc:none", "-cp", cp,
-        "-sourcepath", str(export / "src"), "-d", str(classes), str(probe), str(image_probe), str(raster_probe), str(trig_probe), str(pow_probe), str(log_probe), str(ejulia_probe), str(simplex_probe), str(cellular_probe), str(cubic_probe), str(solid_geometry_probe), str(solid_ao_probe), str(fast_shadow_probe), str(solid_camera_probe), str(half_power_probe), str(solid_plot_probe),
+        "-sourcepath", str(export / "src"), "-d", str(classes), str(probe), str(image_probe), str(raster_probe), str(trig_probe), str(pow_probe), str(log_probe), str(ejulia_probe), str(simplex_probe), str(cellular_probe), str(cubic_probe), str(solid_geometry_probe), str(solid_ao_probe), str(fast_shadow_probe), str(solid_camera_probe), str(half_power_probe), str(solid_plot_probe), str(attractor_probe),
     ], cwd=oracle.ROOT, check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     host = {"system": platform.system(), "machine": platform.machine()}
@@ -250,6 +251,25 @@ def capture(source, quality_500):
     else:
         provenance["conditional_checks"]["solid_camera"] = "not_applicable"
         provenance["conditional_checks"]["solid_plot"] = "not_applicable"
+    if linux_x86_64:
+        traces = []
+        for tag in ("a", "b"):
+            trace = work / f"strange-attractor-{tag}.bin"
+            home = trace.with_suffix(".home")
+            home.mkdir()
+            subprocess.run([jdk["java"], "-Djava.awt.headless=true", f"-Duser.home={home}",
+                            "-cp", runtime_cp, "StrangeAttractorProbe", str(trace), "0.1"],
+                           cwd=oracle.ROOT, check=True, timeout=120)
+            traces.append(trace)
+        if traces[0].read_bytes() != traces[1].read_bytes():
+            raise oracle.OracleError("strange attractor samples differ across fresh JVMs")
+        subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
+                        "check_java_strange_attractor", "--", str(traces[0]), "0.1"],
+                       cwd=oracle.ROOT, check=True, timeout=120)
+        provenance["strange_attractor"] = {"probe_sha256": oracle.sha256_file(attractor_probe),
+                                          "trace_sha256": [oracle.sha256_file(p) for p in traces]}
+    else:
+        provenance["conditional_checks"]["strange_attractor"] = "not_applicable"
     if linux_x86_64:
         log_trace = work / "jitter-log.bin"
         with log_trace.open("wb") as stdout:

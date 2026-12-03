@@ -8,6 +8,8 @@ pub struct Scene {
     pub roll_degrees: f64,
     pub(crate) bank_degrees: f64,
     pub(crate) preserve_z: bool,
+    pub(crate) point_symmetry: Option<([f64; 2], usize)>,
+    pub(crate) shutter: Vec<MotionPacket>,
     pub pitch_degrees: f64,
     pub yaw_degrees: f64,
     pub perspective: f64,
@@ -34,6 +36,12 @@ pub struct Scene {
     pub(crate) adaptive_filter: Option<AdaptiveFilter>,
     pub oversample: usize,
     pub layers: Vec<Layer>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct MotionPacket {
+    pub(crate) yaw_bank: [f64; 2],
+    pub(crate) weight_scale: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -67,8 +75,60 @@ pub(crate) struct FallbackGradientMap {
 pub(crate) struct BackgroundTransform {
     pub(crate) weight: f64,
     pub(crate) affine: [f64; 6],
-    pub(crate) swirl_n: i32,
+    pub(crate) pigment: BackgroundPigment,
     pub(crate) pre_waves: Option<(f64, Waves22)>,
+    pub(crate) cellular_amount: Option<(f64, i32, f64)>,
+}
+
+pub(crate) enum BackgroundPigment {
+    Swirl(i32),
+    Spacefold { sin: f64, cos: f64, zoom: f64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Affine3D {
+    pub(crate) translate: [f64; 3],
+    pub(crate) scale: [f64; 3],
+    pub(crate) sin: [f64; 3],
+    pub(crate) cos: [f64; 3],
+    pub(crate) scaled_shear: Option<[f64; 6]>,
+}
+
+const AFFINE3D_PARAMS: [(&str, f64); 15] = [
+    ("affine3D_translateX", 0.0),
+    ("affine3D_translateY", 0.0),
+    ("affine3D_translateZ", 0.0),
+    ("affine3D_scaleX", 1.0),
+    ("affine3D_scaleY", 1.0),
+    ("affine3D_scaleZ", 1.0),
+    ("affine3D_rotateX", 0.0),
+    ("affine3D_rotateY", 0.0),
+    ("affine3D_rotateZ", 0.0),
+    ("affine3D_shearXY", 0.0),
+    ("affine3D_shearXZ", 0.0),
+    ("affine3D_shearYX", 0.0),
+    ("affine3D_shearYZ", 0.0),
+    ("affine3D_shearZX", 0.0),
+    ("affine3D_shearZY", 0.0),
+];
+
+fn read_affine3d(n: Element<'_, '_>) -> Result<Affine3D, String> {
+    let mut params = [0.0; 15];
+    for (param, (name, default)) in params.iter_mut().zip(AFFINE3D_PARAMS) {
+        *param = number(n, name, default)?;
+    }
+    let [tx, ty, tz, sx, sy, sz, rx, ry, rz, xy, xz, yx, yz, zx, zy] = params;
+    let radians = [rx, ry, rz].map(|degrees| degrees * std::f64::consts::PI / 180.0);
+    Ok(Affine3D {
+        translate: [tx, ty, tz],
+        scale: [sx, sy, sz],
+        sin: radians.map(crate::fast_sin::sin),
+        cos: radians.map(crate::fast_sin::cos),
+        scaled_shear: [xy, xz, yx, yz, zx, zy]
+            .iter()
+            .any(|value| value.abs() > 1e-8)
+            .then_some([xy * sy, xz * sz, yx * sx, yz * sz, zx * sx, zy * sy]),
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -130,6 +190,7 @@ pub struct Transform {
     pub(crate) simplex_amount: Option<SimplexAmount>,
     pub(crate) cellular_color: Option<CellularColor>,
     pub(crate) cubic_color: Option<CubicColor>,
+    pub(crate) attractor: Option<crate::strange_attractor::Attractor>,
 }
 pub(crate) struct CellularColor {
     pub(crate) scale: f64,
@@ -163,7 +224,10 @@ pub struct Variation {
 
 #[derive(Clone, Copy)]
 pub enum VariationKind {
+    StrangeAttractor,
+    ZeroDcPerlin,
     Linear3D,
+    Affine3D(Affine3D),
     Spherical3D,
     Spherical,
     Cylinder,
@@ -251,6 +315,7 @@ pub enum VariationKind {
     Xerf,
     Glynnia,
     Waves22(Waves22),
+    Waves3([f64; 6]),
     PreWaves22(Waves22),
     Waves2Radial {
         scales: [f64; 2],
@@ -438,6 +503,7 @@ impl VariationKind {
             | Self::Waves2Radial { .. }
             | Self::BWraps7 { .. }
             | Self::Waves22(_)
+            | Self::Waves3(_)
             | Self::Waves2 { .. }
             | Self::Square
             | Self::PlusRecip { .. }
@@ -454,6 +520,9 @@ impl VariationKind {
             | Self::LazySusan { .. }
             | Self::JuliaN { .. } => true,
             Self::Linear3D
+            | Self::Affine3D(_)
+            | Self::StrangeAttractor
+            | Self::ZeroDcPerlin
             | Self::Xerf
             | Self::Glynnia
             | Self::Mobius { .. }
@@ -485,6 +554,7 @@ impl VariationKind {
     pub fn name(self) -> &'static str {
         match self {
             Self::Linear3D => "linear3D",
+            Self::Affine3D(_) => "affine3D",
             Self::Spherical3D => "spherical3D",
             Self::Spherical => "spherical",
             Self::Cylinder => "cylinder",
@@ -495,6 +565,8 @@ impl VariationKind {
             Self::Splits { .. } => "splits",
             Self::Waves => "waves",
             Self::BWraps7 { .. } => "bwraps7",
+            Self::StrangeAttractor => "sattractor3D",
+            Self::ZeroDcPerlin => "dc_perlin",
             Self::LazySusan { .. } => "lazysusan",
             Self::Bubble => "bubble",
             Self::Spiral => "spiral",
@@ -519,6 +591,7 @@ impl VariationKind {
             Self::DcCarpet { .. } => "dc_carpet",
             Self::Waves2Radial { .. } => "waves2_radial",
             Self::Waves22(_) | Self::PreWaves22(_) => "waves22",
+            Self::Waves3(_) => "waves3",
             Self::Waves2 { .. } => "waves2",
             Self::Square => "square",
             Self::Mobius { .. } => "mobius",
@@ -568,6 +641,140 @@ fn finite(s: &str, key: &str) -> Result<f64, String> {
         .filter(|v| v.is_finite())
         .ok_or_else(|| format!("invalid {key}: {s}"))
 }
+const CAMERA_CURVES: [&str; 2] = ["camYawCurve_", "camBankCurve_"];
+const CURVE_FIELDS: [&str; 12] = [
+    "enabled",
+    "interpolation",
+    "point_count",
+    "x0",
+    "x1",
+    "y0",
+    "y1",
+    "view_xmin",
+    "view_xmax",
+    "view_ymin",
+    "view_ymax",
+    "selected_idx",
+];
+
+struct CameraEnvelope {
+    xs: [f64; 2],
+    ys: [f64; 2],
+}
+
+impl CameraEnvelope {
+    fn read(n: Element<'_, '_>, prefix: &str) -> Result<Option<Self>, String> {
+        let attr = |name| n.attribute(format!("{prefix}{name}").as_str());
+        if !n.attributes().any(|a| a.name().starts_with(prefix)) {
+            return Ok(None);
+        }
+        if attr("enabled") != Some("true")
+            || attr("point_count") != Some("2")
+            || !matches!(attr("interpolation"), Some("SPLINE" | "LINEAR"))
+        {
+            return Err(format!(
+                "unsupported {prefix}: expected an enabled two-key envelope"
+            ));
+        }
+        for field in ["view_xmin", "view_xmax", "selected_idx"] {
+            if attr(field).is_some_and(|v| v.parse::<i32>().is_err()) {
+                return Err(format!("invalid {prefix}{field}"));
+            }
+        }
+        for field in ["view_ymin", "view_ymax"] {
+            number(n, &format!("{prefix}{field}"), 0.0)?;
+        }
+        if !matches!(attr("locked"), None | Some("true" | "false")) {
+            return Err(format!("invalid {prefix}locked"));
+        }
+        let key = |name| {
+            attr(name)
+                .and_then(|v| v.parse::<i32>().ok())
+                .filter(|v| (-10000..=10000).contains(v))
+                .map(f64::from)
+                .ok_or_else(|| format!("invalid {prefix}{name}"))
+        };
+        let value = |name| finite(&required(n, &format!("{prefix}{name}"))?, name);
+        let xs = [key("x0")?, key("x1")?];
+        let ys = [value("y0")?, value("y1")?];
+        if !(1.0..=1024.0).contains(&(xs[1] - xs[0])) || ys.iter().any(|v| v.abs() > 10000.0) {
+            return Err(format!("unsupported {prefix} key range"));
+        }
+        Ok(Some(Self { xs, ys }))
+    }
+
+    fn at(&self, time: f64) -> f64 {
+        let [mut x, end] = self.xs;
+        let [mut y, last] = self.ys;
+        if time <= x {
+            return y;
+        }
+        if time >= end {
+            return last;
+        }
+        // Two SPLINE keys use LinearInterpolation; bracket on rounded sample X
+        // but evaluate with the original accumulated knot coordinates.
+        let samples = ((1.6 * (end - x) + 0.5) as usize).max(3);
+        let dx = (end - x) / (samples - 1) as f64;
+        let dy = (last - y) / (samples - 1) as f64;
+        for _ in 1..samples {
+            let next_x = x + dx;
+            let next_y = y + dy;
+            if next_x.round() > time {
+                return y + (time - x) / (next_x - x) * (next_y - y);
+            }
+            x = next_x;
+            y = next_y;
+        }
+        y
+    }
+}
+
+fn motion_packets(
+    n: Element<'_, '_>,
+    angles: [f64; 2],
+) -> Result<(Vec<MotionPacket>, [f64; 2]), String> {
+    let yaw = CameraEnvelope::read(n, CAMERA_CURVES[0])?;
+    let bank = CameraEnvelope::read(n, CAMERA_CURVES[1])?;
+    let length = n
+        .attribute("motion_blur_length")
+        .unwrap_or("0")
+        .parse::<u32>()
+        .map_err(|_| "invalid motion_blur_length")?;
+    let step = number(n, "motion_blur_timestep", 0.05)?;
+    let decay = number(n, "motion_blur_decay", 0.03)?;
+    if length > 32 || !(0.0..=1.0).contains(&step) || !(0.0..=1.0).contains(&decay) {
+        return Err("unsupported motion blur settings".into());
+    }
+    if length == 0 && (yaw.is_some() || bank.is_some()) {
+        return Err("camera curves require active motion blur".into());
+    }
+    let frame = f64::from(
+        n.attribute("frame")
+            .unwrap_or("1")
+            .parse::<i32>()
+            .map_err(|_| "invalid frame")?
+            .max(0),
+    );
+    let evaluate = |t| {
+        [
+            yaw.as_ref().map_or(angles[0], |c| c.at(t)),
+            bank.as_ref().map_or(angles[1], |c| c.at(t)),
+        ]
+    };
+    let mut time = frame + f64::from(length) * step / 2.0;
+    let packets = (1..=length)
+        .map(|p| {
+            time -= step;
+            MotionPacket {
+                yaw_bank: evaluate(time),
+                weight_scale: (1.0 - f64::from(p * p) * decay * 0.07 / f64::from(length)).max(0.01),
+            }
+        })
+        .collect();
+    Ok((packets, evaluate(frame)))
+}
+
 fn number(n: Element<'_, '_>, key: &str, default: f64) -> Result<f64, String> {
     n.attribute(key).map_or(Ok(default), |s| finite(s, key))
 }
@@ -733,7 +940,108 @@ fn parse_still(xml: &str, density_radius_zero: bool, linux_corpus: bool) -> Resu
         doc.root_element(),
         density_radius_zero,
         linux_corpus,
+        false,
         |_, _| false,
+    )
+}
+
+const ZERO_PERLIN_SETTINGS: &[(&str, f64)] = &[
+    ("dc_perlin_shape", 0.0),
+    ("dc_perlin_map", 0.0),
+    ("dc_perlin_select_centre", 0.0),
+    ("dc_perlin_select_range", 1.0),
+    ("dc_perlin_centre", 0.25),
+    ("dc_perlin_range", 0.25),
+    ("dc_perlin_edge", 0.0),
+    ("dc_perlin_scale", 1.0),
+    ("dc_perlin_octaves", 2.0),
+    ("dc_perlin_amps", 2.0),
+    ("dc_perlin_freqs", 2.0),
+    ("dc_perlin_z", 0.0),
+    ("dc_perlin_select_bailout", 10.0),
+    ("dc_perlin_color_only", 0.0),
+];
+
+const ATTRACTOR_FIXED: &[(&str, &str)] = &[
+    ("sattractor3D_presetId", "14"),
+    ("sattractor3D_steps", "5"),
+    ("sattractor3D_facets", "3"),
+    ("sattractor3D_warmup", "1000"),
+    ("sattractor3D_param_d", "0.0"),
+    ("sattractor3D_param_e", "0.0"),
+    ("sattractor3D_param_f", "0.0"),
+    ("sattractor3D_param_g", "0.0"),
+    ("sattractor3D_param_h", "0.0"),
+    ("sattractor3D_scale_x", "1.0"),
+    ("sattractor3D_scale_y", "1.0"),
+    ("sattractor3D_scale_z", "1.0"),
+    ("sattractor3D_offset_x", "0.0"),
+    ("sattractor3D_offset_y", "0.0"),
+    ("sattractor3D_offset_z", "0.0"),
+    ("sattractor3D_subdiv_level", "0"),
+    ("sattractor3D_subdiv_smooth_passes", "12"),
+    ("sattractor3D_subdiv_smooth_lambda", "0.42"),
+    ("sattractor3D_subdiv_smooth_mu", "-0.45"),
+    ("sattractor3D_blend_colormap", "1"),
+    ("sattractor3D_displ_amount", "0.1"),
+    ("sattractor3D_blend_displ_map", "1"),
+    ("sattractor3D_receive_only_shadows", "0"),
+    (
+        "sattractor3D_xformula",
+        "28312F706172616D5F62202D20706172616D5F61292A78202B7A202B20782A79",
+    ),
+    ("sattractor3D_yformula", "2D706172616D5F622A79202D782A78"),
+    ("sattractor3D_zformula", "2D78202D706172616D5F632A7A"),
+];
+const ATTRACTOR_NUMERIC: &[&str] = &[
+    "sattractor3D_radius",
+    "sattractor3D_stepTime",
+    "sattractor3D_start_x",
+    "sattractor3D_start_y",
+    "sattractor3D_start_z",
+    "sattractor3D_param_a",
+    "sattractor3D_param_b",
+    "sattractor3D_param_c",
+];
+
+fn read_attractor(c: Element<'_, '_>) -> Result<crate::strange_attractor::Attractor, String> {
+    for &(key, expected) in ATTRACTOR_FIXED {
+        let actual = c.attribute(key).ok_or_else(|| format!("missing {key}"))?;
+        let matches = if let Ok(expected) = expected.parse::<f64>() {
+            finite(actual, key)? == expected
+        } else {
+            actual.eq_ignore_ascii_case(expected)
+        };
+        if !matches {
+            return Err(format!("unsupported {key}"));
+        }
+    }
+    let read = |key| {
+        finite(
+            c.attribute(key).ok_or_else(|| format!("missing {key}"))?,
+            key,
+        )
+    };
+    let radius = read("sattractor3D_radius")?;
+    let dt = read("sattractor3D_stepTime")?;
+    if !(0.001..=1.0).contains(&radius) || !(0.001..=0.1).contains(&dt) {
+        return Err("unsupported sattractor3D integration settings".into());
+    }
+    crate::strange_attractor::Attractor::build(
+        5000,
+        1000,
+        radius,
+        dt,
+        [
+            read("sattractor3D_start_x")?,
+            read("sattractor3D_start_y")?,
+            read("sattractor3D_start_z")?,
+        ],
+        [
+            read("sattractor3D_param_a")?,
+            read("sattractor3D_param_b")?,
+            read("sattractor3D_param_c")?,
+        ],
     )
 }
 
@@ -741,6 +1049,7 @@ pub(crate) fn parse_still_root(
     n: Element<'_, '_>,
     density_radius_zero: bool,
     linux_corpus: bool,
+    allow_solid_focus: bool,
     extra_root_attribute: impl Fn(&str, &str) -> bool,
 ) -> Result<Scene, String> {
     let layered = match n.tag_name().name() {
@@ -861,6 +1170,18 @@ pub(crate) fn parse_still_root(
             "cam_pos_z",
         ],
         |key, value| {
+            if !layered
+                && !allow_solid_focus
+                && (matches!(
+                    key,
+                    "motion_blur_length" | "motion_blur_timestep" | "motion_blur_decay"
+                ) || CAMERA_CURVES.iter().any(|prefix| {
+                    key.strip_prefix(prefix)
+                        .is_some_and(|field| field == "locked" || CURVE_FIELDS.contains(&field))
+                }))
+            {
+                return Ok(true);
+            }
             if extra_root_attribute(key, value) {
                 return Ok(true);
             }
@@ -953,7 +1274,7 @@ pub(crate) fn parse_still_root(
     };
     let [width, height] = vector::<usize, 2>(n, "size")?;
     let center = vector::<f64, 2>(n, "center")?;
-    if number(n, "cam_dof", 0.0)? != 0.0 {
+    if number(n, "cam_dof", 0.0)? != 0.0 && !allow_solid_focus {
         return Err("active camera depth of field is unsupported".into());
     }
     if n.attribute("cam_dof_shape").is_some_and(|v| v != "BUBBLE") {
@@ -977,23 +1298,24 @@ pub(crate) fn parse_still_root(
     ] {
         number(n, key, 0.0)?;
     }
-    if !matches!(n.attribute("post_symmetry_type"), None | Some("NONE")) {
-        return Err("unsupported post_symmetry_type".into());
-    }
-    if let Some(order) = n.attribute("post_symmetry_order") {
-        order
-            .parse::<i32>()
-            .map_err(|_| "invalid post_symmetry_order")?;
-    }
-    for key in [
-        "post_symmetry_centre_x",
-        "post_symmetry_centre_y",
-        "post_symmetry_distance",
-        "post_symmetry_rotation",
-    ] {
-        number(n, key, 0.0)?;
-    }
-    // These settings apply only to the separately requested depth image.
+    let order = n
+        .attribute("post_symmetry_order")
+        .unwrap_or("3")
+        .parse::<i32>()
+        .map_err(|_| "invalid post_symmetry_order")?;
+    let symmetry_center = [
+        number(n, "post_symmetry_centre_x", 0.0)?,
+        number(n, "post_symmetry_centre_y", 0.0)?,
+    ];
+    let point_symmetry = match n.attribute("post_symmetry_type") {
+        None | Some("NONE") => None,
+        Some("POINT") if !layered && !allow_solid_focus && (1..=16).contains(&order) => {
+            Some((symmetry_center, order as usize))
+        }
+        _ => return Err("unsupported post_symmetry_type or order".into()),
+    };
+    number(n, "post_symmetry_distance", 0.0)?;
+    number(n, "post_symmetry_rotation", 0.0)?;
     for key in ["zbuffer_scale", "zbuffer_bias", "zbuffer_shift"] {
         number(n, key, 0.0)?;
     }
@@ -1014,7 +1336,6 @@ pub(crate) fn parse_still_root(
     }
     number(n, "post_blur_fade", 0.95)?;
     number(n, "post_blur_falloff", 2.0)?;
-    // Supported stills have neither motion curves nor frame-dependent variations.
     for key in ["frame", "frame_count", "fps"] {
         if let Some(value) = n.attribute(key) {
             value.parse::<i32>().map_err(|_| format!("invalid {key}"))?;
@@ -1027,6 +1348,7 @@ pub(crate) fn parse_still_root(
     let bank_degrees = number(n, "cam_roll", 0.)? * 180.0 / std::f64::consts::PI;
     let pitch_degrees = number(n, "cam_pitch", 0.)? * 180.0 / std::f64::consts::PI;
     let yaw_degrees = number(n, "cam_yaw", 0.)? * 180.0 / std::f64::consts::PI;
+    let (shutter, [yaw_degrees, bank_degrees]) = motion_packets(n, [yaw_degrees, bank_degrees])?;
     let perspective = number(n, "cam_perspective", number(n, "cam_persp", 0.)?)?;
     let bg_transparency = match n.attribute("bg_transparency") {
         None | Some("0") => false,
@@ -1147,11 +1469,11 @@ pub(crate) fn parse_still_root(
                 if !(0.0..=1.0).contains(&weight) || !(0.0..=1.0).contains(&density) {
                     return Err("layer weight and density must be in 0..=1".into());
                 }
-                read_layer(node, weight, density)
+                read_layer(node, weight, density, false)
             })
             .collect::<Result<Vec<_>, String>>()?
     } else {
-        vec![read_layer(n, 1.0, 1.0)?]
+        vec![read_layer(n, 1.0, 1.0, allow_solid_focus)?]
     };
     if layers
         .iter()
@@ -1167,6 +1489,35 @@ pub(crate) fn parse_still_root(
     {
         return Err("bgxform requires a single-layer jwf-flame with solid or black gradient background and default saturation".into());
     }
+    if !shutter.is_empty() {
+        for layer in &layers {
+            for transform in &layer.transforms {
+                if transform.chaos.as_ref().is_some_and(|row| {
+                    row.iter()
+                        .zip(&layer.transforms)
+                        .all(|(m, target)| m * target.weight == 0.0)
+                }) {
+                    return Err("motion blur with a null chaos row is unsupported".into());
+                }
+            }
+            if layer
+                .transforms
+                .iter()
+                .chain(&layer.final_transforms)
+                .flat_map(|t| &t.variations)
+                .any(|v| {
+                    matches!(
+                        v.kind,
+                        VariationKind::PreBlur
+                            | VariationKind::Blur3D
+                            | VariationKind::RadialBlur { .. }
+                    )
+                })
+            {
+                return Err("motion blur with random variation setup is unsupported".into());
+            }
+        }
+    }
     Ok(Scene {
         width,
         height,
@@ -1175,6 +1526,8 @@ pub(crate) fn parse_still_root(
         roll_degrees,
         bank_degrees,
         preserve_z: n.attribute("preserve_z") == Some("1"),
+        point_symmetry,
+        shutter,
         pitch_degrees,
         yaw_degrees,
         perspective,
@@ -1240,7 +1593,12 @@ fn affine_plane(n: Element<'_, '_>, key: &str, required: bool) -> Result<[f64; 6
     Ok(plane)
 }
 
-fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, String> {
+fn read_layer(
+    n: Element<'_, '_>,
+    weight: f64,
+    density: f64,
+    allow_solid_focus: bool,
+) -> Result<Layer, String> {
     let mut transforms = Vec::new();
     let mut final_transforms = Vec::new();
     let mut finals = Vec::new();
@@ -1294,6 +1652,7 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "zxPost",
                 "chaos",
                 "linear3D",
+                "affine3D",
                 "spherical3D",
                 "spherical",
                 "cylinder",
@@ -1434,6 +1793,13 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "waves22_modey",
                 "waves22_powerx",
                 "waves22_powery",
+                "waves3",
+                "waves3_scalex",
+                "waves3_scaley",
+                "waves3_freqx",
+                "waves3_freqy",
+                "waves3_sx_freq",
+                "waves3_sy_freq",
                 "waves2",
                 "square",
                 "mobius",
@@ -1573,6 +1939,27 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 "elliptic_mode",
             ],
             |key, value| {
+                if AFFINE3D_PARAMS.iter().any(|&(name, _)| key == name) {
+                    if c.attribute("affine3D").is_none() {
+                        return Err("affine3D parameters require an affine3D variation".into());
+                    }
+                    return Ok(true);
+                }
+                if key == "dc_perlin" || key.starts_with("dc_perlin_") {
+                    return Ok(allow_solid_focus
+                        && !is_final
+                        && c.attribute("dc_perlin").is_some()
+                        && (matches!(key, "dc_perlin" | "dc_perlin_fx_priority")
+                            || ZERO_PERLIN_SETTINGS.iter().any(|&(known, _)| key == known)));
+                }
+                if key == "sattractor3D" || key.starts_with("sattractor3D_") {
+                    return Ok(allow_solid_focus
+                        && !is_final
+                        && c.attribute("sattractor3D").is_some()
+                        && (matches!(key, "sattractor3D" | "sattractor3D_fx_priority")
+                            || ATTRACTOR_NUMERIC.contains(&key)
+                            || ATTRACTOR_FIXED.iter().any(|&(known, _)| key == known)));
+                }
                 if key.starts_with("wfield_") {
                     if !is_final && c.attribute("wfield_type") == Some("SIMPLEX_FRACTAL_NOISE") {
                         return match key {
@@ -2000,6 +2387,17 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 ][..],
             ),
             (
+                "waves3",
+                &[
+                    "waves3_scalex",
+                    "waves3_scaley",
+                    "waves3_freqx",
+                    "waves3_freqy",
+                    "waves3_sx_freq",
+                    "waves3_sy_freq",
+                ][..],
+            ),
+            (
                 "waves2",
                 &[
                     "waves2_scalex",
@@ -2064,7 +2462,20 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
         let mut variations = Vec::new();
         for attr in c.attributes() {
             let mut kind = match attr.name() {
+                "sattractor3D" => VariationKind::StrangeAttractor,
+                "dc_perlin" => {
+                    if finite(attr.value(), "dc_perlin")? != 0.0 {
+                        return Err("nonzero dc_perlin amount is unsupported".into());
+                    }
+                    for &(key, expected) in ZERO_PERLIN_SETTINGS {
+                        if number(c, key, expected)? != expected {
+                            return Err(format!("unsupported {key}"));
+                        }
+                    }
+                    VariationKind::ZeroDcPerlin
+                }
                 "linear3D" => VariationKind::Linear3D,
+                "affine3D" => VariationKind::Affine3D(read_affine3d(c)?),
                 "spherical3D" => VariationKind::Spherical3D,
                 "spherical" => VariationKind::Spherical,
                 "cylinder" => VariationKind::Cylinder,
@@ -2465,6 +2876,14 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                     outer: number(c, "waves2_radial_w2r_distance", 10.0)?,
                 },
                 "waves22" => VariationKind::Waves22(read_waves22(c)?),
+                "waves3" => VariationKind::Waves3([
+                    number(c, "waves3_scalex", 0.05)?,
+                    number(c, "waves3_scaley", 0.05)?,
+                    number(c, "waves3_freqx", 7.0)?,
+                    number(c, "waves3_freqy", 13.0)?,
+                    number(c, "waves3_sx_freq", 0.0)?,
+                    number(c, "waves3_sy_freq", 2.0)?,
+                ]),
                 "waves2" => VariationKind::Waves2 {
                     sx: number(c, "waves2_scalex", 0.25)?,
                     sy: number(c, "waves2_scaley", 0.5)?,
@@ -2797,6 +3216,10 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
             simplex_amount,
             cellular_color,
             cubic_color,
+            attractor: c
+                .attribute("sattractor3D")
+                .map(|_| read_attractor(c))
+                .transpose()?,
         });
     }
     let total = transforms.iter().map(|t| t.weight).sum::<f64>();
@@ -2810,9 +3233,9 @@ fn read_layer(n: Element<'_, '_>, weight: f64, density: f64) -> Result<Layer, St
                 .zip(row)
                 .map(|(target, multiplier)| target.weight * multiplier)
                 .sum::<f64>();
-            if outgoing <= 0.0 || !outgoing.is_finite() {
+            if !outgoing.is_finite() || (allow_solid_focus && outgoing == 0.0) {
                 return Err(format!(
-                    "chaos row {index} requires a finite positive outgoing weight"
+                    "unsupported chaos row {index}: nonfinite weight or null solid transition"
                 ));
             }
         }
@@ -2888,16 +3311,42 @@ fn read_background_transform(n: Element<'_, '_>) -> Result<BackgroundTransform, 
             "swirl3D_wf",
             "swirl3D_wf_n",
             "swirl3D_wf_fx_priority",
+            "dc_spacefold",
+            "dc_spacefold_fx_priority",
+            "dc_spacefold_randomize",
+            "dc_spacefold_time",
+            "dc_spacefold_zoom",
+            "dc_spacefold_ColorOnly",
+            "dc_spacefold_Gradient",
+            "dc_spacefold_scale_z",
+            "dc_spacefold_offset_z",
+            "dc_spacefold_reset_z",
             "waves22",
             "waves22_fx_priority",
         ],
-        |key, _| Ok(WAVES22_PARAMS.contains(&key)),
+        |key, value| {
+            Ok(WAVES22_PARAMS.contains(&key)
+                || (n.attribute("wfield_type") == Some("CELLULAR_NOISE")
+                    && match key {
+                        "wfield_type"
+                        | "wfield_var_amount_intensity"
+                        | "wfield_noise_seed"
+                        | "wfield_noise_frequency" => true,
+                        "wfield_input" => value == "AFFINE",
+                        "wfield_cell_noise_return_type" => value == "DISTANCE2",
+                        "wfield_cell_noise_dist_function" => value == "EUCLIDIAN",
+                        "wfield_color_intensity"
+                        | "wfield_jitter_intensity"
+                        | "wfield_var_param1_intensity"
+                        | "wfield_var_param2_intensity"
+                        | "wfield_var_param3_intensity" => finite(value, key)? == 0.0,
+                        _ => false,
+                    }))
+        },
     )
     .map_err(|error| format!("unsupported bgxform: {error}"))?;
     if n.children().any(|child| child.is_element())
         || !matches!(n.attribute("color_type"), Some("DIFFUSION" | "NONE"))
-        || number(n, "swirl3D_wf_fx_priority", 0.0)? != 0.0
-        || finite(&required(n, "swirl3D_wf")?, "swirl3D_wf")? == 0.0
     {
         return Err("unsupported bgxform variation, color mode or priority".into());
     }
@@ -2937,11 +3386,72 @@ fn read_background_transform(n: Element<'_, '_>) -> Result<BackgroundTransform, 
         }
         None
     };
+    let cellular_amount = if n.attribute("wfield_type").is_some() {
+        if pre_waves.is_none()
+            || n.attribute("wfield_input") != Some("AFFINE")
+            || n.attribute("wfield_cell_noise_return_type") != Some("DISTANCE2")
+            || n.attribute("wfield_cell_noise_dist_function") != Some("EUCLIDIAN")
+        {
+            return Err(
+                "background cellular amount requires affine Euclidean DISTANCE2 and pre Waves22"
+                    .into(),
+            );
+        }
+        let intensity = number(n, "wfield_var_amount_intensity", 0.0)?;
+        let frequency = number(n, "wfield_noise_frequency", 1.0)?;
+        if !(0.0..=1024.0).contains(&frequency) || intensity.abs() > 4.0 {
+            return Err("unsupported background cellular frequency or intensity".into());
+        }
+        let seed = n
+            .attribute("wfield_noise_seed")
+            .unwrap_or("1337")
+            .parse()
+            .map_err(|_| "invalid background cellular seed")?;
+        (intensity.abs() > 1e-8).then_some((intensity, seed, frequency))
+    } else {
+        None
+    };
+    let pigment = if let Some(amount) = n.attribute("dc_spacefold") {
+        let time = finite(&required(n, "dc_spacefold_time")?, "dc_spacefold_time")?;
+        let zoom = number(n, "dc_spacefold_zoom", 2.5)?;
+        let _seed = number(n, "dc_spacefold_randomize", 1000.0)?;
+        if ["swirl3D_wf", "swirl3D_wf_n", "swirl3D_wf_fx_priority"]
+            .iter()
+            .any(|key| n.attribute(*key).is_some())
+            || pre_waves.is_none()
+            || finite(amount, "dc_spacefold")? == 0.0
+            || number(n, "dc_spacefold_fx_priority", 0.0)? != 0.0
+            || !matches!(number(n, "dc_spacefold_ColorOnly", 0.0)?, 0.0 | 1.0)
+            || number(n, "dc_spacefold_Gradient", 0.0)? != 1.0
+            || number(n, "dc_spacefold_scale_z", 0.0)? != 0.0
+            || number(n, "dc_spacefold_offset_z", 0.0)? != 0.0
+            || number(n, "dc_spacefold_reset_z", 1.0)? != 1.0
+            || time.abs() > 10000.0
+            || !(0.0..=16.0).contains(&zoom)
+        {
+            return Err("unsupported bgxform dc_spacefold parameters".into());
+        }
+        BackgroundPigment::Spacefold {
+            sin: crate::fast_sin::sin(time / 30.0),
+            cos: crate::fast_sin::cos(time / 30.0),
+            zoom,
+        }
+    } else {
+        if n.attributes()
+            .any(|a| a.name().starts_with("dc_spacefold_"))
+            || number(n, "swirl3D_wf_fx_priority", 0.0)? != 0.0
+            || finite(&required(n, "swirl3D_wf")?, "swirl3D_wf")? == 0.0
+        {
+            return Err("unsupported bgxform variation or priority".into());
+        }
+        BackgroundPigment::Swirl(number(n, "swirl3D_wf_n", 0.0)? as i32)
+    };
     Ok(BackgroundTransform {
         weight,
         pre_waves,
+        cellular_amount,
         affine: affine_plane(n, "coefs", true)?,
-        swirl_n: number(n, "swirl3D_wf_n", 0.0)? as i32,
+        pigment,
     })
 }
 

@@ -7,18 +7,22 @@ use crate::{
 };
 
 const TABLE_SIZE: usize = 1024;
+const MAX_ITERATION_ERRORS: usize = 100;
 const PLOT_BUFFER_SIZE: usize = 8192;
 pub const PREVIEW_SEED: i64 = 741103597;
 
-fn table(transforms: &[Transform], chaos: Option<&[f64]>) -> [usize; TABLE_SIZE] {
+fn table(transforms: &[Transform], chaos: Option<&[f64]>) -> Option<[usize; TABLE_SIZE]> {
     let weights: Vec<_> = transforms
         .iter()
         .enumerate()
         .map(|(i, t)| t.weight * chaos.map_or(1.0, |row| row[i]))
         .collect();
     let total: f64 = weights.iter().sum();
+    if total == 0.0 {
+        return None;
+    }
     let mut boundary = 0.0;
-    std::array::from_fn(|_| {
+    Some(std::array::from_fn(|_| {
         let mut cumulative = 0.0;
         let selected = weights
             .iter()
@@ -29,7 +33,7 @@ fn table(transforms: &[Transform], chaos: Option<&[f64]>) -> [usize; TABLE_SIZE]
             .unwrap_or(transforms.len() - 1);
         boundary += total / TABLE_SIZE as f64;
         selected
-    })
+    }))
 }
 
 #[derive(Clone, Copy)]
@@ -241,6 +245,39 @@ fn bwraps7(
     let sin = crate::fast_sin::sin(theta);
     let cos = crate::fast_sin::cos(theta);
     [cx + cos * u + sin * v, cy - sin * u + cos * v]
+}
+
+fn affine3d([x, y, z]: [f64; 3], affine: &crate::scene::Affine3D, amount: f64) -> [f64; 3] {
+    let [sx, sy, sz] = affine.scale;
+    let [sin_x, sin_y, sin_z] = affine.sin;
+    let [cos_x, cos_y, cos_z] = affine.cos;
+    let [tx, ty, tz] = affine.translate;
+    // Keep Java's separate shear/no-shear evaluation order; folding the
+    // rotations into a matrix would reassociate floating-point operations.
+    let (cy_x, sy_x, ry, rz) = if let Some([xy, xz, yx, yz, zx, zy]) = affine.scaled_shear {
+        let u = xy * y + xz * z + sx * x;
+        let v = yx * x + yz * z + sy * y;
+        let w = zx * x + zy * y + sz * z;
+        (
+            cos_y * u,
+            -sin_y * u,
+            cos_x * v - sin_x * w,
+            sin_x * v + cos_x * w,
+        )
+    } else {
+        (
+            cos_y * sx * x,
+            -sin_y * sx * x,
+            cos_x * sy * y - sin_x * sz * z,
+            cos_x * sz * z + sin_x * sy * y,
+        )
+    };
+    let rx = cy_x + sin_y * rz;
+    [
+        amount * (cos_z * rx - sin_z * ry + tx),
+        amount * (sin_z * rx + cos_z * ry + ty),
+        amount * (sy_x + cos_y * rz + tz),
+    ]
 }
 
 fn waves22([x, y]: [f64; 2], waves: crate::scene::Waves22, amount: f64) -> [f64; 2] {
@@ -682,6 +719,16 @@ impl Point {
                 | VariationKind::PostCircleCrop { .. }
                 | VariationKind::PostMirror { .. }
                 | VariationKind::PostSpherical => continue,
+                VariationKind::StrangeAttractor => {
+                    let [u, v, w] = t
+                        .attractor
+                        .as_ref()
+                        .expect("validated attractor")
+                        .sample(rng);
+                    x += amount * u;
+                    y += amount * v;
+                    z += amount * w;
+                }
                 VariationKind::Inversion {
                     shape_id,
                     scale,
@@ -766,6 +813,12 @@ impl Point {
                     x += amount * ax;
                     y += amount * ay;
                     z += amount * az;
+                }
+                VariationKind::Affine3D(ref affine) => {
+                    let [u, v, w] = affine3d([ax, ay, az], affine, amount);
+                    x += u;
+                    y += v;
+                    z += w;
                 }
                 VariationKind::Splits {
                     x: split_x,
@@ -1258,6 +1311,7 @@ impl Point {
                         z += amount * height;
                     }
                 }
+                VariationKind::ZeroDcPerlin => color = crate::direct_perlin::color(ax, ay),
                 VariationKind::DcCarpet { origin } => {
                     let x0: i32 = if rng.next() < 0.5 { -1 } else { 1 };
                     let y0: i32 = if rng.next() > 0.5 { -1 } else { 1 };
@@ -1292,6 +1346,13 @@ impl Point {
                     let [dx, dy] = waves22([ax, ay], waves, amount);
                     x += dx;
                     y += dy;
+                }
+                VariationKind::Waves3([sx, sy, fx, fy, sfx, sfy]) => {
+                    use crate::fast_sin::sin;
+                    let sx = 0.5 * sx * (1.0 + sin(ay * sfx));
+                    let sy = 0.5 * sy * (1.0 + sin(ax * sfy));
+                    x += amount * (ax + sin(ay * fx) * sx);
+                    y += amount * (ay + sin(ax * fy) * sy);
                 }
                 VariationKind::Waves2 { sx, sy, fx, fy } => {
                     x += amount * (ax + sx * crate::fast_sin::sin(ay * fx));
@@ -1660,27 +1721,19 @@ const CAMERA_EPSILON: f64 = 1.0e-8;
 
 // FlameRendererView's camera matrix, grouped
 // by output coordinate to match Java's dot products.
-fn camera_matrix(scene: &Scene) -> Option<[[f64; 3]; 3]> {
+fn camera_matrix(scene: &Scene, [yaw, bank]: [f64; 2]) -> Option<[[f64; 3]; 3]> {
     let [x, y, z] = scene.camera_position;
-    if ![
-        scene.pitch_degrees,
-        scene.yaw_degrees,
-        scene.bank_degrees,
-        scene.perspective,
-        x,
-        y,
-        z,
-    ]
-    .iter()
-    .any(|v| v.abs() > CAMERA_EPSILON)
+    if ![scene.pitch_degrees, yaw, bank, scene.perspective, x, y, z]
+        .iter()
+        .any(|v| v.abs() > CAMERA_EPSILON)
     {
         return None;
     }
     Some(crate::camera_matrix::matrix(
         scene.pitch_degrees,
-        scene.yaw_degrees,
+        yaw,
         scene.roll_degrees,
-        scene.bank_degrees,
+        bank,
     ))
 }
 
@@ -1706,6 +1759,7 @@ impl<'a> Sampler<'a> {
                 0,
                 pixels_per_unit(scene, width, height),
                 Antialias::default(),
+                [scene.yaw_degrees, scene.bank_degrees],
             ),
         }
     }
@@ -1728,8 +1782,9 @@ struct Orbit<'a> {
     state: Point,
     variations: Vec<VariationState>,
     final_variations: Vec<VariationState>,
-    tables: Vec<[usize; TABLE_SIZE]>,
+    tables: Vec<Option<[usize; TABLE_SIZE]>>,
     previous: usize,
+    null_transitions: usize,
 }
 
 impl<'a> Orbit<'a> {
@@ -1763,6 +1818,7 @@ impl<'a> Orbit<'a> {
             final_variations,
             tables,
             previous: 0,
+            null_transitions: 0,
         }
     }
 
@@ -1784,7 +1840,10 @@ impl<'a> Orbit<'a> {
             self.preserve_z,
         );
         for _ in 0..=42 {
-            let index = select(rng, &self.tables[previous]);
+            let Some(index) = select(rng, self.tables[previous].as_ref()) else {
+                previous = 0;
+                break;
+            };
             previous = index;
             state.apply(
                 &self.layer.transforms[index],
@@ -1798,7 +1857,12 @@ impl<'a> Orbit<'a> {
     }
 
     fn advance(&mut self, rng: &mut Marsaglia) -> (usize, Option<Point>) {
-        let transform = select(rng, &self.tables[self.previous]);
+        let Some(transform) = select(rng, self.tables[self.previous].as_ref()) else {
+            // Null selection raises an iteration error in Java, which immediately re-fuses.
+            self.null_transitions += 1;
+            self.warm_up(rng);
+            return (self.previous, None);
+        };
         self.previous = transform;
         self.state.apply(
             &self.layer.transforms[transform],
@@ -1831,13 +1895,8 @@ impl<'a> Orbit<'a> {
     fn step(&mut self, view: &View, rng: &mut Marsaglia) -> Sample {
         let (transform, plot) = self.advance(rng);
         let palette_color = plot.map_or(self.state.palette_color, |p| p.palette_color);
-        let pixel = plot
-            .filter(|p| !p.hidden)
-            .and_then(|p| view.project([p.x, p.y, p.z]))
-            .and_then(|projected| {
-                let jitter = view.antialias.jitter(rng);
-                view.raster_pixel(projected, jitter)
-            });
+        let plot_position = plot.filter(|p| !p.hidden).map(|p| [p.x, p.y, p.z]);
+        let pixel = plot_position.and_then(|p| view.plot_pixel(p, rng));
         Sample {
             transform,
             point: [self.state.x, self.state.y],
@@ -1848,6 +1907,7 @@ impl<'a> Orbit<'a> {
                 .map(palette_index),
             palette_color,
             pixel,
+            plot_position,
         }
     }
 }
@@ -1873,6 +1933,7 @@ impl View {
         border: usize,
         ppu: f64,
         antialias: Antialias,
+        yaw_bank: [f64; 2],
     ) -> Self {
         let border_units = border as f64 / ppu;
         let corner: [f64; 2] =
@@ -1881,7 +1942,7 @@ impl View {
         let span =
             std::array::from_fn(|i| corner[i] + image[i] as f64 / ppu + border_units - origin[i]);
         let scale = std::array::from_fn(|i| size[i] as f64 / span[i]);
-        let camera_matrix = camera_matrix(scene);
+        let camera_matrix = camera_matrix(scene, yaw_bank);
         let (sin_roll, cos_roll, projection_offset) = if camera_matrix.is_some() {
             (0.0, 1.0, origin.map(|v| -v))
         } else {
@@ -1934,6 +1995,11 @@ impl View {
             .then_some(projected)
     }
 
+    fn plot_pixel(&self, point: [f64; 3], rng: &mut Marsaglia) -> Option<[usize; 2]> {
+        let projected = self.project(point)?;
+        self.raster_pixel(projected, self.antialias.jitter(rng))
+    }
+
     fn raster_pixel(&self, projected: [f64; 2], jitter: [f64; 2]) -> Option<[usize; 2]> {
         let pixel: [i32; 2] =
             std::array::from_fn(|i| (self.scale[i] * projected[i] + jitter[i] + 0.5) as i32);
@@ -1952,10 +2018,12 @@ pub struct Sample {
     pub palette_index: Option<usize>,
     palette_color: Option<f64>,
     pub pixel: Option<[usize; 2]>,
+    plot_position: Option<[f64; 3]>,
 }
 
-fn select(rng: &mut Marsaglia, table: &[usize; TABLE_SIZE]) -> usize {
-    table[((rng.next() * TABLE_SIZE as f64) as usize).min(TABLE_SIZE - 1)]
+fn select(rng: &mut Marsaglia, table: Option<&[usize; TABLE_SIZE]>) -> Option<usize> {
+    let slot = ((rng.next() * TABLE_SIZE as f64) as usize).min(TABLE_SIZE - 1);
+    table.map(|row| row[slot])
 }
 
 fn pixels_per_unit(scene: &Scene, w: usize, h: usize) -> f64 {
@@ -2172,28 +2240,56 @@ impl ResolvedStill<'_> {
             pixels_per_unit,
             ..
         } = self.settings;
-        let view = View::new(
-            self.scene,
-            [width, height],
-            [raster_width, raster_height],
-            border,
-            pixels_per_unit,
-            antialias,
-        );
+        let packet_views: Vec<_> = std::iter::once(crate::scene::MotionPacket {
+            yaw_bank: [self.scene.yaw_degrees, self.scene.bank_degrees],
+            weight_scale: 1.0,
+        })
+        .chain(self.scene.shutter.iter().copied())
+        .map(|packet| {
+            (
+                View::new(
+                    self.scene,
+                    [width, height],
+                    [raster_width, raster_height],
+                    border,
+                    pixels_per_unit,
+                    antialias,
+                    packet.yaw_bank,
+                ),
+                packet.weight_scale,
+            )
+        })
+        .collect();
         let mut rng = Marsaglia::seeded(seed);
         // Java refreshes every layer's variation state before the worker warms any orbit.
         let mut orbits: Vec<_> = self
             .scene
             .layers
             .iter()
+            .cycle()
+            .take(self.scene.layers.len() * packet_views.len())
             .map(|layer| Orbit::new(layer, &mut rng, self.scene.preserve_z))
             .collect();
         for orbit in &mut orbits {
             orbit.warm_up(&mut rng);
         }
         let mut raster = vec![Bin::default(); raster_width * raster_height];
-        let mut buffers = vec![Vec::new(); orbits.len()];
-        for iteration in (0..sample_budget).step_by(orbits.len()) {
+        let orbits_count = orbits.len();
+        let mut buffers = vec![Vec::new(); orbits_count];
+        let rotations = self.scene.point_symmetry.map(|(center, order)| {
+            let da = std::f64::consts::TAU / order as f64;
+            let mut angle = 0.0;
+            let rotations: Vec<_> = (0..order)
+                .map(|_| {
+                    let pair = [crate::fast_sin::sin(angle), crate::fast_sin::cos(angle)];
+                    angle += da;
+                    pair
+                })
+                .collect();
+            (center, rotations)
+        });
+        let mut errors = 0;
+        'render: for iteration in (0..sample_budget).step_by(orbits.len()) {
             // Java checks the shared sample counter, not the layer-round count,
             // and finishes every recovery before drawing from any layer.
             if iteration % 1000 == 0 {
@@ -2204,28 +2300,48 @@ impl ResolvedStill<'_> {
                     }
                 }
             }
-            for (orbit, buffer) in orbits.iter_mut().zip(&mut buffers) {
+            for (index, (orbit, buffer)) in orbits.iter_mut().zip(&mut buffers).enumerate() {
+                let (view, weight_scale) = &packet_views[index / self.scene.layers.len()];
                 let layer = orbit.layer;
                 if layer.density < 1.0 && rng.next() > layer.density * layer.density {
                     continue;
                 }
-                let sample = orbit.step(&view, &mut rng);
-                if let Some([x, y]) = sample.pixel {
+                let prior_errors = orbit.null_transitions;
+                let sample = orbit.step(view, &mut rng);
+                errors += orbit.null_transitions - prior_errors;
+                if errors > MAX_ITERATION_ERRORS {
+                    break 'render;
+                }
+                let copies = rotations.iter().flat_map(|([cx, cy], angles)| {
+                    sample.plot_position.into_iter().flat_map(move |[x, y, z]| {
+                        let (dx, dy) = (x - cx, y - cy);
+                        angles.iter().map(move |&[sin, cos]| {
+                            [cx + dx * cos + dy * sin, cy + dy * cos - dx * sin, z]
+                        })
+                    })
+                });
+                let pixels = sample
+                    .pixel
+                    .into_iter()
+                    .chain(copies.filter_map(|p| view.plot_pixel(p, &mut rng)));
+                for [x, y] in pixels {
                     let index = y * raster_width + x;
                     let color = plotted_color(layer, &sample);
-                    if self.scene.layers.len() == 1 {
-                        raster[index].add_weighted(color, layer.weight);
+                    let weight = layer.weight * weight_scale;
+                    if orbits_count == 1 {
+                        raster[index].add_weighted(color, weight);
                     } else {
                         buffer.push((index, color));
                         if buffer.len() == PLOT_BUFFER_SIZE {
-                            flush_layer(&mut raster, buffer, layer.weight);
+                            flush_layer(&mut raster, buffer, weight);
                         }
                     }
                 }
             }
         }
-        for (orbit, buffer) in orbits.iter().zip(&mut buffers) {
-            flush_layer(&mut raster, buffer, orbit.layer.weight);
+        for (index, (orbit, buffer)) in orbits.iter().zip(&mut buffers).enumerate() {
+            let weight = orbit.layer.weight * packet_views[index / self.scene.layers.len()].1;
+            flush_layer(&mut raster, buffer, weight);
         }
         capture(&raster)?;
         Ok(shade(
@@ -2382,8 +2498,15 @@ fn shade(
     let white_level = scene.white_level;
     let area = (width * height) as f64 / (ppu * ppu);
     let k1 = scene.contrast * 2.0 * scene.brightness / oversample as f64;
+    let k1 = scene
+        .point_symmetry
+        .map_or(k1, |(_, order)| k1 / order as f64);
     let k2 = 1.0 / (scene.contrast * area * quality as f64);
-    let glow = scene.low_density_brightness * k2 * area / oversample as f64;
+    let glow = if scene.shutter.is_empty() {
+        scene.low_density_brightness * k2 * area / oversample as f64
+    } else {
+        0.0
+    };
     let gamma = if scene.gamma == 0.0 {
         scene.gamma
     } else {
@@ -2397,8 +2520,9 @@ fn shade(
     } else {
         threshold.powf(gamma - 1.0)
     };
+    let motion_scale = 1.0 / (scene.shutter.len() + 1) as f64;
     let log_scale = |count: u32| {
-        let count = f64::from(count);
+        let count = f64::from(count) * motion_scale;
         (k1 * (1.0 + count * k2).log10() + glow / (count + 1.0)) / (white_level * count)
     };
     let scales: [f64; 513] = std::array::from_fn(|i| log_scale(i as u32));
@@ -2557,26 +2681,75 @@ fn transformed_background_at(
                 &[1., 0., 0., 1., 0., 0.],
             ];
             let [mut ax, mut ay, _] = AffinePath::new(planes).apply([px, py, 0.0], planes);
+            // Java caches the weight before pre variations change the affine point.
+            let factor = transform
+                .cellular_amount
+                .map_or(1.0, |(intensity, seed, frequency)| {
+                    let value =
+                        crate::cellular_noise::distance2([ax, ay, 0.0], seed, frequency, false);
+                    if value.abs() > 1e-8 {
+                        1.0 + value * intensity
+                    } else {
+                        1.0
+                    }
+                });
             if let Some((amount, waves)) = transform.pre_waves {
-                // Java's enforced-pre copy is read-only; the live affine point is the accumulator.
+                let amount = amount * factor;
+                // The enforced-pre copy is read-only; the live affine point is the accumulator.
                 let [dx, dy] = waves22([ax, ay], waves, amount);
                 ax += dx;
                 ay += dy;
             }
-            let radius = crate::fast_sqrt::sqrt(ax * ax + ay * ay) + 1.0e-300;
-            let angle = crate::fast_atan::atan2(ay, ax);
-            let color = crate::fast_sin::sin(
-                6.0 * crate::fast_sin::cos(radius) - f64::from(transform.swirl_n) * angle,
-            )
-            .abs();
-            let index = ((color * 254.0 + 0.5) as usize).min(255);
-            for (dest, value) in rgb.iter_mut().zip(layer.palette[index]) {
-                *dest = (f64::from(*dest) + (f64::from(value) * 200.0 / 256.0) * transform.weight)
-                    as i32;
+            use crate::scene::BackgroundPigment;
+            let color = match transform.pigment {
+                BackgroundPigment::Swirl(n) => {
+                    let radius = crate::fast_sqrt::sqrt(ax * ax + ay * ay) + 1.0e-300;
+                    let angle = crate::fast_atan::atan2(ay, ax);
+                    let color = crate::fast_sin::sin(
+                        6.0 * crate::fast_sin::cos(radius) - f64::from(n) * angle,
+                    )
+                    .abs();
+                    let index = ((color * 254.0 + 0.5) as usize).min(255);
+                    layer.palette[index].map(|v| f64::from(v) * 200.0 / 256.0)
+                }
+                BackgroundPigment::Spacefold { sin, cos, zoom } => {
+                    // Background preparation forces ColorOnly, so no RNG is consumed.
+                    spacefold([ax * zoom, ay * zoom], sin, cos, &layer.palette).map(f64::from)
+                }
+            };
+            for (dest, value) in rgb.iter_mut().zip(color) {
+                *dest = (f64::from(*dest) + value * (transform.weight * factor)) as i32;
             }
         }
     }
     rgb
+}
+
+fn spacefold(mut uv: [f64; 2], sin: f64, cos: f64, palette: &[[u8; 3]; 256]) -> [u8; 3] {
+    for _ in 0..64 {
+        let [x, y] = uv.map(f64::abs);
+        uv = [
+            (cos * x - sin * y - 0.5) * 1.03,
+            (x * sin + y * cos - 0.5) * 1.03,
+        ];
+    }
+    let [x, y] = uv.map(|v| crate::fast_sin::sin(v).abs().powf(0.3));
+    let t = x * y * 1.9;
+    // The pinned variation uses a decimal approximation, not TAU.
+    #[allow(clippy::approx_constant)]
+    let rgb = [(1.0, 0.8), (1.0, 0.9), (0.5, 0.3)].map(|(c, d)| {
+        ((0.5 + 0.5 * crate::fast_sin::cos((c * t + d) * 6.28318)) * 256.0).floor() as u8
+    });
+    *palette
+        .iter()
+        .min_by_key(|color| {
+            color
+                .iter()
+                .zip(rgb)
+                .map(|(&a, b)| (i32::from(a) - i32::from(b)).pow(2))
+                .sum::<i32>()
+        })
+        .expect("palette always has 256 colors")
 }
 
 // JWildfire LogDensityFilter.calculateBGColor, evaluated in output-pixel coordinates.
@@ -2653,6 +2826,9 @@ fn sample_budget(
 pub(crate) fn sample_solid(
     scene: &Scene,
     lights: &[Option<crate::solid_shadow::LightProjection>],
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))] focus: Option<
+        crate::solid_camera::Focus,
+    >,
     mut camera_batch: impl FnMut(&[crate::solid_raster::CameraHit]),
     mut light_batch: impl FnMut(&[[f64; 3]]),
 ) -> Result<StillSettings, String> {
@@ -2673,7 +2849,7 @@ pub(crate) fn sample_solid(
             perspective: scene.perspective,
             position: scene.camera_position,
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-            focus: None,
+            focus,
         },
         [160, 120],
         dims,
@@ -2738,6 +2914,7 @@ pub(crate) fn sample_solid(
                             .map(palette_index),
                         palette_color: point.palette_color,
                         pixel: Some(sample.pixel),
+                        plot_position: None,
                     },
                 )
                 .map(|channel| channel * layer.weight);

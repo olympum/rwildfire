@@ -47,7 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let input = args.next().ok_or("expected settings or --flame")?;
     let (lighting, oversample, radius, kind, tone, bokeh) = if input == "--flame" {
         let xml = std::fs::read_to_string(args.next().ok_or("expected flame XML")?)?;
-        let s = pixel_xml::resolve(&xml)?;
+        let s = pixel_xml::resolve(&xml, false)?;
         (s.lighting, s.oversample, s.radius, s.kernel, s.tone, None)
     } else {
         let settings = std::fs::read(input)?;

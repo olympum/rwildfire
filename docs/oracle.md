@@ -54,10 +54,10 @@ the flame, without a Java trace. For opaque no-DOF FAST solids,
 `replay_solid_pixels --flame` likewise derives the shading settings from
 XML. The experimental `rwildfire-cpu --solid-corpus INPUT.flame OUTPUT.png`
 mode exposes the same fixed Linux x86-64 contract (160×120, quality 20,
-seed 741103597). It rejects active DOF and does not change ordinary preview
-behavior.
+seed 741103597), with either inactive DOF or new exponent-two focus using
+SINEPOW15. It does not change ordinary preview behavior.
 
-## Production CPU stills: whole-render-v82
+## Production CPU stills: whole-render-v84
 
 On Linux x86-64, `solid-waves22` first checks pinned Java repeatability. It
 captures two fresh JVMs. A Waves22 mode control changes solid occupancy and
@@ -132,6 +132,15 @@ conditional preserve-Z under camera pitch.
 
 `dc-carpet` exercises direct palette color, the second affine application,
 and conditional preserve-Z.
+
+`affine3d` exercises both Java shear paths, three-axis rotation and translation,
+signed scaling, parameter defaults, and additive composition with Linear3D under
+a pitched camera. The fixture is synthetic and independent of motion rendering.
+
+The motion-packets fixture exercises two-key yaw and bank envelopes, packet
+weights, a shared random stream, and density normalization. The CPU slice
+accepts up to 32 shutter packets for ordinary single-layer flames; other
+motion curves and layered or solid motion remain unsupported.
 
 `waves22` exercises distinct frequencies, fractional CPU mode and power conversion,
 conditional preserve-Z, and Xerf under camera pitch.

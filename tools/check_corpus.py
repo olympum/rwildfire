@@ -73,7 +73,7 @@ def classify(reference, repeat, candidate):
         parts = [name for name, a, b in zip(('raster', 'pixels'), reference, candidate) if a != b]
         return 'different', ' and '.join(parts)
     if not reference[2]:
-        return 'unmeasured', 'zero raster hits'
+        return 'exact_empty', 'zero raster hits (excluded from exact totals)'
     return 'exact', ''
 
 
