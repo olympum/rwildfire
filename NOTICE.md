@@ -21,4 +21,6 @@ The [simplex](crates/cpu/src/simplex_noise.rs) [cellular](crates/cpu/src/cellula
 
 [Solid post-DOF](crates/cpu/src/solid_post_dof.rs) adapts the pinned JWildfire `PostDOFCalculator`, `PostDOFBuffer`, and `SinePowFilterKernel` (Andreas Maschke, LGPL-2.1-or-later) under the same GPL-3.0-or-later terms.
 
+The [camera matrix](crates/cpu/src/camera_matrix.rs) and [solid camera projection](crates/cpu/src/solid_camera.rs) adapt pinned JWildfire `FlameRendererView` (Andreas Maschke, LGPL-2.1-or-later) under the same GPL-3.0-or-later terms.
+
 The Java reference, its sample flames, and all upstream libraries and binaries stay external. Dependencies fetched by Cargo retain their own licenses. No third-party executables or built artifacts are included in this source snapshot.

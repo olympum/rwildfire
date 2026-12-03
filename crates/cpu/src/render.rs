@@ -1673,30 +1673,12 @@ fn camera_matrix(scene: &Scene) -> Option<[[f64; 3]; 3]> {
     {
         return None;
     }
-    let angles = [
+    Some(crate::camera_matrix::matrix(
         scene.pitch_degrees,
-        -scene.yaw_degrees,
+        scene.yaw_degrees,
         scene.roll_degrees,
         scene.bank_degrees,
-    ]
-    .map(|v| v * std::f64::consts::PI / 180.0);
-    let [sp, sy, sr, sb] = angles.map(crate::fast_sin::sin);
-    let [cp, cy, cr, cb] = angles.map(crate::fast_sin::cos);
-    let a = sp * sb * sr - cb * cr;
-    let b = cr * sp * sb + cb * sr;
-    Some([
-        [
-            -cp * sr * sy - a * cy,
-            -cp * cy * sr + a * sy,
-            cb * sp * sr + cr * sb,
-        ],
-        [
-            cp * cr * sy + b * cy,
-            cp * cr * cy - b * sy,
-            -cb * cr * sp + sb * sr,
-        ],
-        [-cp * cy * sb + sp * sy, cp * sb * sy + cy * sp, cp * cb],
-    ])
+    ))
 }
 
 pub struct Sampler<'a> {
