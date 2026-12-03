@@ -5,6 +5,7 @@ mod camera_matrix;
 pub use backdrop::BackdropImage;
 mod cellular_noise;
 mod cubic_noise;
+mod direct_perlin;
 mod dragon_tanh;
 mod fast_atan;
 mod fast_ejulia;
@@ -35,5 +36,6 @@ mod solid_raster;
 mod solid_shading;
 mod solid_shadow;
 mod solid_still;
+mod strange_attractor;
 #[doc(hidden)]
 pub use solid_still::{render_solid_oracle, solid_oracle_batches};

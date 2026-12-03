@@ -926,8 +926,8 @@ fn timeline_fields_do_not_enable_animation() {
         ),
         (
             "frame=\"47\"",
-            "frame=\"47\" motion_blur_length=\"4\"",
-            "unsupported flame attribute: motion_blur_length",
+            "frame=\"47\" motion_blur_length=\"33\"",
+            "unsupported motion blur settings",
         ),
     ] {
         assert!(
@@ -938,16 +938,36 @@ fn timeline_fields_do_not_enable_animation() {
 }
 
 #[test]
-fn post_symmetry_rejects_active_modes_and_invalid_parameters() {
+fn motion_rejects_unproven_combinations() {
+    let source = include_str!("../../../fixtures/chaos-transitions.flame");
+    let motion = source.replacen("<flame ", "<flame motion_blur_length=\"2\" ", 1);
+    assert!(parse(&motion).is_ok());
+    let null_row = motion.replacen("chaos=\"0 1 0.4\"", "chaos=\"0 0 0\"", 1);
+    let random_setup = motion.replacen("linear3D=\"1\"", "linear3D=\"1\" blur3D=\"0.1\"", 1);
+    let curve = source.replacen("<flame ", r#"<flame camYawCurve_enabled="true" camYawCurve_interpolation="LINEAR" camYawCurve_point_count="2" camYawCurve_x0="0" camYawCurve_y0="0" camYawCurve_x1="2" camYawCurve_y1="15" "#, 1);
+    for (xml, expected) in [
+        (null_row, "motion blur with a null chaos row is unsupported"),
+        (
+            random_setup,
+            "motion blur with random variation setup is unsupported",
+        ),
+        (curve, "camera curves require active motion blur"),
+    ] {
+        assert!(matches!(parse(&xml), Err(message) if message == expected));
+    }
+}
+
+#[test]
+fn post_symmetry_rejects_unsupported_modes_and_invalid_parameters() {
     let fixture = include_str!("../../../fixtures/adaptive-mitchell.flame");
     assert!(parse(fixture).is_ok());
-    for mode in ["POINT", "X_AXIS", "Y_AXIS", "unknown"] {
+    for mode in ["X_AXIS", "Y_AXIS", "unknown"] {
         let active = fixture.replace(
             "post_symmetry_type=\"NONE\"",
             &format!("post_symmetry_type=\"{mode}\""),
         );
         assert!(
-            matches!(parse(&active), Err(message) if message == "unsupported post_symmetry_type"),
+            matches!(parse(&active), Err(message) if message == "unsupported post_symmetry_type or order"),
             "{mode}"
         );
     }
@@ -1254,8 +1274,7 @@ fn invalid_chaos_rows_are_rejected_by_the_loader() {
     for (row, expected) in [
         ("0 1", "one nonnegative multiplier per xform"),
         ("-1 1 0.4", "one nonnegative multiplier per xform"),
-        ("0 0 0", "finite positive outgoing weight"),
-        ("0 1e308 1e308", "finite positive outgoing weight"),
+        ("0 1e308 1e308", "nonfinite weight"),
     ] {
         let xml = fixture.replacen("chaos=\"0 1 0.4\"", &format!("chaos=\"{row}\""), 1);
         let Err(error) = parse(&xml) else {
@@ -1263,15 +1282,6 @@ fn invalid_chaos_rows_are_rejected_by_the_loader() {
         };
         assert!(error.contains(expected), "{row}: {error}");
     }
-
-    // Nonzero chaos multipliers do not help if their destination weights are zero.
-    let dead = fixture
-        .replace("weight=\"1.375\"", "weight=\"0\"")
-        .replace("weight=\"1.125\"", "weight=\"0\"");
-    assert!(
-        matches!(parse(&dead), Err(error) if error == "chaos row 0 requires a finite positive outgoing weight")
-    );
-    assert!(parse(&dead.replace("chaos=\"0 1 0.4\"", "chaos=\"1 1 0.4\"")).is_ok());
 }
 
 #[test]
