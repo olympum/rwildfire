@@ -1,7 +1,9 @@
 use rwildfire_cpu::{backdrop::load_scene_file, RenderRequest, PREVIEW_SEED};
 use std::{env, fs::OpenOptions, io::BufWriter, process::ExitCode};
 
-const USAGE: &str = "Usage: rwildfire-cpu INPUT.flame OUTPUT.png [SAMPLES_PER_PIXEL]\nSingle-thread CPU preview. Writes a new PNG at twice the scene size. Default: 100 samples/pixel.";
+const USAGE: &str = "Usage: rwildfire-cpu INPUT.flame OUTPUT.png [SAMPLES_PER_PIXEL]\nSingle-thread CPU preview. Writes a new PNG at twice the scene size. Default: 100 samples/pixel.
+       rwildfire-cpu --solid-corpus INPUT.flame OUTPUT.png
+Experimental solid still: Linux x86-64, 160x120, quality 20, fixed seed, opaque FAST shadows without DOF.";
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -9,22 +11,49 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
+    if args.first().is_some_and(|arg| arg == "--solid-corpus") {
+        return match args.as_slice() {
+            [_, input, output] => report(run_solid(input, output)),
+            _ => {
+                eprintln!("{USAGE}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let quality = match args.get(2) {
         None => Some(100),
         Some(v) => v.to_str().and_then(|v| v.parse().ok()).filter(|v| *v > 0),
     };
     if let (2..=3, Some(quality)) = (args.len(), quality) {
-        match run(&args[0], &args[1], quality) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                eprintln!("rwildfire-cpu: {err}");
-                ExitCode::FAILURE
-            }
-        }
+        report(run(&args[0], &args[1], quality))
     } else {
         eprintln!("{USAGE}");
         ExitCode::from(2)
     }
+}
+
+fn report(result: Result<(), Box<dyn std::error::Error>>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("rwildfire-cpu: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_solid(
+    input: &std::ffi::OsStr,
+    output: &std::ffi::OsStr,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let xml = std::fs::read_to_string(input)?;
+    let pixels = rwildfire_cpu::render_solid_oracle(&xml, std::io::sink())?;
+    write_png(
+        output,
+        [160, 120],
+        png::ColorType::Rgb,
+        pixels.as_flattened(),
+    )
 }
 
 fn run(
@@ -42,6 +71,15 @@ fn run(
     } else {
         (png::ColorType::Rgb, job.render()?)
     };
+    write_png(output, [width, height], color, &pixels)
+}
+
+fn write_png(
+    output: &std::ffi::OsStr,
+    [width, height]: [usize; 2],
+    color: png::ColorType,
+    pixels: &[u8],
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut png = png::Encoder::new(
         BufWriter::new(
             OpenOptions::new()
@@ -55,7 +93,7 @@ fn run(
     png.set_color(color);
     png.set_depth(png::BitDepth::Eight);
     let mut writer = png.write_header()?;
-    writer.write_image_data(&pixels)?;
+    writer.write_image_data(pixels)?;
     writer.finish()?;
     Ok(())
 }

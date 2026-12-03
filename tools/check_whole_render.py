@@ -146,9 +146,27 @@ def check_solid(jdk, runtime_cp, work, export):
         batch_traces.append(batch)
     if batch_traces[0].read_bytes() != batch_traces[1].read_bytes():
         raise oracle.OracleError("solid batch traces differ across fresh JVMs")
+    batch_source = batch_traces[0]
+    if platform.system() == "Linux" and platform.machine() == "x86_64":
+        batch_source = work / "solid-generated-rust.batches"
+        subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
+                        "check_direct_solid_geometry", "--", str(scene), "-", str(batch_source)],
+                       cwd=oracle.ROOT, check=True, timeout=120)
+        if batch_source.read_bytes() != batch_traces[0].read_bytes():
+            raise oracle.OracleError("independently generated Rust batches differ from Java")
+        trace_provenance["rust_batch_sha256"] = oracle.sha256_file(batch_source)
+        direct_raster = work / "solid-direct-rust.solid"
+        direct_rgb = work / "solid-direct-rust.rgb"
+        subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
+                        "check_direct_solid_geometry", "--", str(scene), "--render", str(direct_raster), str(direct_rgb)],
+                       cwd=oracle.ROOT, check=True, timeout=120)
+        if direct_raster.read_bytes() != raster or direct_rgb.read_bytes() != rgb:
+            raise oracle.OracleError("typed direct solid render differs from native raster or decoded RGB")
+        trace_provenance["rust_direct_raster_sha256"] = oracle.sha256_file(direct_raster)
+        trace_provenance["rust_direct_rgb_sha256"] = oracle.sha256_file(direct_rgb)
     rust_raster = work / "solid-batches-rust.solid"
     subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
-                    "replay_java_solid_batches", "--", str(batch_traces[0]), str(rust_raster)],
+                    "replay_java_solid_batches", "--", str(batch_source), str(rust_raster)],
                    cwd=oracle.ROOT, check=True, timeout=120)
     candidate = rust_raster.read_bytes()
     if candidate != raster:
@@ -232,6 +250,13 @@ def check_solid(jdk, runtime_cp, work, export):
                        cwd=oracle.ROOT, check=True, timeout=120)
         if output.read_bytes() != captures[0][2]:
             raise oracle.OracleError(f"{variant}: Rust solid pixel replay differs from decoded Java RGB")
+        if variant != "post-dof":
+            xml_output = work / f"solid-pixels-{variant}-xml.rgb"
+            subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example", "replay_solid_pixels", "--",
+                            "--flame", str(flame), str(source or stem.with_suffix(".solid")), str(xml_output)],
+                           cwd=oracle.ROOT, check=True, timeout=120)
+            if xml_output.read_bytes() != captures[0][2]:
+                raise oracle.OracleError(f"{variant}: XML-configured solid pixels differ from decoded Java RGB")
         if variant == "post-dof" and captures[0][2] == gaussian_rgb:
             raise oracle.OracleError("post-DOF control did not change decoded RGB")
         if variant == "gaussian":

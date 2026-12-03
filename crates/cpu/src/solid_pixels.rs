@@ -47,6 +47,29 @@ pub(crate) struct SolidPixels<'a, 'b> {
     pub(crate) oversample: usize,
 }
 impl SolidPixels<'_, '_> {
+    pub(crate) fn render(
+        &self,
+        [width, height]: [usize; 2],
+        tone: &Tone,
+        bokeh: Option<&crate::solid_post_dof::Bokeh>,
+    ) -> Vec<[u8; 3]> {
+        let mut pixels = Vec::with_capacity(width * height);
+        let mut distances = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                let (solid, distance) = self.shade(x, y);
+                pixels.push(tone.pixel(solid));
+                if bokeh.is_some() {
+                    distances.push(distance);
+                }
+            }
+        }
+        if let Some(bokeh) = bokeh {
+            crate::solid_post_dof::apply(width, height, &mut pixels, &distances, bokeh);
+        }
+        pixels
+    }
+
     pub(crate) fn shade(&self, x: usize, y: usize) -> (Option<([f64; 3], f64)>, f64) {
         let os = self.oversample;
         let border = self.filter.border(os);

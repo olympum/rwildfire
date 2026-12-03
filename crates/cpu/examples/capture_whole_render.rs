@@ -17,6 +17,30 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let scene = if corpus {
         let bytes = fs::read(flame)?;
+        if [width.as_str(), height, quality, seed, amount, radius]
+            == ["160", "120", "20", "741103597", "0.25", "0.5"]
+        {
+            if let Ok(xml) = std::str::from_utf8(&bytes) {
+                if roxmltree::Document::parse(xml).is_ok_and(|doc| {
+                    doc.root_element().attribute("sld_render_enabled") == Some("1")
+                }) {
+                    let mut raster = Vec::new();
+                    let pixels = match rwildfire_cpu::render_solid_oracle(xml, &mut raster) {
+                        Ok(pixels) => pixels,
+                        Err(err) => {
+                            eprintln!("{err}");
+                            std::process::exit(21);
+                        }
+                    };
+                    fs::write(Path::new(prefix).with_extension("solid"), raster)?;
+                    fs::write(
+                        Path::new(prefix).with_extension("rgb"),
+                        pixels.as_flattened(),
+                    )?;
+                    return Ok(());
+                }
+            }
+        }
         let scene = match std::str::from_utf8(&bytes)
             .map_err(|err| err.to_string())
             .and_then(if cfg!(target_os = "linux") {

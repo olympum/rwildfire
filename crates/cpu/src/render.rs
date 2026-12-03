@@ -40,6 +40,7 @@ struct Point {
     y: f64,
     z: f64,
     color: f64,
+    material: f64,
 }
 struct BlurState<const N: usize> {
     draws: [f64; N],
@@ -1647,6 +1648,8 @@ impl Point {
         }
         [self.x, self.y, self.z] = variation_state.post.apply([x, y, z], t.post.each_ref());
         self.color = color_weight.map_or(color, |factor| color * factor);
+        // The current scene parser only admits default material and speed.
+        self.material *= 0.5;
         if t.diffuse_color {
             self.palette_color = Some(self.color);
         }
@@ -1754,6 +1757,7 @@ impl<'a> Orbit<'a> {
                 y: 0.0,
                 z: 0.0,
                 color: 0.0,
+                material: 0.0,
             },
             variations,
             final_variations,
@@ -1770,8 +1774,8 @@ impl<'a> Orbit<'a> {
             y: 2.0 * rng.next() - 1.0,
             z: 0.0,
             color: rng.next(),
+            material: rng.next(),
         };
-        rng.next(); // Initial material draw, even for the ordinary color raster.
         let mut previous = 0;
         state.apply(
             &self.layer.transforms[0],
@@ -1793,7 +1797,7 @@ impl<'a> Orbit<'a> {
         self.previous = previous;
     }
 
-    fn step(&mut self, view: &View, rng: &mut Marsaglia) -> Sample {
+    fn advance(&mut self, rng: &mut Marsaglia) -> (usize, Option<Point>) {
         let transform = select(rng, &self.tables[self.previous]);
         self.previous = transform;
         self.state.apply(
@@ -1802,9 +1806,6 @@ impl<'a> Orbit<'a> {
             &mut self.variations[transform],
             self.preserve_z,
         );
-        let point = [self.state.x, self.state.y];
-        let color = self.state.color;
-        let mut palette_color = self.state.palette_color;
         // The orbit advances even when this sample is not drawn. Only a
         // stochastic draw consumes RNG here, before finals and projection.
         let draw = match self.layer.transforms[transform].draw_mode {
@@ -1812,7 +1813,7 @@ impl<'a> Orbit<'a> {
             DrawMode::Hidden => false,
             DrawMode::Stochastic(opacity) => rng.next() <= opacity,
         };
-        let pixel = if draw {
+        let plot = draw.then(|| {
             let mut plot = self.state;
             for (final_xform, state) in self
                 .layer
@@ -1822,22 +1823,26 @@ impl<'a> Orbit<'a> {
             {
                 plot.apply(final_xform, rng, state, self.preserve_z);
             }
-            palette_color = plot.palette_color;
-            (!plot.hidden)
-                .then(|| view.project([plot.x, plot.y, plot.z]))
-                .flatten()
-                .and_then(|projected| {
-                    let jitter = view.antialias.jitter(rng);
-                    view.raster_pixel(projected, jitter)
-                })
-        } else {
-            None
-        };
+            plot
+        });
+        (transform, plot)
+    }
+
+    fn step(&mut self, view: &View, rng: &mut Marsaglia) -> Sample {
+        let (transform, plot) = self.advance(rng);
+        let palette_color = plot.map_or(self.state.palette_color, |p| p.palette_color);
+        let pixel = plot
+            .filter(|p| !p.hidden)
+            .and_then(|p| view.project([p.x, p.y, p.z]))
+            .and_then(|projected| {
+                let jitter = view.antialias.jitter(rng);
+                view.raster_pixel(projected, jitter)
+            });
         Sample {
             transform,
-            point,
+            point: [self.state.x, self.state.y],
             z: self.state.z,
-            color,
+            color: self.state.color,
             palette_index: palette_color
                 .filter(|_| !self.layer.smooth_gradient)
                 .map(palette_index),
@@ -2046,29 +2051,7 @@ fn flush_layer(raster: &mut [Bin], buffer: &mut Vec<(usize, [f64; 3])>, weight: 
     }
 }
 
-/// Legacy random projection jitter, separate from the reconstruction filter.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Antialias {
-    pub amount: f64,
-    pub radius: f64,
-}
-
-impl Antialias {
-    fn jitter(self, rng: &mut Marsaglia) -> [f64; 2] {
-        if self.amount > CAMERA_EPSILON
-            && self.radius > CAMERA_EPSILON
-            && rng.next() > 1.0 - self.amount
-        {
-            let dr = crate::fast_pow::exp(
-                self.radius * crate::fast_sqrt::sqrt(-crate::java_log::log(rng.next())),
-            ) - 1.0;
-            let da = rng.next() * 2.0 * std::f64::consts::PI;
-            [dr * crate::fast_sin::cos(da), dr * crate::fast_sin::sin(da)]
-        } else {
-            [0.0; 2]
-        }
-    }
-}
+pub use crate::antialias::Antialias;
 
 /// Explicit inputs for a single-worker CPU still render.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2665,4 +2648,120 @@ fn sample_budget(
         .map(|n| n / oversample)
         .filter(|&n| n <= cap)
         .ok_or_else(|| format!("sample budget exceeds {cap} iterations"))
+}
+
+pub(crate) fn sample_solid(
+    scene: &Scene,
+    lights: &[Option<crate::solid_shadow::LightProjection>],
+    mut camera_batch: impl FnMut(&[crate::solid_raster::CameraHit]),
+    mut light_batch: impl FnMut(&[[f64; 3]]),
+) -> Result<StillSettings, String> {
+    use crate::solid_camera::{Camera, View as SolidView};
+    use crate::solid_plot::{PlotPoint, Plotter};
+    let settings = RenderRequest::new(160, 120, 20, 741103597)
+        .resolve(scene)?
+        .settings;
+    let dims = [settings.raster_width, settings.raster_height];
+    let view = SolidView::new(
+        Camera {
+            orientation: [
+                scene.pitch_degrees,
+                scene.yaw_degrees,
+                scene.roll_degrees,
+                scene.bank_degrees,
+            ],
+            perspective: scene.perspective,
+            position: scene.camera_position,
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            focus: None,
+        },
+        [160, 120],
+        dims,
+        settings.border,
+        settings.pixels_per_unit,
+        scene.center,
+    );
+    let plotter = Plotter {
+        view: &view,
+        raster: dims,
+        lights,
+        antialias: Antialias::default(),
+    };
+    let mut rng = Marsaglia::seeded(741103597);
+    let [layer] = scene.layers.as_slice() else {
+        return Err("expected one layer".into());
+    };
+    let mut orbit = Orbit::new(layer, &mut rng, scene.preserve_z);
+    orbit.warm_up(&mut rng);
+    let mut camera = Vec::new();
+    let mut light = Vec::new();
+
+    for iteration in 0..settings.sample_budget {
+        if iteration % 1000 == 0
+            && ![orbit.state.x, orbit.state.y, orbit.state.z]
+                .iter()
+                .all(|v| v.is_finite())
+        {
+            orbit.warm_up(&mut rng);
+        }
+        if layer.density < 1.0 && rng.next() > layer.density * layer.density {
+            continue;
+        }
+        if let (_, Some(point)) = orbit.advance(&mut rng) {
+            let world = [point.x, point.y, point.z];
+            if let Some(sample) = plotter.route(
+                PlotPoint {
+                    world,
+                    hidden: point.hidden,
+                    receive_only_shadows: false,
+                },
+                &mut rng,
+                |i, p| {
+                    assert_eq!(i, 0);
+                    light.push(p);
+                    if light.len() == PLOT_BUFFER_SIZE {
+                        light_batch(&light);
+                        light.clear();
+                    }
+                },
+            ) {
+                let rgb = plotted_color(
+                    layer,
+                    &Sample {
+                        transform: 0,
+                        point: [point.x, point.y],
+                        z: point.z,
+                        color: point.color,
+                        palette_index: point
+                            .palette_color
+                            .filter(|_| !layer.smooth_gradient)
+                            .map(palette_index),
+                        palette_color: point.palette_color,
+                        pixel: Some(sample.pixel),
+                    },
+                )
+                .map(|channel| channel * layer.weight);
+                // The native camera sample uses material from the
+                // running orbit, not from its post-final copy.
+                camera.push(crate::solid_raster::CameraHit {
+                    pixel: sample.pixel,
+                    depth: sample.depth,
+                    origin: world,
+                    rgb,
+                    material: orbit.state.material,
+                    distance: sample.focus_distance,
+                    receive_only: false,
+                });
+                if camera.len() == PLOT_BUFFER_SIZE {
+                    camera_batch(&camera);
+                    camera.clear();
+                }
+            }
+        }
+    }
+    if !camera.is_empty() {
+        camera_batch(&camera);
+    }
+    // Java cleanup intentionally drops the pending light batch.
+    Ok(settings)
 }

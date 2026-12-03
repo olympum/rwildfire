@@ -3,10 +3,18 @@
 // LGPL-2.1-or-later). See NOTICE.md.
 use crate::camera_matrix::matrix;
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) struct Focus {
+    pub(crate) center: [f64; 3],
+    pub(crate) area: f64,
+}
+
 pub(crate) struct Camera {
     pub(crate) orientation: [f64; 4], // pitch, yaw, roll, bank in degrees
     pub(crate) perspective: f64,
     pub(crate) position: [f64; 3],
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) focus: Option<Focus>,
 }
 
 pub(crate) struct View {
@@ -44,7 +52,7 @@ impl View {
 
     // Camera-space depth is scaled like x. The unprojected point is kept by
     // the caller for shadow projection and the solid raster's world origin.
-    pub(crate) fn project(&self, [x, y, z]: [f64; 3]) -> Option<[f64; 3]> {
+    pub(crate) fn project(&self, [x, y, z]: [f64; 3]) -> Option<[f64; 4]> {
         let [cx, cy, cz] = self.matrix.map(|[a, b, c]| a * x + b * y + c * z);
         let [tx, ty, tz] = self.camera.position;
         let (cx, cy, cz) = (cx + tx, cy + ty, cz + tz);
@@ -59,6 +67,29 @@ impl View {
         if !(sx >= 0.0 && sx <= self.span[0] && sy >= 0.0 && sy <= self.span[1]) {
             return None;
         }
-        Some([self.scale[0] * sx, self.scale[1] * sy, cz * self.scale[0]])
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        let distance = self.camera.focus.as_ref().map_or(0.0, |f| {
+            let [fx, fy, fz] = f.center;
+            let (dx, dy, dz) = (cx - fx, cy - fy, cz - fz);
+            let dist = crate::java_half_power::half_power(dx * dx + dy * dy + dz * dz);
+            let fade = f.area / 2.25;
+            let near = f.area - fade;
+            if dist > f.area {
+                dist
+            } else if dist > near {
+                let t = ((dist - near) / fade).clamp(0.0, 1.0);
+                t * t * t * (t * (t * 6.0 - 15.0) + 10.0) * dist
+            } else {
+                0.0
+            }
+        });
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        let distance = 0.0;
+        Some([
+            self.scale[0] * sx,
+            self.scale[1] * sy,
+            cz * self.scale[0],
+            distance,
+        ])
     }
 }
