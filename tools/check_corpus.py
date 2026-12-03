@@ -41,12 +41,23 @@ def sources(directory, export):
         yield 'control', name, (export / 'resources/flames' / (name + '.flame')).read_bytes()
 
 
-def capture(prefix):
+def capture(prefix, solid=False):
     files = list(prefix.parent.glob(prefix.name + '.rgb*'))
     if len(files) != 1 or files[0].suffix not in ('.rgb', '.rgba'):
         raise oracle.OracleError(f'missing or ambiguous pixels: {prefix}')
     stride = 3 if files[0].suffix == '.rgb' else 4
     pixels = files[0].read_bytes()
+    if solid:
+        raster = prefix.with_suffix('.solid').read_bytes()
+        w, h, lights = struct.unpack_from('>III', raster) if len(raster) >= 12 else (0, 0, 0)
+        size = 85 + 8 * lights
+        if (stride != 3 or len(pixels) != 160 * 120 * 3 or w < 160 or h < 120
+                or lights != 2 or len(raster) != 12 + w * h * size):
+            raise oracle.OracleError(f'invalid solid capture dimensions: {prefix}')
+        occupied = sum(raster[12::size])
+        if any(flag > 1 for flag in raster[12::size]):
+            raise oracle.OracleError(f'invalid solid occupancy flags: {prefix}')
+        return raster, pixels, occupied
     raster = prefix.with_suffix('.raster').read_bytes()
     w, h = struct.unpack_from('>II', raster) if len(raster) >= 8 else (0, 0)
     if len(pixels) != 160 * 120 * stride or w < 160 or h < 120 or len(raster) != 8 + w * h * 16:
@@ -91,20 +102,24 @@ def audit(item, work, rust, java, cp, control_captures):
             return finish('rust_error', detail)
         if re.search(rb'\b(?:background_image|[\w]+_ressource\w*)\s*=', data, re.I):
             return finish('unmeasured', 'asset-bearing input excluded from Java execution')
+        solid = target.with_suffix('.solid').is_file()
+        java_args = [*ARGS[:-1], '--solid'] if solid else ARGS
+        if solid:
+            row['raster_format'] = 'solid'
         references = []
         for i in range(2):
             home, output = tmp / f'home{i}', tmp / f'java{i}'
             home.mkdir()
             try:
                 run = subprocess.run([java, '-Xmx256m', '-Djava.awt.headless=true', f'-Duser.home={home}',
-                                      '-cp', cp, 'WholeRenderProbe', flame, output, *ARGS],
+                                      '-cp', cp, 'WholeRenderProbe', flame, output, *java_args],
                                      cwd=tmp, capture_output=True, timeout=60)
             except subprocess.TimeoutExpired:
                 return finish('java_error', 'timeout')
             if run.returncode:
                 return finish('java_error', run.stderr.decode(errors='replace').strip()[-2000:])
-            references.append(capture(output))
-        candidate = capture(target)
+            references.append(capture(output, solid))
+        candidate = capture(target, solid)
         if corpus == "control":
             control_captures[name] = (*references, candidate)
         for label, (raster, pixels, hits) in zip(('java', 'java_repeat', 'rust'), [*references, candidate]):

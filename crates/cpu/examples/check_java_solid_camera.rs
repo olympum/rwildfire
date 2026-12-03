@@ -5,6 +5,9 @@ mod angle_reduce;
 mod camera_matrix;
 #[path = "../src/fast_sin.rs"]
 mod fast_sin;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "../src/java_half_power.rs"]
+mod java_half_power;
 #[path = "../src/solid_camera.rs"]
 mod solid_camera;
 use solid_camera::{Camera, View};
@@ -36,10 +39,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let orientation = t.doubles();
         let [perspective] = t.doubles();
         let position = t.doubles();
+        let [area] = t.doubles();
+        let center_of_focus = t.doubles();
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        if area >= 0.0 {
+            return Err(format!("active focus is unsupported: {center_of_focus:?}").into());
+        }
         let camera = Camera {
             orientation,
             perspective,
             position,
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            focus: (area >= 0.0).then_some(solid_camera::Focus {
+                center: center_of_focus,
+                area,
+            }),
         };
         let view = View::new(camera, image, raster, border, ppu, center);
         for row in 0..t.size() {
@@ -47,7 +61,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             total += 1;
             let expected = match t.take::<1>()[0] {
                 0 => None,
-                1 => Some(t.doubles::<3>()),
+                1 => Some(t.doubles::<4>()),
                 _ => panic!("invalid acceptance flag"),
             };
             let actual = view.project(xyz);

@@ -39,8 +39,23 @@ noncasting and partially shadowed lights. It does not enable Rust solid renderin
 
 On Linux x86-64 the solid camera oracle compares accepted scaled XY,
 scaled depth and rejections against two fresh Java traces.
-This covers camera geometry without active DOF, not orbit generation, jitter,
-or light batches.
+The oracle also checks exponent-two new DOF focus distances before float
+raster narrowing. A separate half-power trace compares mixed-mode and
+interpreted Java, including values that differ by one bit from square root.
+The solid plot oracle starts from supplied world points and checks native
+light and camera emission, including off-camera casters, receiver-only
+points, jittered pixel positions, and RNG consumption. It does not cover
+orbit generation or camera/light batch flush order. A separate direct check
+runs the Rust orbit from the synthetic solid fixture and compares every
+camera and light batch field and the flush order against repeated Java traces.
+The same checker can compare original no-DOF FAST-shadow inputs and emit
+Rust-generated batch files for replay. It derives the raster header from
+the flame, without a Java trace. For opaque no-DOF FAST solids,
+`replay_solid_pixels --flame` likewise derives the shading settings from
+XML. The experimental `rwildfire-cpu --solid-corpus INPUT.flame OUTPUT.png`
+mode exposes the same fixed Linux x86-64 contract (160×120, quality 20,
+seed 741103597). It rejects active DOF and does not change ordinary preview
+behavior.
 
 ## Production CPU stills: whole-render-v82
 

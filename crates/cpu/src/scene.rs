@@ -729,7 +729,20 @@ pub fn parse_linux_corpus_still(xml: &str) -> Result<Scene, String> {
 
 fn parse_still(xml: &str, density_radius_zero: bool, linux_corpus: bool) -> Result<Scene, String> {
     let doc = Document::parse(xml).map_err(|err| err.to_string())?;
-    let n = doc.root_element();
+    parse_still_root(
+        doc.root_element(),
+        density_radius_zero,
+        linux_corpus,
+        |_, _| false,
+    )
+}
+
+pub(crate) fn parse_still_root(
+    n: Element<'_, '_>,
+    density_radius_zero: bool,
+    linux_corpus: bool,
+    extra_root_attribute: impl Fn(&str, &str) -> bool,
+) -> Result<Scene, String> {
     let layered = match n.tag_name().name() {
         "jwf-flame" => true,
         "flame" => false,
@@ -848,6 +861,9 @@ fn parse_still(xml: &str, density_radius_zero: bool, linux_corpus: bool) -> Resu
             "cam_pos_z",
         ],
         |key, value| {
+            if extra_root_attribute(key, value) {
+                return Ok(true);
+            }
             if linux_corpus
                 && !layered
                 && n.attribute("gradient_map").is_some()

@@ -67,6 +67,8 @@ def capture(source, quality_500):
     ejulia_probe = oracle.ROOT / "oracle/EJuliaMathProbe.java"
     fast_shadow_probe = oracle.ROOT / "oracle/FastShadowProbe.java"
     solid_camera_probe = oracle.ROOT / "oracle/SolidCameraProbe.java"
+    half_power_probe = oracle.ROOT / "oracle/FocusHalfPowerProbe.java"
+    solid_plot_probe = oracle.ROOT / "oracle/SolidPlotProbe.java"
     solid_ao_probe = oracle.ROOT / "oracle/SolidAoProbe.java"
     solid_geometry_probe = oracle.ROOT / "oracle/SolidGeometryProbe.java"
     cubic_probe = oracle.ROOT / "oracle/CubicNoiseProbe.java"
@@ -75,7 +77,7 @@ def capture(source, quality_500):
     cp = oracle.classpath(export)
     subprocess.run([
         jdk["javac"], "-encoding", "ISO-8859-1", "-proc:none", "-cp", cp,
-        "-sourcepath", str(export / "src"), "-d", str(classes), str(probe), str(image_probe), str(raster_probe), str(trig_probe), str(pow_probe), str(log_probe), str(ejulia_probe), str(simplex_probe), str(cellular_probe), str(cubic_probe), str(solid_geometry_probe), str(solid_ao_probe), str(fast_shadow_probe), str(solid_camera_probe),
+        "-sourcepath", str(export / "src"), "-d", str(classes), str(probe), str(image_probe), str(raster_probe), str(trig_probe), str(pow_probe), str(log_probe), str(ejulia_probe), str(simplex_probe), str(cellular_probe), str(cubic_probe), str(solid_geometry_probe), str(solid_ao_probe), str(fast_shadow_probe), str(solid_camera_probe), str(half_power_probe), str(solid_plot_probe),
     ], cwd=oracle.ROOT, check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     host = {"system": platform.system(), "machine": platform.machine()}
@@ -200,6 +202,19 @@ def capture(source, quality_500):
     else:
         provenance["conditional_checks"]["fast_shadows"] = "not_applicable"
     if linux_x86_64:
+        power_traces = []
+        for tag, flags in (("mixed", []), ("interpreted", ["-Xint"])):
+            trace = work / f"focus-power-{tag}.bin"
+            subprocess.run([jdk["java"], *flags, "-cp", runtime_cp, "FocusHalfPowerProbe", str(trace)],
+                           cwd=oracle.ROOT, check=True, timeout=120)
+            power_traces.append(trace)
+        if power_traces[0].read_bytes() != power_traces[1].read_bytes():
+            raise oracle.OracleError("focus half-power differs across fresh JVMs")
+        subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
+                        "check_java_focus_half_power", "--", str(power_traces[0])],
+                       cwd=oracle.ROOT, check=True, timeout=120)
+        provenance["focus_half_power"] = {"probe_sha256": oracle.sha256_file(half_power_probe),
+                                         "trace_sha256": [oracle.sha256_file(p) for p in power_traces]}
         camera_traces = []
         for tag in ("a", "b"):
             trace = work / f"solid-camera-{tag}.bin"
@@ -216,8 +231,25 @@ def capture(source, quality_500):
                        cwd=oracle.ROOT, check=True, timeout=120)
         provenance["solid_camera"] = {"probe_sha256": oracle.sha256_file(solid_camera_probe),
                                       "trace_sha256": [oracle.sha256_file(p) for p in camera_traces]}
+        plot_traces = []
+        for tag in ("a", "b"):
+            trace = work / f"solid-plot-{tag}.bin"
+            plot_home = trace.with_suffix(".home")
+            plot_home.mkdir()
+            subprocess.run([jdk["java"], "-Djava.awt.headless=true", f"-Duser.home={plot_home}",
+                            "-cp", runtime_cp, "SolidPlotProbe", str(trace)],
+                           cwd=oracle.ROOT, check=True, timeout=120)
+            plot_traces.append(trace)
+        if plot_traces[0].read_bytes() != plot_traces[1].read_bytes():
+            raise oracle.OracleError("solid plot traces differ across fresh JVMs")
+        subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
+                        "check_java_solid_plot", "--", str(plot_traces[0])],
+                       cwd=oracle.ROOT, check=True, timeout=120)
+        provenance["solid_plot"] = {"probe_sha256": oracle.sha256_file(solid_plot_probe),
+                                    "trace_sha256": [oracle.sha256_file(p) for p in plot_traces]}
     else:
         provenance["conditional_checks"]["solid_camera"] = "not_applicable"
+        provenance["conditional_checks"]["solid_plot"] = "not_applicable"
     if linux_x86_64:
         log_trace = work / "jitter-log.bin"
         with log_trace.open("wb") as stdout:

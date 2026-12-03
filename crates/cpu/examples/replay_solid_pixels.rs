@@ -23,6 +23,8 @@ mod filter;
 #[allow(dead_code)]
 #[path = "../src/marsaglia.rs"]
 mod marsaglia;
+#[path = "../src/pixel_xml.rs"]
+mod pixel_xml;
 #[allow(dead_code)]
 #[path = "../src/saturation.rs"]
 mod saturation;
@@ -42,37 +44,45 @@ use solid_trace::{lighting, Trace};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
-    let settings = std::fs::read(args.next().ok_or("expected settings")?)?;
-    let mut t = Trace(&settings);
-    let lighting = lighting(&mut t);
-    let oversample = t.size();
-    assert!((1..=2).contains(&oversample));
-    let radius = t.double();
-    let kind = match t.take::<1>()[0] {
-        0 => filter::PrimaryKernel::MitchellSmooth,
-        1 => filter::PrimaryKernel::Gaussian,
-        _ => return Err("unsupported kernel".into()),
+    let input = args.next().ok_or("expected settings or --flame")?;
+    let (lighting, oversample, radius, kind, tone, bokeh) = if input == "--flame" {
+        let xml = std::fs::read_to_string(args.next().ok_or("expected flame XML")?)?;
+        let s = pixel_xml::resolve(&xml)?;
+        (s.lighting, s.oversample, s.radius, s.kernel, s.tone, None)
+    } else {
+        let settings = std::fs::read(input)?;
+        let mut t = Trace(&settings);
+        let lighting = lighting(&mut t);
+        let oversample = t.size();
+        assert!((1..=2).contains(&oversample));
+        let radius = t.double();
+        let kind = match t.take::<1>()[0] {
+            0 => filter::PrimaryKernel::MitchellSmooth,
+            1 => filter::PrimaryKernel::Gaussian,
+            _ => return Err("unsupported kernel".into()),
+        };
+        let tone = Tone {
+            background: [
+                t.size().try_into()?,
+                t.size().try_into()?,
+                t.size().try_into()?,
+            ],
+            gamma: t.double(),
+            opacity: t.double(),
+            saturation: t.double(),
+        };
+        let bokeh = t.flag().then(|| solid_post_dof::Bokeh {
+            intensity: t.double(),
+            brightness: t.double(),
+            size: t.double(),
+            activation: t.double(),
+        });
+        assert!(t.0.is_empty());
+        (lighting, oversample, radius, kind, tone, bokeh)
     };
     assert!(kind.supports_radius(radius));
     let filter = kind.build(radius, oversample);
     assert!(filter.size > 1, "empty filter is outside this replay");
-    let tone = Tone {
-        background: [
-            t.size().try_into()?,
-            t.size().try_into()?,
-            t.size().try_into()?,
-        ],
-        gamma: t.double(),
-        opacity: t.double(),
-        saturation: t.double(),
-    };
-    let bokeh = t.flag().then(|| solid_post_dof::Bokeh {
-        intensity: t.double(),
-        brightness: t.double(),
-        size: t.double(),
-        activation: t.double(),
-    });
-    assert!(t.0.is_empty());
     let bytes = std::fs::read(args.next().ok_or("expected solid raster")?)?;
     let mut t = Trace(&bytes);
     let (w, h, nlights) = (t.size(), t.size(), t.size());
@@ -135,18 +145,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         filter: &filter,
         oversample,
     };
-    let mut pixels = Vec::new();
-    let mut filtered_distances = Vec::new();
-    for y in 0..height {
-        for x in 0..width {
-            let (solid, distance) = render.shade(x, y);
-            pixels.push(tone.pixel(solid));
-            filtered_distances.push(distance);
-        }
-    }
-    if let Some(bokeh) = bokeh {
-        solid_post_dof::apply(width, height, &mut pixels, &filtered_distances, &bokeh);
-    }
+    let pixels = render.render([width, height], &tone, bokeh.as_ref());
     std::fs::write(
         args.next().ok_or("expected pixel output path")?,
         pixels.as_flattened(),

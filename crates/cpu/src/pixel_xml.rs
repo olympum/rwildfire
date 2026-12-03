@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use crate::{
+    filter::PrimaryKernel,
+    solid_pixels::Tone,
+    solid_shading::{Light, Lighting, Material},
+};
+
+pub(super) struct PixelSettings {
+    pub lighting: Lighting,
+    pub oversample: usize,
+    pub radius: f64,
+    pub kernel: PrimaryKernel,
+    pub tone: Tone,
+}
+
+pub(super) fn resolve(xml: &str) -> Result<PixelSettings, Box<dyn std::error::Error>> {
+    let doc = roxmltree::Document::parse(xml)?;
+    let n = doc.root_element();
+    let attr = |key: &str| n.attribute(key);
+    let real = |key: &str, default: f64| -> Result<f64, String> {
+        let v = attr(key)
+            .map_or(Ok(default), str::parse)
+            .map_err(|_| format!("invalid {key}"))?;
+        if !v.is_finite() {
+            return Err(format!("nonfinite {key}"));
+        }
+        Ok(v)
+    };
+    if n.tag_name().name() != "flame"
+        || n.tag_name().namespace().is_some()
+        || attr("sld_render_enabled") != Some("1")
+        || attr("sld_render_shadow_type") != Some("FAST")
+        || !matches!(attr("bg_transparency"), None | Some("0"))
+        || attr("background_image").is_some_and(|s| !s.is_empty())
+        || n.children().filter(|c| c.is_element()).any(|c| {
+            !matches!(
+                c.tag_name().name(),
+                "xform" | "finalxform" | "palette" | "color"
+            )
+        })
+        || real("cam_dof", 0.0)? != 0.0
+    {
+        return Err("expected opaque single-layer FAST solid without active DOF or background transforms/images".into());
+    }
+    let color = |key| -> Result<[u8; 3], Box<dyn std::error::Error>> {
+        let mut result = [0; 3];
+        if let Some(value) = attr(key) {
+            let mut fields = value.split_ascii_whitespace();
+            for channel in &mut result {
+                let v: f64 = fields.next().ok_or("missing background channel")?.parse()?;
+                if !v.is_finite() {
+                    return Err("nonfinite background channel".into());
+                }
+                *channel = (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+            }
+            if fields.next().is_some() {
+                return Err("extra background channel".into());
+            }
+        }
+        Ok(result)
+    };
+    let background = match attr("background_type").unwrap_or(if attr("background").is_some() {
+        "SINGLE_COLOR"
+    } else {
+        "GRADIENT_2X2_C"
+    }) {
+        "SINGLE_COLOR" => color("background")?,
+        "GRADIENT_2X2_C" => {
+            for key in [
+                "background_ul",
+                "background_ur",
+                "background_ll",
+                "background_lr",
+                "background_cc",
+            ] {
+                if color(key)? != [0; 3] {
+                    return Err("only black gradient is supported".into());
+                }
+            }
+            [0; 3]
+        }
+        _ => return Err("unsupported solid background".into()),
+    };
+    let oversample = match attr("oversample") {
+        Some("1") => 1,
+        Some("2") => 2,
+        _ => return Err("expected oversample 1 or 2".into()),
+    };
+    let kernel = match attr("filter_kernel") {
+        None | Some("MITCHELL_SMOOTH") => PrimaryKernel::MitchellSmooth,
+        Some("GAUSSIAN") => PrimaryKernel::Gaussian,
+        _ => return Err("unsupported solid filter kernel".into()),
+    };
+    let radius = real("filter", 0.0)?;
+    if !kernel.supports_radius(radius) || kernel.build(radius, oversample).size <= 1 {
+        return Err("unsupported solid filter radius".into());
+    }
+    let tone = Tone {
+        background,
+        gamma: real("gamma", 4.0)?,
+        opacity: real("fg_opacity", 1.0)?,
+        saturation: real("saturation", 1.0)?,
+    };
+    if tone.gamma <= 0.0 {
+        return Err("expected positive gamma".into());
+    }
+    let ao = match attr("sld_render_ao_enabled") {
+        Some("0") => None,
+        None | Some("1") => Some([
+            real("sld_render_ao_intensity", 0.6)?,
+            real("sld_render_ao_affect_diffuse", 0.1)?,
+        ]),
+        _ => return Err("invalid AO flag".into()),
+    };
+    if attr("sld_render_ligtht_count") != Some("2") {
+        return Err("expected two explicit lights".into());
+    }
+    let mut lights = Vec::new();
+    for i in 0..2 {
+        let key = |field| format!("sld_render_light_{field}{i}");
+        let cast = match attr(&key("shadows")) {
+            None | Some("1") => true,
+            Some("0") => false,
+            _ => return Err("invalid cast-shadow flag".into()),
+        };
+        if cast != (i == 0) {
+            return Err("expected only the first light to cast shadows".into());
+        }
+        lights.push(Light {
+            cast,
+            direction: Light::direction(
+                real(&key("altitude"), f64::NAN)?,
+                real(&key("azimuth"), f64::NAN)?,
+            ),
+            intensity: real(&key("intensity"), 0.5)?,
+            rgb: [
+                real(&key("red"), 0.0)?,
+                real(&key("green"), 0.0)?,
+                real(&key("blue"), 0.0)?,
+            ],
+        });
+    }
+    let materials = match attr("sld_render_material_count") {
+        None => vec![Material {
+            ambient: 0.5,
+            diffuse: 0.7,
+            phong: 0.6,
+            exponent: 24.0,
+            phong_rgb: [1.0; 3],
+            reflection_intensity: 0.5,
+        }],
+        Some(count @ ("1" | "2")) => {
+            let mut materials = Vec::new();
+            for i in 0..count.parse::<usize>()? {
+                let key = |field| format!("sld_render_material_{field}{i}");
+                if !matches!(attr(&key("light_diif_func")), None | Some("COSA"))
+                    || attr(&key("refl_map_filename")).is_some_and(|s| !s.is_empty())
+                {
+                    return Err("expected COSA material without reflection map".into());
+                }
+                materials.push(Material {
+                    ambient: real(&key("ambient"), 1.0)?,
+                    diffuse: real(&key("diffuse"), 0.5)?,
+                    phong: real(&key("phong"), 1.0)?,
+                    exponent: real(&key("phong_size"), 24.0)?,
+                    phong_rgb: [
+                        real(&key("phong_red"), 0.0)?,
+                        real(&key("phong_green"), 0.0)?,
+                        real(&key("phong_blue"), 0.0)?,
+                    ],
+                    reflection_intensity: real(&key("refl_map_intensity"), 0.5)?,
+                });
+            }
+            materials
+        }
+        _ => return Err("unsupported material count".into()),
+    };
+    let lighting = Lighting {
+        balance: [
+            real("balancing_red", 1.0)?,
+            real("balancing_green", 1.0)?,
+            real("balancing_blue", 1.0)?,
+        ],
+        ao,
+        lights,
+        materials,
+    };
+    Ok(PixelSettings {
+        lighting,
+        oversample,
+        radius,
+        kernel,
+        tone,
+    })
+}

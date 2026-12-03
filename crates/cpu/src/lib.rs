@@ -1,4 +1,5 @@
 mod angle_reduce;
+mod antialias;
 pub mod backdrop;
 mod camera_matrix;
 pub use backdrop::BackdropImage;
@@ -22,3 +23,17 @@ pub use render::{
     render, render_quality_500_with_raster, render_with_raster, Antialias, Bin, RenderRequest,
     ResolvedStill, Sample, Sampler, StillSettings, PREVIEW_SEED,
 };
+mod java_half_power;
+mod pixel_xml;
+mod solid_ao;
+mod solid_camera;
+mod solid_geometry;
+mod solid_pixels;
+mod solid_plot;
+mod solid_post_dof;
+mod solid_raster;
+mod solid_shading;
+mod solid_shadow;
+mod solid_still;
+#[doc(hidden)]
+pub use solid_still::{render_solid_oracle, solid_oracle_batches};

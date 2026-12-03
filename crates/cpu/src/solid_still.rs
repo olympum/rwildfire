@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use crate::{
+    filter, pixel_xml, render, scene, solid_ao, solid_pixels, solid_raster, solid_shading,
+    solid_shadow,
+};
+use std::io::Write;
+
+type Error = Box<dyn std::error::Error>;
+
+pub(crate) fn render_resolved(
+    raster: &solid_raster::ResolvedRaster,
+    dimensions: [usize; 2],
+    stride: usize,
+    filter: &filter::Kernel,
+    settings: &pixel_xml::PixelSettings,
+) -> Vec<[u8; 3]> {
+    let nlights = settings.lighting.lights.len();
+    let surfaces: Vec<_> = raster
+        .bins
+        .iter()
+        .enumerate()
+        .map(|(i, bin)| {
+            bin.present.then(|| solid_shading::Surface {
+                rgb: bin.rgb.map(f64::from),
+                normal: Some(bin.normal.map(f64::from)),
+                occlusion: f64::from(bin.ao),
+                material: f64::from(bin.material),
+                background: [0.0; 3],
+                visibility: Some(&raster.visibility[i * nlights..(i + 1) * nlights]),
+            })
+        })
+        .collect();
+    let distances: Vec<_> = raster.bins.iter().map(|bin| bin.distance).collect();
+    solid_pixels::SolidPixels {
+        raster: &surfaces,
+        distances: &distances,
+        stride,
+        lighting: &settings.lighting,
+        filter,
+        oversample: settings.oversample,
+    }
+    .render(dimensions, &settings.tone, None)
+}
+
+struct RasterSettings {
+    ao_enabled: bool,
+    ao: solid_ao::AoSettings,
+    lights: [[f64; 3]; 2],
+    ppu_scale: f64,
+    size: i32,
+    bias: f64,
+}
+
+impl RasterSettings {
+    fn header(&self, dims: [usize; 2], oversample: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(127);
+        for size in dims {
+            out.extend((size as u32).to_be_bytes());
+        }
+        out.extend(0.0_f64.to_be_bytes());
+        out.extend((oversample as u32).to_be_bytes());
+        out.push(u8::from(self.ao_enabled));
+        for v in [self.ao.search_radius, self.ao.blur_radius, self.ao.falloff] {
+            out.extend(v.to_be_bytes());
+        }
+        for v in [
+            self.ao.radial_samples as u32,
+            self.ao.azimuth_samples as u32,
+            self.size as u32,
+        ] {
+            out.extend(v.to_be_bytes());
+        }
+        for v in [self.ppu_scale, self.bias] {
+            out.extend(v.to_be_bytes());
+        }
+        out.extend(2_u32.to_be_bytes());
+        for (i, light) in self.lights.iter().enumerate() {
+            out.push(u8::from(i == 0));
+            for v in light {
+                out.extend(v.to_be_bytes());
+            }
+        }
+        out
+    }
+}
+
+fn raster_settings(
+    root: roxmltree::Node<'_, '_>,
+    ppu_scale: f64,
+) -> Result<RasterSettings, String> {
+    let real = |key: &str, default| -> Result<f64, String> {
+        let v = match root.attribute(key) {
+            Some(v) => v.parse::<f64>().map_err(|_| format!("invalid {key}"))?,
+            None => default,
+        };
+        if !v.is_finite() {
+            return Err(format!("missing or nonfinite {key}"));
+        }
+        Ok(v)
+    };
+    let natural = |key, default, min, max| -> Result<u32, String> {
+        let v = match root.attribute(key) {
+            Some(v) => v.parse::<u32>().map_err(|_| format!("invalid {key}"))?,
+            None => default,
+        };
+        if !(min..=max).contains(&v) {
+            return Err(format!("unsupported {key}: {v}"));
+        }
+        Ok(v)
+    };
+    let ao_enabled = natural("sld_render_ao_enabled", 1, 0, 1)? != 0;
+    let ao = solid_ao::AoSettings {
+        search_radius: real("sld_render_ao_search_radius", 4.0)?,
+        blur_radius: real("sld_render_ao_blur_radius", 1.5)?,
+        falloff: real("sld_render_ao_falloff", 0.5)?,
+        radial_samples: natural("sld_render_ao_radius_samples", 6, 1, 16)? as usize,
+        azimuth_samples: natural("sld_render_ao_azimuth_samples", 7, 1, 16)? as usize,
+    };
+    let mut lights = [[0.0; 3]; 2];
+    for (i, light) in lights.iter_mut().enumerate() {
+        *light = [
+            real(&format!("sld_render_light_altitude{i}"), f64::NAN)?,
+            real(&format!("sld_render_light_azimuth{i}"), f64::NAN)?,
+            real(&format!("sld_render_light_shadow_intensity{i}"), 0.8)?,
+        ];
+    }
+    Ok(RasterSettings {
+        ao_enabled,
+        ao,
+        lights,
+        ppu_scale,
+        size: natural("sld_render_shadowmap_size", 2048, 256, 2048)? as i32,
+        bias: real("sld_render_shadowmap_bias", 0.01)?,
+    })
+}
+
+struct Prepared {
+    scene: scene::Scene,
+    settings: render::StillSettings,
+    config: RasterSettings,
+}
+
+fn prepare(xml: &str) -> Result<Prepared, Error> {
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return Err("solid still verification requires Linux x86-64".into());
+    }
+    let doc = roxmltree::Document::parse(xml)?;
+    let root = doc.root_element();
+    if root.attribute("sld_render_enabled") != Some("1") {
+        return Err("expected solid fixture".into());
+    }
+    if root.attribute("sld_render_shadow_type") != Some("FAST")
+        || root.attribute("sld_render_ligtht_count") != Some("2")
+        || root.attribute("sld_render_light_shadows0") != Some("1")
+        || root.attribute("sld_render_light_shadows1") != Some("0")
+    {
+        return Err("expected FAST shadows with two lights, first casting".into());
+    }
+    let scene = scene::parse_still_root(root, true, true, |key, _| {
+        // These settings are parsed or used by the downstream native
+        // raster/pixel replay, not by the direct orbit sampler.
+        const GLOBAL: &[&str] = &[
+            "sld_render_enabled",
+            "sld_render_ao_enabled",
+            "sld_render_ao_intensity",
+            "sld_render_ao_search_radius",
+            "sld_render_ao_blur_radius",
+            "sld_render_ao_radius_samples",
+            "sld_render_ao_azimuth_samples",
+            "sld_render_ao_falloff",
+            "sld_render_ao_affect_diffuse",
+            "sld_render_shadow_type",
+            "sld_render_shadow_smooth_radius",
+            "sld_render_shadowmap_size",
+            "sld_render_shadowmap_bias",
+            "sld_render_material_count",
+            "sld_render_ligtht_count",
+            "post_bokeh_filter_kernel",
+            "post_bokeh_intensity",
+            "post_bokeh_brightness",
+            "post_bokeh_size",
+            "post_bokeh_activation",
+        ];
+        const INDEXED: &[&str] = &[
+            "sld_render_light_altitude",
+            "sld_render_light_azimuth",
+            "sld_render_light_intensity",
+            "sld_render_light_red",
+            "sld_render_light_green",
+            "sld_render_light_blue",
+            "sld_render_light_shadows",
+            "sld_render_light_shadow_intensity",
+            "sld_render_material_diffuse",
+            "sld_render_material_ambient",
+            "sld_render_material_phong",
+            "sld_render_material_phong_size",
+            "sld_render_material_phong_red",
+            "sld_render_material_phong_green",
+            "sld_render_material_phong_blue",
+            "sld_render_material_refl_map_intensity",
+            "sld_render_material_refl_map_filename",
+            "sld_render_material_refl_mappping",
+            "sld_render_material_light_diif_func",
+        ];
+        GLOBAL.contains(&key)
+            || key
+                .strip_suffix(['0', '1'])
+                .is_some_and(|stem| INDEXED.contains(&stem))
+    })?;
+    let settings = render::RenderRequest::new(160, 120, 20, 741103597)
+        .resolve(&scene)?
+        .settings();
+    let config = raster_settings(
+        root,
+        (160.0 / scene.width as f64 + 120.0 / scene.height as f64) / 2.0,
+    )?;
+    Ok(Prepared {
+        scene,
+        settings,
+        config,
+    })
+}
+
+/// Experimental fixed-contract solid renderer used by the pinned oracle.
+#[doc(hidden)]
+pub fn render_solid_oracle(xml: &str, raster_output: impl Write) -> Result<Vec<[u8; 3]>, Error> {
+    let Prepared {
+        scene,
+        settings,
+        config,
+    } = prepare(xml)?;
+    let dims = [settings.raster_width, settings.raster_height];
+    let [altitude, azimuth, intensity] = config.lights[0];
+    let project = || solid_shadow::LightProjection::new(altitude, azimuth);
+    let lights = [Some(project()), None];
+    let pixels = pixel_xml::resolve(xml)?;
+    let filter = pixels.kernel.build(pixels.radius, pixels.oversample);
+    if pixels.oversample != settings.oversample
+        || filter.border(pixels.oversample) != settings.border
+    {
+        return Err("inconsistent raster and pixel filter".into());
+    }
+    let raster = std::cell::RefCell::new(solid_raster::SolidRaster::new(
+        dims,
+        vec![
+            Some((
+                project(),
+                solid_shadow::FastShadowMap::new(
+                    config.size,
+                    config.ppu_scale,
+                    config.bias,
+                    intensity,
+                ),
+            )),
+            None,
+        ],
+    ));
+    render::sample_solid(
+        &scene,
+        &lights,
+        |hits| {
+            let mut r = raster.borrow_mut();
+            for &hit in hits {
+                r.camera(hit);
+            }
+        },
+        |samples| {
+            let mut r = raster.borrow_mut();
+            for &sample in samples {
+                r.light(0, sample);
+            }
+        },
+    )?;
+    let raster = raster.into_inner().finish(
+        config.ao_enabled.then_some(&config.ao),
+        0.0,
+        settings.oversample,
+    );
+    let rgb = render_resolved(&raster, [160, 120], dims[0], &filter, &pixels);
+    write_raster(raster_output, dims, &raster)?;
+    Ok(rgb)
+}
+
+/// Generate independent batch bytes for the pinned oracle.
+#[doc(hidden)]
+pub fn solid_oracle_batches(xml: &str) -> Result<Vec<u8>, Error> {
+    let Prepared {
+        scene,
+        settings,
+        config,
+    } = prepare(xml)?;
+    let dims = [settings.raster_width, settings.raster_height];
+    let [altitude, azimuth, _] = config.lights[0];
+    let lights = [
+        Some(solid_shadow::LightProjection::new(altitude, azimuth)),
+        None,
+    ];
+    let batches = std::cell::RefCell::new(config.header(dims, settings.oversample));
+    render::sample_solid(
+        &scene,
+        &lights,
+        |hits| {
+            let mut out = batches.borrow_mut();
+            out.extend((-1_i32).to_be_bytes());
+            out.extend((hits.len() as u32).to_be_bytes());
+            for hit in hits {
+                for v in hit.pixel {
+                    out.extend((v as u32).to_be_bytes());
+                }
+                for v in [hit.depth]
+                    .into_iter()
+                    .chain(hit.origin)
+                    .chain(hit.rgb)
+                    .chain([hit.material, hit.distance])
+                {
+                    out.extend(v.to_be_bytes());
+                }
+                out.push(u8::from(hit.receive_only));
+            }
+        },
+        |samples| {
+            let mut out = batches.borrow_mut();
+            out.extend(0_i32.to_be_bytes());
+            out.extend((samples.len() as u32).to_be_bytes());
+            for v in samples.iter().flatten() {
+                out.extend(v.to_be_bytes());
+            }
+        },
+    )?;
+    let mut generated = batches.into_inner();
+    generated.extend((-2_i32).to_be_bytes());
+    Ok(generated)
+}
+
+fn write_raster(
+    mut out: impl Write,
+    [w, h]: [usize; 2],
+    raster: &solid_raster::ResolvedRaster,
+) -> std::io::Result<()> {
+    for v in [w as u32, h as u32, 2] {
+        out.write_all(&v.to_be_bytes())?;
+    }
+    for (bin, vis) in raster.bins.iter().zip(raster.visibility.as_chunks::<2>().0) {
+        let bit = u8::from(bin.present);
+        out.write_all(&[bit, bit, 1, 1, 1])?;
+        for v in bin
+            .rgb
+            .into_iter()
+            .chain(bin.normal)
+            .chain([bin.depth, bin.ao, bin.material])
+            .map(f64::from)
+            .chain([bin.distance])
+            .chain(vis.iter().copied())
+        {
+            out.write_all(&v.to_be_bytes())?;
+        }
+    }
+    out.flush()
+}
