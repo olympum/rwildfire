@@ -40,7 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let [perspective] = t.doubles();
         let position = t.doubles();
         let [area] = t.doubles();
-        let center_of_focus = t.doubles();
+        let center_of_focus = t.doubles::<3>();
         #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
         if area >= 0.0 {
             return Err(format!("active focus is unsupported: {center_of_focus:?}").into());
