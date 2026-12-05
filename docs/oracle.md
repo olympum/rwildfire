@@ -65,8 +65,9 @@ SINEPOW15. It does not change ordinary preview behavior.
 On Linux x86-64, `solid-waves22` first checks pinned Java repeatability. It
 captures two fresh JVMs. A Waves22 mode control changes solid occupancy and
 decoded RGB. Disabling AO or FAST shadows must change the corresponding
-raster fields and decoded RGB without changing other raster fields. This is not a Rust parity result: Rust still rejects
-enabled solid rendering, and the density corpus audit is unchanged.
+raster fields and decoded RGB without changing other raster fields. Two
+explicit OFF captures and an omitted-mode capture agree. Rust matches their
+padded raster and RGB, rejects SMOOTH, and limits batch capture to FAST.
 
 An isolated build adds read-only hooks to the native raster calls. Its two
 batch traces must agree, and both instrumented captures must match the

@@ -414,16 +414,14 @@ pub fn solid_oracle_batches(xml: &str) -> Result<Vec<u8>, Error> {
         config,
     } = prepare(xml)?;
     let dims = [settings.raster_width, settings.raster_height];
-    let lights = match config.shadow_mode {
-        ShadowMode::Fast => {
-            let [altitude, azimuth, _] = config.lights[0];
-            [
-                Some(solid_shadow::LightProjection::new(altitude, azimuth)),
-                None,
-            ]
-        }
-        ShadowMode::Off => [None, None],
-    };
+    if config.shadow_mode != ShadowMode::Fast {
+        return Err("solid batch capture requires FAST shadows".into());
+    }
+    let [altitude, azimuth, _] = config.lights[0];
+    let lights = [
+        Some(solid_shadow::LightProjection::new(altitude, azimuth)),
+        None,
+    ];
     let batches = std::cell::RefCell::new(config.header(dims, settings.oversample));
     render::sample_solid(
         &scene,
