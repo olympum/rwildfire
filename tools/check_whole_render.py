@@ -206,6 +206,39 @@ def check_solid(jdk, runtime_cp, work, export):
             raise oracle.OracleError(f"{tag}: expected changed solid fields {sorted(fields)} and different RGB; got fields {sorted(changed)}")
         print(f"solid-waves22 {tag}: changed fields {sorted(changed)} and decoded RGB", flush=True)
     print(f"solid-waves22: native raster ({results['a']['occupied']:,} occupied bins) and RGB match across JVMs", flush=True)
+    # Use the repository-owned fixture: corpus originals stay external.
+    explicit = work / "solid-no-shadows.flame"
+    omitted = work / "solid-omitted-shadows.flame"
+    omitted.write_text(text.replace(' sld_render_shadow_type="FAST"', '', 1), encoding="utf-8")
+    native_off = run("no-shadows-repeat", explicit)
+    if (results["no-shadows"]["solid_sha256"], results["no-shadows"]["rgb_sha256"]) != (
+            results["no-shadows-repeat"]["solid_sha256"], results["no-shadows-repeat"]["rgb_sha256"]):
+        raise oracle.OracleError("explicit OFF did not repeat across JVMs")
+    if native_off != run("omitted-shadows", omitted):
+        raise oracle.OracleError("omitted shadow mode does not match explicit OFF")
+    if any(row[4] or row[15] or row[16] for row in bindings.iter_unpack(native_off[0][12:])):
+        raise oracle.OracleError("unexpected shadow data for OFF")
+
+    def rust_capture(source, prefix, **kwargs):
+        return subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
+                               "capture_whole_render", "--", str(source), str(prefix),
+                               *map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS)), "--corpus"],
+                              cwd=oracle.ROOT, timeout=120, **kwargs)
+
+    for source in (explicit, omitted):
+        prefix = work / (source.stem + "-rust")
+        rust_capture(source, prefix, check=True)
+        captured = tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb"))
+        if captured != native_off:
+            raise oracle.OracleError(f"{source.stem}: Rust solid raster or RGB differs from pinned Java")
+    smooth = work / "solid-unsupported-smooth.flame"
+    smooth.write_text(text.replace('sld_render_shadow_type="FAST"', 'sld_render_shadow_type="SMOOTH"', 1),
+                      encoding="utf-8")
+    rejected = work / "solid-unsupported-smooth-rust"
+    refusal = rust_capture(smooth, rejected, capture_output=True)
+    if refusal.returncode != 21 or list(work.glob(rejected.name + ".*")):
+        raise oracle.OracleError("unsupported SMOOTH shadows must reject before writing output")
+    print("solid-waves22 OFF and omitted: Rust matches Java raster and RGB", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):

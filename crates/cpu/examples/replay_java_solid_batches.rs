@@ -120,6 +120,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(trace.0.is_empty());
     assert!(camera_count > 0 && light_count > 40960);
     let raster = raster.finish(ao_enabled.then_some(&settings), dof, oversample);
+    assert!(raster.has_shadows, "FAST replay requires a shadow map");
     for value in [w, h, nlights] {
         out.write_all(&u32::try_from(value)?.to_be_bytes())?;
     }

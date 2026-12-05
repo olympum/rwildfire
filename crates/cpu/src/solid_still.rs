@@ -27,7 +27,9 @@ pub(crate) fn render_resolved(
                 occlusion: f64::from(bin.ao),
                 material: f64::from(bin.material),
                 background: [0.0; 3],
-                visibility: Some(&raster.visibility[i * nlights..(i + 1) * nlights]),
+                visibility: raster
+                    .has_shadows
+                    .then_some(&raster.visibility[i * nlights..(i + 1) * nlights]),
             })
         })
         .collect();
@@ -43,7 +45,14 @@ pub(crate) fn render_resolved(
     .render(dimensions, &settings.tone, bokeh)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShadowMode {
+    Off,
+    Fast,
+}
+
 struct RasterSettings {
+    shadow_mode: ShadowMode,
     dof: f64,
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     focus: Option<crate::solid_camera::Focus>,
@@ -91,6 +100,7 @@ impl RasterSettings {
 fn raster_settings(
     root: roxmltree::Node<'_, '_>,
     ppu_scale: f64,
+    shadow_mode: ShadowMode,
 ) -> Result<RasterSettings, String> {
     let real = |key: &str, default| -> Result<f64, String> {
         let v = match root.attribute(key) {
@@ -120,15 +130,22 @@ fn raster_settings(
         radial_samples: natural("sld_render_ao_radius_samples", 6, 1, 16)? as usize,
         azimuth_samples: natural("sld_render_ao_azimuth_samples", 7, 1, 16)? as usize,
     };
+    let default_angle = match shadow_mode {
+        ShadowMode::Off => 0.0,
+        ShadowMode::Fast => f64::NAN,
+    };
     let mut lights = [[0.0; 3]; 2];
     for (i, light) in lights.iter_mut().enumerate() {
         *light = [
-            real(&format!("sld_render_light_altitude{i}"), f64::NAN)?,
-            real(&format!("sld_render_light_azimuth{i}"), f64::NAN)?,
+            real(&format!("sld_render_light_altitude{i}"), default_angle)?,
+            real(&format!("sld_render_light_azimuth{i}"), default_angle)?,
             real(&format!("sld_render_light_shadow_intensity{i}"), 0.8)?,
         ];
     }
     let dof = real("cam_dof", 0.0)?;
+    if shadow_mode == ShadowMode::Off && dof != 0.0 {
+        return Err("active camera depth of field is unsupported with OFF shadows".into());
+    }
     if dof != 0.0
         && (!(1e-8..=1.0).contains(&dof)
             || root.attribute("new_dof") != Some("1")
@@ -147,7 +164,25 @@ fn raster_settings(
     }
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
     let _ = center;
+    // The 9.20 reader still stores these two fields for an OFF flame, but
+    // no shadow calculator is allocated, so the render path never reads
+    // them. Accept their legacy values without applying the FAST bounds.
+    let (size, bias) = match shadow_mode {
+        ShadowMode::Fast => (
+            natural("sld_render_shadowmap_size", 2048, 256, 2048)? as i32,
+            real("sld_render_shadowmap_bias", 0.01)?,
+        ),
+        ShadowMode::Off => (
+            root.attribute("sld_render_shadowmap_size")
+                .map_or(Ok(2048), |v| {
+                    v.parse::<i32>()
+                        .map_err(|_| "invalid sld_render_shadowmap_size".to_owned())
+                })?,
+            real("sld_render_shadowmap_bias", 0.01)?,
+        ),
+    };
     Ok(RasterSettings {
+        shadow_mode,
         dof,
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         focus: (dof != 0.0).then_some(crate::solid_camera::Focus { center, area }),
@@ -155,8 +190,8 @@ fn raster_settings(
         ao,
         lights,
         ppu_scale,
-        size: natural("sld_render_shadowmap_size", 2048, 256, 2048)? as i32,
-        bias: real("sld_render_shadowmap_bias", 0.01)?,
+        size,
+        bias,
     })
 }
 
@@ -175,18 +210,36 @@ fn prepare(xml: &str) -> Result<Prepared, Error> {
     if root.attribute("sld_render_enabled") != Some("1") {
         return Err("expected solid fixture".into());
     }
-    if root.attribute("sld_render_shadow_type") != Some("FAST")
-        || root.attribute("sld_render_ligtht_count") != Some("2")
-        || root.attribute("sld_render_light_shadows0") != Some("1")
-        || root.attribute("sld_render_light_shadows1") != Some("0")
+    // SolidRenderSettings starts at OFF, and the reader only replaces that
+    // default when sld_render_shadow_type is present. SMOOTH is outside this
+    // bounded slice.
+    let shadow_mode = match root.attribute("sld_render_shadow_type") {
+        Some("FAST") => ShadowMode::Fast,
+        None | Some("OFF") => ShadowMode::Off,
+        Some(other) => return Err(format!("unsupported solid shadow type: {other}").into()),
+    };
+    if root.attribute("sld_render_ligtht_count") != Some("2") {
+        return Err("expected two lights".into());
+    }
+    if shadow_mode == ShadowMode::Fast
+        && (root.attribute("sld_render_light_shadows0") != Some("1")
+            || root.attribute("sld_render_light_shadows1") != Some("0"))
     {
         return Err("expected FAST shadows with two lights, first casting".into());
     }
     let scene = scene::parse_still_root(root, true, true, true, |key, _| {
         // These settings are parsed or used by the downstream native
         // raster/pixel replay, not by the direct orbit sampler.
+        // The 3.00-era flags, SSAO keys and light x/y/z attributes have no
+        // reader in JWildfire 9.20's AbstractFlameReader (it reads only the
+        // ATTR_SLD_RENDER_* names below), so the pinned renderer ignores
+        // them. They remain accepted here as legacy no-ops.
         const GLOBAL: &[&str] = &[
             "sld_render_enabled",
+            "sld_render_lights_enabled",
+            "sld_render_shadows_enabled",
+            "sld_render_ssao_enabled",
+            "sld_render_ssao_intensity",
             "sld_render_ao_enabled",
             "sld_render_ao_intensity",
             "sld_render_ao_search_radius",
@@ -210,6 +263,9 @@ fn prepare(xml: &str) -> Result<Prepared, Error> {
         const INDEXED: &[&str] = &[
             "sld_render_light_altitude",
             "sld_render_light_azimuth",
+            "sld_render_light_x",
+            "sld_render_light_y",
+            "sld_render_light_z",
             "sld_render_light_intensity",
             "sld_render_light_red",
             "sld_render_light_green",
@@ -239,6 +295,7 @@ fn prepare(xml: &str) -> Result<Prepared, Error> {
     let config = raster_settings(
         root,
         (160.0 / scene.width as f64 + 120.0 / scene.height as f64) / 2.0,
+        shadow_mode,
     )?;
     Ok(Prepared {
         scene,
@@ -256,9 +313,30 @@ pub fn render_solid_oracle(xml: &str, raster_output: impl Write) -> Result<Vec<[
         config,
     } = prepare(xml)?;
     let dims = [settings.raster_width, settings.raster_height];
-    let [altitude, azimuth, intensity] = config.lights[0];
-    let project = || solid_shadow::LightProjection::new(altitude, azimuth);
-    let lights = [Some(project()), None];
+    let (lights, raster_lights) = match config.shadow_mode {
+        ShadowMode::Fast => {
+            let [altitude, azimuth, intensity] = config.lights[0];
+            let project = || solid_shadow::LightProjection::new(altitude, azimuth);
+            (
+                [Some(project()), None],
+                vec![
+                    Some((
+                        project(),
+                        solid_shadow::FastShadowMap::new(
+                            config.size,
+                            config.ppu_scale,
+                            config.bias,
+                            intensity,
+                        ),
+                    )),
+                    None,
+                ],
+            )
+        }
+        // OFF never allocates a light projection or a shadow map, so the
+        // renderer emits no shadow batches and shades with full visibility.
+        ShadowMode::Off => ([None, None], vec![None, None]),
+    };
     let pixels = pixel_xml::resolve(xml, true)?;
     let doc = roxmltree::Document::parse(xml)?;
     let root = doc.root_element();
@@ -291,21 +369,7 @@ pub fn render_solid_oracle(xml: &str, raster_output: impl Write) -> Result<Vec<[
     {
         return Err("inconsistent raster and pixel filter".into());
     }
-    let raster = std::cell::RefCell::new(solid_raster::SolidRaster::new(
-        dims,
-        vec![
-            Some((
-                project(),
-                solid_shadow::FastShadowMap::new(
-                    config.size,
-                    config.ppu_scale,
-                    config.bias,
-                    intensity,
-                ),
-            )),
-            None,
-        ],
-    ));
+    let raster = std::cell::RefCell::new(solid_raster::SolidRaster::new(dims, raster_lights));
     render::sample_solid(
         &scene,
         &lights,
@@ -350,6 +414,9 @@ pub fn solid_oracle_batches(xml: &str) -> Result<Vec<u8>, Error> {
         config,
     } = prepare(xml)?;
     let dims = [settings.raster_width, settings.raster_height];
+    if config.shadow_mode != ShadowMode::Fast {
+        return Err("solid batch capture requires FAST shadows".into());
+    }
     let [altitude, azimuth, _] = config.lights[0];
     let lights = [
         Some(solid_shadow::LightProjection::new(altitude, azimuth)),
@@ -402,9 +469,10 @@ fn write_raster(
     for v in [w as u32, h as u32, 2] {
         out.write_all(&v.to_be_bytes())?;
     }
+    let shadows = u8::from(raster.has_shadows);
     for (bin, vis) in raster.bins.iter().zip(raster.visibility.as_chunks::<2>().0) {
         let bit = u8::from(bin.present);
-        out.write_all(&[bit, bit, 1, 1, 1])?;
+        out.write_all(&[bit, bit, 1, 1, shadows])?;
         for v in bin
             .rgb
             .into_iter()
@@ -412,7 +480,11 @@ fn write_raster(
             .chain([bin.depth, bin.ao, bin.material])
             .map(f64::from)
             .chain([bin.distance])
-            .chain(vis.iter().copied())
+            .chain(
+                vis.iter()
+                    .copied()
+                    .map(|value| if raster.has_shadows { value } else { 0.0 }),
+            )
         {
             out.write_all(&v.to_be_bytes())?;
         }

@@ -50,9 +50,12 @@ runs the Rust orbit from the synthetic solid fixture and compares every
 camera and light batch field and the flush order against repeated Java traces.
 The same checker can compare original no-DOF FAST-shadow inputs and emit
 Rust-generated batch files for replay. It derives the raster header from
-the flame, without a Java trace. For opaque no-DOF FAST solids,
-`replay_solid_pixels --flame` likewise derives the shading settings from
-XML. The experimental `rwildfire-cpu --solid-corpus INPUT.flame OUTPUT.png`
+the flame, without a Java trace. An explicit `OFF` or omitted shadow type
+is the bounded no-shadow path: it allocates no light projection or shadow
+map, writes `hasShadows` false with zero visibility slots, and shades at
+full visibility, matching the pinned Java raster and decoded RGB. For opaque
+no-DOF solids, `replay_solid_pixels --flame` likewise derives the shading
+settings from XML. The experimental `rwildfire-cpu --solid-corpus INPUT.flame OUTPUT.png`
 mode exposes the same fixed Linux x86-64 contract (160×120, quality 20,
 seed 741103597), with either inactive DOF or new exponent-two focus using
 SINEPOW15. It does not change ordinary preview behavior.
@@ -62,8 +65,9 @@ SINEPOW15. It does not change ordinary preview behavior.
 On Linux x86-64, `solid-waves22` first checks pinned Java repeatability. It
 captures two fresh JVMs. A Waves22 mode control changes solid occupancy and
 decoded RGB. Disabling AO or FAST shadows must change the corresponding
-raster fields and decoded RGB without changing other raster fields. This is not a Rust parity result: Rust still rejects
-enabled solid rendering, and the density corpus audit is unchanged.
+raster fields and decoded RGB without changing other raster fields. Two
+explicit OFF captures and an omitted-mode capture agree. Rust matches their
+padded raster and RGB, rejects SMOOTH, and limits batch capture to FAST.
 
 An isolated build adds read-only hooks to the native raster calls. Its two
 batch traces must agree, and both instrumented captures must match the

@@ -3,7 +3,7 @@ use std::{env, fs::OpenOptions, io::BufWriter, process::ExitCode};
 
 const USAGE: &str = "Usage: rwildfire-cpu INPUT.flame OUTPUT.png [SAMPLES_PER_PIXEL]\nSingle-thread CPU preview. Writes a new PNG at twice the scene size. Default: 100 samples/pixel.
        rwildfire-cpu --solid-corpus INPUT.flame OUTPUT.png
-Experimental solid still: Linux x86-64, 160x120, quality 20, fixed seed, opaque FAST shadows; active DOF requires new exponent-two focus and SINEPOW15.";
+Experimental solid still: Linux x86-64, 160x120, quality 20, fixed seed, opaque FAST or OFF shadows; active DOF requires FAST with new exponent-two focus and SINEPOW15.";
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
