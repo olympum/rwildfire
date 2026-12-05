@@ -60,6 +60,15 @@ mode exposes the same fixed Linux x86-64 contract (160×120, quality 20,
 seed 741103597), with either inactive DOF or new exponent-two focus using
 SINEPOW15. It does not change ordinary preview behavior.
 
+## Editable flame interoperability
+
+The whole-render gate asks pinned Java to write an ordinary and a solid flame.
+Rust changes the first transform’s XY translation without reserializing the XML,
+saves it, and saves an undo that must match the Java export byte for byte.
+The pinned Java reader then checks both saved files. A separate negative control
+substitutes the unedited export and must fail the affine check. This proves file
+interoperability for those edits, not rendering or desktop workflow parity.
+
 ## Production CPU stills: whole-render-v84
 
 On Linux x86-64, `solid-waves22` first checks pinned Java repeatability. It

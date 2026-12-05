@@ -134,6 +134,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rwildfire-flame-document"
+version = "0.1.0"
+dependencies = [
+ "roxmltree",
+]
+
+[[package]]
 name = "rwildfire-parity"
 version = "0.1.0"
 dependencies = [
