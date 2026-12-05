@@ -29,10 +29,16 @@ pub(super) fn resolve(
         }
         Ok(v)
     };
+    // A missing shadow type means the reader left SolidRenderSettings at its
+    // OFF default. SMOOTH remains outside this bounded slice.
+    let shadows = match attr("sld_render_shadow_type") {
+        Some("FAST") => true,
+        None | Some("OFF") => false,
+        _ => return Err("unsupported solid shadow type".into()),
+    };
     if n.tag_name().name() != "flame"
         || n.tag_name().namespace().is_some()
         || attr("sld_render_enabled") != Some("1")
-        || attr("sld_render_shadow_type") != Some("FAST")
         || !matches!(attr("bg_transparency"), None | Some("0"))
         || attr("background_image").is_some_and(|s| !s.is_empty())
         || n.children().filter(|c| c.is_element()).any(|c| {
@@ -43,7 +49,10 @@ pub(super) fn resolve(
         })
         || (!focus_validated && real("cam_dof", 0.0)? != 0.0)
     {
-        return Err("expected opaque single-layer FAST solid without active DOF or background transforms/images".into());
+        return Err(
+            "expected opaque single-layer solid without active DOF or background transforms/images"
+                .into(),
+        );
     }
     let color = |key| -> Result<[u8; 3], Box<dyn std::error::Error>> {
         let mut result = [0; 3];
@@ -126,14 +135,18 @@ pub(super) fn resolve(
             Some("0") => false,
             _ => return Err("invalid cast-shadow flag".into()),
         };
-        if cast != (i == 0) {
+        if shadows && cast != (i == 0) {
             return Err("expected only the first light to cast shadows".into());
         }
+        // DistantLight initializes both angles to zero. A missing modern angle
+        // is therefore zero in Java, including for the 3.00-era x/y/z lights
+        // whose attributes the 9.20 reader does not read.
+        let default_angle = if shadows { f64::NAN } else { 0.0 };
         lights.push(Light {
             cast,
             direction: Light::direction(
-                real(&key("altitude"), f64::NAN)?,
-                real(&key("azimuth"), f64::NAN)?,
+                real(&key("altitude"), default_angle)?,
+                real(&key("azimuth"), default_angle)?,
             ),
             intensity: real(&key("intensity"), 0.5)?,
             rgb: [

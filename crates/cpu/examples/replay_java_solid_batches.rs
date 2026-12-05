@@ -125,6 +125,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut occupied = 0;
     let mut shaded = 0;
+    let shadows = u8::from(raster.has_shadows);
     for (bin, visibility) in raster
         .bins
         .iter()
@@ -132,7 +133,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         occupied += usize::from(bin.present);
         let bit = u8::from(bin.present);
-        out.write_all(&[bit, bit, 1, 1, 1])?;
+        out.write_all(&[bit, bit, 1, 1, shadows])?;
         for value in bin
             .rgb
             .into_iter()
@@ -144,6 +145,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             out.write_all(&value.to_be_bytes())?;
         }
         for &value in visibility {
+            let value = if raster.has_shadows { value } else { 0.0 };
             shaded += usize::from(value < 1.0);
             out.write_all(&value.to_be_bytes())?;
         }
