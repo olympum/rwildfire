@@ -1398,7 +1398,10 @@ pub(crate) fn parse_still_root(
                 }),
             ),
             (Some("MITCHELL_SMOOTH"), None | Some("GLOBAL_SHARPENING"))
-                if filter_radius == 0.75 =>
+                if filter_radius == 0.75
+                    || (linux_corpus
+                        && number(n, "filter_sharpness", 4.0)? == 4.0
+                        && number(n, "filter_low_density", 0.025)? == 0.025) =>
             {
                 number(n, "filter_sharpness", 4.0)?;
                 number(n, "filter_low_density", 0.025)?;

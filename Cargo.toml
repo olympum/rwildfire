@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/parity", "crates/cpu", "crates/flame-document"]
+members = ["crates/parity", "crates/cpu", "crates/flame-document", "crates/desktop"]
 resolver = "2"
 
 [workspace.package]

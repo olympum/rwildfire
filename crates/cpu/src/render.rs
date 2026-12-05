@@ -2202,13 +2202,19 @@ impl ResolvedStill<'_> {
         self.render_rgba_with_raster(|_| Ok(()))
     }
 
+    /// Render row-major RGB8, checking for cancellation during sampling and shading.
+    /// A cancelled render returns an error, never a partial image.
+    pub fn render_cancellable(&self, cancelled: impl Fn() -> bool) -> Result<Vec<u8>, String> {
+        self.render_pixels(false, |_| Ok(()), cancelled)
+    }
+
     /// Capture the padded raster before shading for parity diagnostics.
     #[doc(hidden)]
     pub fn render_with_raster(
         &self,
         capture: impl FnOnce(&[Bin]) -> Result<(), String>,
     ) -> Result<Vec<u8>, String> {
-        self.render_pixels(false, capture)
+        self.render_pixels(false, capture, || false)
     }
 
     #[doc(hidden)]
@@ -2216,14 +2222,16 @@ impl ResolvedStill<'_> {
         &self,
         capture: impl FnOnce(&[Bin]) -> Result<(), String>,
     ) -> Result<Vec<u8>, String> {
-        self.render_pixels(true, capture)
+        self.render_pixels(true, capture, || false)
     }
 
     fn render_pixels(
         &self,
         with_alpha: bool,
         capture: impl FnOnce(&[Bin]) -> Result<(), String>,
+        cancelled: impl Fn() -> bool,
     ) -> Result<Vec<u8>, String> {
+        check_cancelled(&cancelled)?;
         let StillSettings {
             request:
                 RenderRequest {
@@ -2289,7 +2297,12 @@ impl ResolvedStill<'_> {
             (center, rotations)
         });
         let mut errors = 0;
+        let mut next_cancel_check = 0;
         'render: for iteration in (0..sample_budget).step_by(orbits.len()) {
+            if iteration >= next_cancel_check {
+                check_cancelled(&cancelled)?;
+                next_cancel_check = iteration + 4096;
+            }
             // Java checks the shared sample counter, not the layer-round count,
             // and finishes every recovery before drawing from any layer.
             if iteration % 1000 == 0 {
@@ -2343,14 +2356,16 @@ impl ResolvedStill<'_> {
             let weight = orbit.layer.weight * packet_views[index / self.scene.layers.len()].1;
             flush_layer(&mut raster, buffer, weight);
         }
+        check_cancelled(&cancelled)?;
         capture(&raster)?;
-        Ok(shade(
+        shade(
             self.scene,
             self.settings,
             &raster,
             &self.filter,
             with_alpha,
-        ))
+            cancelled,
+        )
     }
 }
 
@@ -2470,6 +2485,14 @@ fn resolve(scene: &Scene, request: RenderRequest, cap: usize) -> Result<Resolved
     })
 }
 
+pub(crate) fn check_cancelled(cancelled: impl FnOnce() -> bool) -> Result<(), String> {
+    if cancelled() {
+        Err("render cancelled".into())
+    } else {
+        Ok(())
+    }
+}
+
 // Non-solid path of JWildfire's LogScaleCalculator, LogDensityFilter and GammaCorrectionFilter.
 use crate::saturation::saturate;
 
@@ -2479,7 +2502,8 @@ fn shade(
     raster: &[Bin],
     filter: &Kernel,
     with_alpha: bool,
-) -> Vec<u8> {
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<u8>, String> {
     let StillSettings {
         request:
             RenderRequest {
@@ -2558,6 +2582,7 @@ fn shade(
     let mut pixels = Vec::with_capacity(width * height * channels);
     let saturation = (scene.saturation - 1.0).max(-1.0);
     for y in 0..height {
+        check_cancelled(&cancelled)?;
         for x in 0..width {
             let mut rgb = [0.0; 3];
             let sx = x * oversample;
@@ -2655,7 +2680,8 @@ fn shade(
             }
         }
     }
-    pixels
+    check_cancelled(cancelled)?;
+    Ok(pixels)
 }
 
 fn transformed_background_at(
@@ -2831,10 +2857,13 @@ pub(crate) fn sample_solid(
     >,
     mut camera_batch: impl FnMut(&[crate::solid_raster::CameraHit]),
     mut light_batch: impl FnMut(&[[f64; 3]]),
+    cancelled: impl Fn() -> bool,
 ) -> Result<StillSettings, String> {
     use crate::solid_camera::{Camera, View as SolidView};
     use crate::solid_plot::{PlotPoint, Plotter};
-    let settings = RenderRequest::new(160, 120, 20, 741103597)
+    check_cancelled(&cancelled)?;
+    let [width, height] = crate::solid_still::SOLID_PREVIEW_SIZE;
+    let settings = RenderRequest::new(width, height, 20, 741103597)
         .resolve(scene)?
         .settings;
     let dims = [settings.raster_width, settings.raster_height];
@@ -2851,7 +2880,7 @@ pub(crate) fn sample_solid(
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             focus,
         },
-        [160, 120],
+        [width, height],
         dims,
         settings.border,
         settings.pixels_per_unit,
@@ -2873,6 +2902,9 @@ pub(crate) fn sample_solid(
     let mut light = Vec::new();
 
     for iteration in 0..settings.sample_budget {
+        if iteration % 4096 == 0 {
+            check_cancelled(&cancelled)?;
+        }
         if iteration % 1000 == 0
             && ![orbit.state.x, orbit.state.y, orbit.state.z]
                 .iter()
@@ -2936,6 +2968,7 @@ pub(crate) fn sample_solid(
             }
         }
     }
+    check_cancelled(cancelled)?;
     if !camera.is_empty() {
         camera_batch(&camera);
     }

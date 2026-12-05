@@ -15,7 +15,9 @@ public final class DocumentInteropProbe {
   public static void main(String[] args) throws Exception {
     if (args.length == 3 && args[0].equals("write")) {
       new FlameWriter().writeFlame(read(args[1]), args[2]);
-    } else if (args.length == 4 && args[0].equals("verify")) {
+    } else if ((args.length == 4 || args.length == 6) && args[0].equals("verify")) {
+      double expectedX = args.length == 6 ? Double.parseDouble(args[4]) : 0.125;
+      double expectedY = args.length == 6 ? Double.parseDouble(args[5]) : -0.375;
       Flame before = read(args[1]);
       Flame after = read(args[2]);
       Flame undone = read(args[3]);
@@ -27,14 +29,14 @@ public final class DocumentInteropProbe {
       XForm a = before.getFirstLayer().getXForms().get(0);
       XForm b = after.getFirstLayer().getXForms().get(0);
       XForm c = undone.getFirstLayer().getXForms().get(0);
-      if (b.getXYCoeff20() != 0.125 || b.getXYCoeff21() != -0.375
-          || (a.getXYCoeff20() == 0.125 && a.getXYCoeff21() == -0.375)
+      if (b.getXYCoeff20() != expectedX || b.getXYCoeff21() != expectedY
+          || (a.getXYCoeff20() == expectedX && a.getXYCoeff21() == expectedY)
           || a.getXYCoeff20() != c.getXYCoeff20() || a.getXYCoeff21() != c.getXYCoeff21()) {
         throw new AssertionError("unexpected edited or undone coordinates");
       }
       System.out.println((solid ? "solid" : "ordinary") + ": Java reopened edited and undone document");
     } else {
-      throw new IllegalArgumentException("write INPUT OUTPUT | verify ORIGINAL EDITED UNDONE");
+      throw new IllegalArgumentException("write INPUT OUTPUT | verify ORIGINAL EDITED UNDONE [X Y]");
     }
   }
 }
