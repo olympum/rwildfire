@@ -7,6 +7,9 @@ use std::io::Write;
 
 type Error = Box<dyn std::error::Error>;
 
+/// Fixed output size of the experimental solid CPU still path.
+pub const SOLID_PREVIEW_SIZE: [usize; 2] = [160, 120];
+
 pub(crate) fn render_resolved(
     raster: &solid_raster::ResolvedRaster,
     dimensions: [usize; 2],
@@ -289,12 +292,13 @@ fn prepare(xml: &str) -> Result<Prepared, Error> {
                 .strip_suffix(['0', '1'])
                 .is_some_and(|stem| INDEXED.contains(&stem))
     })?;
-    let settings = render::RenderRequest::new(160, 120, 20, 741103597)
+    let [width, height] = SOLID_PREVIEW_SIZE;
+    let settings = render::RenderRequest::new(width, height, 20, 741103597)
         .resolve(&scene)?
         .settings();
     let config = raster_settings(
         root,
-        (160.0 / scene.width as f64 + 120.0 / scene.height as f64) / 2.0,
+        (width as f64 / scene.width as f64 + height as f64 / scene.height as f64) / 2.0,
         shadow_mode,
     )?;
     Ok(Prepared {
@@ -307,6 +311,29 @@ fn prepare(xml: &str) -> Result<Prepared, Error> {
 /// Experimental fixed-contract solid renderer used by the pinned oracle.
 #[doc(hidden)]
 pub fn render_solid_oracle(xml: &str, raster_output: impl Write) -> Result<Vec<[u8; 3]>, Error> {
+    render_solid(
+        xml,
+        || false,
+        |dims, raster| write_raster(raster_output, dims, raster),
+    )
+}
+
+/// Experimental fixed-size solid preview. Only the supported Linux x86-64
+/// corpus slice is accepted; unsupported settings are reported, not dropped.
+/// Cancellation is checked between stages and during orbit sampling.
+pub fn render_solid_preview(
+    xml: &str,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<[u8; 3]>, String> {
+    render_solid(xml, cancelled, |_, _| Ok(())).map_err(|error| error.to_string())
+}
+
+fn render_solid(
+    xml: &str,
+    cancelled: impl Fn() -> bool,
+    capture: impl FnOnce([usize; 2], &solid_raster::ResolvedRaster) -> std::io::Result<()>,
+) -> Result<Vec<[u8; 3]>, Error> {
+    render::check_cancelled(&cancelled)?;
     let Prepared {
         scene,
         settings,
@@ -387,21 +414,25 @@ pub fn render_solid_oracle(xml: &str, raster_output: impl Write) -> Result<Vec<[
                 r.light(0, sample);
             }
         },
+        &cancelled,
     )?;
+    render::check_cancelled(&cancelled)?;
     let raster = raster.into_inner().finish(
         config.ao_enabled.then_some(&config.ao),
         config.dof,
         settings.oversample,
     );
+    render::check_cancelled(&cancelled)?;
     let rgb = render_resolved(
         &raster,
-        [160, 120],
+        SOLID_PREVIEW_SIZE,
         dims[0],
         &filter,
         &pixels,
         bokeh.as_ref(),
     );
-    write_raster(raster_output, dims, &raster)?;
+    render::check_cancelled(cancelled)?;
+    capture(dims, &raster)?;
     Ok(rgb)
 }
 
@@ -455,6 +486,7 @@ pub fn solid_oracle_batches(xml: &str) -> Result<Vec<u8>, Error> {
                 out.extend(v.to_be_bytes());
             }
         },
+        || false,
     )?;
     let mut generated = batches.into_inner();
     generated.extend((-2_i32).to_be_bytes());

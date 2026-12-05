@@ -39,3 +39,4 @@ mod solid_still;
 mod strange_attractor;
 #[doc(hidden)]
 pub use solid_still::{render_solid_oracle, solid_oracle_batches};
+pub use solid_still::{render_solid_preview, SOLID_PREVIEW_SIZE};

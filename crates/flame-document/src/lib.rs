@@ -1,0 +1,805 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Editable flame documents with byte-preserving XML edits.
+//!
+//! This crate is the document foundation for a desktop editor. It deliberately
+//! does not depend on the CPU renderer or a UI toolkit: it opens flame XML,
+//! describes the editable transforms, and applies planar translation changes by
+//! splicing validated byte spans from the original source.
+//!
+//! # Supported layouts
+//!
+//! - An **ordinary** flame is a `<flame>` root with direct `<xform>` children.
+//!   A solid flame is an ordinary flame whose sld_render_enabled attribute is
+//!   "1"; the layout and attribute bytes are otherwise the same.
+//! - A **layered** flame is a `<jwf-flame>` root whose direct `<layer>` children
+//!   each contain `<xform>` children.
+//!
+//! Only ordinary `<xform>` elements are exposed as editable transforms.
+//! `<finalxform>`, `<bgxform>`, `<palette>`, unknown elements, comments, processing
+//! instructions, and every attribute other than a transform's coefs are opaque
+//! to this foundation and are retained verbatim.
+//!
+//! # Byte preservation and undo
+//!
+//! The original XML string is the document. A translation edit locates the
+//! target coefs attribute with roxmltree, validates that the reported value span
+//! is inside the source, lands on character boundaries, and sits between its
+//! attribute quotes, then replaces only the bytes of the planar translation
+//! tokens whose values change. The other four affine tokens and all whitespace
+//! are untouched. Undo and redo are exact source snapshots, so an undone
+//! document is byte-for-byte the previous document.
+//!
+//! Unsupported XML is never dropped by a save: saving returns the source string
+//! itself. Elements the structural model does not understand are reported by
+//! [`FlameDocument::diagnostics`] with their parent path, and transforms whose
+//! coefs cannot be read are reported and refused as edit targets. Unknown
+//! attributes are preserved but are not individually reported; they do not
+//! affect transform addressing.
+
+use std::fmt;
+use std::ops::Range;
+
+use roxmltree::{Document, Node};
+
+/// The XML layout of an opened flame document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// A `<flame>` root with direct `<xform>` children. Solid flames use this
+    /// layout and are identified separately by [`FlameDocument::is_solid`].
+    Ordinary,
+    /// A `<jwf-flame>` root with `<layer>` children.
+    Layered,
+}
+
+/// A stable address for an editable transform.
+///
+/// Ordinary flames use [`TransformId::ordinary`]. Layered flames use
+/// [`TransformId::layered`]. The index counts only `<xform>` elements, in
+/// document order, among the direct children of the addressed container.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TransformId {
+    layer: Option<usize>,
+    index: usize,
+}
+
+impl TransformId {
+    /// Address an `<xform>` directly under an ordinary `<flame>` root.
+    #[must_use]
+    pub const fn ordinary(index: usize) -> Self {
+        Self { layer: None, index }
+    }
+
+    /// Address an `<xform>` inside a `<layer>` of a layered `<jwf-flame>`.
+    #[must_use]
+    pub const fn layered(layer: usize, index: usize) -> Self {
+        Self {
+            layer: Some(layer),
+            index,
+        }
+    }
+
+    /// The layer index for a layered transform, or None for an ordinary one.
+    #[must_use]
+    pub const fn layer(self) -> Option<usize> {
+        self.layer
+    }
+
+    /// The index among `<xform>` siblings in the addressed container.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self.index
+    }
+}
+
+impl fmt::Display for TransformId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(layer) = self.layer {
+            write!(f, "layer[{layer}]/xform[{}]", self.index)
+        } else {
+            write!(f, "xform[{}]", self.index)
+        }
+    }
+}
+
+/// Description of one editable transform.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Transform {
+    id: TransformId,
+    coefs: Option<[f64; 6]>,
+}
+
+impl Transform {
+    /// The address of this transform.
+    #[must_use]
+    pub const fn id(&self) -> TransformId {
+        self.id
+    }
+
+    /// The six affine coefficients, or None when the XML value is missing or
+    /// not six finite numbers. Unreadable transforms are preserved but are not
+    /// editable.
+    #[must_use]
+    pub const fn coefs(&self) -> Option<[f64; 6]> {
+        self.coefs
+    }
+
+    /// The planar translation component (x, y) of the affine coefficients.
+    #[must_use]
+    pub fn translation(&self) -> Option<[f64; 2]> {
+        self.coefs.map(|coefs| [coefs[4], coefs[5]])
+    }
+
+    /// Whether this transform's translation can be edited.
+    #[must_use]
+    pub const fn is_editable(&self) -> bool {
+        self.coefs.is_some()
+    }
+}
+
+/// Content retained verbatim but not interpreted by the document model.
+///
+/// Unknown attributes are also retained verbatim, but are not listed here
+/// because they never affect transform addressing. A save always returns the
+/// original source string, so no unsupported XML is dropped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Diagnostic {
+    /// An element the structural model does not understand. The path names its
+    /// parent and the name is the local or namespace-qualified element name.
+    UnsupportedElement { path: String, name: String },
+    /// An editable `<xform>` has no coefs attribute.
+    MissingCoefs { transform: TransformId },
+    /// An editable `<xform>` has a coefs value that is not six finite numbers.
+    /// The value is retained unchanged.
+    MalformedCoefs {
+        transform: TransformId,
+        reason: String,
+    },
+}
+
+/// Errors returned while opening or editing a document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DocumentError {
+    /// The input is not well-formed XML.
+    MalformedXml(String),
+    /// The root element is not an ordinary or layered flame.
+    UnsupportedRoot(String),
+    /// The transform address does not identify an editable `<xform>`.
+    UnknownTransform(TransformId),
+    /// The transform's coefs attribute is missing.
+    MissingCoefs(TransformId),
+    /// The transform's coefs attribute cannot be read as six finite numbers.
+    MalformedCoefs {
+        transform: TransformId,
+        reason: String,
+    },
+    /// A requested translation is not finite.
+    NonFiniteTranslation,
+    /// roxmltree's attribute value span did not validate against the source.
+    InvalidAttributeSpan {
+        transform: TransformId,
+        attribute: &'static str,
+    },
+    /// A candidate edit changed more than the requested translation.
+    EditNotApplied,
+}
+
+impl fmt::Display for DocumentError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MalformedXml(message) => write!(f, "malformed XML: {message}"),
+            Self::UnsupportedRoot(root) => {
+                write!(f, "expected a flame or jwf-flame root, found {root}")
+            }
+            Self::UnknownTransform(id) => write!(f, "unknown editable transform {id}"),
+            Self::MissingCoefs(id) => write!(f, "transform {id} has no coefs attribute"),
+            Self::MalformedCoefs { transform, reason } => {
+                write!(f, "transform {transform} has unreadable coefs: {reason}")
+            }
+            Self::NonFiniteTranslation => write!(f, "translation must be finite"),
+            Self::InvalidAttributeSpan {
+                transform,
+                attribute,
+            } => write!(
+                f,
+                "roxmltree reported an invalid {attribute} span for transform {transform}"
+            ),
+            Self::EditNotApplied => write!(f, "the edit did not produce the requested document"),
+        }
+    }
+}
+
+impl std::error::Error for DocumentError {}
+
+/// An opened, editable flame document.
+///
+/// The document owns the exact XML it opened. Editing methods never
+/// re-serialize the tree; they splice only the bytes of a validated attribute
+/// value span.
+#[derive(Clone, Debug)]
+pub struct FlameDocument {
+    source: String,
+    layout: Layout,
+    solid: bool,
+    layer_count: usize,
+    transforms: Vec<Transform>,
+    diagnostics: Vec<Diagnostic>,
+    undo: Vec<String>,
+    redo: Vec<String>,
+    revision: u64,
+}
+
+impl FlameDocument {
+    /// Open a well-formed flame document.
+    ///
+    /// Unsupported structural elements do not prevent opening: they are listed
+    /// in [`Self::diagnostics`] and retained in [`Self::xml`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DocumentError::MalformedXml`] for invalid XML and
+    /// [`DocumentError::UnsupportedRoot`] when the root is not a plain
+    /// flame or jwf-flame element.
+    pub fn open(xml: &str) -> Result<Self, DocumentError> {
+        let analysis = analyze(xml)?;
+        Ok(Self {
+            source: xml.to_owned(),
+            layout: analysis.layout,
+            solid: analysis.solid,
+            layer_count: analysis.layer_count,
+            transforms: analysis.transforms,
+            diagnostics: analysis.diagnostics,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            revision: 0,
+        })
+    }
+
+    /// The document layout.
+    #[must_use]
+    pub const fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    /// Whether the document carries the solid-renderer marker
+    /// sld_render_enabled="1".
+    #[must_use]
+    pub const fn is_solid(&self) -> bool {
+        self.solid
+    }
+
+    /// The number of layers. An ordinary flame has one implicit layer.
+    #[must_use]
+    pub const fn layer_count(&self) -> usize {
+        self.layer_count
+    }
+
+    /// All editable transforms in document order.
+    #[must_use]
+    pub fn transforms(&self) -> &[Transform] {
+        &self.transforms
+    }
+
+    /// Look up an editable transform by address.
+    #[must_use]
+    pub fn transform(&self, id: TransformId) -> Option<&Transform> {
+        self.transforms.iter().find(|transform| transform.id == id)
+    }
+
+    /// Unsupported structural content and unreadable transform values, in
+    /// document order.
+    #[must_use]
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+
+    /// The exact XML source, including edits.
+    #[must_use]
+    pub fn xml(&self) -> &str {
+        &self.source
+    }
+
+    /// Save the document as exact XML bytes.
+    ///
+    /// Because the source string is the document, this cannot drop or rewrite
+    /// unsupported XML.
+    #[must_use]
+    pub fn save(&self) -> &str {
+        self.xml()
+    }
+
+    /// Consume the document and return its exact XML.
+    #[must_use]
+    pub fn into_xml(self) -> String {
+        self.source
+    }
+
+    /// Monotonically increasing revision. Successful edits, undo, and redo each
+    /// increment it; rejected or no-op operations do not.
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Whether an undo snapshot is available.
+    #[must_use]
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    /// Whether a redo snapshot is available.
+    #[must_use]
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Set the planar translation (x, y) of an editable transform.
+    ///
+    /// Returns Ok(true) when the source bytes changed, or Ok(false) when the
+    /// requested translation is already present.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error, without changing the document, for an unknown
+    /// transform, an unreadable or missing coefs value, a non-finite input,
+    /// or a span that no longer validates.
+    pub fn set_translation(
+        &mut self,
+        id: TransformId,
+        x: f64,
+        y: f64,
+    ) -> Result<bool, DocumentError> {
+        if !x.is_finite() || !y.is_finite() {
+            return Err(DocumentError::NonFiniteTranslation);
+        }
+        self.edit_translation(id, |_| (x, y))
+    }
+
+    /// Translate an editable transform by (dx, dy) in the document plane.
+    ///
+    /// Returns Ok(true) when the source bytes changed, or Ok(false) for a zero
+    /// or already-present delta.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error, without changing the document, for an unknown
+    /// transform, an unreadable or missing coefs value, a non-finite input or
+    /// sum, or a span that no longer validates.
+    pub fn translate(&mut self, id: TransformId, dx: f64, dy: f64) -> Result<bool, DocumentError> {
+        if !dx.is_finite() || !dy.is_finite() {
+            return Err(DocumentError::NonFiniteTranslation);
+        }
+        self.edit_translation(id, |coefs| (coefs[4] + dx, coefs[5] + dy))
+    }
+
+    /// Undo the most recent edit.
+    ///
+    /// Returns false when there is nothing to undo.
+    pub fn undo(&mut self) -> bool {
+        let Some(previous) = self.undo.pop() else {
+            return false;
+        };
+        match analyze(&previous) {
+            Ok(analysis) => {
+                let current = std::mem::replace(&mut self.source, previous);
+                self.redo.push(current);
+                self.install(analysis);
+                self.revision += 1;
+                true
+            }
+            Err(_) => {
+                self.undo.push(previous);
+                false
+            }
+        }
+    }
+
+    /// Redo the most recently undone edit.
+    ///
+    /// Returns false when there is nothing to redo.
+    pub fn redo(&mut self) -> bool {
+        let Some(next) = self.redo.pop() else {
+            return false;
+        };
+        match analyze(&next) {
+            Ok(analysis) => {
+                let current = std::mem::replace(&mut self.source, next);
+                self.undo.push(current);
+                self.install(analysis);
+                self.revision += 1;
+                true
+            }
+            Err(_) => {
+                self.redo.push(next);
+                false
+            }
+        }
+    }
+
+    fn edit_translation(
+        &mut self,
+        id: TransformId,
+        change: impl FnOnce([f64; 6]) -> (f64, f64),
+    ) -> Result<bool, DocumentError> {
+        if self.transform(id).is_none() {
+            return Err(DocumentError::UnknownTransform(id));
+        }
+
+        let document = Document::parse(&self.source)
+            .map_err(|error| DocumentError::MalformedXml(error.to_string()))?;
+        let root = document
+            .root()
+            .first_element_child()
+            .ok_or_else(|| DocumentError::UnsupportedRoot("missing root element".to_owned()))?;
+        let node = locate_transform(root, self.layout, id)?;
+        let (value_range, value) = coefs_span(&self.source, node, id)?;
+        let coefs = parse_coefs(value).map_err(|reason| DocumentError::MalformedCoefs {
+            transform: id,
+            reason,
+        })?;
+        let (x, y) = change(coefs);
+        if !x.is_finite() || !y.is_finite() {
+            return Err(DocumentError::NonFiniteTranslation);
+        }
+
+        let tokens = coef_token_ranges(value).map_err(|reason| DocumentError::MalformedCoefs {
+            transform: id,
+            reason,
+        })?;
+        if coefs[4] == x && coefs[5] == y {
+            return Ok(false);
+        }
+
+        // Replace only the translation tokens whose numeric value changes.
+        // Replacing the higher token first keeps the lower token's byte span
+        // valid, and no other byte in the source is touched.
+        let mut candidate = self.source.clone();
+        if coefs[5] != y {
+            let start = value_range.start + tokens[5].start;
+            let end = value_range.start + tokens[5].end;
+            candidate.replace_range(start..end, &y.to_string());
+        }
+        if coefs[4] != x {
+            let start = value_range.start + tokens[4].start;
+            let end = value_range.start + tokens[4].end;
+            candidate.replace_range(start..end, &x.to_string());
+        }
+
+        // Validate the spliced document and the requested result before making
+        // the edit visible or pushing an undo snapshot.
+        let analysis = analyze(&candidate)?;
+        let updated = analysis
+            .transforms
+            .iter()
+            .find(|transform| transform.id == id)
+            .ok_or(DocumentError::UnknownTransform(id))?;
+        let updated_coefs = updated.coefs.ok_or_else(|| DocumentError::MalformedCoefs {
+            transform: id,
+            reason: "edited coefs became unreadable".to_owned(),
+        })?;
+        if analysis.layout != self.layout
+            || analysis.transforms.len() != self.transforms.len()
+            || updated_coefs[4] != x
+            || updated_coefs[5] != y
+        {
+            return Err(DocumentError::EditNotApplied);
+        }
+
+        let previous = std::mem::replace(&mut self.source, candidate);
+        self.undo.push(previous);
+        self.redo.clear();
+        self.install(analysis);
+        self.revision += 1;
+        Ok(true)
+    }
+
+    fn install(&mut self, analysis: Analysis) {
+        self.layout = analysis.layout;
+        self.solid = analysis.solid;
+        self.layer_count = analysis.layer_count;
+        self.transforms = analysis.transforms;
+        self.diagnostics = analysis.diagnostics;
+    }
+}
+
+struct Analysis {
+    layout: Layout,
+    solid: bool,
+    layer_count: usize,
+    transforms: Vec<Transform>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+fn analyze(xml: &str) -> Result<Analysis, DocumentError> {
+    let document =
+        Document::parse(xml).map_err(|error| DocumentError::MalformedXml(error.to_string()))?;
+    let root = document
+        .root()
+        .first_element_child()
+        .ok_or_else(|| DocumentError::UnsupportedRoot("missing root element".to_owned()))?;
+    if root.tag_name().namespace().is_some() {
+        return Err(DocumentError::UnsupportedRoot(display_tag(root)));
+    }
+
+    let (layout, layer_count, transforms, diagnostics) = match root.tag_name().name() {
+        "flame" => {
+            let mut transforms = Vec::new();
+            let mut diagnostics = Vec::new();
+            let mut index = 0;
+            for child in element_children(root) {
+                match plain_name(child) {
+                    Some("xform") => {
+                        let id = TransformId::ordinary(index);
+                        transforms.push(read_transform(xml, child, id, &mut diagnostics));
+                        report_element_children(
+                            &format!("flame/xform[{index}]"),
+                            child,
+                            &mut diagnostics,
+                        );
+                        index += 1;
+                    }
+                    Some("finalxform" | "bgxform") => {
+                        report_element_children(
+                            &format!("flame/{}", plain_name(child).unwrap_or("unknown")),
+                            child,
+                            &mut diagnostics,
+                        );
+                    }
+                    Some("palette") => {}
+                    _ => diagnostics.push(Diagnostic::UnsupportedElement {
+                        path: "flame".to_owned(),
+                        name: display_tag(child),
+                    }),
+                }
+            }
+            (Layout::Ordinary, 1, transforms, diagnostics)
+        }
+        "jwf-flame" => {
+            let mut transforms = Vec::new();
+            let mut diagnostics = Vec::new();
+            let mut layers = 0;
+            for child in element_children(root) {
+                if plain_name(child) != Some("layer") {
+                    diagnostics.push(Diagnostic::UnsupportedElement {
+                        path: "jwf-flame".to_owned(),
+                        name: display_tag(child),
+                    });
+                    continue;
+                }
+                let layer_index = layers;
+                layers += 1;
+                let layer_path = format!("jwf-flame/layer[{layer_index}]");
+                let mut index = 0;
+                for item in element_children(child) {
+                    match plain_name(item) {
+                        Some("xform") => {
+                            let id = TransformId::layered(layer_index, index);
+                            transforms.push(read_transform(xml, item, id, &mut diagnostics));
+                            report_element_children(
+                                &format!("{layer_path}/xform[{index}]"),
+                                item,
+                                &mut diagnostics,
+                            );
+                            index += 1;
+                        }
+                        Some("finalxform" | "bgxform") => {
+                            report_element_children(
+                                &format!("{layer_path}/{}", plain_name(item).unwrap_or("unknown")),
+                                item,
+                                &mut diagnostics,
+                            );
+                        }
+                        Some("palette") => {}
+                        _ => diagnostics.push(Diagnostic::UnsupportedElement {
+                            path: layer_path.clone(),
+                            name: display_tag(item),
+                        }),
+                    }
+                }
+            }
+            (Layout::Layered, layers, transforms, diagnostics)
+        }
+        _ => return Err(DocumentError::UnsupportedRoot(display_tag(root))),
+    };
+
+    Ok(Analysis {
+        layout,
+        solid: root.attribute("sld_render_enabled") == Some("1"),
+        layer_count,
+        transforms,
+        diagnostics,
+    })
+}
+
+fn read_transform(
+    source: &str,
+    node: Node<'_, '_>,
+    id: TransformId,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Transform {
+    let coefs = match coefs_span(source, node, id) {
+        Ok((_, value)) => match parse_coefs(value) {
+            Ok(coefs) => Some(coefs),
+            Err(reason) => {
+                diagnostics.push(Diagnostic::MalformedCoefs {
+                    transform: id,
+                    reason,
+                });
+                None
+            }
+        },
+        Err(DocumentError::MissingCoefs(_)) => {
+            diagnostics.push(Diagnostic::MissingCoefs { transform: id });
+            None
+        }
+        Err(error) => {
+            diagnostics.push(Diagnostic::MalformedCoefs {
+                transform: id,
+                reason: error.to_string(),
+            });
+            None
+        }
+    };
+    Transform { id, coefs }
+}
+
+/// Return the byte span of a transform's coefs value and validate that the
+/// roxmltree range stays inside the source, on character boundaries, and
+/// between the attribute's quotes. The raw value is used for token offsets
+/// because XML attribute normalization can change whitespace and entities.
+fn coefs_span<'a>(
+    source: &'a str,
+    node: Node<'a, '_>,
+    id: TransformId,
+) -> Result<(Range<usize>, &'a str), DocumentError> {
+    let attribute = node
+        .attribute_node("coefs")
+        .ok_or(DocumentError::MissingCoefs(id))?;
+    let range = attribute.range_value();
+    let opening_quote = range
+        .start
+        .checked_sub(1)
+        .and_then(|index| source.as_bytes().get(index));
+    let closing_quote = source.as_bytes().get(range.end);
+    let invalid = range.start > range.end
+        || range.end > source.len()
+        || !source.is_char_boundary(range.start)
+        || !source.is_char_boundary(range.end)
+        || !matches!(opening_quote, Some(b'"' | b'\''))
+        || closing_quote != opening_quote;
+    if invalid {
+        return Err(DocumentError::InvalidAttributeSpan {
+            transform: id,
+            attribute: "coefs",
+        });
+    }
+    Ok((range.clone(), &source[range]))
+}
+
+fn locate_transform<'a, 'input>(
+    root: Node<'a, 'input>,
+    layout: Layout,
+    id: TransformId,
+) -> Result<Node<'a, 'input>, DocumentError> {
+    let node = match (layout, id.layer) {
+        (Layout::Ordinary, None) => element_children(root)
+            .filter(|child| plain_name(*child) == Some("xform"))
+            .nth(id.index),
+        (Layout::Layered, Some(layer)) => element_children(root)
+            .filter(|child| plain_name(*child) == Some("layer"))
+            .nth(layer)
+            .and_then(|layer| {
+                element_children(layer)
+                    .filter(|child| plain_name(*child) == Some("xform"))
+                    .nth(id.index)
+            }),
+        _ => None,
+    };
+    node.ok_or(DocumentError::UnknownTransform(id))
+}
+
+fn element_children<'a, 'input>(
+    node: Node<'a, 'input>,
+) -> impl Iterator<Item = Node<'a, 'input>> + 'a {
+    node.children().filter(|child| child.is_element())
+}
+
+fn plain_name<'a, 'input>(node: Node<'a, 'input>) -> Option<&'a str> {
+    node.tag_name()
+        .namespace()
+        .is_none()
+        .then(|| node.tag_name().name())
+}
+
+fn display_tag(node: Node<'_, '_>) -> String {
+    match node.tag_name().namespace() {
+        Some(namespace) => format!("{{{namespace}}}{}", node.tag_name().name()),
+        None => node.tag_name().name().to_owned(),
+    }
+}
+
+fn report_element_children(path: &str, node: Node<'_, '_>, diagnostics: &mut Vec<Diagnostic>) {
+    for child in element_children(node) {
+        diagnostics.push(Diagnostic::UnsupportedElement {
+            path: path.to_owned(),
+            name: display_tag(child),
+        });
+    }
+}
+
+fn parse_coefs(value: &str) -> Result<[f64; 6], String> {
+    let mut coefs = [0.0; 6];
+    let mut count = 0;
+    for token in value.split_ascii_whitespace() {
+        if count == coefs.len() {
+            return Err("expected exactly six numbers".to_owned());
+        }
+        let number = token
+            .parse::<f64>()
+            .map_err(|_| format!("invalid number {token:?}"))?;
+        if !number.is_finite() {
+            return Err(format!("non-finite number {token:?}"));
+        }
+        coefs[count] = number;
+        count += 1;
+    }
+    if count != coefs.len() {
+        return Err(format!("expected six numbers, found {count}"));
+    }
+    Ok(coefs)
+}
+
+/// Return byte ranges of the six whitespace-separated tokens in a coefs value.
+/// The value is known to contain six valid numbers by this point.
+fn coef_token_ranges(value: &str) -> Result<[Range<usize>; 6], String> {
+    let bytes = value.as_bytes();
+    let mut ranges: [Range<usize>; 6] = std::array::from_fn(|_| 0..0);
+    let mut count = 0;
+    let mut cursor = 0;
+    while cursor < bytes.len() {
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        let start = cursor;
+        while cursor < bytes.len() && !bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if start < cursor {
+            if count == ranges.len() {
+                return Err("expected exactly six numbers".to_owned());
+            }
+            ranges[count] = start..cursor;
+            count += 1;
+        }
+    }
+    if count != ranges.len() {
+        return Err(format!("expected six numbers, found {count}"));
+    }
+    Ok(ranges)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{coef_token_ranges, parse_coefs};
+
+    #[test]
+    fn coef_tokens_keep_original_whitespace_offsets() {
+        let value = "1  0\t0 1 -0.5   2";
+        let coefs = parse_coefs(value).expect("six numbers");
+        assert_eq!(coefs, [1.0, 0.0, 0.0, 1.0, -0.5, 2.0]);
+        let ranges = coef_token_ranges(value).expect("six tokens");
+        let tokens = ranges
+            .iter()
+            .map(|range| &value[range.clone()])
+            .collect::<Vec<_>>();
+        assert_eq!(tokens, ["1", "0", "0", "1", "-0.5", "2"]);
+        assert_eq!(&value[ranges[4].end..ranges[5].start], "   ");
+    }
+
+    #[test]
+    fn coef_parsing_requires_six_finite_numbers() {
+        assert!(parse_coefs("1 2 3").is_err());
+        assert!(parse_coefs("1 2 3 4 5 6 7").is_err());
+        assert!(parse_coefs("1 2 3 4 5 NaN").is_err());
+        assert!(parse_coefs("1 2 3 4 5 inf").is_err());
+    }
+}

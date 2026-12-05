@@ -394,6 +394,28 @@ def check_solid(jdk, runtime_cp, work, export):
             "pixels": pixel_proof}
 
 
+def check_document_interop(jdk, runtime_cp, work):
+    report = {}
+    for name in ("translation-only", "solid-waves22"):
+        home = work / f"document-{name}.home"
+        home.mkdir()
+        original, edited, undone = [work / f"{name}-{kind}.flame" for kind in ("java", "rust", "undo")]
+        java = [jdk["java"], "-Djava.awt.headless=true", f"-Duser.home={home}",
+                "-cp", runtime_cp, "DocumentInteropProbe"]
+        fixture = oracle.ROOT / "fixtures" / f"{name}.flame"
+        subprocess.run([*java, "write", str(fixture), str(original)], check=True, timeout=60)
+        subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-flame-document", "--example",
+                        "check_document_interop", "--", str(original), str(edited), str(undone)],
+                       cwd=oracle.ROOT, check=True, timeout=120)
+        subprocess.run([*java, "verify", str(original), str(edited), str(undone)], check=True, timeout=60)
+        mutant = subprocess.run([*java, "verify", str(original), str(original), str(undone)],
+                                capture_output=True, timeout=60)
+        if mutant.returncode != 1 or b"unexpected edited or undone coordinates" not in mutant.stderr:
+            raise oracle.OracleError(f"document interop negative control did not detect omitted edit: {name}")
+        report[name] = {"edited_sha256": oracle.sha256_file(edited), "undo_byte_exact": True}
+    return report
+
+
 def check(source):
     info = oracle.resolve_source(source)
     export = oracle.CACHE / info["export"]
@@ -409,6 +431,7 @@ def check(source):
     subprocess.run([
         jdk["javac"], "-encoding", "ISO-8859-1", "-proc:none", "-cp", cp,
         "-sourcepath", str(export / "src"), "-d", str(classes), str(probe),
+        str(oracle.ROOT / "oracle/DocumentInteropProbe.java"),
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     host = {"system": platform.system(), "machine": platform.machine()}
@@ -421,6 +444,7 @@ def check(source):
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
         "width": WIDTH, "height": HEIGHT, "quality": QUALITY, "scenes": {},
     }
+    provenance["document_interop"] = check_document_interop(jdk, runtime_cp, work)
     scenes = {name: export / "resources/flames" / (name + ".flame") for name in SCENES}
     for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "legacy-mitchell", "legacy-mitchell-smooth", "legacy-gaussian", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "zero-radius-sinepow", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank", "preserve-z", "elliptic", "pre-blur", "mobius-dragon", "smooth-palette", "post-stages", "hole-shapes", "w-boundary", "orbit-recovery", "complex-branches", "crop-hide-carry", "background-swirl", "waves22", "dc-carpet", "waves2-radial", "bwraps7", "pre-waves22", "bipolar-ejulia", "waveblur", "lazysusan", "weighted-rhodonea", "circlize-modulus", "cellular-color", "cubic-color"):
         if name in ("complex-branches", "pre-waves22", "bipolar-ejulia") and not linux_x86_64:
