@@ -96,6 +96,12 @@ explicit `waves22_fx_priority="-1"`; active weighting fields and other
 background variations remain unsupported. Foreground transforms accept the
 observed inactive cellular metadata, plus affine `DISTANCE2` cellular color
 weighting (squared Euclidean or Manhattan) on ordinary diffuse transforms.
+Ordinary diffuse transforms can use affine Value or Perlin weighting with
+color and jitter, and amount modulation on the supported runtime-amount
+kernels. Active parameter modulation is limited to Eclipse shift in slot 1;
+other active slots, final transforms, position input, and pre/post variations
+are rejected.
+
 Other active cellular channels, cellular position input, and final transforms
 with active cellular color are rejected. Cubic fractal noise supports only FBM
 color weighting at the incoming orbit position on ordinary diffuse transforms.

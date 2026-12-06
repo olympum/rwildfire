@@ -235,6 +235,38 @@ fn cellular_color_accepts_affine_and_rejects_amount_weighting() {
 }
 
 #[test]
+fn affine_value_and_perlin_reject_unsupported_input_and_parameter_slot() {
+    let source = include_str!("../../../fixtures/chaos-transitions.flame");
+    let marker = r#"<xform weight="0.625""#;
+    assert_eq!(source.matches(marker).count(), 1);
+    for mode in ["VALUE_NOISE", "PERLIN_NOISE"] {
+        let with_field = |attributes: &str| {
+            source.replace(
+                marker,
+                &format!(r#"<xform wfield_type="{mode}" {attributes} weight="0.625""#),
+            )
+        };
+        assert!(parse(&with_field(
+            r#"wfield_input="AFFINE" wfield_var_amount_intensity="0.3""#
+        ))
+        .is_ok());
+        for (attributes, diagnostic) in [
+            (r#"wfield_input="POSITION""#, "requires AFFINE input"),
+            (
+                r#"wfield_var_param2_intensity="0.5""#,
+                "supports only parameter slot 1",
+            ),
+            (
+                r#"wfield_var_param1_intensity="0.5" wfield_var_param1_var_name="eclipse" wfield_var_param1_param_name="shift""#,
+                "requires an eclipse variation",
+            ),
+        ] {
+            assert!(parse(&with_field(attributes)).is_err_and(|error| error.contains(diagnostic)));
+        }
+    }
+}
+
+#[test]
 fn pre_waves22_does_not_count_as_an_ordinary_variation() {
     let source = include_str!("../../../fixtures/waves22.flame").replace(
         r#"waves22="0.75""#,

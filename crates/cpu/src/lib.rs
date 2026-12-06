@@ -16,10 +16,12 @@ mod fast_tan;
 mod filter;
 mod java_log;
 mod marsaglia;
+mod perlin_noise;
 mod render;
 mod saturation;
 pub mod scene;
 mod simplex_noise;
+mod value_noise;
 pub use render::{
     render, render_quality_500_with_raster, render_with_raster, Antialias, Bin, RenderRequest,
     ResolvedStill, Sample, Sampler, StillSettings, PREVIEW_SEED,

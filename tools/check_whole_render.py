@@ -476,7 +476,29 @@ def check(source):
         scene.write_bytes((oracle.ROOT / "fixtures/image-backdrop.flame").read_bytes())
         write_backdrop(directory / "backdrop.png", *dimensions, rgba=rgba)
         scenes[name] = scene
+    scenes["eclipse"] = oracle.ROOT / "fixtures/eclipse.flame"
     base = scenes["chaos-transitions"].read_text(encoding="utf-8")
+    weights = {
+        "affine-value-amount": ("VALUE_NOISE", "var_amount"),
+        "affine-perlin-amount": ("PERLIN_NOISE", "var_amount"),
+        "affine-perlin-color": ("PERLIN_NOISE", "color"),
+        "affine-perlin-jitter": ("PERLIN_NOISE", "jitter"),
+        "affine-value-eclipse-shift": ("VALUE_NOISE", "var_param1"),
+    }
+    marker = '<xform weight="0.625"'
+    if base.count(marker) != 1:
+        raise oracle.OracleError("expected one weighting control transform")
+    for name, (mode, effect) in weights.items():
+        attributes = (f'wfield_type="{mode}" wfield_input="AFFINE" '
+                      f'wfield_noise_seed="932" wfield_noise_frequency="1.7" '
+                      f'wfield_{effect}_intensity="0.8" ')
+        if effect == "jitter":
+            attributes += 'post="0.92 0.13 -0.07 1.04 0.21 -0.17" '
+        if effect == "var_param1":
+            attributes += ('eclipse="0.28" eclipse_shift="0.65" '
+                           'wfield_var_param1_var_name="eclipse" wfield_var_param1_param_name="shift" ')
+        scenes[name] = work / f"{name}.flame"
+        scenes[name].write_text(base.replace(marker, '<xform ' + attributes + 'weight="0.625"'), encoding="utf-8")
     if host["system"] == "Linux":
         scenes["point-symmetry"] = work / "point-symmetry.flame"
         scenes["point-symmetry"].write_text(base.replace('<flame ',
@@ -588,6 +610,18 @@ def check(source):
                 if control[2] != a[2] or control[0] == a[0] or control[1] == a[1]:
                     raise oracle.OracleError(f"{tag} must change raster colors and pixels, not hit totals")
                 record["runs"][tag]["input_sha256"] = oracle.sha256_file(control_path)
+        if name in weights:
+            effect = weights[name][1]
+            text = scene.read_text(encoding="utf-8")
+            key = f'wfield_{effect}_intensity'
+            if text.count(f'{key}="0.8"') != 1:
+                raise oracle.OracleError(f"{name}: expected exactly one active {key}")
+            control_path = work / f"{name}-disabled.flame"
+            control_path.write_text(text.replace(f'{key}="0.8"', f'{key}="0"'), encoding="utf-8")
+            control = run("disabled-effect", QUALITY, source_flame=control_path)
+            if control[0] == a[0] or control[1] == a[1]:
+                raise oracle.OracleError(f"{name}: disabling {key} must change both raster and pixels")
+            record["runs"]["disabled-effect"]["input_sha256"] = oracle.sha256_file(control_path)
         if name == "cellular-color":
             text = scene.read_text(encoding="utf-8")
             modified, fields = re.subn(r'wfield_color_intensity="[^"]*"', 'wfield_color_intensity="0"', text)

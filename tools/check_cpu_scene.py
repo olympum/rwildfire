@@ -46,6 +46,37 @@ def compare_padded_rasters(reference, candidate, name, layout):
     print(f"{name}: {bins:,} padded bins match bit-for-bit ({hits:,} hits, {budget:,} sample budget)", flush=True)
 
 
+def check_noise_probe(jdk, runtime_cp, work, key, probe, example, class_name, provenance):
+    traces = []
+    for tag in ("a", "b"):
+        trace = work / f"{key}-{tag}.bin"
+        with trace.open("wb") as stdout:
+            subprocess.run([jdk["java"], "-cp", runtime_cp, class_name], stdout=stdout,
+                           cwd=oracle.ROOT, check=True, timeout=30)
+        traces.append(trace)
+    if traces[0].read_bytes() != traces[1].read_bytes():
+        raise oracle.OracleError(f"{key} trace differs across fresh JVMs")
+    subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
+                    example, "--", str(traces[0])], cwd=oracle.ROOT, check=True, timeout=120)
+    mutant = work / f"{key}-mutant.bin"
+    data = bytearray(traces[0].read_bytes())
+    data[-1] ^= 1
+    mutant.write_bytes(data)
+    rejected = subprocess.run(["cargo", "run", "--locked", "-q", "-p", "rwildfire-cpu",
+                               "--example", example, "--", str(mutant)],
+                              cwd=oracle.ROOT, capture_output=True, text=True, timeout=120)
+    if rejected.returncode == 0:
+        raise oracle.OracleError(f"{key} one-bit mutant was accepted")
+    if "row 16383" not in rejected.stderr:
+        raise oracle.OracleError(
+            f"{key} mutant failed without naming the changed row: {rejected.stderr[-1000:]}")
+    provenance[key] = {
+        "probe_sha256": oracle.sha256_file(probe),
+        "trace_sha256": [oracle.sha256_file(path) for path in traces],
+        "mutant_rejected": True,
+    }
+
+
 def capture(source, quality_500):
     info = oracle.resolve_source(source)
     export = oracle.CACHE / info["export"]
@@ -75,10 +106,12 @@ def capture(source, quality_500):
     cubic_probe = oracle.ROOT / "oracle/CubicNoiseProbe.java"
     cellular_probe = oracle.ROOT / "oracle/CellularNoiseProbe.java"
     simplex_probe = oracle.ROOT / "oracle/SimplexNoiseProbe.java"
+    value_probe = oracle.ROOT / "oracle/ValueNoiseProbe.java"
+    perlin_probe = oracle.ROOT / "oracle/PerlinNoiseProbe.java"
     cp = oracle.classpath(export)
     subprocess.run([
         jdk["javac"], "-encoding", "ISO-8859-1", "-proc:none", "-cp", cp,
-        "-sourcepath", str(export / "src"), "-d", str(classes), str(probe), str(image_probe), str(raster_probe), str(trig_probe), str(pow_probe), str(log_probe), str(ejulia_probe), str(simplex_probe), str(cellular_probe), str(cubic_probe), str(solid_geometry_probe), str(solid_ao_probe), str(fast_shadow_probe), str(solid_camera_probe), str(half_power_probe), str(solid_plot_probe), str(attractor_probe),
+        "-sourcepath", str(export / "src"), "-d", str(classes), str(probe), str(image_probe), str(raster_probe), str(trig_probe), str(pow_probe), str(log_probe), str(ejulia_probe), str(simplex_probe), str(cellular_probe), str(cubic_probe), str(value_probe), str(perlin_probe), str(solid_geometry_probe), str(solid_ao_probe), str(fast_shadow_probe), str(solid_camera_probe), str(half_power_probe), str(solid_plot_probe), str(attractor_probe),
     ], cwd=oracle.ROOT, check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     host = {"system": platform.system(), "machine": platform.machine()}
@@ -148,6 +181,10 @@ def capture(source, quality_500):
                    cwd=oracle.ROOT, check=True, timeout=120)
     provenance["cubic_noise"] = {"probe_sha256": oracle.sha256_file(cubic_probe),
                                  "trace_sha256": oracle.sha256_file(cubic_trace)}
+    check_noise_probe(jdk, runtime_cp, work, "value_noise", value_probe,
+                      "check_java_value_noise", "ValueNoiseProbe", provenance)
+    check_noise_probe(jdk, runtime_cp, work, "perlin_noise", perlin_probe,
+                      "check_java_perlin_noise", "PerlinNoiseProbe", provenance)
     geometry_traces = []
     for tag in ("a", "b"):
         geometry_trace = work / f"solid-geometry-{tag}.bin"
