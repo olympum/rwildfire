@@ -120,18 +120,25 @@ Its logs are kept in `artifacts/falsify.XXXXXXXX/`. Run it after changing the
 comparator's pass logic and record the result in the pull request. It is not
 part of `scripts/check` because it builds and tests a second tree.
 
-## Hosted gate
+## Hosted gates
 
 `.github/workflows/ci.yml` runs the same `./scripts/check` on Linux with
-Temurin JDK 8 and stable Rust. The initial hosted target is Linux only; other
-platforms need their own observed evidence before support is claimed.
+Temurin JDK 8 and stable Rust. That Linux job remains the parity gate; it is
+the only job that runs the Java oracle or checks renders.
+
+A separate Windows x64 job checks the shared editor shell. It runs
+`cargo check` for the workspace, Clippy, a desktop build, and the portable
+`rwildfire-desktop` and `rwildfire-flame-document` tests on `windows-latest`.
+It does not run the Java oracle, render pixels, or claim renderer parity. No
+Windows GUI, GPU driver, or runtime display is exercised, so the build result
+is not Windows support evidence beyond compilation and those tests.
 
 The workflow has `contents: read` only. It uses no repository secrets, no
-deployment or publishing step, and no dependency cache. A weak cache key can
-serve stale sources or toolchains while still reporting a green build, so each
-job starts clean and the gate itself uses `--locked`. Official actions are
-pinned by full commit SHA resolved from the upstream tags; the workflow records
-the corresponding version in a comment.
+private assets, no deployment or publishing step, and no dependency cache. A
+weak cache key can serve stale sources or toolchains while still reporting a
+green build, so each job starts clean and the gate itself uses `--locked`.
+Official actions are pinned by full commit SHA resolved from the upstream tags;
+the workflow records the corresponding version in a comment.
 
 The hosted runner's JDK is installed by the pinned `setup-java` action. The
 oracle still receives `JAVA_HOME` and never fetches a runtime, and the default

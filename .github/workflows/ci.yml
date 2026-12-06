@@ -1,8 +1,14 @@
 name: parity
 
-# One Linux gate for the initial harness. It runs the same ./scripts/check as
-# a local developer, including real JDK 8 Java captures, so a hosted result is
-# the observed local contract rather than a separate CI-only check.
+# The Linux job is the parity gate for the initial harness. It runs the same
+# ./scripts/check as a local developer, including real JDK 8 Java captures, so
+# a hosted result is the observed local contract rather than a separate
+# CI-only check.
+#
+# The Windows job is a build and portable-test check only. It proves that the
+# shared editor shell compiles for Windows x64 and that the document contract
+# tests pass there; it does not claim renderer parity. No Java, private assets,
+# or Windows runtime display is available to it.
 #
 # No dependency cache: a stale cache keyed only on a lockfile hash can hide
 # toolchain or source drift. The runner starts clean and the gate uses
@@ -50,3 +56,34 @@ jobs:
 
       - name: Run local parity gate
         run: ./scripts/check
+
+  windows-build:
+    name: Windows x64 build and editor tests
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      # Full SHA resolved from refs/tags/v5.1.0; identical to the Linux job.
+      - name: Check out repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust with Clippy
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy --no-self-update
+          rustup default stable
+          rustup target add x86_64-pc-windows-msvc
+          rustc --version
+          cargo --version
+
+      - name: Check workspace for Windows x64
+        run: cargo check --locked --workspace --all-targets --target x86_64-pc-windows-msvc
+
+      - name: Lint Windows-specific code
+        run: cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+
+      - name: Build the desktop editor
+        run: cargo build --locked -p rwildfire-desktop --target x86_64-pc-windows-msvc
+
+      - name: Test portable editor and document contracts
+        run: cargo test --locked -p rwildfire-desktop -p rwildfire-flame-document --target x86_64-pc-windows-msvc

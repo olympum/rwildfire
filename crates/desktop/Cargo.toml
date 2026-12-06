@@ -6,8 +6,13 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+rwildfire-flame-document = { path = "../flame-document" }
+tempfile = "3"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.38.0", default-features = false, features = ["glow", "x11", "default_fonts"] }
 rwildfire-cpu = { path = "../cpu" }
-rwildfire-flame-document = { path = "../flame-document" }
-tempfile = "3"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts"] }

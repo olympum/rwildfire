@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#[cfg(target_os = "linux")]
 use rwildfire_cpu::{scene, BackdropImage, RenderRequest, PREVIEW_SEED, SOLID_PREVIEW_SIZE};
 use rwildfire_flame_document::FlameDocument;
+#[cfg(target_os = "linux")]
 use std::fs::File;
-use std::io::{self, BufReader};
+use std::io;
+#[cfg(target_os = "linux")]
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
@@ -31,6 +35,9 @@ impl Mode {
     }
 }
 
+// On non-Linux targets the renderer reports its boundary before reading the
+// payload, so these fields are intentionally unread there.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) struct Snapshot {
     xml: String,
     path: PathBuf,
@@ -52,40 +59,56 @@ pub(crate) struct Frame {
     pub(crate) rgb: Vec<u8>,
 }
 
+/// The CPU renderer keeps the pinned Java corpus math contract, which is
+/// currently established only on Linux. Compiling this crate elsewhere must
+/// not be read as renderer parity.
+pub(crate) const RENDER_SUPPORTED: bool = cfg!(target_os = "linux");
+pub(crate) const UNAVAILABLE_REASON: &str =
+    "CPU preview is unavailable on this platform: the pinned \
+corpus renderer contract is Linux-only. Opening, editing, and saving documents remain available.";
+
 pub(crate) fn render(snapshot: Snapshot, cancelled: &AtomicBool) -> Result<Frame, String> {
     let cancelled = || cancelled.load(Relaxed);
     if cancelled() {
         return Err("render cancelled".into());
     }
-    match snapshot.mode {
-        Mode::Ordinary => {
-            // Explicit Linux corpus settings permit Java's default density radius
-            // and resolve its optional denoisers to NONE without touching the XML.
-            let mut scene = scene::parse_linux_corpus_still(&snapshot.xml)?;
-            if let Some(reference) = scene.background_image_path() {
-                let path = snapshot.path.with_file_name(reference);
-                let image = File::open(&path)
-                    .map(BufReader::new)
-                    .map_err(Box::<dyn std::error::Error>::from)
-                    .and_then(BackdropImage::read_png)
-                    .map_err(|error| format!("background image {}: {error}", path.display()))?;
-                scene.bind_background_image(image);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = snapshot;
+        Err(UNAVAILABLE_REASON.into())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        match snapshot.mode {
+            Mode::Ordinary => {
+                // Explicit Linux corpus settings permit Java's default density radius
+                // and resolve its optional denoisers to NONE without touching the XML.
+                let mut scene = scene::parse_linux_corpus_still(&snapshot.xml)?;
+                if let Some(reference) = scene.background_image_path() {
+                    let path = snapshot.path.with_file_name(reference);
+                    let image = File::open(&path)
+                        .map(BufReader::new)
+                        .map_err(Box::<dyn std::error::Error>::from)
+                        .and_then(BackdropImage::read_png)
+                        .map_err(|error| format!("background image {}: {error}", path.display()))?;
+                    scene.bind_background_image(image);
+                }
+                let longest = scene.width.max(scene.height);
+                let scale = |side: usize| (320 * side / longest).max(1);
+                let size = [scale(scene.width), scale(scene.height)];
+                let rgb = RenderRequest::from_scene(&scene, size[0], size[1], 12, PREVIEW_SEED)
+                    .resolve(&scene)?
+                    .render_cancellable(cancelled)?;
+                Ok(Frame { size, rgb })
             }
-            let longest = scene.width.max(scene.height);
-            let scale = |side: usize| (320 * side / longest).max(1);
-            let size = [scale(scene.width), scale(scene.height)];
-            let rgb = RenderRequest::from_scene(&scene, size[0], size[1], 12, PREVIEW_SEED)
-                .resolve(&scene)?
-                .render_cancellable(cancelled)?;
-            Ok(Frame { size, rgb })
+            Mode::ExperimentalSolid => Ok(Frame {
+                size: SOLID_PREVIEW_SIZE,
+                rgb: rwildfire_cpu::render_solid_preview(&snapshot.xml, cancelled)?
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+            }),
         }
-        Mode::ExperimentalSolid => Ok(Frame {
-            size: SOLID_PREVIEW_SIZE,
-            rgb: rwildfire_cpu::render_solid_preview(&snapshot.xml, cancelled)?
-                .into_iter()
-                .flatten()
-                .collect(),
-        }),
     }
 }
 

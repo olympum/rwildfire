@@ -11,6 +11,10 @@ const PALE: Color32 = Color32::from_rgb(216, 225, 237);
 const WARN: Color32 = Color32::from_rgb(255, 195, 115);
 const HANDLE_HIT_RADIUS: f32 = 14.0;
 const DRAFT_DELAY: Duration = Duration::from_millis(100);
+#[cfg(target_os = "linux")]
+const PLATFORM: &str = "Linux X11";
+#[cfg(target_os = "windows")]
+const PLATFORM: &str = "Windows x64";
 
 pub(crate) fn run(document: Option<OpenDocument>) -> eframe::Result {
     eframe::run_native(
@@ -38,6 +42,7 @@ enum PreviewStatus {
     Working,
     Ready,
     Cancelled,
+    Unsupported,
     Failed(String),
 }
 
@@ -124,6 +129,10 @@ impl Editor {
     fn request_preview(&mut self) {
         self.draft_due = None;
         let Some(file) = &self.file else { return };
+        if !preview::RENDER_SUPPORTED {
+            self.status = PreviewStatus::Unsupported;
+            return;
+        }
         let snapshot = match &self.drag {
             None => Snapshot::new(&file.document, &file.path),
             Some(drag) => match drag.preview(&file.document) {
@@ -425,7 +434,9 @@ impl Editor {
             if mode == Mode::Ordinary { ACCENT } else { WARN },
             mode.label(),
         );
-        if mode == Mode::Ordinary {
+        if !preview::RENDER_SUPPORTED {
+            ui.small("Preview unavailable in this build");
+        } else if mode == Mode::Ordinary {
             ui.small("Linux preview · density radius 0 · denoising off");
         } else {
             ui.small("160 × 120 · fixed corpus renderer");
@@ -717,7 +728,7 @@ impl Editor {
         ui.horizontal_wrapped(|ui| {
             match &self.status {
                 PreviewStatus::Idle => {
-                    ui.small("Linux X11 · Open a file to begin");
+                    ui.small(format!("{PLATFORM} · Open a file to begin"));
                 }
                 PreviewStatus::Queued | PreviewStatus::Working => {
                     ui.spinner();
@@ -728,6 +739,10 @@ impl Editor {
                 }
                 PreviewStatus::Cancelled => {
                     ui.label("Preview cancelled");
+                }
+                PreviewStatus::Unsupported => {
+                    ui.colored_label(WARN, "Preview unavailable in this build");
+                    ui.small(preview::UNAVAILABLE_REASON);
                 }
                 PreviewStatus::Failed(error) => {
                     ui.colored_label(WARN, format!("Preview unavailable: {error}"));
