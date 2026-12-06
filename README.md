@@ -41,3 +41,5 @@ See the [contribution guide](CONTRIBUTING.md), [code of conduct](CODE_OF_CONDUCT
 ## License and provenance
 
 Original rwildfire code is licensed under GPL-3.0-or-later. Upstream JWildfire and third-party components retain their own notices and terms; this repository does not relicense them. The Java reference remains an external, pinned checkout rather than vendored source or binaries. See [source attribution and distribution scope](NOTICE.md). Binary or asset bundles need a separate licensing review before publication.
+
+The Windows x64 package notice candidate, its generation inputs, and the remaining packaging and licensing gaps are documented in [Windows package notices](docs/windows-notices.md).

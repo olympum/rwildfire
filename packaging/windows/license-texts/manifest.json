@@ -1,0 +1,341 @@
+{
+  "schema": 1,
+  "description": "Exact upstream license texts and provenance for entries where cargo-about 0.9.3 fell back to canonical SPDX text. Files are vendored verbatim so generation works offline; each SHA-256 is checked by scripts/generate-windows-notices.",
+  "texts": [
+    {
+      "id": "gl-rs-apache-2.0",
+      "path": "gl-rs-LICENSE.txt",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "license": "Apache-2.0",
+      "name": "Apache License 2.0"
+    },
+    {
+      "id": "accesskit-mit",
+      "path": "accesskit-LICENSE-MIT.txt",
+      "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+      "license": "MIT",
+      "name": "MIT License",
+      "note": "The pinned upstream LICENSE-MIT file contains no copyright line. The per-crate source-header notices below supply the attribution."
+    },
+    {
+      "id": "dpi-libm-mit",
+      "path": "dpi-LICENSE-LIBM-MIT.txt",
+      "sha256": "9eff396a99bafd208e7126602420d6864f6066c08b84485a5b032320a9c01997",
+      "license": "MIT",
+      "name": "MIT License"
+    },
+    {
+      "id": "egui-mit",
+      "path": "egui-LICENSE-MIT.txt",
+      "sha256": "95ca92f5f8ea5231f1580b3a2a799e8260af3114b900e1def5355a7f44bcf60c",
+      "license": "MIT",
+      "name": "MIT License",
+      "note": "One pinned LICENSE-MIT covers all seven egui-family crates listed below."
+    },
+    {
+      "id": "libm-mit",
+      "path": "libm-LICENSE.txt",
+      "sha256": "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7",
+      "license": "MIT",
+      "name": "MIT License (libm; includes Apache-2.0 contribution terms)",
+      "note": "cargo-about 0.9.3 detected this packaged LICENSE.txt as Apache-2.0 (0.915) because it contains both the MIT grant for libm as a whole and an Apache-2.0 alternative for contributor code; the crate declares MIT. The exact packaged file is vendored here."
+    },
+    {
+      "id": "profiling-mit",
+      "path": "profiling-LICENSE-MIT.txt",
+      "sha256": "c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333",
+      "license": "MIT",
+      "name": "MIT License"
+    },
+    {
+      "id": "windows-mit",
+      "path": "windows-license-mit.txt",
+      "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+      "license": "MIT",
+      "name": "MIT License",
+      "note": "All five Windows crates ship this byte-identical license-mit file in their crates.io packages."
+    }
+  ],
+  "uses": [
+    {
+      "crate": "gl_generator",
+      "version": "0.14.0",
+      "license": "Apache-2.0",
+      "text": "gl-rs-apache-2.0",
+      "origin": {
+        "kind": "git",
+        "repository": "https://github.com/brendanzab/gl-rs",
+        "revision": "ea503e8d5fb6d73c6030e6191ce738cd3bf3433e",
+        "path": "LICENSE"
+      },
+      "copyright_notices": [
+        {
+          "text": "Copyright 2015 Brendan Zabarauskas and the gl-rs developers",
+          "source": "gl_generator-0.14.0/lib.rs:1"
+        }
+      ],
+      "note": "The pinned upstream LICENSE is the Apache-2.0 text with the '[yyyy] [name of copyright owner]' placeholder; the copyright notice above is from the same pinned source."
+    },
+    {
+      "crate": "khronos_api",
+      "version": "3.1.0",
+      "license": "Apache-2.0",
+      "text": "gl-rs-apache-2.0",
+      "origin": {
+        "kind": "git",
+        "repository": "https://github.com/brendanzab/gl-rs",
+        "revision": "f150967b1c44ae888e6676f93f639ebc82771bdc",
+        "path": "LICENSE"
+      },
+      "copyright_notices": [
+        {
+          "text": "Copyright 2015 Brendan Zabarauskas and the gl-rs developers",
+          "source": "khronos_api-3.1.0/src/lib.rs:1"
+        },
+        {
+          "text": "Copyright (c) 2013-2018 The Khronos Group Inc.",
+          "source": "khronos_api-3.1.0/api/xml/gl.xml:3"
+        },
+        {
+          "text": "Copyright (c) 2013-2017 The Khronos Group Inc.",
+          "source": "khronos_api-3.1.0/api_egl/api/egl.xml:4"
+        },
+        {
+          "text": "Copyright (c) 2018 The Khronos Group Inc.",
+          "source": "khronos_api-3.1.0/api_webgl/specs/latest/1.0/webgl.idl:6"
+        }
+      ],
+      "note": "The pinned upstream LICENSE is the Apache-2.0 text with the placeholder. The Rust wrapper and the Khronos registry data carry the copyright notices above."
+    },
+    {
+      "crate": "accesskit",
+      "version": "0.25.2",
+      "license": "MIT",
+      "text": "accesskit-mit",
+      "origin": {
+        "kind": "git",
+        "repository": "https://github.com/AccessKit/accesskit",
+        "revision": "f3026222559c7f5f46d8f25cb7404de68eb149f0",
+        "path": "LICENSE-MIT"
+      },
+      "copyright_notices": [
+        {
+          "text": "Copyright 2021 The AccessKit Authors. All rights reserved.",
+          "source": "accesskit-0.25.2/src/lib.rs:1"
+        },
+        {
+          "text": "Copyright 2023 The AccessKit Authors. All rights reserved.",
+          "source": "accesskit-0.25.2/src/geometry.rs:1"
+        },
+        {
+          "text": "Copyright 2018 The Chromium Authors. All rights reserved.",
+          "source": "accesskit-0.25.2/src/lib.rs:5"
+        },
+        {
+          "text": "Copyright 2018 The kurbo Authors.",
+          "source": "accesskit-0.25.2/src/geometry.rs:6"
+        }
+      ],
+      "note": "The pinned AUTHORS file lists Matt Campbell, Arnold Loubriat, Google LLC, and Leonard de Ruijter for copyright purposes."
+    },
+    {
+      "crate": "dpi",
+      "version": "0.1.2",
+      "license": "MIT",
+      "text": "dpi-libm-mit",
+      "origin": {
+        "kind": "package",
+        "registry": "crates.io",
+        "package": "dpi 0.1.2",
+        "path": "LICENSE-LIBM-MIT"
+      },
+      "note": "The dpi README restricts this MIT text to src/libm.rs and only when the std feature is disabled; the rest of dpi is Apache-2.0. The Windows desktop graph uses winit's default std feature."
+    },
+    {
+      "crate": "ecolor",
+      "version": "0.38.0",
+      "license": "MIT",
+      "text": "egui-mit",
+      "origin": {
+        "kind": "git",
+        "repository": "https://github.com/emilk/egui",
+        "revision": "21a8dcf42b84f2e8cbdcfd8b2b414488535d0d67",
+        "path": "LICENSE-MIT"
+      }
+    },
+    {
+      "crate": "eframe",
+      "version": "0.38.0",
+      "license": "MIT",
+      "text": "egui-mit",
+      "origin": {
+        "kind": "git",
+        "repository": "https://github.com/emilk/egui",
+        "revision": "21a8dcf42b84f2e8cbdcfd8b2b414488535d0d67",
+        "path": "LICENSE-MIT"
+      }
+    },
+    {
+      "crate": "egui",
+      "version": "0.38.0",
+      "license": "MIT",
+      "text": "egui-mit",
+      "origin": {
+        "kind": "git",
+        "repository": "https://github.com/emilk/egui",
+        "revision": "21a8dcf42b84f2e8cbdcfd8b2b414488535d0d67",
+        "path": "LICENSE-MIT"
+      }
+    },
+    {
+      "crate": "egui-winit",
+      "version": "0.38.0",
+      "license": "MIT",
+      "text": "egui-mit",
+      "origin": {
+        "kind": "git",
+        "repository": "https://github.com/emilk/egui",
+        "revision": "21a8dcf42b84f2e8cbdcfd8b2b414488535d0d67",
+        "path": "LICENSE-MIT"
+      }
+    },
+    {
+      "crate": "egui_glow",
+      "version": "0.38.0",
+      "license": "MIT",
+      "text": "egui-mit",
+      "origin": {
+        "kind": "git",
+        "repository": "https://github.com/emilk/egui",
+        "revision": "21a8dcf42b84f2e8cbdcfd8b2b414488535d0d67",
+        "path": "LICENSE-MIT"
+      }
+    },
+    {
+      "crate": "emath",
+      "version": "0.38.0",
+      "license": "MIT",
+      "text": "egui-mit",
+      "origin": {
+        "kind": "git",
+        "repository": "https://github.com/emilk/egui",
+        "revision": "21a8dcf42b84f2e8cbdcfd8b2b414488535d0d67",
+        "path": "LICENSE-MIT"
+      }
+    },
+    {
+      "crate": "epaint",
+      "version": "0.38.0",
+      "license": "MIT",
+      "text": "egui-mit",
+      "origin": {
+        "kind": "git",
+        "repository": "https://github.com/emilk/egui",
+        "revision": "21a8dcf42b84f2e8cbdcfd8b2b414488535d0d67",
+        "path": "LICENSE-MIT"
+      }
+    },
+    {
+      "crate": "libm",
+      "version": "0.2.16",
+      "license": "MIT",
+      "text": "libm-mit",
+      "origin": {
+        "kind": "package",
+        "registry": "crates.io",
+        "package": "libm 0.2.16",
+        "path": "LICENSE.txt"
+      }
+    },
+    {
+      "crate": "profiling",
+      "version": "1.0.18",
+      "license": "MIT",
+      "text": "profiling-mit",
+      "origin": {
+        "kind": "git",
+        "repository": "https://github.com/aclysma/profiling",
+        "revision": "8271551172eb6fa4cba47369aedd93790c623df9",
+        "path": "LICENSE-MIT"
+      }
+    },
+    {
+      "crate": "windows-link",
+      "version": "0.2.1",
+      "license": "MIT",
+      "text": "windows-mit",
+      "origin": {
+        "kind": "package",
+        "registry": "crates.io",
+        "package": "windows-link 0.2.1",
+        "path": "license-mit"
+      }
+    },
+    {
+      "crate": "windows-sys",
+      "version": "0.52.0",
+      "license": "MIT",
+      "text": "windows-mit",
+      "origin": {
+        "kind": "package",
+        "registry": "crates.io",
+        "package": "windows-sys 0.52.0",
+        "path": "license-mit"
+      }
+    },
+    {
+      "crate": "windows-sys",
+      "version": "0.61.2",
+      "license": "MIT",
+      "text": "windows-mit",
+      "origin": {
+        "kind": "package",
+        "registry": "crates.io",
+        "package": "windows-sys 0.61.2",
+        "path": "license-mit"
+      }
+    },
+    {
+      "crate": "windows-targets",
+      "version": "0.52.6",
+      "license": "MIT",
+      "text": "windows-mit",
+      "origin": {
+        "kind": "package",
+        "registry": "crates.io",
+        "package": "windows-targets 0.52.6",
+        "path": "license-mit"
+      }
+    },
+    {
+      "crate": "windows_x86_64_msvc",
+      "version": "0.52.6",
+      "license": "MIT",
+      "text": "windows-mit",
+      "origin": {
+        "kind": "package",
+        "registry": "crates.io",
+        "package": "windows_x86_64_msvc 0.52.6",
+        "path": "license-mit"
+      }
+    }
+  ],
+  "supplemental": [
+    {
+      "id": "accesskit-chromium-bsd",
+      "path": "accesskit-LICENSE.chromium.txt",
+      "sha256": "845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308",
+      "license": "BSD-3-Clause",
+      "title": "Chromium-derived portions of accesskit",
+      "crate": "accesskit",
+      "version": "0.25.2",
+      "origin": {
+        "kind": "git",
+        "repository": "https://github.com/AccessKit/accesskit",
+        "revision": "f3026222559c7f5f46d8f25cb7404de68eb149f0",
+        "path": "LICENSE.chromium"
+      },
+      "note": "accesskit 0.25.2 src/lib.rs states that it is derived from Chromium's accessibility abstraction and that the BSD-style terms in LICENSE.chromium apply. This notice is supplemental to the crate's declared MIT OR Apache-2.0 expression."
+    }
+  ]
+}
