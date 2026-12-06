@@ -49,7 +49,7 @@ settings take precedence.
 
 The preview reads legacy flame XML and a subset of JWildfire’s layered `jwf-flame`
 format. It supports RGB palettes, camera roll, weighted XY transforms, and the
-`linear3D`, `spherical3D`, `spherical`, `cylinder`, `waves`, `bubble`, `spiral`, `pdj`, `disc`, `hemisphere`, `swirl`, `rectangles`, `curl3D`, `heart`, `horseshoe`, `cross`, `fan2`, `diamond`, `popcorn`, `blur`, `blur3D`, `julia3D`, `julian`, `elliptic`, `splits`, `gaussian_blur`, `pre_blur`, `nBlur`, `radial_blur`, `curl`, `pre_crop`,
+`linear3D`, `spherical3D`, `spherical`, `cylinder`, `dc_cylinder2`, `waves`, `bubble`, `spiral`, `pdj`, `disc`, `hemisphere`, `swirl`, `rectangles`, `curl3D`, `heart`, `horseshoe`, `cross`, `fan2`, `diamond`, `popcorn`, `blur`, `blur3D`, `julia3D`, `julian`, `elliptic`, `splits`, `gaussian_blur`, `pre_blur`, `nBlur`, `radial_blur`, `curl`, `pre_crop`,
 `post_crop`, `post_circlecrop`, `post_point_crop`, `pre_curl`, `scry`, `scry2`, and `line` variations. Fan2 reads `fan2_x` and `fan2_y`, defaulting to `(0.5, 1.2)`. Curl3D reads `curl3D_cx`, `curl3D_cy`, and `curl3D_cz`, defaulting to `(0, 0.05, 0.05)`. Rectangles takes `rectangles_x` and `rectangles_y`, defaulting to `0.3` and `0.2`. The `pdj` preview reads `pdj_a` through `pdj_d`, defaulting to `(1, 2, 3, 4)`. The sampler carries Z between
 transforms. The camera supports pitch, yaw, roll, bank, and perspective (`cam_persp` or `cam_perspective`; the latter wins when both are present), including near-plane clipping before pixel mapping. Legacy pitch and yaw are radians in XML; `rotate` is in degrees. The finite `cam_pos_x`, `cam_pos_y`, and `cam_pos_z` settings translate camera
 coordinates after rotation; `cam_pos_z` also shifts the perspective divisor.
@@ -113,6 +113,12 @@ affine coordinates before ordinary variations. `waves2_radial` fades its displac
 `dc_carpet` reapplies the XY affine after its random offsets and overwrites
 transform color; `NONE` retains the plotted palette color. Its `origin` defaults
 to 1 and preserve-Z is conditional.
+
+`dc_cylinder2` caches four seeded draws at initialization and consumes two
+ordered draws per evaluation. It overwrites transform color from its updated
+output coordinates. `offset`, `angle`, `scale`, `x`, `y`, and `blur` default to
+0, 0, 0.5, 0.125, 0.125, and 1.
+
 The foreground supports standard `inversion` with shape 5 or 6, or shape 4
 (Rhodonea) when it selects a single ray and uses shape p-norm 2. A sole
 Rhodonea variation on an ordinary transform can use affine simplex FBM

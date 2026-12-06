@@ -98,6 +98,85 @@ fn simplex_amount_weighting_rejects_unimplemented_modes() {
 }
 
 #[test]
+fn dc_cylinder2_parses_native_parameters_and_rejects_orphans() {
+    use rwildfire_cpu::scene::VariationKind;
+
+    let source = include_str!("../../../fixtures/dc-cylinder2.flame");
+    let scene = parse(source).unwrap();
+    let variation = scene.layers[0].transforms[0]
+        .variations
+        .iter()
+        .find(|v| matches!(v.kind, VariationKind::DcCylinder2 { .. }))
+        .expect("dc_cylinder2 variation");
+    assert_eq!(variation.amount, 0.37);
+    let VariationKind::DcCylinder2 {
+        offset,
+        angle,
+        scale,
+        x,
+        y,
+        blur,
+    } = variation.kind
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        [offset, angle, scale, x, y, blur],
+        [0.13, 0.51, 0.62, 0.2, 0.27, 0.64]
+    );
+
+    let parameters = r#"dc_cylinder2_offset="0.13" dc_cylinder2_angle="0.51" dc_cylinder2_scale="0.62" dc_cylinder2_x="0.2" dc_cylinder2_y="0.27" dc_cylinder2_blur="0.64" "#;
+    assert_eq!(source.matches(parameters).count(), 1);
+    let defaults = parse(&source.replace(parameters, "")).unwrap();
+    let VariationKind::DcCylinder2 {
+        offset,
+        angle,
+        scale,
+        x,
+        y,
+        blur,
+    } = defaults.layers[0].transforms[0]
+        .variations
+        .iter()
+        .find(|v| matches!(v.kind, VariationKind::DcCylinder2 { .. }))
+        .expect("dc_cylinder2 variation")
+        .kind
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        [offset, angle, scale, x, y, blur],
+        [0.0, 0.0, 0.5, 0.125, 0.125, 1.0]
+    );
+
+    let field = r#"dc_cylinder2="0.37""#;
+    assert_eq!(source.matches(field).count(), 1);
+    assert_eq!(
+        parse(&source.replace(field, "")).err().as_deref(),
+        Some("dc_cylinder2 parameters require a dc_cylinder2 variation")
+    );
+    assert!(
+        parse(&source.replace(r#"dc_cylinder2_blur="0.64""#, r#"dc_cylinder2_blur="NaN""#))
+            .is_err()
+    );
+}
+
+#[test]
+fn dc_cylinder2_changes_a_deterministic_preview() {
+    let source = include_str!("../../../fixtures/dc-cylinder2.flame");
+    let without = source.replace(
+        r#" dc_cylinder2="0.37" dc_cylinder2_offset="0.13" dc_cylinder2_angle="0.51" dc_cylinder2_scale="0.62" dc_cylinder2_x="0.2" dc_cylinder2_y="0.27" dc_cylinder2_blur="0.64""#,
+        "",
+    );
+    assert_ne!(source, without);
+    let render = |xml: &str| render(&parse(xml).unwrap(), 80, 60, 16).unwrap();
+    let with = render(source);
+    assert_eq!(with, render(source));
+    assert_ne!(with, render(&without));
+    assert!(with.iter().any(|&channel| channel > 24));
+}
+
+#[test]
 fn waveblur_rejects_non_native_priority_and_orphan_parameters() {
     let source = include_str!("../../../fixtures/waveblur.flame");
     let variation = r#"waveblur_wf="0.25""#;

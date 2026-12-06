@@ -352,6 +352,14 @@ pub enum VariationKind {
     DcCarpet {
         origin: f64,
     },
+    DcCylinder2 {
+        offset: f64,
+        angle: f64,
+        scale: f64,
+        x: f64,
+        y: f64,
+        blur: f64,
+    },
     Waves2 {
         sx: f64,
         sy: f64,
@@ -544,6 +552,7 @@ impl VariationKind {
             | Self::Affine3D(_)
             | Self::StrangeAttractor
             | Self::ZeroDcPerlin
+            | Self::DcCylinder2 { .. }
             | Self::Xerf
             | Self::Glynnia
             | Self::Mobius { .. }
@@ -610,6 +619,7 @@ impl VariationKind {
             Self::Glynnia => "glynnia",
             Self::WaveBlur { .. } => "waveblur_wf",
             Self::DcCarpet { .. } => "dc_carpet",
+            Self::DcCylinder2 { .. } => "dc_cylinder2",
             Self::Waves2Radial { .. } => "waves2_radial",
             Self::Waves22(_) | Self::PreWaves22(_) => "waves22",
             Self::Waves3(_) => "waves3",
@@ -1802,6 +1812,13 @@ fn read_layer(
                 "waveblur_wf_color_offset",
                 "dc_carpet",
                 "dc_carpet_origin",
+                "dc_cylinder2",
+                "dc_cylinder2_offset",
+                "dc_cylinder2_angle",
+                "dc_cylinder2_scale",
+                "dc_cylinder2_x",
+                "dc_cylinder2_y",
+                "dc_cylinder2_blur",
                 "waves2_radial",
                 "waves2_radial_w2r_scalex",
                 "waves2_radial_w2r_scaley",
@@ -2401,6 +2418,17 @@ fn read_layer(
             ),
             ("dc_carpet", &["dc_carpet_origin"][..]),
             (
+                "dc_cylinder2",
+                &[
+                    "dc_cylinder2_offset",
+                    "dc_cylinder2_angle",
+                    "dc_cylinder2_scale",
+                    "dc_cylinder2_x",
+                    "dc_cylinder2_y",
+                    "dc_cylinder2_blur",
+                ][..],
+            ),
+            (
                 "waves2_radial",
                 &[
                     "waves2_radial_w2r_scalex",
@@ -2913,6 +2941,14 @@ fn read_layer(
                 "dc_carpet" => VariationKind::DcCarpet {
                     origin: number(c, "dc_carpet_origin", 1.0)?,
                 },
+                "dc_cylinder2" => VariationKind::DcCylinder2 {
+                    offset: number(c, "dc_cylinder2_offset", 0.0)?,
+                    angle: number(c, "dc_cylinder2_angle", 0.0)?,
+                    scale: number(c, "dc_cylinder2_scale", 0.5)?,
+                    x: number(c, "dc_cylinder2_x", 0.125)?,
+                    y: number(c, "dc_cylinder2_y", 0.125)?,
+                    blur: number(c, "dc_cylinder2_blur", 1.0)?,
+                },
                 "waves2_radial" => VariationKind::Waves2Radial {
                     scales: [
                         number(c, "waves2_radial_w2r_scalex", 0.1)?,
@@ -3077,6 +3113,14 @@ fn read_layer(
             return Err(format!(
                 "{name}_fx_priority requires a supported {name} variation"
             ));
+        }
+        if variations
+            .iter()
+            .filter(|v| matches!(v.kind, VariationKind::DcCylinder2 { .. }))
+            .count()
+            > 1
+        {
+            return Err("dc_cylinder2 supports at most one instance per transform".into());
         }
         if variations
             .iter()
