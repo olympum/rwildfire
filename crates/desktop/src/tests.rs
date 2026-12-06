@@ -277,6 +277,14 @@ fn windows_ordinary_preview_renders_a_bounded_no_denoising_frame() {
 
 #[cfg(target_os = "windows")]
 #[test]
+fn windows_preview_refuses_external_backdrops() {
+    let input = include_str!("../../../fixtures/image-backdrop.flame");
+    let (_, result) = run_windows_preview(input);
+    assert!(result.is_err_and(|error| error.contains("does not open external background images")));
+}
+
+#[cfg(target_os = "windows")]
+#[test]
 fn windows_solid_preview_remains_unavailable() {
     assert!(preview::Mode::Ordinary.supported());
     assert!(!preview::Mode::ExperimentalSolid.supported());

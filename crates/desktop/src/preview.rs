@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #[cfg(target_os = "linux")]
+use rwildfire_cpu::BackdropImage;
+#[cfg(target_os = "linux")]
 use rwildfire_cpu::SOLID_PREVIEW_SIZE;
-use rwildfire_cpu::{scene, BackdropImage, RenderRequest, PREVIEW_SEED};
+use rwildfire_cpu::{scene, RenderRequest, PREVIEW_SEED};
 use rwildfire_flame_document::FlameDocument;
-use std::fs::File;
-use std::io::{self, BufReader};
-use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "linux", test))]
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
+#[cfg(target_os = "linux")]
+use std::{fs::File, io::BufReader};
+use std::{io, path::Path};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -50,17 +54,19 @@ impl Mode {
 
 pub(crate) struct Snapshot {
     xml: String,
+    #[cfg(any(target_os = "linux", test))]
     path: PathBuf,
     mode: Mode,
     cpu_no_denoising: bool,
 }
 
 impl Snapshot {
-    pub(crate) fn new(document: &FlameDocument, path: &Path) -> Self {
+    pub(crate) fn new(document: &FlameDocument, _path: &Path) -> Self {
         Self {
             xml: document.xml().to_owned(),
             mode: Mode::for_document(document),
-            path: path.to_owned(),
+            #[cfg(any(target_os = "linux", test))]
+            path: _path.to_owned(),
             cpu_no_denoising: false,
         }
     }
@@ -118,11 +124,19 @@ fn render_ordinary(snapshot: &Snapshot, cancelled: impl Fn() -> bool) -> Result<
         scene::parse_linux_corpus_still(&snapshot.xml)?
     };
     #[cfg(target_os = "windows")]
-    let mut scene = if snapshot.cpu_no_denoising() {
+    let scene = if snapshot.cpu_no_denoising() {
         scene::parse_cpu_no_denoising_still(&snapshot.xml)?
     } else {
         scene::parse_explicit_no_denoising_still(&snapshot.xml)?
     };
+    #[cfg(target_os = "windows")]
+    if scene.background_image_path().is_some() {
+        return Err(
+            "Windows CPU preview does not open external background images; save remains available"
+                .into(),
+        );
+    }
+    #[cfg(target_os = "linux")]
     if let Some(reference) = scene.background_image_path() {
         let path = snapshot.path.with_file_name(reference);
         let image = File::open(&path)

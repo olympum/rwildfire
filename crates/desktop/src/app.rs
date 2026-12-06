@@ -113,6 +113,7 @@ impl Editor {
 
     fn install(&mut self, file: OpenDocument) {
         self.worker.cancel();
+        self.cpu_no_denoising = false;
         self.selected = file
             .document
             .transforms()
@@ -529,7 +530,7 @@ This is not a full-resolution production render.",
             }
             let no_denoising = ui
                 .add_enabled(
-                    self.file.is_some() && self.drag.is_none(),
+                    cfg!(target_os = "windows") && self.file.as_ref().is_some_and(|file| !file.document.is_solid()) && self.drag.is_none(),
                     egui::Checkbox::new(&mut self.cpu_no_denoising, "CPU no-denoising · OPTIX"),
                 )
                 .on_hover_text(
