@@ -474,6 +474,10 @@ pub enum VariationKind {
     Julia3D {
         power: i32,
     },
+    Foci,
+    CSin {
+        stretch: f64,
+    },
     Eclipse {
         shift: f64,
     },
@@ -542,6 +546,7 @@ impl VariationKind {
             | Self::Diamond
             | Self::Popcorn
             | Self::Blur
+            | Self::CSin { .. }
             | Self::Eclipse { .. }
             | Self::Elliptic { .. }
             | Self::Inversion { .. }
@@ -577,7 +582,8 @@ impl VariationKind {
             | Self::PreSpherical
             | Self::Line { .. }
             | Self::Blur3D
-            | Self::Julia3D { .. } => false,
+            | Self::Julia3D { .. }
+            | Self::Foci => false,
         }
     }
 
@@ -655,6 +661,8 @@ impl VariationKind {
             Self::Crop { post: true, .. } => "post_crop",
             Self::Julia3D { .. } => "julia3D",
             Self::JuliaN { .. } => "julian",
+            Self::Foci => "foci",
+            Self::CSin { .. } => "csin",
             Self::Eclipse { .. } => "eclipse",
             Self::Elliptic { .. } => "elliptic",
         }
@@ -1977,6 +1985,9 @@ fn read_layer(
                 "julian",
                 "julian_power",
                 "julian_dist",
+                "foci",
+                "csin",
+                "csin_stretch",
                 "eclipse",
                 "eclipse_shift",
                 "elliptic",
@@ -2239,6 +2250,9 @@ fn read_layer(
             .any(|key| c.attribute(*key).is_some())
         {
             return Err("separation parameters require a separation variation".into());
+        }
+        if c.attribute("csin").is_none() && c.attribute("csin_stretch").is_some() {
+            return Err("csin_stretch requires a csin variation".into());
         }
         if c.attribute("eclipse").is_none() && c.attribute("eclipse_shift").is_some() {
             return Err("eclipse_shift requires an eclipse variation".into());
@@ -3036,6 +3050,10 @@ fn read_layer(
                         zero: ((zero.abs() + 0.5).copysign(zero) as i32) > 0,
                     }
                 }
+                "foci" => VariationKind::Foci,
+                "csin" => VariationKind::CSin {
+                    stretch: number(c, "csin_stretch", 1.5)?,
+                },
                 "eclipse" => VariationKind::Eclipse {
                     shift: number(c, "eclipse_shift", 0.1)?.clamp(-2.0, 2.0),
                 },

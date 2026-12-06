@@ -1060,6 +1060,39 @@ impl Point {
                     }
                     y += amount * ay;
                 }
+                VariationKind::Foci => {
+                    // FociFunc uses MathLib.exp/sin/cos, i.e. the pinned fast
+                    // math backend. An early return skips this variation only.
+                    let expx = crate::fast_ejulia::exp(ax) * 0.5;
+                    let expnx = 0.25 / expx;
+                    if expx > 1.0e-300 && expnx > 1.0e-300 {
+                        let siny = crate::fast_sin::sin(ay);
+                        let cosy = crate::fast_sin::cos(ay);
+                        let denom = expx + expnx - cosy;
+                        if denom != 0.0 {
+                            let scale = amount / denom;
+                            x += (expx - expnx) * scale;
+                            y += siny * scale;
+                            if preserve_z {
+                                z += amount * az;
+                            }
+                        }
+                    }
+                }
+                VariationKind::CSin { stretch } => {
+                    // CSinFunc calls Complex.Sin, which uses java.lang.Math
+                    // rather than the fast math backend.
+                    let re = ax * stretch;
+                    let im = ay * stretch;
+                    let e = im.exp();
+                    let er = 1.0 / e;
+                    let sinh = 0.5 * (e - er);
+                    let cosh = sinh + er;
+                    let out_re = re.sin() * cosh;
+                    let out_im = re.cos() * sinh;
+                    x += amount * out_re;
+                    y += amount * out_im;
+                }
                 VariationKind::Elliptic { mirror } => {
                     let safe_sqrt = |v| {
                         if v < 1.0e-300 {
