@@ -4,6 +4,8 @@ mod app;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod document;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
+mod export;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod preview;
 #[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
 mod tests;

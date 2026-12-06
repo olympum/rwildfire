@@ -7,6 +7,7 @@ repository.workspace = true
 publish = false
 
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+png = "0.17"
 rwildfire-cpu = { path = "../cpu" }
 rwildfire-flame-document = { path = "../flame-document" }
 tempfile = "3"

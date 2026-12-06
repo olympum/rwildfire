@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::document::{Drag, OpenDocument};
+use crate::export::{self, ReadyPreview};
 use crate::preview::{self, Mode, Snapshot, Worker};
 use eframe::egui::{self, pos2, vec2, Color32, Context, Key, Modifiers, Rect, Stroke, Ui};
 use rwildfire_flame_document::{Diagnostic, Layout, TransformId};
@@ -59,6 +60,7 @@ impl PreviewStatus {
 enum Dialog {
     Open(String),
     SaveCopy(String),
+    ExportPreview(String),
     DropOpen(PathBuf),
     Close,
 }
@@ -67,6 +69,8 @@ struct Editor {
     file: Option<OpenDocument>,
     worker: Worker,
     texture: Option<egui::TextureHandle>,
+    ready: Option<ReadyPreview>,
+    revision: u64,
     status: PreviewStatus,
     selected: Option<TransformId>,
     drag: Option<Drag>,
@@ -86,6 +90,8 @@ impl Editor {
             file: None,
             worker,
             texture: None,
+            ready: None,
+            revision: 0,
             status: PreviewStatus::Idle,
             selected: None,
             drag: None,
@@ -121,6 +127,7 @@ impl Editor {
             .fold(1.0, f64::max);
         self.file = Some(file);
         self.texture = None;
+        self.ready = None;
         self.drag = None;
         self.notice = None;
         self.request_preview();
@@ -130,8 +137,26 @@ impl Editor {
         self.file.as_ref().is_some_and(OpenDocument::dirty)
     }
 
+    /// Invalidates any ready export frame. Every new request, cancellation,
+    /// drag movement, open, or undo advances the revision so an older frame
+    /// can no longer be exported as if it matched the current document.
+    fn invalidate_ready(&mut self) {
+        self.ready = None;
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn current_frame(&self) -> Option<&preview::Frame> {
+        if self.drag.is_some() || !matches!(self.status, PreviewStatus::Ready) {
+            return None;
+        }
+        self.ready
+            .as_ref()
+            .and_then(|ready| ready.frame_if_current(self.revision))
+    }
+
     fn request_preview(&mut self) {
         self.draft_due = None;
+        self.invalidate_ready();
         let Some(file) = &self.file else { return };
         let mode = Mode::for_document(&file.document);
         if !mode.supported() {
@@ -154,6 +179,7 @@ impl Editor {
 
     fn cancel_preview(&mut self) {
         self.draft_due = None;
+        self.invalidate_ready();
         self.worker.cancel();
         self.status = PreviewStatus::Cancelled;
     }
@@ -227,24 +253,96 @@ impl Editor {
         }
     }
 
+    fn export_dialog(&mut self) {
+        self.abort_drag();
+        if self.current_frame().is_none() {
+            self.notice = Some(("No current ready preview to export.".into(), true));
+            return;
+        }
+        if let Some(file) = &self.file {
+            let stem = file.path.file_stem().unwrap_or_default().to_string_lossy();
+            let path = file.path.with_file_name(format!("{stem}-preview.png"));
+            self.notice = None;
+            self.dialog = Some(Dialog::ExportPreview(path.to_string_lossy().into_owned()));
+            self.dialog_focus = true;
+        }
+    }
+
+    fn export_preview(&mut self, path: PathBuf) -> bool {
+        let Some(frame) = self.current_frame() else {
+            self.notice = Some((
+                "The ready preview changed; export the current preview again.".into(),
+                true,
+            ));
+            return false;
+        };
+        let size = frame.size;
+        match export::write_preview_png(&path, frame) {
+            Ok(()) => {
+                self.notice = Some((
+                    format!(
+                        "Exported preview PNG: {} ({} x {} px, preview size; not a full production render)",
+                        path.display(),
+                        size[0],
+                        size[1]
+                    ),
+                    false,
+                ));
+                true
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                self.notice = Some((
+                    format!("Not overwritten: {} already exists", path.display()),
+                    true,
+                ));
+                false
+            }
+            Err(error) => {
+                self.notice = Some((
+                    format!("Could not export {}: {error}", path.display()),
+                    true,
+                ));
+                false
+            }
+        }
+    }
+
     fn dialogs(&mut self, ctx: &Context) {
         let Some(mut dialog) = self.dialog.take() else {
             return;
         };
         let dirty = self.dirty();
+        let exporting = matches!(dialog, Dialog::ExportPreview(_));
+        let preview_size = self.current_frame().map(|frame| frame.size);
         let response = egui::Modal::new(egui::Id::unique("file_action")).show(ctx, |ui| {
             ui.set_width(455.0);
             let mut close = false;
             let saving = matches!(dialog, Dialog::SaveCopy(_));
             match &mut dialog {
-                Dialog::Open(path) | Dialog::SaveCopy(path) => {
-                    let heading = if saving {
+                Dialog::Open(path) | Dialog::SaveCopy(path) | Dialog::ExportPreview(path) => {
+                    let heading = if exporting {
+                        "Export preview PNG"
+                    } else if saving {
                         "Save flame copy"
                     } else {
                         "Open flame"
                     };
                     ui.heading(heading);
-                    if saving {
+                    if exporting {
+                        ui.label(
+                            "Writes the current ready CPU preview at preview size. \
+This is not a full-resolution production render.",
+                        );
+                        if let Some([width, height]) = preview_size {
+                            ui.monospace(format!("{width} x {height} px"));
+                        } else {
+                            ui.colored_label(
+                                WARN,
+                                "The ready preview changed; export the current preview again.",
+                            );
+                        }
+                        ui.label("Choose a new path. Existing files are never overwritten.");
+                    } else if saving {
                         ui.label("Choose a new path. Existing files are never overwritten.");
                     } else if dirty {
                         ui.colored_label(WARN, "Opening another file will discard unsaved edits.");
@@ -261,11 +359,13 @@ impl Editor {
                         text.request_focus();
                         self.dialog_focus = false;
                     }
-                    let accept = !path.is_empty();
+                    let accept = !path.is_empty() && (!exporting || preview_size.is_some());
                     let enter =
                         text.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
                     ui.horizontal(|ui| {
-                        let action = if saving {
+                        let action = if exporting {
+                            "Export PNG"
+                        } else if saving {
                             "Save copy"
                         } else if dirty {
                             "Discard edits and open"
@@ -276,7 +376,9 @@ impl Editor {
                             || (accept && enter)
                         {
                             let path = PathBuf::from(path.as_str());
-                            close = if saving {
+                            close = if exporting {
+                                self.export_preview(path)
+                            } else if saving {
                                 self.save_copy(path)
                             } else {
                                 self.open_path(path)
@@ -546,6 +648,16 @@ impl Editor {
                         ui.colored_label(ACCENT, format!("{w} × {h} ready"));
                     }
                 }
+                let can_export = self.current_frame().is_some();
+                if ui
+                    .add_enabled(can_export, egui::Button::new("Export preview PNG…"))
+                    .on_hover_text(
+                        "Writes this preview at preview size; not a full production render",
+                    )
+                    .clicked()
+                {
+                    self.export_dialog();
+                }
             }
         });
         ui.add_space(5.0);
@@ -620,6 +732,7 @@ impl Editor {
                 if let Some(point) = point {
                     if drag.move_to([point.x, point.y]) && !stopped && can_preview {
                         self.worker.cancel();
+                        self.invalidate_ready();
                         self.draft_due = Some(Instant::now() + DRAFT_DELAY);
                         self.status = PreviewStatus::Queued;
                     }
@@ -646,9 +759,13 @@ impl Editor {
                         image,
                         egui::TextureOptions::LINEAR,
                     ));
+                    self.ready = Some(ReadyPreview::new(self.revision, frame));
                     self.status = PreviewStatus::Ready;
                 }
-                Err(error) => self.status = PreviewStatus::Failed(error),
+                Err(error) => {
+                    self.ready = None;
+                    self.status = PreviewStatus::Failed(error);
+                }
             }
             ui.ctx().request_repaint();
         }
@@ -745,6 +862,7 @@ impl Editor {
                 }
                 PreviewStatus::Ready => {
                     ui.colored_label(ACCENT, "Preview ready");
+                    ui.small("preview-size PNG export · not a production render");
                 }
                 PreviewStatus::Cancelled => {
                     ui.label("Preview cancelled");

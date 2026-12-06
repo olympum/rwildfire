@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Bounded, no-clobber PNG export of a completed desktop CPU preview.
+//!
+//! The desktop shares this module on Linux and Windows. It writes exactly the
+//! preview frame the editor accepted, never a re-rendered, upscaled, or
+//! full-production image. A staged temporary file plus a no-clobber persist
+//! keeps a failed or repeated export from touching an existing path.
+
+use crate::preview::Frame;
+use std::io::{self, Write};
+use std::path::Path;
+
+/// Preview-scale bound. Ordinary frames are at most 320 px on their longest
+/// edge and the solid slice is 160 x 120, so these limits reject malformed or
+/// accidentally full-resolution frames before any file is created.
+pub(crate) const MAX_EXPORT_EDGE: usize = 1024;
+pub(crate) const MAX_EXPORT_PIXELS: usize = MAX_EXPORT_EDGE * MAX_EXPORT_EDGE;
+/// Encoded PNGs for a bounded RGB preview are far smaller than this; the cap
+/// keeps a pathological encoder input from producing an unbounded write.
+pub(crate) const MAX_EXPORT_BYTES: u64 = 8 * 1024 * 1024;
+
+/// A preview frame accepted for one editor revision. The editor invalidates
+/// the revision whenever the document, drag, request, or cancellation changes,
+/// so an export dialog opened against an older frame cannot write stale pixels.
+pub(crate) struct ReadyPreview {
+    revision: u64,
+    frame: Frame,
+}
+
+impl ReadyPreview {
+    pub(crate) fn new(revision: u64, frame: Frame) -> Self {
+        Self { revision, frame }
+    }
+
+    /// Returns the frame only while it still belongs to the editor's current
+    /// preview revision.
+    pub(crate) fn frame_if_current(&self, revision: u64) -> Option<&Frame> {
+        (self.revision == revision).then_some(&self.frame)
+    }
+}
+
+/// Writes an RGB8 PNG of the ready preview to a new destination.
+///
+/// The destination is never overwritten, including when it is the opened flame
+/// document or a symlink. The image is written to a temporary file in the
+/// destination directory and persisted only after it is complete and synced.
+pub(crate) fn write_preview_png(destination: &Path, frame: &Frame) -> io::Result<()> {
+    validate(frame)?;
+
+    let parent = destination
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    {
+        let mut limited = LimitedWriter::new(staged.as_file_mut(), MAX_EXPORT_BYTES);
+        let width = u32::try_from(frame.size[0]).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "preview width is too large")
+        })?;
+        let height = u32::try_from(frame.size[1]).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "preview height is too large")
+        })?;
+        let mut encoder = png::Encoder::new(&mut limited, width, height);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().map_err(encode_error)?;
+        writer.write_image_data(&frame.rgb).map_err(encode_error)?;
+        writer.finish().map_err(encode_error)?;
+    }
+    staged.as_file().sync_all()?;
+    staged
+        .persist_noclobber(destination)
+        .map_err(|error| error.error)?;
+    Ok(())
+}
+
+fn validate(frame: &Frame) -> io::Result<()> {
+    let [width, height] = frame.size;
+    if width == 0 || height == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "preview frame has a zero dimension",
+        ));
+    }
+    if width > MAX_EXPORT_EDGE || height > MAX_EXPORT_EDGE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "preview frame {width} x {height} exceeds the {MAX_EXPORT_EDGE} px export bound"
+            ),
+        ));
+    }
+    let pixels = width.checked_mul(height).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "preview dimensions overflow")
+    })?;
+    if pixels > MAX_EXPORT_PIXELS {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "preview frame exceeds the export pixel bound",
+        ));
+    }
+    let expected = pixels.checked_mul(3).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "preview RGB length overflows")
+    })?;
+    if frame.rgb.len() != expected {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "preview frame has {} RGB bytes, expected {expected} for {} x {}",
+                frame.rgb.len(),
+                width,
+                height
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn encode_error(error: png::EncodingError) -> io::Error {
+    io::Error::other(error.to_string())
+}
+
+/// Counts compressed output so the export has a hard size bound even if the
+/// encoder is given an unexpected frame.
+struct LimitedWriter<W> {
+    inner: W,
+    written: u64,
+    limit: u64,
+}
+
+impl<W> LimitedWriter<W> {
+    fn new(inner: W, limit: u64) -> Self {
+        Self {
+            inner,
+            written: 0,
+            limit,
+        }
+    }
+}
+
+impl<W: Write> Write for LimitedWriter<W> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        let next = self.written.saturating_add(buffer.len() as u64);
+        if next > self.limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("encoded preview PNG exceeds {} bytes", self.limit),
+            ));
+        }
+        let written = self.inner.write(buffer)?;
+        self.written += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::io::ErrorKind;
+
+    fn sample_frame([width, height]: [usize; 2]) -> Frame {
+        let mut rgb = Vec::with_capacity(width * height * 3);
+        for y in 0..height {
+            for x in 0..width {
+                rgb.push((x * 17 + y * 3) as u8);
+                rgb.push((x * 5 + y * 11) as u8);
+                rgb.push((x * 7 + y * 13) as u8);
+            }
+        }
+        Frame {
+            size: [width, height],
+            rgb,
+        }
+    }
+
+    fn decode(path: &Path) -> (u32, u32, Vec<u8>) {
+        let bytes = fs::read(path).unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .unwrap();
+        assert_eq!(reader.info().color_type, png::ColorType::Rgb);
+        assert_eq!(reader.info().bit_depth, png::BitDepth::Eight);
+        let (width, height) = (reader.info().width, reader.info().height);
+        let mut pixels = vec![0; reader.output_buffer_size()];
+        let frame = reader.next_frame(&mut pixels).unwrap();
+        pixels.truncate(frame.buffer_size());
+        (width, height, pixels)
+    }
+
+    #[test]
+    fn ready_preview_only_exports_the_matching_revision() {
+        let ready = ReadyPreview::new(7, sample_frame([2, 2]));
+        assert!(ready.frame_if_current(6).is_none());
+        assert!(ready.frame_if_current(8).is_none());
+        assert_eq!(ready.frame_if_current(7).unwrap().size, [2, 2]);
+    }
+
+    #[test]
+    fn export_writes_the_ready_preview_and_never_clobbers() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("preview.png");
+        let source = dir.path().join("source.flame");
+        let existing = dir.path().join("existing.png");
+        fs::write(&source, b"<flame/>").unwrap();
+        fs::write(&existing, b"unrelated").unwrap();
+
+        let ready = ReadyPreview::new(11, sample_frame([5, 3]));
+        let frame = ready.frame_if_current(11).unwrap();
+        write_preview_png(&destination, frame).unwrap();
+        let first = fs::read(&destination).unwrap();
+        assert_eq!(decode(&destination), (5, 3, frame.rgb.clone()));
+
+        for path in [&destination, &source, &existing] {
+            assert_eq!(
+                write_preview_png(path, frame).unwrap_err().kind(),
+                ErrorKind::AlreadyExists
+            );
+        }
+        assert_eq!(fs::read(&destination).unwrap(), first);
+        assert_eq!(fs::read(&source).unwrap(), b"<flame/>");
+        assert_eq!(fs::read(&existing).unwrap(), b"unrelated");
+
+        #[cfg(unix)]
+        {
+            let alias = dir.path().join("alias.png");
+            std::os::unix::fs::symlink(&existing, &alias).unwrap();
+            assert_eq!(
+                write_preview_png(&alias, frame).unwrap_err().kind(),
+                ErrorKind::AlreadyExists
+            );
+            assert!(alias.is_symlink());
+            assert_eq!(fs::read(&existing).unwrap(), b"unrelated");
+        }
+    }
+
+    #[test]
+    fn export_rejects_invalid_or_oversized_frames_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("preview.png");
+        for (size, rgb) in [
+            ([0, 3], Vec::new()),
+            ([3, 0], Vec::new()),
+            ([2, 2], vec![0; 11]),
+            ([MAX_EXPORT_EDGE + 1, 1], vec![0; (MAX_EXPORT_EDGE + 1) * 3]),
+        ] {
+            let error = write_preview_png(&destination, &Frame { size, rgb }).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::InvalidInput, "{size:?}");
+            assert!(!destination.exists());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rendered_cpu_preview_exports_at_preview_size() {
+        let xml = include_str!("../../../fixtures/translation-only.flame");
+        let document = rwildfire_flame_document::FlameDocument::open(xml).unwrap();
+        let frame = crate::preview::render(
+            crate::preview::Snapshot::new(&document, Path::new("demo.flame")),
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("preview.png");
+        write_preview_png(&destination, &frame).unwrap();
+        let (width, height, pixels) = decode(&destination);
+        assert_eq!((width, height), (320, 240));
+        assert_eq!(pixels, frame.rgb);
+    }
+
+    #[test]
+    fn encoded_output_is_size_bounded() {
+        let mut limited = LimitedWriter::new(Vec::new(), 4);
+        limited.write_all(&[1, 2, 3, 4]).unwrap();
+        assert_eq!(limited.written, 4);
+        assert_eq!(
+            limited.write(&[5]).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+        assert_eq!(limited.written, 4);
+    }
+}
