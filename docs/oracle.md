@@ -119,6 +119,10 @@ colors and decoded pixels.
 at the incoming orbit position. The Java controls distinguish it both from
 disabled cubic coloring and from affine-coordinate sampling.
 
+The `affine-value-*` and `affine-perlin-*` probes exercise amount, color,
+post-affine jitter, and Eclipse shift independently. Each disables just its
+target effect and requires both raster and decoded pixels to change.
+
 `cellular-color` exercises squared Euclidean and Manhattan DISTANCE2 noise
 on affine coordinates, with color updates after the variations.
 

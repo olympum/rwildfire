@@ -492,6 +492,8 @@ def check(source):
         attributes = (f'wfield_type="{mode}" wfield_input="AFFINE" '
                       f'wfield_noise_seed="932" wfield_noise_frequency="1.7" '
                       f'wfield_{effect}_intensity="0.8" ')
+        if effect == "jitter":
+            attributes += 'post="0.92 0.13 -0.07 1.04 0.21 -0.17" '
         if effect == "var_param1":
             attributes += ('eclipse="0.28" eclipse_shift="0.65" '
                            'wfield_var_param1_var_name="eclipse" wfield_var_param1_param_name="shift" ')
