@@ -22,4 +22,7 @@ d645695673349e3947e8e5ae42332d0ac3164cd7 packaging/windows/license-texts/gl-rs-L
 310655bcd262a031759b5d22e0ef9f5bd2b8c52b packaging/windows/license-texts/manifest.json
 6a84e059ad8b43e03c2b06bc2af4dc1d8442808d packaging/windows/license-texts/profiling-LICENSE-MIT.txt
 9e841e7a26e4eb057b24511e7b92d42b257a80e5 packaging/windows/license-texts/windows-license-mit.txt
+11069edd79019f7dafbe3138841cf289209270dd packaging/windows/source-notices/egui-wgpu-APACHE.txt
+673ea5f0505d6fa65c6a2b6a753c93b8e19d11b9 packaging/windows/source-notices/egui-wgpu-MIT.txt
+c8ab079608c6e17c5dd4aeed7436635f365e02d8 packaging/windows/source-notices/payloads.txt
 ca0f1bd26c9a9d9a48158aad354f4547376e8b55 scripts/generate-windows-notices

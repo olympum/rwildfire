@@ -7,8 +7,8 @@ renders.
 
 ## Rebuild from source
 
-Use the Rust compiler recorded in the binary ZIP's `SOURCE.txt`, the Windows x64
-MSVC Rust target, and Visual Studio Build Tools with the C++ toolchain and
+Use the Windows x64 MSVC Rust host toolchain recorded in the binary ZIP's
+`SOURCE.txt` and Visual Studio Build Tools with the C++ toolchain and
 Windows SDK. Extract the source archive, open PowerShell in its `rwildfire`
 directory, and run:
 
@@ -25,6 +25,15 @@ CI builds the packaged executable offline from the extracted archive and an
 empty Cargo home. This archive is not intended for other targets or workspace
 test suites. Install Rust and Microsoft build tools before going offline.
 Java is needed only for parity validation.
+
+The native packager checks the fetched payload names against
+`packaging/windows/source-notices/payloads.txt`. Each original archive must
+also match the Cargo.lock checksum. This guards the source scope, not the
+binary dependency graph. The source-only `egui-wgpu 0.38.0` package has no
+license files in its crate archive; the source companion supplies the
+[MIT and Apache-2.0 texts](https://github.com/emilk/egui/tree/21a8dcf42b84f2e8cbdcfd8b2b414488535d0d67)
+from its pinned upstream revision under `packaging/windows/source-notices/`.
+Update and review these source inputs when changing the packaged payload set.
 
 ## What is here
 
