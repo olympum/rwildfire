@@ -1,0 +1,50 @@
+{
+  "source_crate": "epaint_default_fonts",
+  "source_version": "0.38.0",
+  "source_repository": "https://github.com/emilk/egui/tree/main/crates/epaint_default_fonts",
+  "source_path": "fonts/",
+  "note": "Verbatim license texts for the font software embedded by eframe's default_fonts feature. Font binaries are not stored here.",
+  "files": [
+    {
+      "path": "Hack-Regular.txt",
+      "sha256": "47c0cccbeec7e8614548cc485588b28149e7874188df5f41b36efebcee285c87",
+      "license": "MIT AND Bitstream Vera License",
+      "fonts": [
+        "Hack-Regular.ttf"
+      ],
+      "embedded": "always",
+      "covers": "Hack Regular, including its MIT, DejaVu public-domain, and Bitstream Vera components"
+    },
+    {
+      "path": "UFL.txt",
+      "sha256": "2f0015108d68627bd788d313f529c21ff4da2c2c42a5e1f3883acc83480f9002",
+      "license": "Ubuntu-font-1.0",
+      "fonts": [
+        "Ubuntu-Light.ttf"
+      ],
+      "embedded": "always",
+      "covers": "Ubuntu Light"
+    },
+    {
+      "path": "emoji-icon-font-mit-license.txt",
+      "sha256": "b9d2c1d909aa149996fd4c91dcb92b2362a04431640c1d200959da94caf8cde1",
+      "license": "MIT",
+      "fonts": [
+        "egui-icons.ttf",
+        "emoji-icon-font.ttf"
+      ],
+      "embedded": "egui-icons.ttf is always embedded as a five-glyph subset; emoji-icon-font.ttf requires epaint_default_fonts/monochrome_emoji_fonts",
+      "covers": "egui-icons.ttf (subset) and emoji-icon-font.ttf, Copyright (c) 2014 John Slegers"
+    },
+    {
+      "path": "OFL.txt",
+      "sha256": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2",
+      "license": "OFL-1.1",
+      "fonts": [
+        "NotoEmoji-Regular.ttf"
+      ],
+      "embedded": "requires epaint_default_fonts/monochrome_emoji_fonts (not enabled by rwildfire-desktop)",
+      "covers": "Noto Emoji Regular"
+    }
+  ]
+}

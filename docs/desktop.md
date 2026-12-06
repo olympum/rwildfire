@@ -50,9 +50,10 @@ document contracts and runs a public synthetic ordinary-preview test natively.
 That test observes Windows CPU pixels and determinism for one repository
 fixture, not Java or cross-platform pixel equality. No Windows GUI, GPU driver,
 or interactive Windows run is observed here. CI builds a runner-local ZIP,
-extracts it and runs the packaged executable with `--version`. It publishes
-no binary, installer, or signed release. Dependencies and their embedded
-fonts keep their upstream licenses.
+checks the extracted x64 executable for separate Visual C++ runtime DLL
+imports and runs it with `--version`. The ZIP includes dependency and font
+notices, and CI prepares a separate exact project source snapshot. It does
+not publish either archive or create an installer or signed release.
 
 ## Developer checks and demo
 

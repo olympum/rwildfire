@@ -1,0 +1,42 @@
+# cargo-about 0.9.3 configuration for the Windows x64 desktop package.
+#
+# The generated notice is pinned to the Windows target and to Cargo.lock. The
+# accepted list is intentionally limited to the licenses that the locked graph
+# actually uses. If a future dependency adds a license that is not listed here,
+# cargo-about --fail exits non-zero instead of silently omitting its terms.
+#
+# Order is a preference order for OR expressions. MIT comes first so a
+# dual-licensed crate contributes the shorter text, not because Apache-2.0 is
+# unacceptable.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Zlib",
+    "BSD-3-Clause",
+    "BSD-2-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Unlicense",
+    "0BSD",
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+    "GPL-3.0-or-later",
+]
+
+# Only the Windows x64 desktop graph. This is also passed explicitly by the
+# generator so a misconfigured default cannot widen the inventory.
+targets = ["x86_64-pc-windows-msvc"]
+
+# The package contains no dev dependencies of its own; ignoring dev edges of
+# dependencies keeps test-only crates out of the notice.
+ignore-dev-dependencies = true
+
+# Build dependencies and proc macros are part of the locked graph and are
+# included in the inventory. They are not linked into the executable, but
+# their terms are cheap to carry and keep the inventory comparable with
+# `cargo tree`.
+ignore-build-dependencies = false
+
+# Workspace crates are first-party. They are resolved (so their GPL expression
+# must be accepted) but the renderer omits them from the third-party inventory
+# and license sections. rwildfire's GPL text ships as LICENSE.

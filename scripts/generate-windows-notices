@@ -1,0 +1,998 @@
+#!/usr/bin/env python3
+"""Generate the Windows x64 desktop dependency and font notice candidate.
+
+This is a generation input, not a packaging or release step. It is deliberately
+not wired into CI or scripts/package-windows-portable.ps1.
+
+The script pins cargo-about 0.9.3, filters the graph to
+x86_64-pc-windows-msvc, uses Cargo.lock (--locked), and fails closed when:
+
+  * cargo-about is missing or is not the pinned version;
+  * cargo-about or cargo tree returns non-zero;
+  * the cargo-about graph and cargo tree graph disagree;
+  * a third-party crate has no license expression, no license text, or is
+    absent from every license entry;
+  * a license section has empty text;
+  * the vendored fallback texts in packaging/windows/license-texts are
+    missing, unlisted, or do not match their manifest SHA-256;
+  * a fallback use names a crate, license, or git revision outside the graph;
+  * a canonical MIT placeholder remains for a third-party crate;
+  * the vendored font license files are missing or their SHA-256 changed.
+
+Fallback texts are vendored with per-use provenance so generation works
+offline. The generated notice renders that provenance separately from the
+verbatim license text.
+
+It then re-renders the notice deterministically and either writes it atomically
+or, with --check, fails if the checked-in file is stale.
+
+Usage:
+    scripts/generate-windows-notices
+    scripts/generate-windows-notices --check
+    scripts/generate-windows-notices --offline
+    scripts/generate-windows-notices --cargo-about /path/to/cargo-about
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+PINNED_CARGO_ABOUT = "0.9.3"
+TARGET = "x86_64-pc-windows-msvc"
+NOTICE_NAME = "THIRD-PARTY-NOTICES.txt"
+FONT_CRATE = "epaint_default_fonts"
+
+REPO = Path(__file__).resolve().parent.parent
+CONFIG = REPO / "packaging" / "windows" / "about.toml"
+FONT_DIR = REPO / "packaging" / "windows" / "font-licenses"
+FONT_MANIFEST = FONT_DIR / "manifest.json"
+LICENSE_TEXT_DIR = REPO / "packaging" / "windows" / "license-texts"
+LICENSE_TEXT_MANIFEST = LICENSE_TEXT_DIR / "manifest.json"
+DEFAULT_OUTPUT = REPO / NOTICE_NAME
+
+TREE_LINE = re.compile(
+    r"^(?P<name>[A-Za-z0-9_.+-]+) v(?P<version>[^ ]+)"
+    r"(?: \([^)]*\))?(?: \(proc-macro\))?(?: \(\*\))?$"
+)
+
+
+class GenerationError(RuntimeError):
+    pass
+
+
+def run(cmd: list[str], *, cwd: Path, offline: bool = False) -> str:
+    env = os.environ.copy()
+    if offline:
+        env["CARGO_NET_OFFLINE"] = "true"
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=cwd,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise GenerationError(f"command not found: {cmd[0]} ({exc})") from exc
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        raise GenerationError(
+            f"command failed ({proc.returncode}): {' '.join(cmd)}\n{detail}"
+        )
+    return proc.stdout
+
+
+def find_tool(explicit: str | None, name: str) -> str:
+    if explicit:
+        path = Path(explicit).expanduser()
+        if not path.is_file():
+            raise GenerationError(f"{name} not found at {path}")
+        return str(path)
+    candidates = [
+        shutil.which(name),
+        str(Path.home() / ".cargo" / "bin" / name),
+    ]
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return candidate
+    raise GenerationError(
+        f"{name} not found on PATH or in ~/.cargo/bin; "
+        f"install cargo-about with: cargo install cargo-about "
+        f"--version {PINNED_CARGO_ABOUT} --locked --features cli"
+    )
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    return sha256_bytes(path.read_bytes())
+
+
+def cargo_about_version(tool: str) -> str:
+    out = run([tool, "--version"], cwd=REPO).strip()
+    if out != f"cargo-about {PINNED_CARGO_ABOUT}":
+        raise GenerationError(
+            f"cargo-about version mismatch: expected "
+            f"'cargo-about {PINNED_CARGO_ABOUT}', got '{out}'"
+        )
+    return out
+
+
+def lock_digest() -> str:
+    return hashlib.sha256((REPO / "Cargo.lock").read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+
+def parse_cargo_tree(output: str) -> set[tuple[str, str]]:
+    packages: set[tuple[str, str]] = set()
+    for line in output.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        match = TREE_LINE.match(line)
+        if not match:
+            raise GenerationError(f"unparsed cargo tree line: {line!r}")
+        packages.add((match.group("name"), match.group("version")))
+    if not packages:
+        raise GenerationError("cargo tree returned no packages")
+    return packages
+
+
+def load_about_json(tool: str, offline: bool, tmpdir: Path) -> dict:
+    json_path = tmpdir / "about.json"
+    cmd = [
+        tool,
+        "generate",
+        "--config",
+        str(CONFIG),
+        "--manifest-path",
+        str(REPO / "crates" / "desktop" / "Cargo.toml"),
+        "--target",
+        TARGET,
+        "--locked",
+        "--fail",
+        "--format",
+        "json",
+        "--output-file",
+        str(json_path),
+    ]
+    if offline:
+        cmd.append("--offline")
+    run(cmd, cwd=REPO, offline=offline)
+    if not json_path.is_file():
+        raise GenerationError("cargo-about did not write its JSON output")
+    try:
+        return json.loads(json_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise GenerationError(f"cannot read cargo-about JSON: {exc}") from exc
+
+
+def validate_graph(about: dict, tree_packages: set[tuple[str, str]]) -> tuple[
+    list[dict], list[dict], set[tuple[str, str]]
+]:
+    crates = about.get("crates")
+    licenses = about.get("licenses")
+    if not isinstance(crates, list) or not isinstance(licenses, list):
+        raise GenerationError("cargo-about JSON lacks crates/licenses arrays")
+
+    by_key: dict[tuple[str, str], dict] = {}
+    local: set[tuple[str, str]] = set()
+    for entry in crates:
+        package = entry.get("package") or {}
+        name = package.get("name")
+        version = package.get("version")
+        if not isinstance(name, str) or not isinstance(version, str):
+            raise GenerationError(f"malformed crate entry: {entry!r}")
+        key = (name, version)
+        if key in by_key:
+            raise GenerationError(f"duplicate crate entry: {name} {version}")
+        by_key[key] = entry
+        if package.get("source") is None:
+            local.add(key)
+
+    missing = sorted(tree_packages - set(by_key))
+    extra = sorted(set(by_key) - tree_packages)
+    if missing or extra:
+        raise GenerationError(
+            "cargo-about graph does not match cargo tree:\n"
+            f"  missing: {missing}\n  extra: {extra}"
+        )
+    if not any(name == "rwildfire-desktop" for name, _version in local):
+        raise GenerationError("rwildfire-desktop is not in the local graph")
+
+    third_party = sorted(tree_packages - local)
+    if not third_party:
+        raise GenerationError("no third-party crates found")
+
+    # Every third-party crate must have an accepted, non-empty license
+    # expression and must appear in at least one license text section.
+    used_by_keys: set[tuple[str, str]] = set()
+    for license_entry in licenses:
+        if not isinstance(license_entry.get("text"), str):
+            raise GenerationError("license entry has no text field")
+        if not license_entry["text"].strip():
+            raise GenerationError(
+                f"license entry has empty text: {license_entry.get('id')!r}"
+            )
+        if not isinstance(license_entry.get("id"), str) or not license_entry["id"]:
+            raise GenerationError("license entry has no SPDX id")
+        for used in license_entry.get("used_by") or []:
+            package = used.get("crate") or {}
+            key = (package.get("name"), package.get("version"))
+            if key not in by_key:
+                raise GenerationError(f"license entry references unknown crate: {key}")
+            used_by_keys.add(key)
+
+    for key in third_party:
+        entry = by_key[key]
+        expression = entry.get("license")
+        if not isinstance(expression, str) or not expression.strip():
+            raise GenerationError(f"missing license expression: {key[0]} {key[1]}")
+        if expression.strip() in {"Unknown", "Ignore"}:
+            raise GenerationError(f"unresolved license expression: {key[0]} {key[1]}")
+        if key not in used_by_keys:
+            raise GenerationError(f"crate has no license text section: {key[0]} {key[1]}")
+
+    local_entries = [by_key[key] for key in sorted(local)]
+    third_entries = [by_key[key] for key in third_party]
+    return third_entries, local_entries, local
+
+
+def load_fonts(about: dict) -> tuple[dict, list[dict]]:
+    if not FONT_MANIFEST.is_file():
+        raise GenerationError(f"missing font manifest: {FONT_MANIFEST}")
+    try:
+        manifest = json.loads(FONT_MANIFEST.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise GenerationError(f"invalid font manifest: {exc}") from exc
+
+    if manifest.get("source_crate") != FONT_CRATE:
+        raise GenerationError(
+            f"font manifest source_crate is not {FONT_CRATE!r}"
+        )
+
+    versions = {
+        entry["package"]["version"]
+        for entry in about.get("crates", [])
+        if entry.get("package", {}).get("name") == FONT_CRATE
+    }
+    if versions != {manifest.get("source_version")}:
+        raise GenerationError(
+            f"{FONT_CRATE} version mismatch: manifest "
+            f"{manifest.get('source_version')!r}, graph {sorted(versions)!r}"
+        )
+
+    listed = {item.get("path") for item in manifest.get("files", [])}
+    actual = {path.name for path in FONT_DIR.glob("*.txt")}
+    if listed != actual:
+        raise GenerationError(
+            "font license inputs do not match manifest:\n"
+            f"  listed: {sorted(listed)}\n  present: {sorted(actual)}"
+        )
+
+    fonts: list[dict] = []
+    for item in manifest["files"]:
+        path = FONT_DIR / item["path"]
+        if not path.is_file():
+            raise GenerationError(f"missing font license file: {path}")
+        digest = sha256_file(path)
+        if digest != item.get("sha256"):
+            raise GenerationError(
+                f"font license hash mismatch for {item['path']}: "
+                f"expected {item.get('sha256')}, got {digest}"
+            )
+        text = path.read_text(encoding="utf-8")
+        if not text.strip():
+            raise GenerationError(f"empty font license file: {path}")
+        fonts.append({**item, "text": text.replace("\r\n", "\n")})
+    return manifest, fonts
+
+
+def _validate_license_origin(origin: object, where: str) -> dict:
+    if not isinstance(origin, dict):
+        raise GenerationError(f"{where}: origin is not an object")
+    kind = origin.get("kind")
+    if kind == "git":
+        for field in ("repository", "revision", "path"):
+            value = origin.get(field)
+            if not isinstance(value, str) or not value.strip():
+                raise GenerationError(f"{where}: git origin has no {field}")
+        if not re.fullmatch(r"[0-9a-f]{40}", origin["revision"]):
+            raise GenerationError(
+                f"{where}: git revision is not a full lowercase SHA-1: "
+                f"{origin['revision']!r}"
+            )
+    elif kind == "package":
+        for field in ("registry", "package", "path"):
+            value = origin.get(field)
+            if not isinstance(value, str) or not value.strip():
+                raise GenerationError(f"{where}: package origin has no {field}")
+    else:
+        raise GenerationError(f"{where}: unknown origin kind {kind!r}")
+    return origin
+
+
+def _read_license_text(item: dict, where: str) -> dict:
+    name = item.get("path")
+    if (
+        not isinstance(name, str)
+        or not name
+        or "/" in name
+        or "\\" in name
+    ):
+        raise GenerationError(f"{where}: path must be a flat file name")
+    path = LICENSE_TEXT_DIR / name
+    if not path.is_file():
+        raise GenerationError(f"{where}: missing license text file: {path}")
+    digest = sha256_file(path)
+    if digest != item.get("sha256"):
+        raise GenerationError(
+            f"{where}: license text hash mismatch for {name}: "
+            f"expected {item.get('sha256')}, got {digest}"
+        )
+    text = path.read_text(encoding="utf-8")
+    if not text.strip():
+        raise GenerationError(f"{where}: empty license text file: {path}")
+    return {**item, "sha256": digest, "text": normalize_text(text)}
+
+
+def load_license_texts(third_entries: list[dict]) -> tuple[list[dict], list[dict], list[dict]]:
+    if not LICENSE_TEXT_MANIFEST.is_file():
+        raise GenerationError(f"missing license text manifest: {LICENSE_TEXT_MANIFEST}")
+    try:
+        manifest = json.loads(LICENSE_TEXT_MANIFEST.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise GenerationError(f"invalid license text manifest: {exc}") from exc
+    if manifest.get("schema") != 1:
+        raise GenerationError("license text manifest schema is not 1")
+
+    texts_raw = manifest.get("texts")
+    uses_raw = manifest.get("uses")
+    supplemental_raw = manifest.get("supplemental", [])
+    if not isinstance(texts_raw, list) or not texts_raw:
+        raise GenerationError("license text manifest has no texts")
+    if not isinstance(uses_raw, list) or not uses_raw:
+        raise GenerationError("license text manifest has no uses")
+    if not isinstance(supplemental_raw, list):
+        raise GenerationError("license text manifest supplemental is not a list")
+
+    third_by_key = {
+        (entry["package"]["name"], entry["package"]["version"]): entry
+        for entry in third_entries
+    }
+
+    texts: list[dict] = []
+    text_ids: set[str] = set()
+    for raw in texts_raw:
+        if not isinstance(raw, dict):
+            raise GenerationError("license text entry is not an object")
+        text_id = raw.get("id")
+        if not isinstance(text_id, str) or not text_id:
+            raise GenerationError("license text entry has no id")
+        if text_id in text_ids:
+            raise GenerationError(f"duplicate license text id: {text_id}")
+        text_ids.add(text_id)
+        license_id = raw.get("license")
+        if not isinstance(license_id, str) or not license_id.strip():
+            raise GenerationError(f"{text_id}: no license id")
+        name = raw.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise GenerationError(f"{text_id}: no license name")
+        texts.append(_read_license_text(raw, text_id))
+
+    supplemental: list[dict] = []
+    supplemental_ids: set[str] = set()
+    for raw in supplemental_raw:
+        if not isinstance(raw, dict):
+            raise GenerationError("supplemental notice is not an object")
+        notice_id = raw.get("id")
+        if not isinstance(notice_id, str) or not notice_id:
+            raise GenerationError("supplemental notice has no id")
+        if notice_id in supplemental_ids:
+            raise GenerationError(f"duplicate supplemental notice id: {notice_id}")
+        supplemental_ids.add(notice_id)
+        for field in ("license", "title", "crate", "version"):
+            value = raw.get(field)
+            if not isinstance(value, str) or not value.strip():
+                raise GenerationError(f"{notice_id}: supplemental notice has no {field}")
+        key = (raw["crate"], raw["version"])
+        if key not in third_by_key:
+            raise GenerationError(
+                f"{notice_id}: supplemental crate is not in the third-party graph: "
+                f"{key[0]} {key[1]}"
+            )
+        raw = {**raw, "origin": _validate_license_origin(raw.get("origin"), notice_id)}
+        supplemental.append(_read_license_text(raw, notice_id))
+
+    listed = {item["path"] for item in texts}
+    listed.update(item["path"] for item in supplemental)
+    actual = {path.name for path in LICENSE_TEXT_DIR.glob("*.txt")}
+    if listed != actual:
+        raise GenerationError(
+            "license text inputs do not match manifest:\n"
+            f"  listed: {sorted(listed)}\n  present: {sorted(actual)}"
+        )
+
+    text_by_id = {item["id"]: item for item in texts}
+    uses: list[dict] = []
+    seen: set[tuple[tuple[str, str], str]] = set()
+    for raw in uses_raw:
+        if not isinstance(raw, dict):
+            raise GenerationError("license text use is not an object")
+        crate = raw.get("crate")
+        version = raw.get("version")
+        license_id = raw.get("license")
+        text_id = raw.get("text")
+        if not all(isinstance(value, str) and value for value in (crate, version, license_id, text_id)):
+            raise GenerationError("license text use is missing crate, version, license, or text")
+        key = (crate, version)
+        if key not in third_by_key:
+            raise GenerationError(
+                f"license text use names a crate outside the third-party graph: "
+                f"{crate} {version}"
+            )
+        if text_id not in text_by_id:
+            raise GenerationError(f"{crate} {version}: unknown license text {text_id!r}")
+        if text_by_id[text_id]["license"] != license_id:
+            raise GenerationError(
+                f"{crate} {version}: license {license_id!r} does not match "
+                f"text {text_id!r} license {text_by_id[text_id]['license']!r}"
+            )
+        expression = third_by_key[key].get("license") or ""
+        tokens = set(re.findall(r"[A-Za-z0-9.+-]+", expression))
+        if license_id not in tokens:
+            raise GenerationError(
+                f"{crate} {version}: {license_id!r} is not in the declared "
+                f"license expression {expression!r}"
+            )
+        identity = (key, license_id)
+        if identity in seen:
+            raise GenerationError(
+                f"{crate} {version}: duplicate {license_id} override"
+            )
+        seen.add(identity)
+        notices = raw.get("copyright_notices", [])
+        if not isinstance(notices, list):
+            raise GenerationError(f"{crate} {version}: copyright_notices is not a list")
+        for notice in notices:
+            if (
+                not isinstance(notice, dict)
+                or not isinstance(notice.get("text"), str)
+                or not notice["text"].strip()
+                or not isinstance(notice.get("source"), str)
+                or not notice["source"].strip()
+            ):
+                raise GenerationError(
+                    f"{crate} {version}: malformed copyright notice"
+                )
+        note = raw.get("note")
+        if note is not None and (not isinstance(note, str) or not note.strip()):
+            raise GenerationError(f"{crate} {version}: malformed note")
+        uses.append(
+            {
+                "crate": crate,
+                "version": version,
+                "license": license_id,
+                "text": text_id,
+                "origin": _validate_license_origin(raw.get("origin"), f"{crate} {version}"),
+                "copyright_notices": notices,
+                "note": note,
+            }
+        )
+
+    used_text_ids = {use["text"] for use in uses}
+    for item in texts:
+        if item["id"] not in used_text_ids:
+            raise GenerationError(f"license text has no use: {item['id']}")
+
+    return texts, uses, supplemental
+
+
+def apply_license_overrides(
+    about: dict, texts: list[dict], uses: list[dict]
+) -> list[dict]:
+    grouped: dict[str, list[dict]] = {item["id"]: [] for item in texts}
+    for use in uses:
+        grouped[use["text"]].append(use)
+
+    by_key_license = {
+        ((use["crate"], use["version"]), use["license"]): use for use in uses
+    }
+    removed: dict[tuple[tuple[str, str], str], dict] = {}
+    for entry in about["licenses"]:
+        kept = []
+        for item in entry.get("used_by") or []:
+            package = item.get("crate") or {}
+            key = (package.get("name"), package.get("version"))
+            identity = (key, entry.get("id"))
+            if identity in by_key_license:
+                removed.setdefault(identity, item)
+            else:
+                kept.append(item)
+        entry["used_by"] = kept
+
+    for use in uses:
+        identity = ((use["crate"], use["version"]), use["license"])
+        if identity not in removed:
+            raise GenerationError(
+                "cargo-about did not place "
+                f"{use['crate']} {use['version']} in a {use['license']} "
+                "license text section; refusing to duplicate the notice"
+            )
+
+    resolved: list[dict] = []
+    for text in texts:
+        group = sorted(grouped[text["id"]], key=lambda use: (use["crate"], use["version"]))
+        used_by = [
+            removed[((use["crate"], use["version"]), use["license"])]
+            for use in group
+        ]
+        notices = []
+        seen_notices = set()
+        for use in group:
+            for notice in use.get("copyright_notices") or []:
+                identity = (notice["text"], notice["source"])
+                if identity in seen_notices:
+                    continue
+                seen_notices.add(identity)
+                notices.append(notice)
+        about["licenses"].append(
+            {
+                "id": text["license"],
+                "name": text["name"],
+                "text": text["text"],
+                "used_by": used_by,
+                "_copyright_notices": notices,
+            }
+        )
+        resolved.append({**text, "uses": group})
+    return resolved
+
+
+def reject_resolved_fallback_placeholders(about: dict, local_keys: set[tuple[str, str]]) -> None:
+    for entry in about["licenses"]:
+        text = entry.get("text") or ""
+        if not re.search(r"<year>.*<(?:copyright holders|owner|copyright owner)>", text, re.IGNORECASE):
+            continue
+        used = sorted(
+            f"{item['crate']['name']} {item['crate']['version']}"
+            for item in entry.get("used_by") or []
+            if (item["crate"]["name"], item["crate"]["version"]) not in local_keys
+        )
+        if used:
+            raise GenerationError(
+                "unresolved copyright placeholder for "
+                + ", ".join(used)
+                + "; add an exact upstream text to "
+                "packaging/windows/license-texts/manifest.json"
+            )
+
+def format_license_origin(origin: dict) -> str:
+    if origin["kind"] == "git":
+        return (
+            f"git {origin['repository']} at {origin['revision']}, "
+            f"path {origin['path']}"
+        )
+    return (
+        f"{origin['registry']} package {origin['package']}, "
+        f"file {origin['path']}"
+    )
+
+def font_features(cargo: str, offline: bool) -> str:
+    cmd = [
+        cargo,
+        "tree",
+        "--locked",
+        "-p",
+        "rwildfire-desktop",
+        "--target",
+        TARGET,
+        "-e",
+        "features",
+        "-i",
+        FONT_CRATE,
+    ]
+    if offline:
+        cmd.append("--offline")
+    return run(cmd, cwd=REPO, offline=offline)
+
+
+def normalize_text(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n").rstrip() + "\n"
+
+
+def render(
+    about: dict,
+    third_entries: list[dict],
+    local_entries: list[dict],
+    local_keys: set[tuple[str, str]],
+    fonts: list[dict],
+    font_crate_version: str,
+    feature_text: str,
+    resolved: list[dict],
+    supplemental: list[dict],
+    cargo_about: str,
+) -> str:
+    lock_hash = lock_digest()
+    desktop_version = next(
+        entry["package"]["version"]
+        for entry in about["crates"]
+        if entry["package"]["name"] == "rwildfire-desktop"
+    )
+    first_party = ", ".join(
+        f"{entry['package']['name']} {entry['package']['version']}"
+        for entry in local_entries
+    )
+    monochrome = "monochrome_emoji_fonts" in feature_text
+
+    lines: list[str] = []
+    width = 80
+    lines.append(f"rwildfire-desktop {desktop_version} - Windows x64 dependency and font notices")
+    lines.append("=" * width)
+    lines.append("")
+    lines.append(
+        "This file is generated from the locked Windows desktop dependency graph."
+    )
+    lines.append("Do not edit it by hand.")
+    lines.append("")
+    lines.append(f"Target:                 {TARGET}")
+    lines.append(f"Cargo.lock SHA-256:     {lock_hash}")
+    lines.append(f"Generator:              {cargo_about}")
+    lines.append(f"Third-party crates:     {len(third_entries)}")
+    lines.append(f"Workspace crates:       {len(local_entries)} ({first_party})")
+    lines.append(f"Font license inputs:    {len(fonts)} (SHA-256 verified)")
+    lines.append(
+        f"Resolved notice texts:  {len(resolved)} (SHA-256 verified)"
+    )
+    if supplemental:
+        lines.append(
+            f"Supplemental notices:   {len(supplemental)} (SHA-256 verified)"
+        )
+    lines.append("")
+    lines.append(
+        "The executable also contains the first-party workspace crates named"
+    )
+    lines.append(
+        "above. They are licensed GPL-3.0-or-later; the GPL text ships as"
+    )
+    lines.append("LICENSE. Adapted-source provenance is in NOTICE.md. Those crates")
+    lines.append("are omitted from the third-party inventory and license sections")
+    lines.append("below.")
+    lines.append("")
+    lines.append(
+        "Entries that cargo-about 0.9.3 could not resolve from a published"
+    )
+    lines.append(
+        "crate archive are rendered from exact upstream texts vendored under"
+    )
+    lines.append(
+        "packaging/windows/license-texts/. Section 4 records their pinned"
+    )
+    lines.append(
+        "sources, revisions, and SHA-256 values. Section 5 carries any"
+    )
+    lines.append("supplemental upstream notice.")
+    lines.append("")
+    lines.append("-" * width)
+    lines.append("1. Third-party crate inventory")
+    lines.append("-" * width)
+    lines.append("")
+    for entry in third_entries:
+        package = entry["package"]
+        expression = entry.get("license") or ""
+        repository = package.get("repository") or (
+            f"https://crates.io/crates/{package['name']}"
+        )
+        lines.append(f"{package['name']} {package['version']}")
+        lines.append(f"  License: {expression}")
+        lines.append(f"  Source:  {repository}")
+        lines.append("")
+
+    lines.append("-" * width)
+    lines.append("2. Third-party license texts")
+    lines.append("-" * width)
+    lines.append("")
+
+    rendered_licenses = 0
+    for entry in about["licenses"]:
+        used = []
+        seen = set()
+        for item in entry.get("used_by") or []:
+            package = item["crate"]
+            key = (package["name"], package["version"])
+            if key in local_keys or key in seen:
+                continue
+            seen.add(key)
+            used.append(key)
+        if not used:
+            continue
+        used.sort()
+        rendered_licenses += 1
+        lines.append(f"{entry['id']} - {entry['name']}")
+        lines.append("")
+        lines.append("Used by:")
+        for name, version in used:
+            lines.append(f"  - {name} {version}")
+        lines.append("")
+        notices = entry.get("_copyright_notices") or []
+        if notices:
+            lines.append("Copyright notices:")
+            for notice in notices:
+                lines.append(f"  - {notice['text']}")
+                lines.append(f"    Source: {notice['source']}")
+            lines.append("")
+        lines.append(normalize_text(entry["text"]))
+        lines.append("")
+
+    if rendered_licenses == 0:
+        raise GenerationError("no third-party license sections were rendered")
+
+    lines.append("-" * width)
+    lines.append("3. Embedded font software")
+    lines.append("-" * width)
+    lines.append("")
+    lines.append(
+        "The Windows desktop target enables eframe's default_fonts feature."
+    )
+    if monochrome:
+        lines.append(
+            "Cargo tree also shows epaint_default_fonts/monochrome_emoji_fonts,"
+        )
+        lines.append(
+            "so the full Noto Emoji and emoji-icon fonts are embedded as well."
+        )
+    else:
+        lines.append(
+            "Cargo tree confirms that epaint_default_fonts/monochrome_emoji_fonts"
+        )
+        lines.append(
+            "is not enabled, so the full Noto Emoji and emoji-icon fonts are not"
+        )
+        lines.append("embedded by this build.")
+    lines.append("")
+    lines.append(
+        "Font software embedded by this build: Hack-Regular.ttf,"
+    )
+    lines.append(
+        "Ubuntu-Light.ttf, and egui-icons.ttf (a five-glyph subset of"
+    )
+    lines.append("emoji-icon-font.ttf).")
+    lines.append("")
+    lines.append(
+        "The license texts below are copied verbatim from the pinned"
+    )
+    lines.append(
+        f"{FONT_CRATE} {font_crate_version} crate. Their SHA-256 values are"
+    )
+    lines.append("checked by the generator.")
+    lines.append("")
+    for font in fonts:
+        lines.append(f"--- {font['path']} ---")
+        lines.append(f"License: {font['license']}")
+        lines.append(f"Covers:  {font['covers']}")
+        lines.append(f"Font(s): {', '.join(font['fonts'])}")
+        lines.append(f"Embedded: {font['embedded']}")
+        lines.append("")
+        lines.append(normalize_text(font["text"]))
+        lines.append("")
+
+    lines.append("-" * width)
+    lines.append("4. Notice text provenance")
+    lines.append("-" * width)
+    lines.append("")
+    lines.append(
+        "The texts below replace canonical SPDX fallbacks that cargo-about"
+    )
+    lines.append(
+        "0.9.3 selected because the published package did not contain a"
+    )
+    lines.append(
+        "separately detectable license file. Each file under"
+    )
+    lines.append(
+        "packaging/windows/license-texts/ is vendored verbatim, and its"
+    )
+    lines.append("SHA-256 is checked during generation.")
+    lines.append("")
+    for group in resolved:
+        lines.append(f"{group['license']} - {group['name']}")
+        lines.append(
+            f"  Text file: packaging/windows/license-texts/{group['path']}"
+        )
+        lines.append(f"  SHA-256:   {group['sha256']}")
+        if group.get("note"):
+            lines.append(f"  Note:      {group['note']}")
+        lines.append("  Used by:")
+        for use in group["uses"]:
+            lines.append(f"    - {use['crate']} {use['version']}")
+            lines.append(
+                f"      Origin: {format_license_origin(use['origin'])}"
+            )
+            for notice in use.get("copyright_notices") or []:
+                lines.append(f"      Copyright: {notice['text']}")
+                lines.append(f"        Source: {notice['source']}")
+            if use.get("note"):
+                lines.append(f"      Note: {use['note']}")
+        lines.append("")
+
+    if supplemental:
+        lines.append("-" * width)
+        lines.append("5. Supplemental upstream notices")
+        lines.append("-" * width)
+        lines.append("")
+        lines.append(
+            "These notices are outside the dependency's declared license"
+        )
+        lines.append(
+            "expression. They are included because the pinned upstream source"
+        )
+        lines.append("states that they apply to code in the crate.")
+        lines.append("")
+        for item in supplemental:
+            lines.append(f"{item['license']} - {item['title']}")
+            lines.append(f"  Applies to: {item['crate']} {item['version']}")
+            lines.append(
+                f"  Text file:  packaging/windows/license-texts/{item['path']}"
+            )
+            lines.append(f"  SHA-256:    {item['sha256']}")
+            lines.append(f"  Origin:     {format_license_origin(item['origin'])}")
+            if item.get("note"):
+                lines.append(f"  Note:       {item['note']}")
+            lines.append("")
+            lines.append(normalize_text(item["text"]))
+            lines.append("")
+
+    lines.append("-" * width)
+    lines.append("End of generated notices.")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def generate(args: argparse.Namespace) -> tuple[str, dict]:
+    about_tool = find_tool(args.cargo_about, "cargo-about")
+    cargo = find_tool(args.cargo, "cargo")
+    cargo_about = cargo_about_version(about_tool)
+
+    with tempfile.TemporaryDirectory(prefix="rwildfire-notices-") as tmp:
+        tmpdir = Path(tmp)
+        about = load_about_json(about_tool, args.offline, tmpdir)
+
+    tree_cmd = [
+        cargo,
+        "tree",
+        "--locked",
+        "-p",
+        "rwildfire-desktop",
+        "--target",
+        TARGET,
+        "--edges",
+        "normal,build",
+        "--prefix",
+        "none",
+    ]
+    if args.offline:
+        tree_cmd.append("--offline")
+    tree_packages = parse_cargo_tree(run(tree_cmd, cwd=REPO, offline=args.offline))
+    third_entries, local_entries, local_keys = validate_graph(about, tree_packages)
+    font_manifest, fonts = load_fonts(about)
+    texts, uses, supplemental = load_license_texts(third_entries)
+    feature_text = font_features(cargo, args.offline)
+    resolved = apply_license_overrides(about, texts, uses)
+    reject_resolved_fallback_placeholders(about, local_keys)
+    output = render(
+        about,
+        third_entries,
+        local_entries,
+        local_keys,
+        fonts,
+        font_manifest["source_version"],
+        feature_text,
+        resolved,
+        supplemental,
+        cargo_about,
+    )
+    return output, {
+        "third_party": len(third_entries),
+        "workspace": len(local_entries),
+        "fonts": len(fonts),
+        "resolved": len(resolved),
+        "supplemental": len(supplemental),
+        "lock_sha256": lock_digest(),
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="fail if the checked-in notice differs from a fresh generation",
+    )
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="pass --offline to cargo-about and cargo tree (requires a populated cache)",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=DEFAULT_OUTPUT,
+        help=f"output path (default: {NOTICE_NAME})",
+    )
+    parser.add_argument(
+        "--cargo-about",
+        help="path to the pinned cargo-about 0.9.3 binary",
+    )
+    parser.add_argument(
+        "--cargo",
+        help="path to cargo (default: PATH or ~/.cargo/bin/cargo)",
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        generated, summary = generate(args)
+    except GenerationError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    output = args.output.expanduser()
+    if args.check:
+        if not output.is_file():
+            print(f"error: missing generated notice: {output}", file=sys.stderr)
+            return 1
+        current = output.read_text(encoding="utf-8")
+        if current != generated:
+            print(
+                f"error: {output} is stale; regenerate with "
+                f"scripts/generate-windows-notices",
+                file=sys.stderr,
+            )
+            return 1
+        print(f"ok: {output} matches the locked Windows graph")
+    else:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{output.name}.", dir=str(output.parent)
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(generated)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(tmp_name, 0o644)
+            os.replace(tmp_name, output)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+        supplemental_label = (
+            "notice" if summary["supplemental"] == 1 else "notices"
+        )
+        print(
+            f"wrote {output} "
+            f"({summary['third_party']} third-party crates, "
+            f"{summary['workspace']} workspace crates, "
+            f"{summary['fonts']} font license files, "
+            f"{summary['resolved']} resolved upstream texts, "
+            f"{summary['supplemental']} supplemental {supplemental_label})"
+        )
+        print(f"Cargo.lock SHA-256: {summary['lock_sha256']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
