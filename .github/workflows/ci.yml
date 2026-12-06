@@ -70,11 +70,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install stable Rust with Clippy
+      - name: Install pinned Rust 1.100.1 with Clippy
         shell: bash
         run: |
-          rustup toolchain install stable --profile minimal --component clippy --no-self-update
-          rustup default stable
+          rustup toolchain install 1.100.1 --profile minimal --component clippy --no-self-update
+          rustup default 1.100.1
           rustup target add x86_64-pc-windows-msvc
           rustc --version
           cargo --version
