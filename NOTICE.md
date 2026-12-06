@@ -13,7 +13,7 @@ The JuliaN and Julia3D radial power in [fast_pow.rs](crates/cpu/src/fast_pow.rs)
 > Developed at SunSoft, a Sun Microsystems, Inc. business.
 > Permission to use, copy, modify, and distribute this software is freely granted, provided that this notice is preserved.
 
-The [simplex](crates/cpu/src/simplex_noise.rs) [cellular](crates/cpu/src/cellular_noise.rs), and [cubic](crates/cpu/src/cubic_noise.rs) weighting ports adapt `fastnoise/FastNoise.java` from the pinned JWildfire tree, copyright © 2017 Jordan Peck, under the [MIT license](LICENSE-FASTNOISE).
+The [simplex](crates/cpu/src/simplex_noise.rs) [cellular](crates/cpu/src/cellular_noise.rs), [cubic](crates/cpu/src/cubic_noise.rs), [value](crates/cpu/src/value_noise.rs), and [Perlin](crates/cpu/src/perlin_noise.rs) weighting ports adapt `fastnoise/FastNoise.java` from the pinned JWildfire tree, copyright © 2017 Jordan Peck, under the [MIT license](LICENSE-FASTNOISE).
 
 [Background Spacefold](crates/cpu/src/render.rs) adapts the pinned JWildfire `DC_SpacefoldFunc` and the nearest-palette lookup from `DC_BaseFunc`. The upstream palette formula credits Inigo Quilez.
 

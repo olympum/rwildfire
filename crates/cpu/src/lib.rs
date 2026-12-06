@@ -16,10 +16,14 @@ mod fast_tan;
 mod filter;
 mod java_log;
 mod marsaglia;
+#[allow(dead_code)] // AFFINE PERLIN_NOISE weighting is integrated in a later slice.
+mod perlin_noise;
 mod render;
 mod saturation;
 pub mod scene;
 mod simplex_noise;
+#[allow(dead_code)] // AFFINE VALUE_NOISE weighting is integrated in a later slice.
+mod value_noise;
 pub use render::{
     render, render_quality_500_with_raster, render_with_raster, Antialias, Bin, RenderRequest,
     ResolvedStill, Sample, Sampler, StillSettings, PREVIEW_SEED,
