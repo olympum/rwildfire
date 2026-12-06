@@ -8,14 +8,22 @@ use std::{
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let (corpus, args) = match args.strip_suffix(&["--corpus".to_owned()]) {
-        Some(args) => (true, args),
-        None => (false, args.as_slice()),
+    let (corpus, no_denoising, args) = match args.split_last() {
+        Some((arg, rest)) if arg == "--cpu-no-denoising" => (false, true, rest),
+        Some((arg, rest)) if arg == "--corpus" => (true, false, rest),
+        _ => (false, false, args.as_slice()),
     };
     let [flame, prefix, width, height, quality, seed, amount, radius] = args else {
-        return Err("expected FLAME PREFIX WIDTH HEIGHT QUALITY SEED AMOUNT RADIUS".into());
+        return Err("expected FLAME PREFIX WIDTH HEIGHT QUALITY SEED AMOUNT RADIUS [--corpus | --cpu-no-denoising]".into());
     };
-    let scene = if corpus {
+    let scene = if no_denoising {
+        let xml = fs::read_to_string(flame)?;
+        let scene = scene::parse_cpu_no_denoising_still(&xml)?;
+        if scene.background_image_path().is_some() {
+            return Err("CPU no-denoising capture does not open external backdrops".into());
+        }
+        scene
+    } else if corpus {
         let bytes = fs::read(flame)?;
         if [width.as_str(), height, quality, seed, amount, radius]
             == ["160", "120", "20", "741103597", "0.25", "0.5"]

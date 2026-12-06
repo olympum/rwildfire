@@ -33,32 +33,38 @@ public final class WholeRenderProbe {
     if (prefs.getTinaRenderThreads() != 1) throw new AssertionError("expected one worker");
     boolean solid = args.length == 9 && args[8].equals("--solid");
     boolean corpus = solid || (args.length == 9 && args[8].equals("--corpus"));
+    boolean noDenoising = args.length == 9 && args[8].equals("--cpu-no-denoising");
+    boolean simpleCapture = corpus || noDenoising;
     if (corpus && Tools.getOSType() != Tools.OSType.LINUX) throw new IllegalStateException("expected Linux corpus host");
     java.util.List<Flame> flames = new FlameReader(prefs).readFlames(args[0]);
-    if (corpus && flames.size() != 1) throw new IllegalArgumentException("expected one scene");
+    if (simpleCapture && flames.size() != 1) throw new IllegalArgumentException("expected one scene");
     Flame flame = flames.get(0);
     if (solid && !flame.getSolidRenderSettings().isSolidRenderingEnabled()) {
       throw new IllegalArgumentException("expected enabled solid rendering");
     }
     if (corpus && flame.getAiPostDenoiser() != AIPostDenoiserType.NONE) throw new AssertionError("expected unavailable denoiser backends");
-    if (corpus && !flame.getBGImageFilename().isEmpty()) throw new IllegalArgumentException("external backdrop");
+    if (simpleCapture && !flame.getBGImageFilename().isEmpty()) throw new IllegalArgumentException("external backdrop");
+    if (noDenoising) {
+      if (flame.getSolidRenderSettings().isSolidRenderingEnabled()) throw new IllegalArgumentException("expected ordinary rendering");
+      flame.setAiPostDenoiser(AIPostDenoiserType.NONE);
+    }
     flame.setSampleDensity(quality);
     flame.setPixelsPerUnitScale((width / (double) flame.getWidth() + height / (double) flame.getHeight()) / 2.0);
     // Leave legacy density estimation out of this first still-render contract.
     flame.setDeRadius(0.0);
-    if (corpus || !args[6].equals("document") || !args[7].equals("document")) {
+    if (simpleCapture || !args[6].equals("document") || !args[7].equals("document")) {
       flame.setAntialiasAmount(Double.parseDouble(args[6]));
       flame.setAntialiasRadius(Double.parseDouble(args[7]));
     }
-    if (!corpus && (flame.getSpatialOversampling() != Integer.parseInt(args[9]) || flame.getSpatialFilterRadius() != Double.parseDouble(args[10]) || flame.getLayers().size() != Integer.parseInt(args[8]))) {
+    if (!simpleCapture && (flame.getSpatialOversampling() != Integer.parseInt(args[9]) || flame.getSpatialFilterRadius() != Double.parseDouble(args[10]) || flame.getLayers().size() != Integer.parseInt(args[8]))) {
       throw new AssertionError("unexpected layer count or oversampling");
     }
-    if (!corpus && !flame.getSpatialFilterKernel().name().equals(args[11])) {
+    if (!simpleCapture && !flame.getSpatialFilterKernel().name().equals(args[11])) {
       throw new AssertionError("unexpected filter kernel: " + flame.getSpatialFilterKernel());
     }
     // Renderer context and its only worker both obtain the cached MARSAGLIA#0 instance.
     RandomGeneratorFactory.getInstance(prefs, RandomGeneratorType.MARSAGLIA, 0).randomize(seed);
-    boolean withAlpha = corpus ? flame.isBGTransparency() : Boolean.parseBoolean(args[12]);
+    boolean withAlpha = simpleCapture ? flame.isBGTransparency() : Boolean.parseBoolean(args[12]);
     if (withAlpha && !flame.isBGTransparency()) throw new AssertionError("expected transparent flame");
     RenderInfo info = new RenderInfo(width, height, RenderMode.PRODUCTION);
     info.setStoreRaster(true);
