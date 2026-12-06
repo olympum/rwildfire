@@ -7,14 +7,14 @@ name: parity
 #
 # The Windows job builds and tests the shared editor shell, renders one public
 # synthetic ordinary flame through the Windows CPU path, and assembles an
-# runner-local ZIP from a locked release build without publishing it.
+# ZIP from a locked release build. Ordinary runs keep it on the runner.
 # A separate bounded public witness compares native Windows Java and Rust
 # CPU captures. Solid rendering, a GUI/GPU run, private assets, and
 # Linux-versus-Windows pixel comparisons are outside the Windows job.
 #
 # No dependency cache: a stale cache keyed only on a lockfile hash can hide
 # toolchain or source drift. The runner starts clean and the gate uses
-# --locked. No secrets, deployment, publishing, or write permission is needed.
+# --locked. No secrets, deployment, or repository write permission is needed.
 on:
   push:
     branches: [main]
