@@ -12,4 +12,4 @@ Use the Rust capture example and the JWildfire 9.20 Java probe compiled from the
 
 For example, Rust: `cargo run --release --locked -p rwildfire-cpu --example capture_whole_render -- <input> <prefix> 320 180 20 741103597 0.25 0.5 --cpu-no-denoising`. Java: `java -Djava.awt.headless=true -Duser.home=<fresh-home> -cp <pinned-classpath> WholeRenderProbe <input> <prefix> 320 180 20 741103597 0.25 0.5 --cpu-no-denoising`.
 
-Compare bytes of the raster and decoded RGB independently: Java A against Java B, then Rust against each. Record the result and toolchain per OS. Do not compare archive bytes or PNG encoding as a proxy for decoded pixels. The GUI PNG uses preview settings and is not the seeded parity capture.
+Compare bytes of the raster and decoded RGB independently: Java A against Java B, then Rust against each. In PowerShell, use `fc.exe /b` for each pair and require exit status 0. `Get-FileHash -Algorithm SHA256` can record evidence locally without publishing the files. Record the result and toolchain per OS. Do not compare archive bytes or PNG encoding as a proxy for decoded pixels. The GUI PNG uses preview settings and is not the seeded parity capture.
