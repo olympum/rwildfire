@@ -52,7 +52,8 @@ fixture, not Java or cross-platform pixel equality. No Windows GUI, GPU driver,
 or interactive Windows run is observed here. CI builds a runner-local ZIP,
 checks the extracted x64 executable for separate Visual C++ runtime DLL
 imports and runs it with `--version`. The ZIP includes dependency and font
-notices, and CI prepares a separate exact project source snapshot. It does
+notices. CI builds it offline from a separate source archive containing the
+committed project and locked Cargo dependencies. It does
 not publish either archive or create an installer or signed release.
 
 ## Developer checks and demo

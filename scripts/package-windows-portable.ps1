@@ -37,18 +37,10 @@ $target = 'x86_64-pc-windows-msvc'
 if ((Test-Path Env:RUSTFLAGS) -or (Test-Path Env:CARGO_ENCODED_RUSTFLAGS) -or (Test-Path Env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS)) {
     throw 'Ambient Rust flags may override the portable build configuration'
 }
-cargo --config 'target.x86_64-pc-windows-msvc.rustflags=["-C","target-feature=+crt-static"]' build --locked --release -p rwildfire-desktop --target $target --target-dir "$output/build"
-if ($LASTEXITCODE -ne 0) { throw 'Locked release build failed' }
-$exe = 'rwildfire-desktop.exe'
-Copy-Item -LiteralPath "$output/build/$target/release/$exe" -Destination "$output/stage/$exe"
-$documents = @('README.md', 'LICENSE', 'LICENSE-APACHE-2.0', 'LICENSE-FASTNOISE', 'LICENSE-LGPL-2.1', 'NOTICE.md', 'THIRD-PARTY-NOTICES.txt', 'SOURCE.txt')
-foreach ($file in $documents | Where-Object { $_ -ne 'SOURCE.txt' }) {
-    Copy-Item -LiteralPath $file -Destination "$output/stage/$file"
-}
-$sourceZip = 'rwildfire-source.zip'
-git -c core.autocrlf=false -c core.eol=lf archive --format=zip --prefix=rwildfire/ --output="$output/download/$sourceZip" $commit
+$projectZip = "$output/project.zip"
+git -c core.autocrlf=false -c core.eol=lf archive --format=zip --prefix=rwildfire/ --output="$projectZip" $commit
 if ($LASTEXITCODE -ne 0) { throw 'Source snapshot creation failed' }
-Expand-Archive -LiteralPath "$output/download/$sourceZip" -DestinationPath "$output/source-check"
+Expand-Archive -LiteralPath $projectZip -DestinationPath "$output/source-check"
 foreach ($path in $noticeInputs + @('LICENSE', 'LICENSE-LGPL-2.1', 'scripts/package-windows-portable.ps1', 'docs/windows-notices.md')) {
     $expectedBlob = git rev-parse "HEAD:$path"
     if ($LASTEXITCODE -ne 0) { throw "Could not identify source input: $path" }
@@ -56,6 +48,45 @@ foreach ($path in $noticeInputs + @('LICENSE', 'LICENSE-LGPL-2.1', 'scripts/pack
     if ($LASTEXITCODE -ne 0 -or $archivedBlob -cne $expectedBlob) { throw "Source snapshot differs from Git: $path" }
 }
 Write-Host 'Project source snapshot verified against committed inputs'
+$sourceZip = 'rwildfire-source.tar.gz'
+$sourceDir = (Resolve-Path "$output/source-check").Path
+$sourceArchive = Join-Path (Resolve-Path "$output/download").Path $sourceZip
+Push-Location (Join-Path $sourceDir 'rwildfire')
+try {
+    cargo vendor --locked --versioned-dirs vendor | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not vendor locked dependency sources' }
+    New-Item -ItemType Directory -Path .cargo | Out-Null
+    @'
+[source.crates-io]
+replace-with = "vendored-sources"
+[source.vendored-sources]
+directory = "vendor"
+'@ | Set-Content -Encoding utf8 .cargo/config.toml
+} finally { Pop-Location }
+tar.exe -czf $sourceArchive -C $sourceDir rwildfire
+if ($LASTEXITCODE -ne 0) { throw 'Could not archive vendored sources' }
+$rebuild = (New-Item -ItemType Directory -Path "$output/rebuild").FullName
+tar.exe -xzf $sourceArchive -C $rebuild
+if ($LASTEXITCODE -ne 0) { throw 'Could not extract vendored sources' }
+$build = (New-Item -ItemType Directory -Path "$output/build").FullName
+$cargoHome = (New-Item -ItemType Directory -Path "$output/empty-cargo-home").FullName
+$previousCargoHome = $env:CARGO_HOME
+Push-Location (Join-Path $rebuild 'rwildfire')
+try {
+    $env:CARGO_HOME = $cargoHome
+    cargo --config 'target.x86_64-pc-windows-msvc.rustflags=["-C","target-feature=+crt-static"]' build --offline --locked --release -p rwildfire-desktop --target $target --target-dir $build
+    if ($LASTEXITCODE -ne 0) { throw 'Offline release build from the source archive failed' }
+} finally {
+    Pop-Location
+    $env:CARGO_HOME = $previousCargoHome
+}
+Write-Host 'Built the release executable offline from the extracted source archive and empty Cargo home'
+$exe = 'rwildfire-desktop.exe'
+Copy-Item -LiteralPath "$build/$target/release/$exe" -Destination "$output/stage/$exe"
+$documents = @('README.md', 'LICENSE', 'LICENSE-APACHE-2.0', 'LICENSE-FASTNOISE', 'LICENSE-LGPL-2.1', 'NOTICE.md', 'THIRD-PARTY-NOTICES.txt', 'SOURCE.txt')
+foreach ($file in $documents | Where-Object { $_ -ne 'SOURCE.txt' }) {
+    Copy-Item -LiteralPath "$rebuild/rwildfire/$file" -Destination "$output/stage/$file"
+}
 $sourceHash = (Get-FileHash -LiteralPath "$output/download/$sourceZip" -Algorithm SHA256).Hash.ToLowerInvariant()
 $rustc = @(rustc -Vv)
 if ($LASTEXITCODE -ne 0) { throw 'Could not identify Rust toolchain' }
@@ -64,7 +95,7 @@ Source commit: $commit
 Project source: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/tree/$commit
 Project source snapshot created alongside this runner-local ZIP: $sourceZip
 Project source ZIP SHA-256: $sourceHash
-Dependency sources are separately resolved from Cargo.lock. This ZIP is not cleared for distribution.
+The source archive includes Cargo.lock and the vendored inputs to the offline build. This ZIP is not cleared for distribution.
 See docs/windows-notices.md in that source archive for the locked rebuild.
 
 Compiler:
