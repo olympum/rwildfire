@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #[cfg(target_os = "linux")]
-use rwildfire_cpu::{scene, BackdropImage, RenderRequest, PREVIEW_SEED, SOLID_PREVIEW_SIZE};
+use rwildfire_cpu::BackdropImage;
+#[cfg(target_os = "linux")]
+use rwildfire_cpu::SOLID_PREVIEW_SIZE;
+use rwildfire_cpu::{scene, RenderRequest, PREVIEW_SEED};
 use rwildfire_flame_document::FlameDocument;
-#[cfg(target_os = "linux")]
-use std::fs::File;
-use std::io;
-#[cfg(target_os = "linux")]
-use std::io::BufReader;
-use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "linux", test))]
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
+#[cfg(target_os = "linux")]
+use std::{fs::File, io::BufReader};
+use std::{io, path::Path};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -33,24 +35,52 @@ impl Mode {
             Self::ExperimentalSolid => "Experimental solid CPU",
         }
     }
+
+    pub(crate) fn supported(self) -> bool {
+        match self {
+            Self::Ordinary => cfg!(any(target_os = "linux", target_os = "windows")),
+            // The fixed solid corpus slice is established only on Linux.
+            Self::ExperimentalSolid => cfg!(target_os = "linux"),
+        }
+    }
+
+    pub(crate) fn unavailable_reason(self) -> &'static str {
+        match self {
+            Self::Ordinary => UNAVAILABLE_ORDINARY_REASON,
+            Self::ExperimentalSolid => SOLID_UNAVAILABLE_REASON,
+        }
+    }
 }
 
-// On non-Linux targets the renderer reports its boundary before reading the
-// payload, so these fields are intentionally unread there.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) struct Snapshot {
     xml: String,
+    #[cfg(any(target_os = "linux", test))]
     path: PathBuf,
     mode: Mode,
+    cpu_no_denoising: bool,
 }
 
 impl Snapshot {
-    pub(crate) fn new(document: &FlameDocument, path: &Path) -> Self {
+    pub(crate) fn new(document: &FlameDocument, _path: &Path) -> Self {
         Self {
             xml: document.xml().to_owned(),
             mode: Mode::for_document(document),
-            path: path.to_owned(),
+            #[cfg(any(target_os = "linux", test))]
+            path: _path.to_owned(),
+            cpu_no_denoising: false,
         }
+    }
+
+    /// Carries a per-job CPU no-denoising choice with the document bytes.
+    /// The choice is request metadata only: it is never written to the flame
+    /// document, and a new job must be submitted when it changes.
+    pub(crate) fn with_cpu_no_denoising(mut self, cpu_no_denoising: bool) -> Self {
+        self.cpu_no_denoising = cpu_no_denoising;
+        self
+    }
+
+    pub(crate) fn cpu_no_denoising(&self) -> bool {
+        self.cpu_no_denoising
     }
 }
 
@@ -59,57 +89,87 @@ pub(crate) struct Frame {
     pub(crate) rgb: Vec<u8>,
 }
 
-/// The CPU renderer keeps the pinned Java corpus math contract, which is
-/// currently established only on Linux. Compiling this crate elsewhere must
-/// not be read as renderer parity.
-pub(crate) const RENDER_SUPPORTED: bool = cfg!(target_os = "linux");
-pub(crate) const UNAVAILABLE_REASON: &str =
-    "CPU preview is unavailable on this platform: the pinned \
-corpus renderer contract is Linux-only. Opening, editing, and saving documents remain available.";
+// The desktop preview is deliberately bounded: one request at 320 pixels on
+// the longest source side and quality 12. Both platforms use this layout.
+const PREVIEW_LONGEST_SIDE: usize = 320;
+const PREVIEW_QUALITY: usize = 12;
+
+pub(crate) const UNAVAILABLE_ORDINARY_REASON: &str = "CPU preview is unavailable on this platform.";
+pub(crate) const SOLID_UNAVAILABLE_REASON: &str =
+    "Experimental solid CPU preview is unavailable on Windows: the fixed \
+160 × 120 corpus renderer requires Linux x86-64. Ordinary CPU previews remain available.";
 
 pub(crate) fn render(snapshot: Snapshot, cancelled: &AtomicBool) -> Result<Frame, String> {
     let cancelled = || cancelled.load(Relaxed);
     if cancelled() {
         return Err("render cancelled".into());
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = snapshot;
-        Err(UNAVAILABLE_REASON.into())
+    match snapshot.mode {
+        Mode::Ordinary => render_ordinary(&snapshot, cancelled),
+        Mode::ExperimentalSolid => render_solid(&snapshot, cancelled),
+    }
+}
+
+fn render_ordinary(snapshot: &Snapshot, cancelled: impl Fn() -> bool) -> Result<Frame, String> {
+    // Linux keeps the pinned corpus contract, including its denoiser
+    // fallback. Windows uses the explicit no-denoising contract: it rejects
+    // active or legacy denoiser requests instead of silently resolving them.
+    // A per-job CPU no-denoising choice accepts known OPTIX metadata while
+    // still rejecting unknown or malformed active settings. No path rewrites
+    // the document XML.
+    #[cfg(target_os = "linux")]
+    let mut scene = if snapshot.cpu_no_denoising() {
+        scene::parse_cpu_no_denoising_still(&snapshot.xml)?
+    } else {
+        scene::parse_linux_corpus_still(&snapshot.xml)?
+    };
+    #[cfg(target_os = "windows")]
+    let scene = if snapshot.cpu_no_denoising() {
+        scene::parse_cpu_no_denoising_still(&snapshot.xml)?
+    } else {
+        scene::parse_explicit_no_denoising_still(&snapshot.xml)?
+    };
+    #[cfg(target_os = "windows")]
+    if scene.background_image_path().is_some() {
+        return Err(
+            "Windows CPU preview does not open external background images; save remains available"
+                .into(),
+        );
     }
     #[cfg(target_os = "linux")]
-    {
-        match snapshot.mode {
-            Mode::Ordinary => {
-                // Explicit Linux corpus settings permit Java's default density radius
-                // and resolve its optional denoisers to NONE without touching the XML.
-                let mut scene = scene::parse_linux_corpus_still(&snapshot.xml)?;
-                if let Some(reference) = scene.background_image_path() {
-                    let path = snapshot.path.with_file_name(reference);
-                    let image = File::open(&path)
-                        .map(BufReader::new)
-                        .map_err(Box::<dyn std::error::Error>::from)
-                        .and_then(BackdropImage::read_png)
-                        .map_err(|error| format!("background image {}: {error}", path.display()))?;
-                    scene.bind_background_image(image);
-                }
-                let longest = scene.width.max(scene.height);
-                let scale = |side: usize| (320 * side / longest).max(1);
-                let size = [scale(scene.width), scale(scene.height)];
-                let rgb = RenderRequest::from_scene(&scene, size[0], size[1], 12, PREVIEW_SEED)
-                    .resolve(&scene)?
-                    .render_cancellable(cancelled)?;
-                Ok(Frame { size, rgb })
-            }
-            Mode::ExperimentalSolid => Ok(Frame {
-                size: SOLID_PREVIEW_SIZE,
-                rgb: rwildfire_cpu::render_solid_preview(&snapshot.xml, cancelled)?
-                    .into_iter()
-                    .flatten()
-                    .collect(),
-            }),
-        }
+    if let Some(reference) = scene.background_image_path() {
+        let path = snapshot.path.with_file_name(reference);
+        let image = File::open(&path)
+            .map(BufReader::new)
+            .map_err(Box::<dyn std::error::Error>::from)
+            .and_then(BackdropImage::read_png)
+            .map_err(|error| format!("background image {}: {error}", path.display()))?;
+        scene.bind_background_image(image);
     }
+    let longest = scene.width.max(scene.height);
+    let scale = |side: usize| (PREVIEW_LONGEST_SIDE * side / longest).max(1);
+    let size = [scale(scene.width), scale(scene.height)];
+    let rgb = RenderRequest::from_scene(&scene, size[0], size[1], PREVIEW_QUALITY, PREVIEW_SEED)
+        .resolve(&scene)?
+        .render_cancellable(cancelled)?;
+    Ok(Frame { size, rgb })
+}
+
+#[cfg(target_os = "linux")]
+fn render_solid(snapshot: &Snapshot, cancelled: impl Fn() -> bool) -> Result<Frame, String> {
+    Ok(Frame {
+        size: SOLID_PREVIEW_SIZE,
+        rgb: rwildfire_cpu::render_solid_preview(&snapshot.xml, cancelled)?
+            .into_iter()
+            .flatten()
+            .collect(),
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn render_solid(snapshot: &Snapshot, _cancelled: impl Fn() -> bool) -> Result<Frame, String> {
+    let _ = snapshot;
+    Err(SOLID_UNAVAILABLE_REASON.into())
 }
 
 type Output = Result<Frame, String>;

@@ -22,8 +22,22 @@ own Z formulas.
 roll in degrees), and a nonzero bank can activate 3D projection on its own.
 
 Explicit `ai_post_denoiser="NONE"` permits the CPU-only flag and finite blend.
-Ordinary preview loads reject active and legacy requests. The Linux corpus
-audit alone matches the pinned Java fallback to `NONE`.
+Ordinary preview loads reject active and legacy requests by default. The Linux
+corpus audit alone matches the pinned Java fallback to `NONE`. The Windows
+desktop ordinary preview uses `scene::parse_explicit_no_denoising_still`: it
+accepts an omitted selector or explicit `NONE` with finite companions, rejects
+active and legacy requests, fixes the effective density-estimation radius to
+zero, accepts Java writer filter defaults, and leaves the raw XML untouched. It
+does not apply the Linux gradient-map fallback.
+
+A user can make an explicit per-job CPU no-denoising choice for an ordinary
+preview. That job uses `scene::parse_cpu_no_denoising_still`, which accepts the
+same inputs plus known `ai_post_denoiser="OPTIX"` metadata with a valid
+CPU-only flag and finite blend. The ignored request never changes the document
+bytes. `OIDN`, unknown selectors, malformed companions, companion settings
+without a selector, and every other active unsupported feature still fail
+closed. Linux desktop previews keep the corpus contract unless that per-job
+choice is selected. Windows solid previews remain unsupported.
 
 Transform `opacity` controls whether an orbit step is plotted, not whether it
 advances. As in JWildfire, final transforms do not use opacity to gate drawing.

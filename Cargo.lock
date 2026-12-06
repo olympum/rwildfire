@@ -1777,6 +1777,7 @@ name = "rwildfire-desktop"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "png 0.17.16",
  "rwildfire-cpu",
  "rwildfire-flame-document",
  "tempfile",

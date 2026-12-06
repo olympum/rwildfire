@@ -230,7 +230,8 @@ fn prepare(xml: &str) -> Result<Prepared, Error> {
     {
         return Err("expected FAST shadows with two lights, first casting".into());
     }
-    let scene = scene::parse_still_root(root, true, true, true, |key, _| {
+    let contract = scene::StillContract::LINUX_CORPUS;
+    let scene = scene::parse_still_root(root, contract, true, |key, _| {
         // These settings are parsed or used by the downstream native
         // raster/pixel replay, not by the direct orbit sampler.
         // The 3.00-era flags, SSAO keys and light x/y/z attributes have no
