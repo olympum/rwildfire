@@ -1,9 +1,27 @@
 # Windows x64 package notices (generation candidate)
 
-Status: **generation candidate only**. This change adds generation inputs, a
-vendored provenance set, and a generated notice file. It does not edit CI or
-the packaging script, does not build or upload a ZIP, and does not release
-anything. The notice is not yet in the Windows package allowlist.
+The Windows CI package includes these notices and creates a separate project
+source ZIP from the exact built commit. The archives remain runner-local
+pending distribution review. Neither archive includes private projects or
+renders.
+
+## Rebuild from source
+
+Use the Rust compiler recorded in the binary ZIP's `SOURCE.txt`, the Windows x64
+MSVC Rust target, and Visual Studio Build Tools with the C++ toolchain and
+Windows SDK. Extract the source archive, open PowerShell in its `rwildfire`
+directory, and run:
+
+```powershell
+rustup target add x86_64-pc-windows-msvc
+cargo fetch --locked --target x86_64-pc-windows-msvc
+cargo --config 'target.x86_64-pc-windows-msvc.rustflags=["-C","target-feature=+crt-static"]' build --offline --locked --release -p rwildfire-desktop --target x86_64-pc-windows-msvc
+```
+
+Cargo obtains the exact dependency versions and checksums from `Cargo.lock`
+using crates.io. The project archive contains the build scripts, manifest,
+lockfile, and project sources, not a local Cargo registry. No Java tools are
+needed to build the editor; pinned Java is only for parity validation.
 
 ## What is here
 
@@ -183,79 +201,11 @@ canonical MIT text remains for demo 1.0.0; add an exact upstream text to packagi
 # both raised GenerationError
 ```
 
-No Windows executable was built for this candidate, no ZIP was assembled, and
-no hosted Windows job was observed. The proof here is generation and inventory
-proof, not packaging or runtime proof.
+## Limits
 
-## Known gaps and follow-ups
-
-1. **Packaging integration is intentionally absent.** The current
-   `scripts/package-windows-portable.ps1` allowlist is `README.md`, `LICENSE`,
-   `LICENSE-APACHE-2.0`, `LICENSE-FASTNOISE`, and `NOTICE.md`. It does not copy
-   `THIRD-PARTY-NOTICES.txt`, so a ZIP built with the current script would still
-   lack the notice. Before any publication, the owner must add the file to the
-   allowlist, rebuild the ZIP on the Windows runner, and verify the ZIP
-   contents and hash. That is deliberately outside this change.
-
-2. **No hosted or Windows proof.** This candidate is generated on Linux. The
-   hosted Windows job has not run with this file, and no unpacked ZIP has been
-   inspected. The package is not release-eligible on this evidence alone.
-
-3. **The manifest checks bytes, not live upstream state.** The generator
-   verifies each vendored file against its manifest SHA-256, but it does not
-   re-fetch the pinned git revision during generation. The provenance in the
-   manifest was retrieved from the pinned Cargo VCS revisions or the packaged
-   crate files when this candidate was assembled. A future dependency bump
-   makes the generator fail until the manifest's crate/version entries are
-   updated deliberately.
-
-4. **Apache placeholders are not a hard failure.** The exact `gl_generator`
-   and `khronos_api` Apache text retains the upstream `[yyyy]` placeholder;
-   the notice supplies the source-header copyright lines separately. `dpi`
-   0.1.2's Apache text is the stock template with `{yyyy}` and names no
-   copyright holder. The notice does not invent one. A new Apache fallback
-   would need the same manual review; only the canonical MIT placeholder is a
-   hard generation failure.
-
-5. **cargo-about is pinned but not vendored.** The exact tool version is
-   enforced, so output should not drift silently, but a fresh host needs
-   crates.io access to install it. If reproducibility must not depend on
-   crates.io, vendor a checksum-pinned binary or build the tool in a controlled
-   job later.
-
-6. **First-party GPL is intentionally not in the third-party sections.** The
-   executable also contains the three GPL-3.0-or-later workspace crates. Their
-   text ships as `LICENSE`, and the notice header says so. If a single notice
-   file must carry every license, the renderer can be changed to include the
-   GPL section as well; that is a packaging-policy decision.
-
-7. **Font inputs are tied to `epaint_default_fonts` 0.38.0.** The four license
-   files are copied verbatim and hash-checked. A future eframe/epaint upgrade
-   will make the generator fail until the manifest is updated deliberately.
-   The current feature set embeds Hack, Ubuntu Light, and the five-glyph
-   `egui-icons.ttf`; the full Noto Emoji and emoji-icon fonts are not embedded
-   because `monochrome_emoji_fonts` is off. Their license texts are included
-   anyway so enabling that feature later does not silently drop a notice.
-
-8. **Scope is Rust crates and embedded fonts only.** The notice does not cover
-   Windows system DLLs, the MSVC runtime, the Rust toolchain, or any Microsoft
-   redistributable. The packager's static CRT setting is a packaging concern,
-   not a third-party notice input. No system binary is redistributed by the
-   package.
-
-9. **No legal review.** This is a factual generation candidate and a gap list,
-   not legal advice or a licensing determination. Publication remains an owner
-   decision. In particular, the `dpi` MIT addendum applies only to
-   `src/libm.rs` when the `std` feature is disabled, and the `accesskit`
-   Chromium-derived portions carry a supplemental BSD-3-Clause notice; whether
-   to treat either as release-blocking is a licensing decision.
-
-10. **The notice tracks the dependency inputs.** Its lockfile digest uses LF
-    line endings. Commit and compiler identity belong to the separate package
-    provenance, not to the generated notice.
-
-11. **Package-facing docs are not updated here.** `NOTICE.md` still says no
-    third-party executables or built artifacts are included, and
-    `docs/desktop.md` still says no Windows package is produced. Those claims
-    belong to the packaging change and must be corrected there before
-    publication. This candidate deliberately does not widen into that edit.
+The generator checks vendored notice bytes and dependency identities. It does
+not fetch upstream license texts during verification. The original Apache
+license templates for gl-rs and dpi retain their placeholders; recovered
+source copyright lines are listed separately where available. The archive
+does not ship Microsoft DLLs. A successful CI smoke test does not verify the
+interactive Windows desktop or authorize publication.

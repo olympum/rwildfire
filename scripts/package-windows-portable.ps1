@@ -8,6 +8,21 @@ $commit = git rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $commit -ne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
 $tracked = git status --porcelain --untracked-files=no
 if ($LASTEXITCODE -ne 0 -or $tracked) { throw 'Expected a clean tracked checkout' }
+$bindings = @{}
+foreach ($line in Get-Content -LiteralPath 'packaging/windows/notice-inputs.txt') {
+    if ($line -notmatch '^([a-f0-9]{40}) ([A-Za-z0-9_./-]+)$') { throw 'Malformed Windows notice input' }
+    $hash, $path = $Matches[1], $Matches[2]
+    if ($bindings.ContainsKey($path)) { throw "Duplicate Windows notice input: $path" }
+    $bindings[$path] = $hash
+}
+$manifests = @(git ls-files -- Cargo.toml ':(glob)**/Cargo.toml')
+if ($LASTEXITCODE -ne 0) { throw 'Could not enumerate Cargo manifests' }
+$noticeInputs = $manifests + @('Cargo.lock', 'THIRD-PARTY-NOTICES.txt')
+if ($bindings.Count -ne $noticeInputs.Count) { throw 'Windows notice input set is stale' }
+foreach ($path in $noticeInputs) {
+    $blob = git rev-parse "HEAD:$path"
+    if ($LASTEXITCODE -ne 0 -or $blob -cne $bindings[$path]) { throw "Regenerate Windows notices and bindings: $path" }
+}
 $output = 'artifacts/windows-portable'
 if (Test-Path -LiteralPath $output) { throw 'Package output already exists' }
 New-Item -ItemType Directory -Path "$output/download", "$output/stage" | Out-Null
@@ -19,8 +34,24 @@ cargo --config 'target.x86_64-pc-windows-msvc.rustflags=["-C","target-feature=+c
 if ($LASTEXITCODE -ne 0) { throw 'Locked release build failed' }
 $exe = 'rwildfire-desktop.exe'
 Copy-Item -LiteralPath "$output/build/$target/release/$exe" -Destination "$output/stage/$exe"
-$documents = @('README.md', 'LICENSE', 'LICENSE-APACHE-2.0', 'LICENSE-FASTNOISE', 'NOTICE.md')
-foreach ($file in $documents) { Copy-Item -LiteralPath $file -Destination "$output/stage/$file" }
+$documents = @('README.md', 'LICENSE', 'LICENSE-APACHE-2.0', 'LICENSE-FASTNOISE', 'NOTICE.md', 'THIRD-PARTY-NOTICES.txt', 'SOURCE.txt')
+foreach ($file in $documents | Where-Object { $_ -ne 'SOURCE.txt' }) {
+    Copy-Item -LiteralPath $file -Destination "$output/stage/$file"
+}
+$sourceZip = 'rwildfire-source.zip'
+git archive --format=zip --prefix=rwildfire/ --output="$output/download/$sourceZip" $commit
+if ($LASTEXITCODE -ne 0) { throw 'Source snapshot creation failed' }
+$rustc = @(rustc -Vv)
+if ($LASTEXITCODE -ne 0) { throw 'Could not identify Rust toolchain' }
+@"
+Source commit: $commit
+Project source: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/tree/$commit
+Download $sourceZip beside this ZIP in the same workflow artifact.
+See docs/windows-notices.md in that source archive for the locked rebuild.
+
+Compiler:
+$($rustc -join [Environment]::NewLine)
+"@ | Set-Content -Encoding utf8 "$output/stage/SOURCE.txt"
 $zip = "$output/download/rwildfire-desktop-windows-x64.zip"
 [System.IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path "$output/stage").Path, (Join-Path (Get-Location).Path $zip))
 $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip).Path)
@@ -44,7 +75,8 @@ $version = & "$output/extracted/$exe" --version
 if ($LASTEXITCODE -ne 0 -or $version -notmatch '^rwildfire-desktop [0-9]+[.][0-9]+[.][0-9]+$') { throw 'Packaged executable version smoke failed' }
 Write-Host "Extracted Windows executable: $version"
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-"$hash  rwildfire-desktop-windows-x64.zip" | Set-Content -Encoding ascii "$output/download/SHA256SUMS"
+$sourceHash = (Get-FileHash -LiteralPath "$output/download/$sourceZip" -Algorithm SHA256).Hash.ToLowerInvariant()
+@("$hash  rwildfire-desktop-windows-x64.zip", "$sourceHash  $sourceZip") | Set-Content -Encoding ascii "$output/download/SHA256SUMS"
 [ordered]@{
     commit = $commit
     source = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/tree/$commit"
@@ -56,6 +88,7 @@ $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant
     cargo_lock_sha256 = (Get-FileHash -LiteralPath Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant()
     zip_sha256 = $hash
     interactive_windows_tested = $false
-    distribution_reviewed = $false
+    source_zip_sha256 = $sourceHash
+    rustc = $rustc
     release_eligible = $false
 } | ConvertTo-Json | Set-Content -Encoding utf8 "$output/download/provenance.json"
