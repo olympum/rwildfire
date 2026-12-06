@@ -1065,17 +1065,18 @@ impl Point {
                     // math backend. An early return skips this variation only.
                     let expx = crate::fast_ejulia::exp(ax) * 0.5;
                     let expnx = 0.25 / expx;
-                    if expx > 1.0e-300 && expnx > 1.0e-300 {
-                        let siny = crate::fast_sin::sin(ay);
-                        let cosy = crate::fast_sin::cos(ay);
-                        let denom = expx + expnx - cosy;
-                        if denom != 0.0 {
-                            let scale = amount / denom;
-                            x += (expx - expnx) * scale;
-                            y += siny * scale;
-                            if preserve_z {
-                                z += amount * az;
-                            }
+                    if expx <= 1.0e-300 || expnx <= 1.0e-300 {
+                        continue;
+                    }
+                    let siny = crate::fast_sin::sin(ay);
+                    let cosy = crate::fast_sin::cos(ay);
+                    let denom = expx + expnx - cosy;
+                    if denom != 0.0 {
+                        let scale = amount / denom;
+                        x += (expx - expnx) * scale;
+                        y += siny * scale;
+                        if preserve_z {
+                            z += amount * az;
                         }
                     }
                 }

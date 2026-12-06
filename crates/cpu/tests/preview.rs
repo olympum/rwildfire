@@ -314,6 +314,17 @@ fn cellular_color_accepts_affine_and_rejects_amount_weighting() {
 }
 
 #[test]
+fn complex_sine_is_limited_to_final_transforms() {
+    let source = include_str!("../../../fixtures/csin-final.flame");
+    assert!(parse(source).is_ok());
+    let ordinary = source.replace("<finalxform ", r#"<xform weight="1" color="0.5" "#);
+    assert_eq!(
+        parse(&ordinary).err().as_deref(),
+        Some("csin is supported only in final transforms")
+    );
+}
+
+#[test]
 fn affine_value_and_perlin_reject_unsupported_input_and_parameter_slot() {
     let source = include_str!("../../../fixtures/chaos-transitions.flame");
     let marker = r#"<xform weight="0.625""#;

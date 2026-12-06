@@ -3051,9 +3051,14 @@ fn read_layer(
                     }
                 }
                 "foci" => VariationKind::Foci,
-                "csin" => VariationKind::CSin {
-                    stretch: number(c, "csin_stretch", 1.5)?,
-                },
+                "csin" => {
+                    if !is_final {
+                        return Err("csin is supported only in final transforms".into());
+                    }
+                    VariationKind::CSin {
+                        stretch: number(c, "csin_stretch", 1.5)?,
+                    }
+                }
                 "eclipse" => VariationKind::Eclipse {
                     shift: number(c, "eclipse_shift", 0.1)?.clamp(-2.0, 2.0),
                 },
