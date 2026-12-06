@@ -43,8 +43,14 @@ def stage(root, home):
         rows.setdefault(relative, []).append(entry)
         crates[f"{name}-{version}.crate"] = digest
     downloaded = sorted((registry / "cache" / index.parent.name).glob("*.crate"))
-    if not downloaded or len(downloaded) >= len(crates):
-        raise ValueError("Expected a nonempty target-scoped crate cache")
+    inventory = root / "packaging/windows/source-notices/payloads.txt"
+    expected = inventory.read_text(encoding="ascii").splitlines()
+    if not expected or expected != sorted(set(expected)):
+        raise ValueError("Expected a nonempty sorted source payload inventory without duplicates")
+    actual = {path.name for path in downloaded}
+    if actual != set(expected):
+        raise ValueError(f"Windows source payload inventory changed; missing={sorted(set(expected) - actual)}, "
+                         f"extra={sorted(actual - set(expected))}")
     dest = root / "registry"
     dest.mkdir()
     for relative, entries in rows.items():
