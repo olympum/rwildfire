@@ -6,20 +6,24 @@ name: parity
 # CI-only check.
 #
 # The Windows job builds and tests the shared editor shell, renders one public
-# synthetic ordinary flame through the Windows CPU path, and assembles an
-# runner-local ZIP from a locked release build without publishing it.
-# That is native runtime evidence
-# for the bounded preview, not Java or cross-platform pixel parity. Solid
+# synthetic ordinary flame through the Windows CPU path, and assembles a
+# ZIP and source companion. Only an explicit main dispatch can upload them.
+# This is native evidence for the bounded preview, not Java pixel parity. Solid
 # rendering, a GUI/GPU run, Java, and private assets are outside this job.
 #
 # No dependency cache: a stale cache keyed only on a lockfile hash can hide
 # toolchain or source drift. The runner starts clean and the gate uses
-# --locked. No secrets, deployment, publishing, or write permission is needed.
+# --locked. No secrets, deployment, release, or repository write permission is needed.
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      tester_download:
+        description: Upload the unsigned Windows tester package and source together (main only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -96,3 +100,18 @@ jobs:
       - name: Build, package, and smoke-test the Windows ZIP
         shell: pwsh
         run: ./scripts/package-windows-portable.ps1
+
+      # Official actions/upload-artifact v6.0.0, verified against the upstream tag.
+      - name: Upload Windows tester download with corresponding source
+        if: github.event_name == 'workflow_dispatch' && inputs.tester_download && github.repository == 'olympum/rwildfire' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: rwildfire-windows-x64-tester
+          path: |
+            artifacts/windows-portable/download/rwildfire-desktop-windows-x64.zip
+            artifacts/windows-portable/download/rwildfire-source.tar.gz
+            artifacts/windows-portable/download/SHA256SUMS
+            artifacts/windows-portable/download/provenance.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30

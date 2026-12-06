@@ -113,12 +113,12 @@ Copy-Item -LiteralPath "$rustExtract/rust-src-$versionPin/rust-src/lib/rustlib/s
 @"
 Source commit: $commit
 Project source: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/tree/$commit
-Project source snapshot created alongside this runner-local ZIP: $sourceZip
-Project source ZIP SHA-256: $sourceHash
+Keep the accompanying source archive with this ZIP: $sourceZip
+Source archive SHA-256: $sourceHash
 The source archive includes Cargo.lock, vendored build inputs and matching Rust library sources ($rustSrcSha).
 This unsigned build requires the current Microsoft Visual C++ x64 Redistributable:
 https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist
-No Microsoft runtime is bundled. This ZIP is not cleared for distribution.
+No Microsoft runtime is bundled. This is an unsigned tester build, not a release.
 See docs/windows-notices.md in that source archive for the locked rebuild.
 
 Compiler:
@@ -163,6 +163,6 @@ $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant
     source_archive_sha256 = $sourceHash
     rust_src_sha256 = $rustSrcSha
     rustc = $rustc
-    distribution_reviewed = $false
+    channel = 'unsigned-tester'
     release_eligible = $false
 } | ConvertTo-Json | Set-Content -Encoding utf8 "$output/download/provenance.json"
