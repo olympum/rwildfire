@@ -14,7 +14,7 @@ directory, and run:
 
 ```powershell
 rustup target add x86_64-pc-windows-msvc
-cargo --config 'target.x86_64-pc-windows-msvc.rustflags=["-C","target-feature=+crt-static"]' build --offline --locked --release -p rwildfire-desktop --target x86_64-pc-windows-msvc
+cargo --config 'target.x86_64-pc-windows-msvc.rustflags=["-C","target-feature=-crt-static"]' build --offline --locked --release -p rwildfire-desktop --target x86_64-pc-windows-msvc
 ```
 
 The archive includes the vendored crate inputs and a relative Cargo source
@@ -221,6 +221,6 @@ not fetch upstream license texts during verification. The original Apache
 license templates may retain their example placeholders; recovered source
 copyright lines are listed separately where available. The generated
 notice covers the Cargo dependency graph and embedded fonts, not the Rust
-standard library or the statically linked MSVC runtime. Those toolchain
-components and corresponding dependency source delivery are still in scope
-for distribution review. A CI smoke test is not interactive Windows proof.
+standard library. Its matching source is in the source archive, and its
+notices are in the binary ZIP. The Microsoft Visual C++ x64 Redistributable
+is a separate prerequisite and is not included. A CI smoke test is not interactive Windows proof.

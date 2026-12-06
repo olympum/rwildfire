@@ -63,6 +63,17 @@ replace-with = "vendored-sources"
 directory = "vendor"
 '@ | Set-Content -Encoding utf8 .cargo/config.toml
 } finally { Pop-Location }
+$versionPin = '1.100.1'
+$rustRevision = '20ddd01716a87c0fcf06ae4752d85a4abc15bcdf'
+$rustSrcSha = '7fa2b6310c255785f6567c5745b38a7c75070703f777d0c8c53a867019b31128'
+$rustSrc = "$sourceDir/rwildfire/rust-src-$versionPin.tar.xz"
+Invoke-WebRequest -Uri "https://static.rust-lang.org/dist/rust-src-$versionPin.tar.xz" -OutFile $rustSrc
+if ((Get-FileHash -LiteralPath $rustSrc -Algorithm SHA256).Hash -ine $rustSrcSha) { throw 'Rust source checksum mismatch' }
+$rustExtract = (New-Item -ItemType Directory -Path "$output/rust-src").FullName
+tar.exe -xf $rustSrc -C $rustExtract
+if ($LASTEXITCODE -ne 0 -or (Get-Content -LiteralPath "$rustExtract/rust-src-$versionPin/git-commit-hash" -Raw).Trim() -cne $rustRevision) {
+    throw 'Rust source identity mismatch'
+}
 tar.exe -czf $sourceArchive -C $sourceDir rwildfire
 if ($LASTEXITCODE -ne 0) { throw 'Could not archive vendored sources' }
 $rebuild = (New-Item -ItemType Directory -Path "$output/rebuild").FullName
@@ -74,7 +85,7 @@ $previousCargoHome = $env:CARGO_HOME
 Push-Location (Join-Path $rebuild 'rwildfire')
 try {
     $env:CARGO_HOME = $cargoHome
-    cargo --config 'target.x86_64-pc-windows-msvc.rustflags=["-C","target-feature=+crt-static"]' build --offline --locked --release -p rwildfire-desktop --target $target --target-dir $build
+    cargo --config 'target.x86_64-pc-windows-msvc.rustflags=["-C","target-feature=-crt-static"]' build --offline --locked --release -p rwildfire-desktop --target $target --target-dir $build
     if ($LASTEXITCODE -ne 0) { throw 'Offline release build from the source archive failed' }
 } finally {
     Pop-Location
@@ -89,13 +100,25 @@ foreach ($file in $documents | Where-Object { $_ -ne 'SOURCE.txt' }) {
 }
 $sourceHash = (Get-FileHash -LiteralPath "$output/download/$sourceZip" -Algorithm SHA256).Hash.ToLowerInvariant()
 $rustc = @(rustc -Vv)
-if ($LASTEXITCODE -ne 0) { throw 'Could not identify Rust toolchain' }
+if ($LASTEXITCODE -ne 0 -or "commit-hash: $rustRevision" -cnotin $rustc -or "release: $versionPin" -cnotin $rustc) { throw 'Unexpected Rust compiler identity' }
+$sysroot = rustc --print sysroot
+if ($LASTEXITCODE -ne 0) { throw 'Could not identify Rust sysroot' }
+$rustDocs = Join-Path $sysroot 'share/doc/rust'
+$noticeDir = (New-Item -ItemType Directory -Path "$output/stage/rust-licenses").FullName
+Copy-Item -LiteralPath "$rustDocs/COPYRIGHT-library.html" -Destination $noticeDir
+$licenseTexts = @(Get-ChildItem -LiteralPath "$rustDocs/licenses" -File -Filter '*.txt')
+if ($licenseTexts.Count -eq 0) { throw 'Rust distribution license texts are missing' }
+foreach ($file in $licenseTexts) { Copy-Item -LiteralPath $file.FullName -Destination $noticeDir }
+Copy-Item -LiteralPath "$rustExtract/rust-src-$versionPin/rust-src/lib/rustlib/src/rust/library/compiler-builtins/LICENSE.txt" -Destination "$noticeDir/compiler-builtins-LICENSE.txt"
 @"
 Source commit: $commit
 Project source: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/tree/$commit
 Project source snapshot created alongside this runner-local ZIP: $sourceZip
 Project source ZIP SHA-256: $sourceHash
-The source archive includes Cargo.lock and the vendored inputs to the offline build. This ZIP is not cleared for distribution.
+The source archive includes Cargo.lock, vendored build inputs and matching Rust library sources ($rustSrcSha).
+This unsigned build requires the current Microsoft Visual C++ x64 Redistributable:
+https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist
+No Microsoft runtime is bundled. This ZIP is not cleared for distribution.
 See docs/windows-notices.md in that source archive for the locked rebuild.
 
 Compiler:
@@ -105,8 +128,9 @@ $zip = "$output/download/rwildfire-desktop-windows-x64.zip"
 [System.IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path "$output/stage").Path, (Join-Path (Get-Location).Path $zip))
 $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip).Path)
 try {
-    $expected = (($documents + $exe) | Sort-Object) -join ','
-    $actual = ($archive.Entries.FullName | Sort-Object) -join ','
+    $noticeEntries = @(Get-ChildItem -LiteralPath $noticeDir -File | ForEach-Object { "rust-licenses/$($_.Name)" })
+    $expected = (($documents + $exe + $noticeEntries) | Sort-Object) -join ','
+    $actual = ($archive.Entries | Where-Object Name | ForEach-Object FullName | Sort-Object) -join ','
     if ($actual -cne $expected) { throw 'Unexpected ZIP contents' }
 } finally { $archive.Dispose() }
 Expand-Archive -LiteralPath $zip -DestinationPath "$output/extracted"
@@ -118,7 +142,7 @@ $report = & $dumpbin /nologo /headers /dependents "$output/extracted/$exe"
 if ($LASTEXITCODE -ne 0 -or -not ($report -match '^\s*8664 machine \(x64\)')) { throw 'Expected an x64 PE executable' }
 $imports = @($report | ForEach-Object { if ($_ -match '^\s*([A-Za-z0-9_.-]+[.]dll)\s*$') { $Matches[1] } } | Sort-Object -Unique)
 if ('KERNEL32.dll' -notin $imports) { throw 'Expected Windows import list was not found' }
-if ($imports -match '^(vcruntime|msvcp|msvcr|concrt|vcomp|vccorlib|vcamp|mfc|mfcm)[0-9]') { throw 'Portable ZIP imports a separately installed Visual C++ runtime DLL' }
+if ('VCRUNTIME140.dll' -notin $imports) { throw 'Expected separately installed Visual C++ runtime import' }
 Write-Host "Packaged x64 PE imports: $($imports -join ', ')"
 $version = & "$output/extracted/$exe" --version
 if ($LASTEXITCODE -ne 0 -or $version -notmatch '^rwildfire-desktop [0-9]+[.][0-9]+[.][0-9]+$') { throw 'Packaged executable version smoke failed' }
@@ -136,7 +160,8 @@ $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant
     cargo_lock_lf_sha256 = $lockSha
     zip_sha256 = $hash
     interactive_windows_tested = $false
-    source_zip_sha256 = $sourceHash
+    source_archive_sha256 = $sourceHash
+    rust_src_sha256 = $rustSrcSha
     rustc = $rustc
     distribution_reviewed = $false
     release_eligible = $false

@@ -50,9 +50,10 @@ document contracts and runs a public synthetic ordinary-preview test natively.
 That test observes Windows CPU pixels and determinism for one repository
 fixture, not Java or cross-platform pixel equality. No Windows GUI, GPU driver,
 or interactive Windows run is observed here. CI builds a runner-local ZIP,
-checks the extracted x64 executable for separate Visual C++ runtime DLL
-imports and runs it with `--version`. The ZIP includes dependency and font
-notices. CI builds it offline from a separate source archive containing the
+checks the extracted x64 executable for the expected Visual C++ runtime DLL
+import and runs it with `--version`. The ZIP includes dependency, font, and
+Rust library notices. It requires the separately installed [Microsoft Visual C++
+x64 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). CI builds it offline from a separate source archive containing the
 committed project and locked Cargo dependencies. It does
 not publish either archive or create an installer or signed release.
 
