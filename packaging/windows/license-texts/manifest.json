@@ -94,19 +94,11 @@
         },
         {
           "text": "Copyright (c) 2013-2018 The Khronos Group Inc.",
-          "source": "khronos_api-3.1.0/api/xml/gl.xml:3 (Apache-2.0)"
+          "source": "khronos_api-3.1.0/api/xml/gl.xml:4 (Apache-2.0)"
         },
         {
           "text": "Copyright (c) 2013-2018 The Khronos Group Inc.",
           "source": "khronos_api-3.1.0/api/xml/wgl.xml:4 (Apache-2.0)"
-        },
-        {
-          "text": "Copyright (c) 2013-2017 The Khronos Group Inc.",
-          "source": "khronos_api-3.1.0/api_egl/api/egl.xml:4"
-        },
-        {
-          "text": "Copyright (c) 2018 The Khronos Group Inc.",
-          "source": "khronos_api-3.1.0/api_webgl/specs/latest/1.0/webgl.idl:6"
         }
       ],
       "note": "The pinned upstream LICENSE is the Apache-2.0 text with the placeholder. The Rust wrapper and the Khronos registry data carry the copyright notices above."
@@ -340,6 +332,22 @@
         "path": "LICENSE.chromium"
       },
       "note": "accesskit 0.25.2 src/lib.rs states that it is derived from Chromium's accessibility abstraction and that the BSD-style terms in LICENSE.chromium apply. This notice is supplemental to the crate's declared MIT OR Apache-2.0 expression."
+    },
+    {
+      "id": "khronos-egl-mit",
+      "path": "khronos-EGL-MIT.txt",
+      "sha256": "57e82cd23897012a9b304f9b34b6e941e3616a3bafab03d8e4d4da2728e9c0fb",
+      "license": "MIT",
+      "title": "Khronos EGL registry",
+      "crate": "khronos_api",
+      "version": "3.1.0",
+      "origin": {
+        "kind": "package",
+        "registry": "crates.io",
+        "package": "khronos_api 3.1.0",
+        "path": "api_egl/api/egl.xml"
+      },
+      "note": "Permission notice from lines 4–23 of the pinned EGL registry, used by glutin_egl_sys to generate Windows bindings. XML comment indentation removed."
     }
   ]
 }

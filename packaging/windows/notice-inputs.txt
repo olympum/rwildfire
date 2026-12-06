@@ -1,6 +1,6 @@
 e0b221b5b1c0870a5dce96dcff815561235fde25 Cargo.lock
 b88b555a997cfc012d56295b5bbe9b193e9ee9f9 Cargo.toml
-7cff426fa5a3d771b7d0f726794d44b9dcc87000 THIRD-PARTY-NOTICES.txt
+b2c7b02b8724549f21d681e389bd613f42fefc13 THIRD-PARTY-NOTICES.txt
 e9107a2be6b41bb5115548ca797e68a1042cad19 crates/cpu/Cargo.toml
 5b7e394921642686163a816b6fb0d45542437c3a crates/desktop/Cargo.toml
 6590e60d6398ee34906064d7ae4dc00bf1365750 crates/flame-document/Cargo.toml
@@ -17,8 +17,9 @@ a32e00ce6be3620adca152e53734f7de8fda38cf packaging/windows/license-texts/accessk
 d43e0a6c9e16262bf9f0fad8c313c3b49ccddbc7 packaging/windows/license-texts/dpi-LICENSE-LIBM-MIT.txt
 673ea5f0505d6fa65c6a2b6a753c93b8e19d11b9 packaging/windows/license-texts/egui-LICENSE-MIT.txt
 d645695673349e3947e8e5ae42332d0ac3164cd7 packaging/windows/license-texts/gl-rs-LICENSE.txt
+6887ca9e95d788725e168f0f0a0747fcc3918075 packaging/windows/license-texts/khronos-EGL-MIT.txt
 2f8e41f147472510b05e0adeadf350df6f5a6b96 packaging/windows/license-texts/libm-LICENSE.txt
-8a1f130933a9fa7b6be5d3b24c556e37e65c6893 packaging/windows/license-texts/manifest.json
+310655bcd262a031759b5d22e0ef9f5bd2b8c52b packaging/windows/license-texts/manifest.json
 6a84e059ad8b43e03c2b06bc2af4dc1d8442808d packaging/windows/license-texts/profiling-LICENSE-MIT.txt
 9e841e7a26e4eb057b24511e7b92d42b257a80e5 packaging/windows/license-texts/windows-license-mit.txt
 ca0f1bd26c9a9d9a48158aad354f4547376e8b55 scripts/generate-windows-notices

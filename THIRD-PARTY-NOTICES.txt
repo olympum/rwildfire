@@ -11,7 +11,7 @@ Third-party crates:     110
 Workspace crates:       3 (rwildfire-cpu 0.1.0, rwildfire-desktop 0.1.0, rwildfire-flame-document 0.1.0)
 Font license inputs:    4 (SHA-256 verified)
 Resolved notice texts:  7 (SHA-256 verified)
-Supplemental notices:   1 (SHA-256 verified)
+Supplemental notices:   2 (SHA-256 verified)
 
 The executable also contains the first-party workspace crates named
 above. They are licensed GPL-3.0-or-later; the GPL text ships as
@@ -3469,13 +3469,9 @@ Copyright notices:
   - Copyright 2015 Brendan Zabarauskas and the gl-rs developers
     Source: khronos_api-3.1.0/src/lib.rs:1
   - Copyright (c) 2013-2018 The Khronos Group Inc.
-    Source: khronos_api-3.1.0/api/xml/gl.xml:3 (Apache-2.0)
+    Source: khronos_api-3.1.0/api/xml/gl.xml:4 (Apache-2.0)
   - Copyright (c) 2013-2018 The Khronos Group Inc.
     Source: khronos_api-3.1.0/api/xml/wgl.xml:4 (Apache-2.0)
-  - Copyright (c) 2013-2017 The Khronos Group Inc.
-    Source: khronos_api-3.1.0/api_egl/api/egl.xml:4
-  - Copyright (c) 2018 The Khronos Group Inc.
-    Source: khronos_api-3.1.0/api_webgl/specs/latest/1.0/webgl.idl:6
 
 
                                  Apache License
@@ -4443,13 +4439,9 @@ Apache-2.0 - Apache License 2.0
       Copyright: Copyright 2015 Brendan Zabarauskas and the gl-rs developers
         Source: khronos_api-3.1.0/src/lib.rs:1
       Copyright: Copyright (c) 2013-2018 The Khronos Group Inc.
-        Source: khronos_api-3.1.0/api/xml/gl.xml:3 (Apache-2.0)
+        Source: khronos_api-3.1.0/api/xml/gl.xml:4 (Apache-2.0)
       Copyright: Copyright (c) 2013-2018 The Khronos Group Inc.
         Source: khronos_api-3.1.0/api/xml/wgl.xml:4 (Apache-2.0)
-      Copyright: Copyright (c) 2013-2017 The Khronos Group Inc.
-        Source: khronos_api-3.1.0/api_egl/api/egl.xml:4
-      Copyright: Copyright (c) 2018 The Khronos Group Inc.
-        Source: khronos_api-3.1.0/api_webgl/specs/latest/1.0/webgl.idl:6
       Note: The pinned upstream LICENSE is the Apache-2.0 text with the placeholder. The Rust wrapper and the Khronos registry data carry the copyright notices above.
 
 MIT - MIT License
@@ -4570,6 +4562,35 @@ BSD-3-Clause - Chromium-derived portions of accesskit
 // THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+MIT - Khronos EGL registry
+  Applies to: khronos_api 3.1.0
+  Text file:  packaging/windows/license-texts/khronos-EGL-MIT.txt
+  SHA-256:    57e82cd23897012a9b304f9b34b6e941e3616a3bafab03d8e4d4da2728e9c0fb
+  Origin:     crates.io package khronos_api 3.1.0, file api_egl/api/egl.xml
+  Note:       Permission notice from lines 4–23 of the pinned EGL registry, used by glutin_egl_sys to generate Windows bindings. XML comment indentation removed.
+
+Copyright (c) 2013-2017 The Khronos Group Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and/or associated documentation files (the
+"Materials"), to deal in the Materials without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Materials, and to
+permit persons to whom the Materials are furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Materials.
+
+THE MATERIALS ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+MATERIALS OR THE USE OR OTHER DEALINGS IN THE MATERIALS.
 
 
 --------------------------------------------------------------------------------
