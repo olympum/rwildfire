@@ -12,7 +12,7 @@ $output = 'artifacts/windows-portable'
 if (Test-Path -LiteralPath $output) { throw 'Package output already exists' }
 New-Item -ItemType Directory -Path "$output/download", "$output/stage" | Out-Null
 $target = 'x86_64-pc-windows-msvc'
-if ($env:RUSTFLAGS -or $env:CARGO_ENCODED_RUSTFLAGS -or $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS) {
+if ((Test-Path Env:RUSTFLAGS) -or (Test-Path Env:CARGO_ENCODED_RUSTFLAGS) -or (Test-Path Env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS)) {
     throw 'Ambient Rust flags may override the portable build configuration'
 }
 cargo --config 'target.x86_64-pc-windows-msvc.rustflags=["-C","target-feature=+crt-static"]' build --locked --release -p rwildfire-desktop --target $target --target-dir "$output/build"
@@ -31,13 +31,14 @@ try {
 } finally { $archive.Dispose() }
 Expand-Archive -LiteralPath $zip -DestinationPath "$output/extracted"
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-$dumpbin = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC/Tools/MSVC/**/bin/Hostx64/x64/dumpbin.exe' | Select-Object -First 1
-if ($LASTEXITCODE -ne 0 -or -not $dumpbin) { throw 'MSVC dumpbin was not located' }
+$candidates = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC/Tools/MSVC/**/bin/Hostx64/x64/dumpbin.exe')
+if ($LASTEXITCODE -ne 0 -or $candidates.Count -eq 0) { throw 'MSVC dumpbin was not located' }
+$dumpbin = $candidates[0]
 $report = & $dumpbin /nologo /headers /dependents "$output/extracted/$exe"
 if ($LASTEXITCODE -ne 0 -or -not ($report -match '^\s*8664 machine \(x64\)')) { throw 'Expected an x64 PE executable' }
 $imports = @($report | ForEach-Object { if ($_ -match '^\s*([A-Za-z0-9_.-]+[.]dll)\s*$') { $Matches[1] } } | Sort-Object -Unique)
 if ('KERNEL32.dll' -notin $imports) { throw 'Expected Windows import list was not found' }
-if ($imports -match '^(vcruntime|msvcp|msvcr|concrt|vcomp)[0-9]') { throw 'Portable ZIP imports a separately installed Visual C++ runtime DLL' }
+if ($imports -match '^(vcruntime|msvcp|msvcr|concrt|vcomp|vccorlib|vcamp|mfc|mfcm)[0-9]') { throw 'Portable ZIP imports a separately installed Visual C++ runtime DLL' }
 Write-Host "Packaged x64 PE imports: $($imports -join ', ')"
 $version = & "$output/extracted/$exe" --version
 if ($LASTEXITCODE -ne 0 -or $version -notmatch '^rwildfire-desktop [0-9]+[.][0-9]+[.][0-9]+$') { throw 'Packaged executable version smoke failed' }
@@ -52,8 +53,6 @@ $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant
     target = $target
     version = $version
     pe_imports = $imports
-    rustc = (rustc -Vv) -join [Environment]::NewLine
-    cargo_lock_blob = git rev-parse HEAD:Cargo.lock
     cargo_lock_sha256 = (Get-FileHash -LiteralPath Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant()
     zip_sha256 = $hash
     interactive_windows_tested = $false
