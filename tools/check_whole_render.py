@@ -476,6 +476,7 @@ def check(source):
         scene.write_bytes((oracle.ROOT / "fixtures/image-backdrop.flame").read_bytes())
         write_backdrop(directory / "backdrop.png", *dimensions, rgba=rgba)
         scenes[name] = scene
+    scenes["eclipse"] = oracle.ROOT / "fixtures/eclipse.flame"
     base = scenes["chaos-transitions"].read_text(encoding="utf-8")
     if host["system"] == "Linux":
         scenes["point-symmetry"] = work / "point-symmetry.flame"

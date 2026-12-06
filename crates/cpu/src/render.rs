@@ -1008,6 +1008,24 @@ impl Point {
                     x += amount * radius * crate::fast_sin::sin(a);
                     y += amount * radius * crate::fast_sin::cos(a);
                 }
+                VariationKind::Eclipse { shift } => {
+                    if ay.abs() <= amount {
+                        let radius = crate::fast_sqrt::sqrt(amount * amount - ay * ay);
+                        if ax.abs() <= radius {
+                            let shifted = ax + shift * amount;
+                            if shifted.abs() >= radius {
+                                x -= amount * ax;
+                            } else {
+                                x += amount * shifted;
+                            }
+                        } else {
+                            x += amount * ax;
+                        }
+                    } else {
+                        x += amount * ax;
+                    }
+                    y += amount * ay;
+                }
                 VariationKind::Elliptic { mirror } => {
                     let safe_sqrt = |v| {
                         if v < 1.0e-300 {

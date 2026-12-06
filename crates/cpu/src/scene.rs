@@ -449,6 +449,9 @@ pub enum VariationKind {
     Julia3D {
         power: i32,
     },
+    Eclipse {
+        shift: f64,
+    },
     Elliptic {
         mirror: bool,
     },
@@ -514,6 +517,7 @@ impl VariationKind {
             | Self::Diamond
             | Self::Popcorn
             | Self::Blur
+            | Self::Eclipse { .. }
             | Self::Elliptic { .. }
             | Self::Inversion { .. }
             | Self::Modulus { .. }
@@ -624,6 +628,7 @@ impl VariationKind {
             Self::Crop { post: true, .. } => "post_crop",
             Self::Julia3D { .. } => "julia3D",
             Self::JuliaN { .. } => "julian",
+            Self::Eclipse { .. } => "eclipse",
             Self::Elliptic { .. } => "elliptic",
         }
     }
@@ -1938,6 +1943,8 @@ fn read_layer(
                 "julian",
                 "julian_power",
                 "julian_dist",
+                "eclipse",
+                "eclipse_shift",
                 "elliptic",
                 "elliptic_mode",
             ],
@@ -2178,6 +2185,9 @@ fn read_layer(
             .any(|key| c.attribute(*key).is_some())
         {
             return Err("separation parameters require a separation variation".into());
+        }
+        if c.attribute("eclipse").is_none() && c.attribute("eclipse_shift").is_some() {
+            return Err("eclipse_shift requires an eclipse variation".into());
         }
         if c.attribute("elliptic").is_none() && c.attribute("elliptic_mode").is_some() {
             return Err("elliptic_mode requires an elliptic variation".into());
@@ -2953,6 +2963,9 @@ fn read_layer(
                         zero: ((zero.abs() + 0.5).copysign(zero) as i32) > 0,
                     }
                 }
+                "eclipse" => VariationKind::Eclipse {
+                    shift: number(c, "eclipse_shift", 0.1)?.clamp(-2.0, 2.0),
+                },
                 "elliptic" => {
                     let raw = number(c, "elliptic_mode", 1.0)?;
                     let mode = (raw.abs() + 0.5).copysign(raw) as i32;
