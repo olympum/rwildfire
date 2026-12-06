@@ -52,7 +52,7 @@ public final class WholeRenderProbe {
     flame.setPixelsPerUnitScale((width / (double) flame.getWidth() + height / (double) flame.getHeight()) / 2.0);
     // Leave legacy density estimation out of this first still-render contract.
     flame.setDeRadius(0.0);
-    if (simpleCapture || !args[6].equals("document") || !args[7].equals("document")) {
+    if (corpus || !args[6].equals("document") || !args[7].equals("document")) {
       flame.setAntialiasAmount(Double.parseDouble(args[6]));
       flame.setAntialiasRadius(Double.parseDouble(args[7]));
     }

@@ -439,6 +439,7 @@ def check_cpu_no_denoising(jdk, runtime_cp, work):
     for tag in ("java", "rust"):
         candidate = read_capture(work / f"cpu-{tag}-explicit", QUALITY, oversample=3, radius=0)
         compare(baseline, candidate, f"explicit CPU {tag}")
+    print("explicit CPU capture: public OPTIX-metadata witness matched the pinned Java baseline", flush=True)
     return {"status": "exact", "fixture": "translation-only", "metadata": "OPTIX"}
 
 
