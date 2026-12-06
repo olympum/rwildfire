@@ -1,6 +1,6 @@
 <flame name="Foci ordinary" size="160 120" center="0 0" scale="50" preserve_z="1" cam_pitch="0.25" quality="20" oversample="1" filter="1.0" brightness="4.0" gamma="4.0" gamma_threshold="0.04" background="0 0 0">
-  <xform weight="1" color="0.1" coefs="0.55 0.12 -0.12 0.55 -0.48 -0.22" yzCoefs="0.9 0.05 -0.05 0.9 0 0.08" foci="0.42" linear3D="0.58" post="0.85 0.19 -0.27 0.74 -0.18 0.13" />
-  <xform weight="1.2" color="0.9" coefs="0.52 -0.16 0.16 0.52 0.45 -0.25" yzCoefs="1 0 0 1 0 2.4" linear3D="1" post="1 0 0 1 0.00000001 0" />
+  <xform weight="1" color="0.1" coefs="0.21 0.05 -0.05 0.22 -0.90 -0.12" yzCoefs="0.9 0.05 -0.05 0.9 0 0.08" foci="0.42" linear3D="0.58" post="0.85 0.19 -0.27 0.74 -0.18 0.13" />
+  <xform weight="1.2" color="0.9" coefs="0.52 -0.16 0.16 0.52 0.45 -0.25" yzCoefs="1 0 0 1 0 0.10" linear3D="1" post="1 0 0 1 0.00000001 0" />
   <xform weight="0.9" color="0.5" coefs="0.58 0.09 -0.09 0.58 0.05 0.45" linear3D="1" />
   <palette count="256" format="RGB">
 000000030507060A0E090F150C141C0F1923121E2A1523311828381B2D3F1E324621374D243C5427415B2A46622D4B69
