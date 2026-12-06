@@ -80,6 +80,7 @@ struct Editor {
     dialog: Option<Dialog>,
     dialog_focus: bool,
     close_allowed: bool,
+    cpu_no_denoising: bool,
     notice: Option<(String, bool)>,
 }
 
@@ -101,6 +102,7 @@ impl Editor {
             dialog: None,
             dialog_focus: false,
             close_allowed: false,
+            cpu_no_denoising: false,
             notice: None,
         };
         if let Some(file) = file {
@@ -164,9 +166,12 @@ impl Editor {
             return;
         }
         let snapshot = match &self.drag {
-            None => Snapshot::new(&file.document, &file.path),
+            None => Snapshot::new(&file.document, &file.path)
+                .with_cpu_no_denoising(self.cpu_no_denoising),
             Some(drag) => match drag.preview(&file.document) {
-                Ok(draft) => Snapshot::new(&draft, &file.path),
+                Ok(draft) => {
+                    Snapshot::new(&draft, &file.path).with_cpu_no_denoising(self.cpu_no_denoising)
+                }
                 Err(error) => {
                     self.status = PreviewStatus::Failed(error.to_string());
                     return;
@@ -522,6 +527,17 @@ This is not a full-resolution production render.",
             {
                 self.request_preview();
             }
+            let no_denoising = ui
+                .add_enabled(
+                    self.file.is_some() && self.drag.is_none(),
+                    egui::Checkbox::new(&mut self.cpu_no_denoising, "CPU no-denoising · OPTIX"),
+                )
+                .on_hover_text(
+                    "Render this job on the CPU without denoising. Known OPTIX metadata is accepted and ignored; the document bytes are unchanged. Unknown active denoiser settings still fail closed.",
+                );
+            if no_denoising.changed() {
+                self.request_preview();
+            }
         });
     }
 
@@ -545,6 +561,9 @@ This is not a full-resolution production render.",
             ui.small("Preview unavailable in this build");
         } else if mode == Mode::Ordinary {
             ui.small(ORDINARY_PREVIEW_LABEL);
+            if self.cpu_no_denoising {
+                ui.small("Per-job choice: known OPTIX metadata accepted");
+            }
         } else {
             ui.small("160 × 120 · fixed corpus renderer");
         }

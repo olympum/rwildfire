@@ -87,6 +87,54 @@ fn save_copy_never_overwrites_same_path_or_existing_file() {
     }
 }
 
+#[test]
+fn per_job_cpu_no_denoising_choice_accepts_optix_without_rewriting() {
+    let xml = ORDINARY.replacen(
+        "<flame ",
+        r#"<flame de_radius="1.0" ai_post_denoiser="OPTIX" ai_post_denoiser_only_for_cpu="1" post_optix_denoiser_blend="0.11111" filter_type="GLOBAL_SHARPENING" filter_kernel="MITCHELL_SMOOTH" filter_sharpness="4.0" filter_low_density="0.025" "#,
+        1,
+    );
+    assert_ne!(ORDINARY, xml);
+    let document = FlameDocument::open(&xml).unwrap();
+    let path = Path::new("demo.flame");
+    assert!(
+        !Snapshot::new(&document, path).cpu_no_denoising(),
+        "the CPU no-denoising choice must be explicit"
+    );
+
+    let frame = preview::render(
+        Snapshot::new(&document, path).with_cpu_no_denoising(true),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(frame.size, [320, 240]);
+    assert_eq!(frame.rgb.len(), 320 * 240 * 3);
+    assert!(frame.rgb.iter().any(|&channel| channel > 24));
+    assert_eq!(
+        document.xml(),
+        xml.as_str(),
+        "accepted OPTIX metadata rewrote the document"
+    );
+
+    // An unknown active selector still fails closed under the choice.
+    let unknown = xml.replace("ai_post_denoiser=\"OPTIX\"", "ai_post_denoiser=\"unknown\"");
+    let document = FlameDocument::open(&unknown).unwrap();
+    let before = document.xml().to_owned();
+    let error = match preview::render(
+        Snapshot::new(&document, path).with_cpu_no_denoising(true),
+        &AtomicBool::new(false),
+    ) {
+        Ok(_) => panic!("CPU no-denoising choice accepted an unknown denoiser"),
+        Err(error) => error,
+    };
+    assert!(error.contains("unsupported ai_post_denoiser"), "{error}");
+    assert_eq!(
+        document.xml(),
+        before.as_str(),
+        "failed preview rewrote the raw XML"
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn ordinary_and_solid_previews_use_the_edited_snapshot() {
@@ -151,13 +199,21 @@ fn solid_cpu_backend_can_stop_during_sampling() {
 }
 
 #[cfg(target_os = "windows")]
-fn run_windows_preview(xml: &str) -> (FlameDocument, Result<preview::Frame, String>) {
+fn run_windows_preview_with_choice(
+    xml: &str,
+    cpu_no_denoising: bool,
+) -> (FlameDocument, Result<preview::Frame, String>) {
     let document = FlameDocument::open(xml).unwrap();
     let result = preview::render(
-        Snapshot::new(&document, Path::new("demo.flame")),
+        Snapshot::new(&document, Path::new("demo.flame")).with_cpu_no_denoising(cpu_no_denoising),
         &AtomicBool::new(false),
     );
     (document, result)
+}
+
+#[cfg(target_os = "windows")]
+fn run_windows_preview(xml: &str) -> (FlameDocument, Result<preview::Frame, String>) {
+    run_windows_preview_with_choice(xml, false)
 }
 
 /// Native Windows runtime evidence for the bounded ordinary CPU path. The
@@ -205,6 +261,17 @@ fn windows_ordinary_preview_renders_a_bounded_no_denoising_frame() {
         document.xml(),
         before.as_str(),
         "failed preview rewrote the raw XML"
+    );
+
+    // The explicit per-job choice accepts the same known OPTIX request and
+    // still leaves the document bytes untouched.
+    let (document, result) = run_windows_preview_with_choice(&active, true);
+    let frame = result.unwrap();
+    assert_eq!(frame.size, [320, 240]);
+    assert_eq!(
+        document.xml(),
+        active.as_str(),
+        "accepted OPTIX metadata rewrote the document"
     );
 }
 

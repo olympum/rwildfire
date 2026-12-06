@@ -9,9 +9,12 @@ cargo run --locked -p rwildfire-desktop -- fixtures/translation-only.flame
 The shared egui/eframe editor modules also build for Windows x64. They use the
 same document and editor code for opening, editing, undoing, and saving copies. Windows also renders a bounded ordinary CPU preview through the same
 320-pixel, quality-12 desktop request. That preview uses an explicit
-no-denoising parser contract: it never rewrites the raw XML, and a document
-requesting OPTIX or OIDN is rejected instead of being resolved to NONE. Solid
-previews remain unavailable on Windows. The Windows GUI path has not been run
+no-denoising parser contract: it never rewrites the raw XML, and by default a
+document requesting OPTIX or OIDN is rejected instead of being resolved to
+NONE. The toolbar's per-job **CPU no-denoising · OPTIX** choice
+accepts and ignores known OPTIX metadata for that job; OIDN and unknown active
+settings still fail closed. Solid previews remain unavailable on Windows. The
+Windows GUI path has not been run
 or observed here:
 
 ```powershell
@@ -24,7 +27,7 @@ The solid demo is `fixtures/solid-waves22.flame`. Give no argument to start with
 
 **Export preview PNG…** writes the current ready CPU preview to a new RGB8 PNG. The export is bounded to the shown preview (at most 320 px on the longest edge for ordinary frames and 160 × 120 for the solid slice); it never re-renders, upscales, or produces a full-resolution production image, and it does not bundle backdrop assets. The button is enabled only while the ready frame still matches the current document revision, so a new drag, undo, open, refresh, cancellation, or failed render disables a stale export. Like **Save copy…**, the PNG is staged beside the destination and persisted with no-clobber semantics, so the opened flame, an existing output, or a symlink is never overwritten. The editor and the export module are shared with the Windows x64 build, where the same no-clobber export tests run but preview pixels remain unavailable in this slice.
 
-**Cancel preview** or `Esc` cancels the queued or running render. During a drag, `Esc` instead abandons the uncommitted gesture. **Refresh** starts a fresh job. Rendering runs on one OS thread and coalesces pending requests; only the newest noncancelled result can reach the canvas. While waiting, the previous completed preview may remain visible, dimmed and labelled. The ordinary Linux preview uses the existing corpus mode (density radius zero and denoising off). The ordinary Windows preview uses the same bounded request layout under the explicit no-denoising contract: density radius zero, raw XML preserved, known OPTIX metadata accepted only when the per-job CPU no-denoising choice is selected, unknown active denoiser settings rejected, and Java writer filter defaults accepted. The experimental solid path is the existing fixed 160 × 120 FAST-shadow corpus slice on Linux x86-64; Windows reports it unavailable without queuing a render. Cancellation is cooperative; a solid raster resolve or shading stage may finish before the worker stops.
+**Cancel preview** or `Esc` cancels the queued or running render. During a drag, `Esc` instead abandons the uncommitted gesture. **Refresh** starts a fresh job. Rendering runs on one OS thread and coalesces pending requests; only the newest noncancelled result can reach the canvas. While waiting, the previous completed preview may remain visible, dimmed and labelled. The ordinary Linux preview uses the existing corpus mode (density radius zero and denoising off). The ordinary Windows preview uses the same bounded request layout under the explicit no-denoising contract: density radius zero, raw XML preserved, known OPTIX metadata accepted and ignored only when the per-job **CPU no-denoising · OPTIX** choice is selected, unknown active denoiser settings rejected, and Java writer filter defaults accepted. Selecting or clearing the choice starts a new preview job; it never edits the document. The experimental solid path is the existing fixed 160 × 120 FAST-shadow corpus slice on Linux x86-64; Windows reports it unavailable without queuing a render. Cancellation is cooperative; a solid raster resolve or shading stage may finish before the worker stops.
 
 ## Platform and packaging
 
@@ -38,9 +41,10 @@ enabled.
 
 Windows x64 uses the same editor modules with eframe features `glow` and
 `default_fonts` (no x11, Wayland, system fonts, or wgpu). The Linux CPU
-preview keeps its pinned corpus contract. The Windows ordinary preview uses
-the explicit no-denoising contract described above; it does not use the Linux
-corpus denoiser or gradient-map fallbacks. Windows solid rendering remains
+preview keeps its pinned corpus contract unless the per-job CPU no-denoising
+choice is selected. The Windows ordinary preview uses the explicit no-denoising
+contract described above; it does not use the Linux corpus denoiser or
+gradient-map fallbacks. Windows solid rendering remains
 unsupported and is reported without queuing a render. This is not renderer
 parity: the hosted Windows job compiles and tests the portable editor and
 document contracts and runs a public synthetic ordinary-preview test natively.
@@ -78,9 +82,12 @@ The Windows build is checked by `.github/workflows/ci.yml` on
 `windows-latest`; the Linux job remains the only parity gate. The Windows
 tests include `windows_ordinary_preview_renders_a_bounded_no_denoising_frame`,
 which renders the public `fixtures/translation-only.flame` fixture natively
-and checks the bounded frame, determinism, raw-XML preservation, and active
-denoiser rejection. That is Windows runtime evidence for this bounded path,
-not corpus or cross-platform pixel parity. No job uses secrets or private
+and checks the bounded frame, determinism, raw-XML preservation, default
+rejection of active denoising, and acceptance of the same known OPTIX request
+under the explicit per-job choice. `per_job_cpu_no_denoising_choice_accepts_optix_without_rewriting`
+also checks on Windows that the choice preserves the document bytes and that an
+unknown selector still fails closed. That is Windows runtime evidence for this
+bounded path, not corpus or cross-platform pixel parity. No job uses secrets or private
 assets; the Windows job does not open a window, render solid frames, or produce
 a packaged release.
 

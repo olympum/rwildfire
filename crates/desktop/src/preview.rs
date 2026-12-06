@@ -52,6 +52,7 @@ pub(crate) struct Snapshot {
     xml: String,
     path: PathBuf,
     mode: Mode,
+    cpu_no_denoising: bool,
 }
 
 impl Snapshot {
@@ -60,7 +61,20 @@ impl Snapshot {
             xml: document.xml().to_owned(),
             mode: Mode::for_document(document),
             path: path.to_owned(),
+            cpu_no_denoising: false,
         }
+    }
+
+    /// Carries a per-job CPU no-denoising choice with the document bytes.
+    /// The choice is request metadata only: it is never written to the flame
+    /// document, and a new job must be submitted when it changes.
+    pub(crate) fn with_cpu_no_denoising(mut self, cpu_no_denoising: bool) -> Self {
+        self.cpu_no_denoising = cpu_no_denoising;
+        self
+    }
+
+    pub(crate) fn cpu_no_denoising(&self) -> bool {
+        self.cpu_no_denoising
     }
 }
 
@@ -94,11 +108,21 @@ fn render_ordinary(snapshot: &Snapshot, cancelled: impl Fn() -> bool) -> Result<
     // Linux keeps the pinned corpus contract, including its denoiser
     // fallback. Windows uses the explicit no-denoising contract: it rejects
     // active or legacy denoiser requests instead of silently resolving them.
-    // Neither path rewrites the document XML.
+    // A per-job CPU no-denoising choice accepts known OPTIX metadata while
+    // still rejecting unknown or malformed active settings. No path rewrites
+    // the document XML.
     #[cfg(target_os = "linux")]
-    let mut scene = scene::parse_linux_corpus_still(&snapshot.xml)?;
+    let mut scene = if snapshot.cpu_no_denoising() {
+        scene::parse_cpu_no_denoising_still(&snapshot.xml)?
+    } else {
+        scene::parse_linux_corpus_still(&snapshot.xml)?
+    };
     #[cfg(target_os = "windows")]
-    let mut scene = scene::parse_explicit_no_denoising_still(&snapshot.xml)?;
+    let mut scene = if snapshot.cpu_no_denoising() {
+        scene::parse_cpu_no_denoising_still(&snapshot.xml)?
+    } else {
+        scene::parse_explicit_no_denoising_still(&snapshot.xml)?
+    };
     if let Some(reference) = scene.background_image_path() {
         let path = snapshot.path.with_file_name(reference);
         let image = File::open(&path)

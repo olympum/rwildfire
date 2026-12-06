@@ -132,8 +132,11 @@ A separate Windows x64 job checks the shared editor shell. It runs
 Those tests include a public, repository-authored synthetic ordinary-preview
 test that runs natively: it renders a fixture through the Windows CPU path and
 checks the bounded frame, non-empty pixels, determinism, raw-XML preservation,
-and rejection of active denoising. Windows solid rendering is not run. This is
-native runtime evidence for one bounded CPU path, not Java, corpus, or
+rejection of active denoising by default, and acceptance of known OPTIX
+metadata under the explicit per-job CPU no-denoising choice without changing
+the document bytes. Unknown active selectors still fail closed. Windows solid
+rendering is not run. This is native runtime evidence for one bounded CPU
+path, not Java, corpus, or
 Linux-versus-Windows pixel parity. No Windows GUI, GPU driver, or interactive
 display is exercised.
 

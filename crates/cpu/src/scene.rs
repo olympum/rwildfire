@@ -960,6 +960,7 @@ pub(crate) struct StillContract {
     gradient_map_fallback: bool,
     denoiser_fallback: bool,
     writer_filter_defaults: bool,
+    known_optix_metadata: bool,
 }
 
 impl StillContract {
@@ -968,24 +969,35 @@ impl StillContract {
         gradient_map_fallback: false,
         denoiser_fallback: false,
         writer_filter_defaults: false,
+        known_optix_metadata: false,
     };
     const DENSITY_RADIUS_ZERO: Self = Self {
         density_radius_zero: true,
         gradient_map_fallback: false,
         denoiser_fallback: false,
         writer_filter_defaults: false,
+        known_optix_metadata: false,
     };
     pub(crate) const LINUX_CORPUS: Self = Self {
         density_radius_zero: true,
         gradient_map_fallback: true,
         denoiser_fallback: true,
         writer_filter_defaults: true,
+        known_optix_metadata: false,
     };
     const EXPLICIT_NO_DENOISING: Self = Self {
         density_radius_zero: true,
         gradient_map_fallback: false,
         denoiser_fallback: false,
         writer_filter_defaults: true,
+        known_optix_metadata: false,
+    };
+    const CPU_NO_DENOISING: Self = Self {
+        density_radius_zero: true,
+        gradient_map_fallback: false,
+        denoiser_fallback: false,
+        writer_filter_defaults: true,
+        known_optix_metadata: true,
     };
 }
 
@@ -1021,6 +1033,21 @@ pub fn parse_linux_corpus_still(xml: &str) -> Result<Scene, String> {
 /// filter defaults are accepted. The source XML is never rewritten.
 pub fn parse_explicit_no_denoising_still(xml: &str) -> Result<Scene, String> {
     parse_still(xml, StillContract::EXPLICIT_NO_DENOISING)
+}
+
+/// Resolve an unchanged input for a per-job CPU render whose user explicitly
+/// chose no denoising.
+///
+/// This extends parse_explicit_no_denoising_still with the one active request
+/// the explicit choice can safely supersede: OPTIX selected with valid
+/// ai_post_denoiser_only_for_cpu (absent, 0, or 1) and finite
+/// post_optix_denoiser_blend metadata. That metadata is known and ignored,
+/// because the job does not run a denoiser. OIDN, unknown selectors, malformed
+/// companion values, companion settings without a selector, and every other
+/// active unsupported feature still fail closed. The source XML is never
+/// rewritten, so accepting the metadata does not alter document bytes.
+pub fn parse_cpu_no_denoising_still(xml: &str) -> Result<Scene, String> {
+    parse_still(xml, StillContract::CPU_NO_DENOISING)
 }
 
 fn parse_still(xml: &str, contract: StillContract) -> Result<Scene, String> {
@@ -1306,6 +1333,15 @@ pub(crate) fn parse_still_root(
     }
     match n.attribute("ai_post_denoiser") {
         Some("NONE") => {
+            number(n, "post_optix_denoiser_blend", 0.0)?;
+        }
+        Some("OPTIX") if contract.known_optix_metadata => {
+            if !matches!(
+                n.attribute("ai_post_denoiser_only_for_cpu"),
+                None | Some("0" | "1")
+            ) {
+                return Err("invalid ai_post_denoiser_only_for_cpu".into());
+            }
             number(n, "post_optix_denoiser_blend", 0.0)?;
         }
         Some("OPTIX" | "OIDN") | None if contract.denoiser_fallback => {

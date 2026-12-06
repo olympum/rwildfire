@@ -1027,6 +1027,77 @@ fn explicit_no_denoising_contract_rejects_active_requests() {
 }
 
 #[test]
+fn cpu_no_denoising_choice_accepts_only_known_optix_metadata() {
+    use rwildfire_cpu::scene::{parse_cpu_no_denoising_still, parse_explicit_no_denoising_still};
+    let source = include_str!("../../../fixtures/neutral-fields.flame");
+    let optix = source.replace(" ai_post_denoiser=\"NONE\"", " ai_post_denoiser=\"OPTIX\"");
+    assert_ne!(source, optix);
+
+    // The ordinary and strict explicit contracts keep failing closed; only the
+    // per-job CPU no-denoising choice accepts the known active request.
+    assert!(parse(&optix).is_err());
+    assert!(parse_explicit_no_denoising_still(&optix).is_err());
+    let scene = parse_cpu_no_denoising_still(&optix).unwrap();
+    let first = RenderRequest::from_scene(&scene, 64, 48, 12, PREVIEW_SEED)
+        .resolve(&scene)
+        .unwrap()
+        .render()
+        .unwrap();
+    assert_eq!(first.len(), 64 * 48 * 3);
+    assert!(first.iter().any(|&channel| channel > 24));
+
+    // The CPU-only flag is known metadata; absent, 0, and 1 are accepted.
+    for flag in [
+        " ai_post_denoiser_only_for_cpu=\"0\"",
+        " ai_post_denoiser_only_for_cpu=\"1\"",
+        "",
+    ] {
+        let requested = optix.replace(" ai_post_denoiser_only_for_cpu=\"1\"", flag);
+        assert!(parse_cpu_no_denoising_still(&requested).is_ok(), "{flag:?}");
+    }
+    assert!(
+        parse_cpu_no_denoising_still(&optix.replace(" post_optix_denoiser_blend=\"0.11111\"", ""))
+            .is_ok(),
+        "the blend is optional known metadata"
+    );
+
+    // Unknown selectors, malformed companion values, and companion settings
+    // without a selector still fail closed.
+    for requested in [
+        optix.replace("OPTIX", "OIDN"),
+        optix.replace("OPTIX", "unknown"),
+        optix.replace(
+            "ai_post_denoiser_only_for_cpu=\"1\"",
+            "ai_post_denoiser_only_for_cpu=\"2\"",
+        ),
+        optix.replace(
+            "ai_post_denoiser_only_for_cpu=\"1\"",
+            "ai_post_denoiser_only_for_cpu=\"true\"",
+        ),
+        optix.replace("0.11111", "NaN"),
+        optix.replace("0.11111", "inf"),
+        optix.replace(" ai_post_denoiser=\"OPTIX\"", ""),
+        optix.replace("post_optix_denoiser_blend=", "post_optix_denoiser_unknown="),
+    ] {
+        assert_ne!(requested, optix);
+        assert!(
+            parse_cpu_no_denoising_still(&requested).is_err(),
+            "{requested}"
+        );
+    }
+
+    // An explicit NONE or an omitted selector remains usable under the choice.
+    assert!(parse_cpu_no_denoising_still(source).is_ok());
+    assert!(parse_cpu_no_denoising_still(
+        &source
+            .replace(" ai_post_denoiser=\"NONE\"", "")
+            .replace(" ai_post_denoiser_only_for_cpu=\"1\"", "")
+            .replace(" post_optix_denoiser_blend=\"0.11111\"", "")
+    )
+    .is_ok());
+}
+
+#[test]
 fn explicit_no_denoising_contract_accepts_java_writer_defaults_without_linux_fallbacks() {
     use rwildfire_cpu::scene::parse_explicit_no_denoising_still;
     let writer = include_str!("../../../fixtures/translation-only.flame").replacen(
