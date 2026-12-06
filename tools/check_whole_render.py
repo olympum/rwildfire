@@ -426,7 +426,11 @@ def check_cpu_no_denoising(jdk, runtime_cp, work):
     active = work / "explicit-optix.flame"
     active.write_text(xml.replace("<flame ", '<flame ai_post_denoiser="OPTIX" ', 1), encoding="utf-8")
     args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS)))
-    for tag, flame, mode in (("baseline", source, "--corpus"), ("explicit", active, "--cpu-no-denoising")):
+    for tag, flame, mode in (
+        ("baseline", source, "--corpus"),
+        ("explicit", active, "--cpu-no-denoising"),
+        ("repeat", active, "--cpu-no-denoising"),
+    ):
         home = work / f"cpu-{tag}.home"
         home.mkdir()
         subprocess.run([jdk["java"], "-Djava.awt.headless=true", f"-Duser.home={home}",
@@ -436,14 +440,15 @@ def check_cpu_no_denoising(jdk, runtime_cp, work):
                     "capture_whole_render", "--", str(active), str(work / "cpu-rust-explicit"),
                     *args, "--cpu-no-denoising"], cwd=oracle.ROOT, check=True, timeout=120)
     baseline = read_capture(work / "cpu-java-baseline", QUALITY, oversample=3, radius=0)
-    for tag in ("java", "rust"):
-        candidate = read_capture(work / f"cpu-{tag}-explicit", QUALITY, oversample=3, radius=0)
+    for tag in ("java-explicit", "java-repeat", "rust-explicit"):
+        candidate = read_capture(work / f"cpu-{tag}", QUALITY, oversample=3, radius=0)
         compare(baseline, candidate, f"explicit CPU {tag}")
-    print("explicit CPU capture: public OPTIX-metadata witness matched the pinned Java baseline", flush=True)
+    print(f"explicit CPU capture ({platform.system()} {platform.machine()}): "
+          "two fresh pinned Java captures and Rust matched public raster and decoded RGB", flush=True)
     return {"status": "exact", "fixture": "translation-only", "metadata": "OPTIX"}
 
 
-def check(source):
+def check(source, *, cpu_only=False):
     info = oracle.resolve_source(source)
     export = oracle.CACHE / info["export"]
     jdk = oracle.resolve_toolchain()
@@ -455,10 +460,12 @@ def check(source):
     classes.mkdir()
     probe = oracle.ROOT / "oracle/WholeRenderProbe.java"
     cp = oracle.classpath(export)
+    probes = [str(probe)]
+    if not cpu_only:
+        probes.append(str(oracle.ROOT / "oracle/DocumentInteropProbe.java"))
     subprocess.run([
         jdk["javac"], "-encoding", "ISO-8859-1", "-proc:none", "-cp", cp,
-        "-sourcepath", str(export / "src"), "-d", str(classes), str(probe),
-        str(oracle.ROOT / "oracle/DocumentInteropProbe.java"),
+        "-sourcepath", str(export / "src"), "-d", str(classes), *probes,
     ], check=True, timeout=600)
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     host = {"system": platform.system(), "machine": platform.machine()}
@@ -471,6 +478,10 @@ def check(source):
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
         "width": WIDTH, "height": HEIGHT, "quality": QUALITY, "scenes": {},
     }
+    if cpu_only:
+        print(f"explicit CPU oracle: upstream {info['upstream_commit']}, Java {jdk['java_version']}", flush=True)
+        check_cpu_no_denoising(jdk, runtime_cp, work)
+        return
     provenance["document_interop"] = check_document_interop(jdk, runtime_cp, work)
     if host["system"] == "Linux":
         provenance["explicit_cpu_capture"] = check_cpu_no_denoising(jdk, runtime_cp, work)
@@ -1347,8 +1358,9 @@ def check(source):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", nargs="?", type=Path, help="clean pinned JWildfire checkout")
+    parser.add_argument("--cpu-only", action="store_true", help="run only the public explicit CPU witness")
     args = parser.parse_args()
     try:
-        check(args.source)
+        check(args.source, cpu_only=args.cpu_only)
     except (oracle.OracleError, OSError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"check-whole-render: {exc}\n")
