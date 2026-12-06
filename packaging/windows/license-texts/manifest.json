@@ -94,7 +94,11 @@
         },
         {
           "text": "Copyright (c) 2013-2018 The Khronos Group Inc.",
-          "source": "khronos_api-3.1.0/api/xml/gl.xml:3"
+          "source": "khronos_api-3.1.0/api/xml/gl.xml:3 (Apache-2.0)"
+        },
+        {
+          "text": "Copyright (c) 2013-2018 The Khronos Group Inc.",
+          "source": "khronos_api-3.1.0/api/xml/wgl.xml:4 (Apache-2.0)"
         },
         {
           "text": "Copyright (c) 2013-2017 The Khronos Group Inc.",

@@ -6,7 +6,7 @@ if (-not $IsWindows -or $env:RUNNER_ARCH -ne 'X64' -or $env:GITHUB_ACTIONS -ne '
 }
 $commit = git rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $commit -ne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
-$tracked = git status --porcelain --untracked-files=no
+$tracked = git status --porcelain --untracked-files=all
 if ($LASTEXITCODE -ne 0 -or $tracked) { throw 'Expected a clean tracked checkout' }
 $bindings = @{}
 foreach ($line in Get-Content -LiteralPath 'packaging/windows/notice-inputs.txt') {
@@ -23,6 +23,11 @@ foreach ($path in $noticeInputs) {
     $blob = git rev-parse "HEAD:$path"
     if ($LASTEXITCODE -ne 0 -or $blob -cne $bindings[$path]) { throw "Regenerate Windows notices and bindings: $path" }
 }
+$lock = (Get-Content -LiteralPath 'Cargo.lock' -Raw).Replace([string][char]13 + [char]10, [string][char]10)
+$lockSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($lock))).ToLowerInvariant()
+if ("Cargo.lock SHA-256:     $lockSha" -cnotin (Get-Content -LiteralPath 'THIRD-PARTY-NOTICES.txt')) {
+    throw 'Windows notices do not correspond to this Cargo.lock'
+}
 $output = 'artifacts/windows-portable'
 if (Test-Path -LiteralPath $output) { throw 'Package output already exists' }
 New-Item -ItemType Directory -Path "$output/download", "$output/stage" | Out-Null
@@ -34,19 +39,30 @@ cargo --config 'target.x86_64-pc-windows-msvc.rustflags=["-C","target-feature=+c
 if ($LASTEXITCODE -ne 0) { throw 'Locked release build failed' }
 $exe = 'rwildfire-desktop.exe'
 Copy-Item -LiteralPath "$output/build/$target/release/$exe" -Destination "$output/stage/$exe"
-$documents = @('README.md', 'LICENSE', 'LICENSE-APACHE-2.0', 'LICENSE-FASTNOISE', 'NOTICE.md', 'THIRD-PARTY-NOTICES.txt', 'SOURCE.txt')
+$documents = @('README.md', 'LICENSE', 'LICENSE-APACHE-2.0', 'LICENSE-FASTNOISE', 'LICENSE-LGPL-2.1', 'NOTICE.md', 'THIRD-PARTY-NOTICES.txt', 'SOURCE.txt')
 foreach ($file in $documents | Where-Object { $_ -ne 'SOURCE.txt' }) {
     Copy-Item -LiteralPath $file -Destination "$output/stage/$file"
 }
 $sourceZip = 'rwildfire-source.zip'
-git archive --format=zip --prefix=rwildfire/ --output="$output/download/$sourceZip" $commit
+git -c core.autocrlf=false archive --format=zip --prefix=rwildfire/ --output="$output/download/$sourceZip" $commit
 if ($LASTEXITCODE -ne 0) { throw 'Source snapshot creation failed' }
+Expand-Archive -LiteralPath "$output/download/$sourceZip" -DestinationPath "$output/source-check"
+foreach ($path in $noticeInputs + @('LICENSE', 'LICENSE-LGPL-2.1', 'scripts/package-windows-portable.ps1', 'docs/windows-notices.md')) {
+    $expectedBlob = git rev-parse "HEAD:$path"
+    if ($LASTEXITCODE -ne 0) { throw "Could not identify source input: $path" }
+    $archivedBlob = git hash-object --no-filters "$output/source-check/rwildfire/$path"
+    if ($LASTEXITCODE -ne 0 -or $archivedBlob -cne $expectedBlob) { throw "Source snapshot differs from Git: $path" }
+}
+Write-Host 'Project source snapshot verified against committed inputs'
+$sourceHash = (Get-FileHash -LiteralPath "$output/download/$sourceZip" -Algorithm SHA256).Hash.ToLowerInvariant()
 $rustc = @(rustc -Vv)
 if ($LASTEXITCODE -ne 0) { throw 'Could not identify Rust toolchain' }
 @"
 Source commit: $commit
 Project source: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/tree/$commit
-Download $sourceZip beside this ZIP in the same workflow artifact.
+Project source snapshot created alongside this runner-local ZIP: $sourceZip
+Project source ZIP SHA-256: $sourceHash
+Dependency sources are separately resolved from Cargo.lock. This ZIP is not cleared for distribution.
 See docs/windows-notices.md in that source archive for the locked rebuild.
 
 Compiler:
@@ -75,7 +91,6 @@ $version = & "$output/extracted/$exe" --version
 if ($LASTEXITCODE -ne 0 -or $version -notmatch '^rwildfire-desktop [0-9]+[.][0-9]+[.][0-9]+$') { throw 'Packaged executable version smoke failed' }
 Write-Host "Extracted Windows executable: $version"
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-$sourceHash = (Get-FileHash -LiteralPath "$output/download/$sourceZip" -Algorithm SHA256).Hash.ToLowerInvariant()
 @("$hash  rwildfire-desktop-windows-x64.zip", "$sourceHash  $sourceZip") | Set-Content -Encoding ascii "$output/download/SHA256SUMS"
 [ordered]@{
     commit = $commit
@@ -85,10 +100,11 @@ $sourceHash = (Get-FileHash -LiteralPath "$output/download/$sourceZip" -Algorith
     target = $target
     version = $version
     pe_imports = $imports
-    cargo_lock_sha256 = (Get-FileHash -LiteralPath Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant()
+    cargo_lock_lf_sha256 = $lockSha
     zip_sha256 = $hash
     interactive_windows_tested = $false
     source_zip_sha256 = $sourceHash
     rustc = $rustc
+    distribution_reviewed = $false
     release_eligible = $false
 } | ConvertTo-Json | Set-Content -Encoding utf8 "$output/download/provenance.json"
