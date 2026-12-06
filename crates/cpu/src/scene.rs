@@ -187,11 +187,28 @@ pub struct Transform {
     pub(crate) affine_yz_zx: [[f64; 6]; 2],
     pub(crate) post: [[f64; 6]; 3],
     pub variations: Vec<Variation>,
+    pub(crate) affine_weight: Option<AffineWeight>,
     pub(crate) simplex_amount: Option<SimplexAmount>,
     pub(crate) cellular_color: Option<CellularColor>,
     pub(crate) cubic_color: Option<CubicColor>,
     pub(crate) attractor: Option<crate::strange_attractor::Attractor>,
 }
+pub(crate) struct AffineWeight {
+    pub(crate) sample: fn([f64; 3], i32, f64) -> f64,
+    pub(crate) seed: i32,
+    pub(crate) frequency: f64,
+    pub(crate) amount: f64,
+    pub(crate) color: f64,
+    pub(crate) jitter: f64,
+    pub(crate) eclipse_shift: f64,
+}
+
+impl AffineWeight {
+    pub(crate) fn at(&self, point: [f64; 3]) -> f64 {
+        (self.sample)(point, self.seed, self.frequency)
+    }
+}
+
 pub(crate) struct CellularColor {
     pub(crate) scale: f64,
     pub(crate) seed: i32,
@@ -1971,6 +1988,26 @@ fn read_layer(
                             || ATTRACTOR_FIXED.iter().any(|&(known, _)| key == known)));
                 }
                 if key.starts_with("wfield_") {
+                    if matches!(
+                        c.attribute("wfield_type"),
+                        Some("VALUE_NOISE" | "PERLIN_NOISE")
+                    ) {
+                        return Ok(matches!(
+                            key,
+                            "wfield_type"
+                                | "wfield_input"
+                                | "wfield_noise_seed"
+                                | "wfield_noise_frequency"
+                                | "wfield_var_amount_intensity"
+                                | "wfield_color_intensity"
+                                | "wfield_jitter_intensity"
+                                | "wfield_var_param1_intensity"
+                                | "wfield_var_param1_var_name"
+                                | "wfield_var_param1_param_name"
+                                | "wfield_var_param2_intensity"
+                                | "wfield_var_param3_intensity"
+                        ));
+                    }
                     if !is_final && c.attribute("wfield_type") == Some("SIMPLEX_FRACTAL_NOISE") {
                         return match key {
                             "wfield_type"
@@ -3118,6 +3155,72 @@ fn read_layer(
         } else {
             DrawMode::Normal
         };
+        let affine_weight = match c.attribute("wfield_type") {
+            Some("VALUE_NOISE" | "PERLIN_NOISE") => {
+                if is_final
+                    || !diffuse_color
+                    || c.attribute("wfield_input").unwrap_or("AFFINE") != "AFFINE"
+                    || !variations.iter().all(|v| v.kind.is_ordinary())
+                {
+                    return Err("Value/Perlin weighting requires AFFINE input on a diffuse ordinary xform without pre/post variations".into());
+                }
+                let frequency = number(c, "wfield_noise_frequency", 1.0)?;
+                if !(frequency as f32).is_finite() {
+                    return Err("weighting noise frequency must fit Java float".into());
+                }
+                if number(c, "wfield_var_param2_intensity", 0.0)? != 0.0
+                    || number(c, "wfield_var_param3_intensity", 0.0)? != 0.0
+                {
+                    return Err(
+                        "Value/Perlin weighting supports only parameter slot 1 (eclipse.shift)"
+                            .into(),
+                    );
+                }
+                let eclipse_shift = number(c, "wfield_var_param1_intensity", 0.0)?;
+                if eclipse_shift != 0.0
+                    && (c.attribute("wfield_var_param1_var_name") != Some("eclipse")
+                        || c.attribute("wfield_var_param1_param_name") != Some("shift")
+                        || !variations
+                            .iter()
+                            .any(|v| matches!(v.kind, VariationKind::Eclipse { .. })))
+                {
+                    return Err("active weighting parameter slot 1 requires an eclipse variation and parameter shift".into());
+                }
+                let amount = number(c, "wfield_var_amount_intensity", 0.0)?;
+                // Only admit weighted amounts on kernels that use the runtime amount,
+                // rather than caching a function of the original amount during init.
+                if amount.abs() > 1e-8
+                    && !variations.iter().all(|v| {
+                        matches!(
+                            v.kind,
+                            VariationKind::Linear3D | VariationKind::Eclipse { .. }
+                        )
+                    })
+                {
+                    return Err(
+                        "Value/Perlin amount weighting is not supported for this variation".into(),
+                    );
+                }
+                Some(AffineWeight {
+                    sample: if c.attribute("wfield_type") == Some("VALUE_NOISE") {
+                        crate::value_noise::value
+                    } else {
+                        crate::perlin_noise::perlin
+                    },
+                    seed: c
+                        .attribute("wfield_noise_seed")
+                        .unwrap_or("1337")
+                        .parse()
+                        .map_err(|_| "invalid weighting noise seed")?,
+                    frequency,
+                    amount,
+                    color: number(c, "wfield_color_intensity", 0.0)?,
+                    jitter: number(c, "wfield_jitter_intensity", 0.0)?,
+                    eclipse_shift,
+                })
+            }
+            _ => None,
+        };
         let simplex_amount = if c.attribute("wfield_type") == Some("SIMPLEX_FRACTAL_NOISE") {
             if !matches!(
                 variations.as_slice(),
@@ -3229,6 +3332,7 @@ fn read_layer(
             affine_yz_zx,
             post,
             variations,
+            affine_weight,
             simplex_amount,
             cellular_color,
             cubic_color,

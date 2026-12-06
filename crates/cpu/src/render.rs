@@ -590,6 +590,10 @@ impl Point {
         let [mut ax, mut ay, mut az] = variation_state
             .affine
             .apply([self.x, self.y, self.z], [&t.affine, yz, zx]);
+        let affine_weight = t
+            .affine_weight
+            .as_ref()
+            .map(|field| (field, field.at([ax, ay, az])));
         let color_weight = t.cellular_color.as_ref().map(|field| {
             let value = crate::cellular_noise::distance2(
                 [ax, ay, az],
@@ -690,6 +694,11 @@ impl Point {
         let mut z = 0.0;
         for variation in &t.variations {
             let mut amount = variation.amount;
+            if let Some((field, value)) = affine_weight {
+                if field.amount.abs() > 1e-8 && value.abs() > 1e-8 {
+                    amount *= 1.0 + value * field.amount;
+                }
+            }
             if let Some(field) = &t.simplex_amount {
                 if field.intensity.abs() > 1e-8 {
                     let value = crate::simplex_noise::fbm(
@@ -1008,7 +1017,12 @@ impl Point {
                     x += amount * radius * crate::fast_sin::sin(a);
                     y += amount * radius * crate::fast_sin::cos(a);
                 }
-                VariationKind::Eclipse { shift } => {
+                VariationKind::Eclipse { mut shift } => {
+                    if let Some((field, value)) = affine_weight {
+                        if field.eclipse_shift.abs() > 1e-8 {
+                            shift = (shift * (1.0 + value * field.eclipse_shift)).clamp(-2.0, 2.0);
+                        }
+                    }
                     if ay.abs() <= amount {
                         let radius = crate::fast_sqrt::sqrt(amount * amount - ay * ay);
                         if ax.abs() <= radius {
@@ -1727,6 +1741,17 @@ impl Point {
         }
         [self.x, self.y, self.z] = variation_state.post.apply([x, y, z], t.post.each_ref());
         self.color = color_weight.map_or(color, |factor| color * factor);
+        if let Some((field, value)) = affine_weight {
+            if field.jitter.abs() > 1e-8 {
+                let scale = field.jitter * 0.1;
+                self.x += field.at([self.x, self.y, self.z]) * scale;
+                self.y += field.at([self.y, self.x, self.z]) * scale;
+                self.z += field.at([self.z, self.x, self.y]) * scale;
+            }
+            if field.color.abs() > 1e-8 {
+                self.color *= 1.0 + value * (field.color * 0.1);
+            }
+        }
         // The current scene parser only admits default material and speed.
         self.material *= 0.5;
         if t.diffuse_color {
