@@ -14,7 +14,7 @@ const DRAFT_DELAY: Duration = Duration::from_millis(100);
 #[cfg(target_os = "linux")]
 const PLATFORM: &str = "Linux X11";
 #[cfg(target_os = "windows")]
-const PLATFORM: &str = "Windows x64";
+const PLATFORM: &str = "Windows";
 
 pub(crate) fn run(document: Option<OpenDocument>) -> eframe::Result {
     eframe::run_native(
@@ -609,7 +609,7 @@ impl Editor {
                     response.interact_pointer_pos()
                 };
                 if let Some(point) = point {
-                    if drag.move_to([point.x, point.y]) && !stopped {
+                    if drag.move_to([point.x, point.y]) && !stopped && preview::RENDER_SUPPORTED {
                         self.worker.cancel();
                         self.draft_due = Some(Instant::now() + DRAFT_DELAY);
                         self.status = PreviewStatus::Queued;

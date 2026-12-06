@@ -33,8 +33,8 @@ enabled.
 
 Windows x64 uses the same editor modules with eframe features `glow` and
 `default_fonts` (no x11, Wayland, system fonts, or wgpu). The CPU renderer
-keeps its pinned Linux corpus contract. On Windows, `preview.rs` returns an
-explicit unavailable error and the UI reports it; it does not substitute a
+keeps its pinned Linux corpus contract. On Windows, the editor reports preview as unavailable without queuing a render.
+It does not substitute a
 different numeric or rendering path. This is a build slice, not renderer
 parity: the hosted Windows job compiles and tests the portable editor and
 document contracts, but no Windows GUI, GPU driver, or rendered pixels have

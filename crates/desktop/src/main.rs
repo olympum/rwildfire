@@ -20,7 +20,7 @@ Options:
       --version  Print version";
 
 #[cfg(target_os = "windows")]
-const HELP: &str = "Native Windows x64 flame editor prototype.
+const HELP: &str = "Native Windows flame editor prototype.
 
 Usage: rwildfire-desktop.exe [--] [FLAME]
 
