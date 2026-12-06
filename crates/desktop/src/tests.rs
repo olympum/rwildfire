@@ -2,14 +2,14 @@
 use crate::document::{Drag, OpenDocument};
 use crate::preview::{self, Snapshot};
 use rwildfire_flame_document::{FlameDocument, TransformId};
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use std::cell::Cell;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 const ORDINARY: &str = include_str!("../../../fixtures/translation-only.flame");
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const SOLID: &str = include_str!("../../../fixtures/solid-waves22.flame");
 
 #[test]
@@ -48,20 +48,18 @@ fn one_drag_edits_only_translation_tokens_and_one_undo_restores_the_source() {
 }
 
 #[test]
-fn save_copy_never_overwrites_same_path_existing_file_or_symlink() {
+fn save_copy_never_overwrites_same_path_or_existing_file() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source.flame");
     let existing = dir.path().join("existing.flame");
-    let alias = dir.path().join("alias.flame");
     fs::write(&source, ORDINARY).unwrap();
     fs::write(&existing, b"unrelated").unwrap();
-    std::os::unix::fs::symlink(&existing, &alias).unwrap();
     let mut file = OpenDocument::open(source.clone()).unwrap();
     assert!(file
         .document
         .translate(TransformId::ordinary(0), 0.5, 0.)
         .unwrap());
-    for path in [&source, &existing, &alias] {
+    for path in [&source, &existing] {
         assert_eq!(
             file.save_copy(path).unwrap_err().kind(),
             std::io::ErrorKind::AlreadyExists
@@ -69,10 +67,24 @@ fn save_copy_never_overwrites_same_path_existing_file_or_symlink() {
         assert!(file.dirty(), "failed write cleared the dirty marker");
     }
     assert_eq!(fs::read_to_string(source).unwrap(), ORDINARY);
-    assert_eq!(fs::read(existing).unwrap(), b"unrelated");
-    assert!(alias.is_symlink());
+    assert_eq!(fs::read(&existing).unwrap(), b"unrelated");
+
+    // A symlink is another existing destination and must stay untouched.
+    #[cfg(unix)]
+    {
+        let alias = dir.path().join("alias.flame");
+        std::os::unix::fs::symlink(&existing, &alias).unwrap();
+        assert_eq!(
+            file.save_copy(&alias).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert!(file.dirty(), "failed write cleared the dirty marker");
+        assert!(alias.is_symlink());
+        assert_eq!(fs::read(&existing).unwrap(), b"unrelated");
+    }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn ordinary_and_solid_previews_use_the_edited_snapshot() {
     for (xml, dimensions) in [
@@ -107,6 +119,7 @@ fn ordinary_and_solid_previews_use_the_edited_snapshot() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn linux_preview_accepts_java_writer_filter_defaults_not_other_thresholds() {
     let attributed = ORDINARY.replacen(
@@ -120,7 +133,7 @@ fn linux_preview_accepts_java_writer_filter_defaults_not_other_thresholds() {
     assert!(rwildfire_cpu::scene::parse(&attributed).is_err());
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn solid_cpu_backend_can_stop_during_sampling() {
     let seen = Cell::new(0);
@@ -132,4 +145,18 @@ fn solid_cpu_backend_can_stop_during_sampling() {
         rwildfire_cpu::render_solid_preview(SOLID, cancel_during_work).unwrap_err(),
         "render cancelled"
     );
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_preview_reports_the_linux_renderer_boundary() {
+    let document = FlameDocument::open(ORDINARY).unwrap();
+    let error = match preview::render(
+        Snapshot::new(&document, Path::new("demo.flame")),
+        &AtomicBool::new(false),
+    ) {
+        Ok(_) => panic!("Windows preview unexpectedly rendered"),
+        Err(error) => error,
+    };
+    assert_eq!(error, preview::UNAVAILABLE_REASON);
 }
