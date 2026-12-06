@@ -1,7 +1,7 @@
 # Windows x64 package notices (generation candidate)
 
 The Windows CI package includes these notices and creates a separate project
-source ZIP from the exact built commit. The archives remain runner-local
+source archive from the exact built commit and its locked Cargo dependencies. The archives remain runner-local
 pending distribution review. Neither archive includes private projects or
 renders.
 
@@ -14,14 +14,13 @@ directory, and run:
 
 ```powershell
 rustup target add x86_64-pc-windows-msvc
-cargo fetch --locked --target x86_64-pc-windows-msvc
 cargo --config 'target.x86_64-pc-windows-msvc.rustflags=["-C","target-feature=+crt-static"]' build --offline --locked --release -p rwildfire-desktop --target x86_64-pc-windows-msvc
 ```
 
-Cargo obtains the exact dependency versions and checksums from `Cargo.lock`
-using crates.io. The project archive contains the build scripts, manifest,
-lockfile, and project sources, not a local Cargo registry. No Java tools are
-needed to build the editor; pinned Java is only for parity validation.
+The archive includes the vendored crate inputs and a relative Cargo source
+configuration. CI builds the executable from the extracted archive with an
+empty Cargo home. Install the Rust and Microsoft build tools before going
+offline. Java is needed only for parity validation.
 
 ## What is here
 
