@@ -148,7 +148,12 @@ Acosh’s seeded sign choice.
 conditional preserve-Z under camera pitch.
 
 `dc-carpet` exercises direct palette color, the second affine application,
-and conditional preserve-Z.
+and conditional preserve-Z. `dc-cylinder2` exercises its four cached seeded
+draws at initialization, two ordered draws per evaluation, and direct palette
+color from the updated output coordinates. `foci` exercises the ordinary
+orbit and `affine-perlin-cylinder` combines Foci with the direct-color
+cylinder under amount weighting. `csin-final` checks final-transform
+raster and pixels, not bitwise transcendental coordinates or orbit feedback.
 
 `affine3d` exercises both Java shear paths, three-axis rotation and translation,
 signed scaling, parameter defaults, and additive composition with Linear3D under

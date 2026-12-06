@@ -352,6 +352,14 @@ pub enum VariationKind {
     DcCarpet {
         origin: f64,
     },
+    DcCylinder2 {
+        offset: f64,
+        angle: f64,
+        scale: f64,
+        x: f64,
+        y: f64,
+        blur: f64,
+    },
     Waves2 {
         sx: f64,
         sy: f64,
@@ -466,6 +474,10 @@ pub enum VariationKind {
     Julia3D {
         power: i32,
     },
+    Foci,
+    CSin {
+        stretch: f64,
+    },
     Eclipse {
         shift: f64,
     },
@@ -534,6 +546,7 @@ impl VariationKind {
             | Self::Diamond
             | Self::Popcorn
             | Self::Blur
+            | Self::CSin { .. }
             | Self::Eclipse { .. }
             | Self::Elliptic { .. }
             | Self::Inversion { .. }
@@ -544,6 +557,7 @@ impl VariationKind {
             | Self::Affine3D(_)
             | Self::StrangeAttractor
             | Self::ZeroDcPerlin
+            | Self::DcCylinder2 { .. }
             | Self::Xerf
             | Self::Glynnia
             | Self::Mobius { .. }
@@ -568,7 +582,8 @@ impl VariationKind {
             | Self::PreSpherical
             | Self::Line { .. }
             | Self::Blur3D
-            | Self::Julia3D { .. } => false,
+            | Self::Julia3D { .. }
+            | Self::Foci => false,
         }
     }
 
@@ -610,6 +625,7 @@ impl VariationKind {
             Self::Glynnia => "glynnia",
             Self::WaveBlur { .. } => "waveblur_wf",
             Self::DcCarpet { .. } => "dc_carpet",
+            Self::DcCylinder2 { .. } => "dc_cylinder2",
             Self::Waves2Radial { .. } => "waves2_radial",
             Self::Waves22(_) | Self::PreWaves22(_) => "waves22",
             Self::Waves3(_) => "waves3",
@@ -645,6 +661,8 @@ impl VariationKind {
             Self::Crop { post: true, .. } => "post_crop",
             Self::Julia3D { .. } => "julia3D",
             Self::JuliaN { .. } => "julian",
+            Self::Foci => "foci",
+            Self::CSin { .. } => "csin",
             Self::Eclipse { .. } => "eclipse",
             Self::Elliptic { .. } => "elliptic",
         }
@@ -1802,6 +1820,13 @@ fn read_layer(
                 "waveblur_wf_color_offset",
                 "dc_carpet",
                 "dc_carpet_origin",
+                "dc_cylinder2",
+                "dc_cylinder2_offset",
+                "dc_cylinder2_angle",
+                "dc_cylinder2_scale",
+                "dc_cylinder2_x",
+                "dc_cylinder2_y",
+                "dc_cylinder2_blur",
                 "waves2_radial",
                 "waves2_radial_w2r_scalex",
                 "waves2_radial_w2r_scaley",
@@ -1960,6 +1985,9 @@ fn read_layer(
                 "julian",
                 "julian_power",
                 "julian_dist",
+                "foci",
+                "csin",
+                "csin_stretch",
                 "eclipse",
                 "eclipse_shift",
                 "elliptic",
@@ -2223,6 +2251,9 @@ fn read_layer(
         {
             return Err("separation parameters require a separation variation".into());
         }
+        if c.attribute("csin").is_none() && c.attribute("csin_stretch").is_some() {
+            return Err("csin_stretch requires a csin variation".into());
+        }
         if c.attribute("eclipse").is_none() && c.attribute("eclipse_shift").is_some() {
             return Err("eclipse_shift requires an eclipse variation".into());
         }
@@ -2400,6 +2431,17 @@ fn read_layer(
                 ][..],
             ),
             ("dc_carpet", &["dc_carpet_origin"][..]),
+            (
+                "dc_cylinder2",
+                &[
+                    "dc_cylinder2_offset",
+                    "dc_cylinder2_angle",
+                    "dc_cylinder2_scale",
+                    "dc_cylinder2_x",
+                    "dc_cylinder2_y",
+                    "dc_cylinder2_blur",
+                ][..],
+            ),
             (
                 "waves2_radial",
                 &[
@@ -2913,6 +2955,14 @@ fn read_layer(
                 "dc_carpet" => VariationKind::DcCarpet {
                     origin: number(c, "dc_carpet_origin", 1.0)?,
                 },
+                "dc_cylinder2" => VariationKind::DcCylinder2 {
+                    offset: number(c, "dc_cylinder2_offset", 0.0)?,
+                    angle: number(c, "dc_cylinder2_angle", 0.0)?,
+                    scale: number(c, "dc_cylinder2_scale", 0.5)?,
+                    x: number(c, "dc_cylinder2_x", 0.125)?,
+                    y: number(c, "dc_cylinder2_y", 0.125)?,
+                    blur: number(c, "dc_cylinder2_blur", 1.0)?,
+                },
                 "waves2_radial" => VariationKind::Waves2Radial {
                     scales: [
                         number(c, "waves2_radial_w2r_scalex", 0.1)?,
@@ -3000,6 +3050,15 @@ fn read_layer(
                         zero: ((zero.abs() + 0.5).copysign(zero) as i32) > 0,
                     }
                 }
+                "foci" => VariationKind::Foci,
+                "csin" => {
+                    if !is_final {
+                        return Err("csin is supported only in final transforms".into());
+                    }
+                    VariationKind::CSin {
+                        stretch: number(c, "csin_stretch", 1.5)?,
+                    }
+                }
                 "eclipse" => VariationKind::Eclipse {
                     shift: number(c, "eclipse_shift", 0.1)?.clamp(-2.0, 2.0),
                 },
@@ -3077,6 +3136,14 @@ fn read_layer(
             return Err(format!(
                 "{name}_fx_priority requires a supported {name} variation"
             ));
+        }
+        if variations
+            .iter()
+            .filter(|v| matches!(v.kind, VariationKind::DcCylinder2 { .. }))
+            .count()
+            > 1
+        {
+            return Err("dc_cylinder2 supports at most one instance per transform".into());
         }
         if variations
             .iter()
@@ -3193,7 +3260,10 @@ fn read_layer(
                     && !variations.iter().all(|v| {
                         matches!(
                             v.kind,
-                            VariationKind::Linear3D | VariationKind::Eclipse { .. }
+                            VariationKind::Linear3D
+                                | VariationKind::Eclipse { .. }
+                                | VariationKind::DcCylinder2 { .. }
+                                | VariationKind::Foci
                         )
                     })
                 {

@@ -446,7 +446,7 @@ def check(source):
     }
     provenance["document_interop"] = check_document_interop(jdk, runtime_cp, work)
     scenes = {name: export / "resources/flames" / (name + ".flame") for name in SCENES}
-    for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "legacy-mitchell", "legacy-mitchell-smooth", "legacy-gaussian", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "zero-radius-sinepow", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank", "preserve-z", "elliptic", "pre-blur", "mobius-dragon", "smooth-palette", "post-stages", "hole-shapes", "w-boundary", "orbit-recovery", "complex-branches", "crop-hide-carry", "background-swirl", "waves22", "dc-carpet", "waves2-radial", "bwraps7", "pre-waves22", "bipolar-ejulia", "waveblur", "lazysusan", "weighted-rhodonea", "circlize-modulus", "cellular-color", "cubic-color"):
+    for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "legacy-mitchell", "legacy-mitchell-smooth", "legacy-gaussian", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "zero-radius-sinepow", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank", "preserve-z", "elliptic", "pre-blur", "mobius-dragon", "smooth-palette", "post-stages", "hole-shapes", "w-boundary", "orbit-recovery", "complex-branches", "crop-hide-carry", "background-swirl", "waves22", "dc-carpet", "dc-cylinder2", "waves2-radial", "bwraps7", "pre-waves22", "bipolar-ejulia", "waveblur", "lazysusan", "weighted-rhodonea", "circlize-modulus", "cellular-color", "cubic-color"):
         if name in ("complex-branches", "pre-waves22", "bipolar-ejulia") and not linux_x86_64:
             provenance["conditional_checks"][name] = "not_applicable"
             print(f"{name}: not applicable outside Linux x86-64", flush=True)
@@ -476,7 +476,18 @@ def check(source):
         scene.write_bytes((oracle.ROOT / "fixtures/image-backdrop.flame").read_bytes())
         write_backdrop(directory / "backdrop.png", *dimensions, rgba=rgba)
         scenes[name] = scene
-    scenes["eclipse"] = oracle.ROOT / "fixtures/eclipse.flame"
+    for name in ("eclipse", "foci", "csin-final"):
+        scenes[name] = oracle.ROOT / f"fixtures/{name}.flame"
+    combined = scenes["dc-cylinder2"].read_text(encoding="utf-8")
+    marker = '<xform dc_cylinder2='
+    if combined.count(marker) != 1:
+        raise oracle.OracleError("expected one direct-color cylinder control")
+    weighted_cylinder = work / "affine-perlin-cylinder.flame"
+    weighted_cylinder.write_text(combined.replace(marker,
+        '<xform foci="0.16" wfield_type="PERLIN_NOISE" wfield_input="AFFINE" '
+        'wfield_noise_seed="932" wfield_noise_frequency="1.7" '
+        'wfield_var_amount_intensity="0.8" dc_cylinder2='), encoding="utf-8")
+    scenes["affine-perlin-cylinder"] = weighted_cylinder
     base = scenes["chaos-transitions"].read_text(encoding="utf-8")
     weights = {
         "affine-value-amount": ("VALUE_NOISE", "var_amount"),
@@ -610,8 +621,8 @@ def check(source):
                 if control[2] != a[2] or control[0] == a[0] or control[1] == a[1]:
                     raise oracle.OracleError(f"{tag} must change raster colors and pixels, not hit totals")
                 record["runs"][tag]["input_sha256"] = oracle.sha256_file(control_path)
-        if name in weights:
-            effect = weights[name][1]
+        if name in weights or name == "affine-perlin-cylinder":
+            effect = weights[name][1] if name in weights else "var_amount"
             text = scene.read_text(encoding="utf-8")
             key = f'wfield_{effect}_intensity'
             if text.count(f'{key}="0.8"') != 1:

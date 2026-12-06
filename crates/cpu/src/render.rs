@@ -60,6 +60,22 @@ impl<const N: usize> BlurState<N> {
     }
 }
 
+struct DcCylinder2State {
+    draws: [f64; 4],
+    index: usize,
+    ldcs: f64,
+}
+
+impl DcCylinder2State {
+    fn new(scale: f64, rng: &mut Marsaglia) -> Self {
+        Self {
+            draws: std::array::from_fn(|_| rng.next()),
+            index: 0,
+            ldcs: 1.0 / if scale == 0.0 { 10e-6 } else { scale },
+        }
+    }
+}
+
 struct NBlurGeometry {
     mid: f64,
     edge_tangent: f64,
@@ -146,6 +162,7 @@ struct VariationState {
     affine: AffinePath,
     post: AffinePath,
     blur3d: Option<BlurState<4>>,
+    dc_cylinder2: Option<DcCylinder2State>,
     radial_blur: Option<BlurState<4>>,
     nblur: Option<NBlurGeometry>,
     pre_blur: Option<BlurState<6>>,
@@ -174,6 +191,9 @@ impl VariationState {
                     state.nblur = Some(NBlurGeometry::new(edges, highlight, linear));
                 }
                 VariationKind::Blur3D => state.blur3d = Some(BlurState::new(rng)),
+                VariationKind::DcCylinder2 { scale, .. } => {
+                    state.dc_cylinder2 = Some(DcCylinder2State::new(scale, rng));
+                }
                 VariationKind::RadialBlur { .. } => state.radial_blur = Some(BlurState::new(rng)),
                 VariationKind::PreBlur => state.pre_blur = Some(BlurState::new(rng)),
                 _ => {}
@@ -1040,6 +1060,40 @@ impl Point {
                     }
                     y += amount * ay;
                 }
+                VariationKind::Foci => {
+                    // FociFunc uses MathLib.exp/sin/cos, i.e. the pinned fast
+                    // math backend. An early return skips this variation only.
+                    let expx = crate::fast_ejulia::exp(ax) * 0.5;
+                    let expnx = 0.25 / expx;
+                    if expx <= 1.0e-300 || expnx <= 1.0e-300 {
+                        continue;
+                    }
+                    let siny = crate::fast_sin::sin(ay);
+                    let cosy = crate::fast_sin::cos(ay);
+                    let denom = expx + expnx - cosy;
+                    if denom != 0.0 {
+                        let scale = amount / denom;
+                        x += (expx - expnx) * scale;
+                        y += siny * scale;
+                        if preserve_z {
+                            z += amount * az;
+                        }
+                    }
+                }
+                VariationKind::CSin { stretch } => {
+                    // CSinFunc calls Complex.Sin, which uses java.lang.Math
+                    // rather than the fast math backend.
+                    let re = ax * stretch;
+                    let im = ay * stretch;
+                    let e = im.exp();
+                    let er = 1.0 / e;
+                    let sinh = 0.5 * (e - er);
+                    let cosh = sinh + er;
+                    let out_re = re.sin() * cosh;
+                    let out_im = re.cos() * sinh;
+                    x += amount * out_re;
+                    y += amount * out_im;
+                }
                 VariationKind::Elliptic { mirror } => {
                     let safe_sqrt = |v| {
                         if v < 1.0e-300 {
@@ -1356,6 +1410,32 @@ impl Point {
                     x += amount * (a * u + c * v + tx);
                     y += amount * (b * u + d * v + ty);
                     color = (color * 0.5 * (1.0 + h) + xor * (1.0 - h) * 0.5).abs() % 1.0;
+                }
+                VariationKind::DcCylinder2 {
+                    offset,
+                    angle,
+                    scale: _,
+                    x: px,
+                    y: py,
+                    blur,
+                } => {
+                    let state = variation_state
+                        .dc_cylinder2
+                        .as_mut()
+                        .expect("initialized dc_cylinder2 state");
+                    let a = rng.next() * std::f64::consts::TAU;
+                    let sr = crate::fast_sin::sin(a);
+                    let cr = crate::fast_sin::cos(a);
+                    let [r0, r1, r2, r3] = state.draws;
+                    let rr = blur * (r0 + r1 + r2 + r3 - 2.0);
+                    state.draws[state.index] = rng.next();
+                    state.index = (state.index + 1) & 3;
+                    x += amount * crate::fast_sin::sin(ax + rr * sr) * px;
+                    y += rr * ay * py;
+                    z += amount * crate::fast_sin::cos(ax + rr * cr);
+                    let dot =
+                        crate::fast_sin::cos(angle) * x + crate::fast_sin::sin(angle) * y + offset;
+                    color = (0.5 * (state.ldcs * dot + 1.0)).abs() % 1.0;
                 }
                 VariationKind::Waves2Radial {
                     scales: [sx, sy],
