@@ -17,7 +17,9 @@ foreach ($line in Get-Content -LiteralPath 'packaging/windows/notice-inputs.txt'
 }
 $manifests = @(git ls-files -- Cargo.toml ':(glob)**/Cargo.toml')
 if ($LASTEXITCODE -ne 0) { throw 'Could not enumerate Cargo manifests' }
-$noticeInputs = $manifests + @('Cargo.lock', 'THIRD-PARTY-NOTICES.txt')
+$noticeFiles = @(git ls-files -- packaging/windows scripts/generate-windows-notices | Where-Object { $_ -ne 'packaging/windows/notice-inputs.txt' })
+if ($LASTEXITCODE -ne 0) { throw 'Could not enumerate notice inputs' }
+$noticeInputs = $manifests + $noticeFiles + @('Cargo.lock', 'THIRD-PARTY-NOTICES.txt')
 if ($bindings.Count -ne $noticeInputs.Count) { throw 'Windows notice input set is stale' }
 foreach ($path in $noticeInputs) {
     $blob = git rev-parse "HEAD:$path"
@@ -44,7 +46,7 @@ foreach ($file in $documents | Where-Object { $_ -ne 'SOURCE.txt' }) {
     Copy-Item -LiteralPath $file -Destination "$output/stage/$file"
 }
 $sourceZip = 'rwildfire-source.zip'
-git -c core.autocrlf=false archive --format=zip --prefix=rwildfire/ --output="$output/download/$sourceZip" $commit
+git -c core.autocrlf=false -c core.eol=lf archive --format=zip --prefix=rwildfire/ --output="$output/download/$sourceZip" $commit
 if ($LASTEXITCODE -ne 0) { throw 'Source snapshot creation failed' }
 Expand-Archive -LiteralPath "$output/download/$sourceZip" -DestinationPath "$output/source-check"
 foreach ($path in $noticeInputs + @('LICENSE', 'LICENSE-LGPL-2.1', 'scripts/package-windows-portable.ps1', 'docs/windows-notices.md')) {

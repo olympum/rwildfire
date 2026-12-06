@@ -171,10 +171,8 @@ matched their manifest SHA-256 values. A second offline
 generation was byte-identical to the first (`cmp` exited 0). The generated
 crate set is 113 packages: 110 third-party crates plus the three
 first-party workspace crates (`rwildfire-cpu`, `rwildfire-desktop`,
-`rwildfire-flame-document`). That set matches
-`../rwildfire-portable-zip/artifacts/windows-tree.txt` exactly. The workspace
-metadata file has 145 packages because it is workspace-wide rather than
-target-filtered; the Windows desktop graph is the 113-package subset.
+`rwildfire-flame-document`). That set matches the locked Windows desktop
+`cargo tree` output.
 
 Negative checks were also run:
 
@@ -201,11 +199,29 @@ canonical MIT text remains for demo 1.0.0; add an exact upstream text to packagi
 # both raised GenerationError
 ```
 
+## Refresh the packaging inputs
+
+Regenerate and stage the notice, any changed manifests or lockfile, and the
+notice-generation inputs. Rebuild the package binding list from staged blobs:
+
+```sh
+git ls-files -- Cargo.toml ':(glob)**/Cargo.toml' Cargo.lock THIRD-PARTY-NOTICES.txt packaging/windows scripts/generate-windows-notices |
+  while IFS= read -r path; do
+    test "$path" = packaging/windows/notice-inputs.txt && continue
+    printf '%s %s\n' "$(git rev-parse ":$path")" "$path"
+  done > packaging/windows/notice-inputs.txt
+```
+
+The packager also checks that the notice identifies the LF-normalized lockfile
+it builds from. Stage the resulting binding list with the other changes.
+
 ## Limits
 
 The generator checks vendored notice bytes and dependency identities. It does
 not fetch upstream license texts during verification. The original Apache
-license templates for gl-rs and dpi retain their placeholders; recovered
-source copyright lines are listed separately where available. The archive
-does not ship Microsoft DLLs. A successful CI smoke test does not verify the
-interactive Windows desktop or authorize publication.
+license templates may retain their example placeholders; recovered source
+copyright lines are listed separately where available. The generated
+notice covers the Cargo dependency graph and embedded fonts, not the Rust
+standard library or the statically linked MSVC runtime. Those toolchain
+components and corresponding dependency source delivery are still in scope
+for distribution review. A CI smoke test is not interactive Windows proof.

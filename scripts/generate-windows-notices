@@ -30,7 +30,7 @@ Usage:
     scripts/generate-windows-notices
     scripts/generate-windows-notices --check
     scripts/generate-windows-notices --offline
-    CARGO_ABOUT=/path/to/cargo-about scripts/generate-windows-notices
+    scripts/generate-windows-notices --cargo-about /path/to/cargo-about
 """
 
 from __future__ import annotations
@@ -564,7 +564,7 @@ def apply_license_overrides(
 def reject_resolved_fallback_placeholders(about: dict, local_keys: set[tuple[str, str]]) -> None:
     for entry in about["licenses"]:
         text = entry.get("text") or ""
-        if "<year> <copyright holders>" not in text:
+        if not re.search(r"<year>.*<(?:copyright holders|owner|copyright owner)>", text, re.IGNORECASE):
             continue
         used = sorted(
             f"{item['crate']['name']} {item['crate']['version']}"
@@ -573,7 +573,7 @@ def reject_resolved_fallback_placeholders(about: dict, local_keys: set[tuple[str
         )
         if used:
             raise GenerationError(
-                "canonical MIT text remains for "
+                "unresolved copyright placeholder for "
                 + ", ".join(used)
                 + "; add an exact upstream text to "
                 "packaging/windows/license-texts/manifest.json"
