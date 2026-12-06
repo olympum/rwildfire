@@ -1,9 +1,12 @@
 # Windows x64 package notices (generation candidate)
 
 The Windows CI package includes these notices and creates a separate project
-source archive from the exact built commit and its locked Cargo dependencies. The archives remain runner-local
-pending distribution review. Neither archive includes private projects or
-renders.
+source archive from the exact built commit and its locked Cargo dependencies.
+Both remain runner-local unless a maintainer records paired-archive distribution
+approval for the exact main commit in the repository variable
+`WINDOWS_TESTER_REVIEWED_SHA` and explicitly dispatches `tester_download`.
+Both platform checks must pass. The upload is one unsigned tester artifact,
+not a GitHub release. Neither archive includes private projects or renders.
 
 ## Rebuild from source
 
