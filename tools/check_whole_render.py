@@ -426,8 +426,9 @@ def check_cpu_no_denoising(jdk, runtime_cp, work):
     active = work / "explicit-optix.flame"
     active.write_text(xml.replace("<flame ", '<flame ai_post_denoiser="OPTIX" ', 1), encoding="utf-8")
     args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS)))
+    baseline_mode = "--corpus" if platform.system() == "Linux" else "--cpu-no-denoising"
     for tag, flame, mode in (
-        ("baseline", source, "--corpus"),
+        ("baseline", source, baseline_mode),
         ("explicit", active, "--cpu-no-denoising"),
         ("repeat", active, "--cpu-no-denoising"),
     ):
