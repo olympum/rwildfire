@@ -3255,7 +3255,10 @@ fn read_layer(
                     && !variations.iter().all(|v| {
                         matches!(
                             v.kind,
-                            VariationKind::Linear3D | VariationKind::Eclipse { .. }
+                            VariationKind::Linear3D
+                                | VariationKind::Eclipse { .. }
+                                | VariationKind::DcCylinder2 { .. }
+                                | VariationKind::Foci
                         )
                     })
                 {

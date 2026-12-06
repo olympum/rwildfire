@@ -476,7 +476,18 @@ def check(source):
         scene.write_bytes((oracle.ROOT / "fixtures/image-backdrop.flame").read_bytes())
         write_backdrop(directory / "backdrop.png", *dimensions, rgba=rgba)
         scenes[name] = scene
-    scenes["eclipse"] = oracle.ROOT / "fixtures/eclipse.flame"
+    for name in ("eclipse", "foci", "csin-final"):
+        scenes[name] = oracle.ROOT / f"fixtures/{name}.flame"
+    combined = scenes["dc-cylinder2"].read_text(encoding="utf-8")
+    marker = '<xform dc_cylinder2='
+    if combined.count(marker) != 1:
+        raise oracle.OracleError("expected one direct-color cylinder control")
+    weighted_cylinder = work / "affine-perlin-cylinder.flame"
+    weighted_cylinder.write_text(combined.replace(marker,
+        '<xform foci="0.16" wfield_type="PERLIN_NOISE" wfield_input="AFFINE" '
+        'wfield_noise_seed="932" wfield_noise_frequency="1.7" '
+        'wfield_var_amount_intensity="0.8" dc_cylinder2='), encoding="utf-8")
+    scenes["affine-perlin-cylinder"] = weighted_cylinder
     base = scenes["chaos-transitions"].read_text(encoding="utf-8")
     weights = {
         "affine-value-amount": ("VALUE_NOISE", "var_amount"),
@@ -610,8 +621,8 @@ def check(source):
                 if control[2] != a[2] or control[0] == a[0] or control[1] == a[1]:
                     raise oracle.OracleError(f"{tag} must change raster colors and pixels, not hit totals")
                 record["runs"][tag]["input_sha256"] = oracle.sha256_file(control_path)
-        if name in weights:
-            effect = weights[name][1]
+        if name in weights or name == "affine-perlin-cylinder":
+            effect = weights[name][1] if name in weights else "var_amount"
             text = scene.read_text(encoding="utf-8")
             key = f'wfield_{effect}_intensity'
             if text.count(f'{key}="0.8"') != 1:
