@@ -17,10 +17,14 @@ rustup target add x86_64-pc-windows-msvc
 cargo --config 'target.x86_64-pc-windows-msvc.rustflags=["-C","target-feature=-crt-static"]' build --offline --locked --release -p rwildfire-desktop --target x86_64-pc-windows-msvc
 ```
 
-The archive includes the vendored crate inputs and a relative Cargo source
-configuration. CI builds the executable from the extracted archive with an
-empty Cargo home. Install the Rust and Microsoft build tools before going
-offline. Java is needed only for parity validation.
+The archive contains unmodified, checksum-verified crate payloads fetched by
+a clean Windows x64 release build. Its local registry also carries the locked
+index rows needed for workspace resolution, without including every target's
+crate payload. See `source-registry.json` for the exact shipped payloads.
+CI builds the packaged executable offline from the extracted archive and an
+empty Cargo home. This archive is not intended for other targets or workspace
+test suites. Install Rust and Microsoft build tools before going offline.
+Java is needed only for parity validation.
 
 ## What is here
 
