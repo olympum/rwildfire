@@ -49,9 +49,10 @@ parity: the hosted Windows job compiles and tests the portable editor and
 document contracts and runs a public synthetic ordinary-preview test natively.
 That test observes Windows CPU pixels and determinism for one repository
 fixture, not Java or cross-platform pixel equality. No Windows GUI, GPU driver,
-or interactive Windows run is observed here. No Windows package, installer,
-signing, prebuilt binary, or font/asset bundle is produced. Dependencies and
-their embedded fonts keep their upstream licenses.
+or interactive Windows run is observed here. CI builds a runner-local ZIP,
+extracts it and runs the packaged executable with `--version`. It publishes
+no binary, installer, or signed release. Dependencies and their embedded
+fonts keep their upstream licenses.
 
 ## Developer checks and demo
 
@@ -92,4 +93,4 @@ a packaged release.
 
 The Xvfb check needs `xauth`, `xdotool`, `ffmpeg` and Python 3. It uses actual mouse and keyboard events to open, edit, save and undo both demo flames. It checks the rendered pixels and the saved copies, and leaves before/after/undo screenshots under the printed `artifacts/desktop-demo.*` directory. Pass Java-authored versions of the same two demo scenes to check that workflow as well: `./scripts/check` exports them via the pinned Java writer as `*-java.flame` in its printed `whole-render.*` directory. Pinned Java's `DocumentInteropProbe verify ORIGINAL EDITED UNDONE X Y` can reopen the smoke outputs using the coordinates in the output directory.
 
-The prototype does not implement full transform editing, animation, GPU fractal rendering, comprehensive solid support, or UI parity. Windows runtime gaps remain: no solid preview, no exercised GUI/OpenGL path, no Windows backdrop/path smoke test, no interactive DPI or path validation, and no packaging or signing. The ordinary CPU preview has native test evidence for one synthetic fixture only.
+The prototype does not implement full transform editing, animation, GPU fractal rendering, comprehensive solid support, or UI parity. Windows runtime gaps remain: no solid preview, no exercised GUI/OpenGL path, no Windows backdrop/path smoke test, no interactive DPI or path validation, and no distributable package or signing. The ordinary CPU preview has native test evidence for one synthetic fixture only.

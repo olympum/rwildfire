@@ -416,6 +416,32 @@ def check_document_interop(jdk, runtime_cp, work):
     return report
 
 
+def check_cpu_no_denoising(jdk, runtime_cp, work):
+    # The reference without an OPTiX request must match both explicit CPU
+    # captures of the same public scene with the request present in its XML.
+    source = oracle.ROOT / "fixtures" / "translation-only.flame"
+    xml = source.read_text(encoding="utf-8")
+    if "ai_post_denoiser=" in xml or "<flame " not in xml:
+        raise oracle.OracleError("unexpected CPU no-denoising witness metadata")
+    active = work / "explicit-optix.flame"
+    active.write_text(xml.replace("<flame ", '<flame ai_post_denoiser="OPTIX" ', 1), encoding="utf-8")
+    args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS)))
+    for tag, flame, mode in (("baseline", source, "--corpus"), ("explicit", active, "--cpu-no-denoising")):
+        home = work / f"cpu-{tag}.home"
+        home.mkdir()
+        subprocess.run([jdk["java"], "-Djava.awt.headless=true", f"-Duser.home={home}",
+                        "-cp", runtime_cp, "WholeRenderProbe", str(flame),
+                        str(work / f"cpu-java-{tag}"), *args, mode], check=True, timeout=60)
+    subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
+                    "capture_whole_render", "--", str(active), str(work / "cpu-rust-explicit"),
+                    *args, "--cpu-no-denoising"], cwd=oracle.ROOT, check=True, timeout=120)
+    baseline = read_capture(work / "cpu-java-baseline", QUALITY, oversample=3, radius=0)
+    for tag in ("java", "rust"):
+        candidate = read_capture(work / f"cpu-{tag}-explicit", QUALITY, oversample=3, radius=0)
+        compare(baseline, candidate, f"explicit CPU {tag}")
+    return {"status": "exact", "fixture": "translation-only", "metadata": "OPTIX"}
+
+
 def check(source):
     info = oracle.resolve_source(source)
     export = oracle.CACHE / info["export"]
@@ -445,6 +471,8 @@ def check(source):
         "width": WIDTH, "height": HEIGHT, "quality": QUALITY, "scenes": {},
     }
     provenance["document_interop"] = check_document_interop(jdk, runtime_cp, work)
+    if host["system"] == "Linux":
+        provenance["explicit_cpu_capture"] = check_cpu_no_denoising(jdk, runtime_cp, work)
     scenes = {name: export / "resources/flames" / (name + ".flame") for name in SCENES}
     for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "legacy-mitchell", "legacy-mitchell-smooth", "legacy-gaussian", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "zero-radius-sinepow", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank", "preserve-z", "elliptic", "pre-blur", "mobius-dragon", "smooth-palette", "post-stages", "hole-shapes", "w-boundary", "orbit-recovery", "complex-branches", "crop-hide-carry", "background-swirl", "waves22", "dc-carpet", "dc-cylinder2", "waves2-radial", "bwraps7", "pre-waves22", "bipolar-ejulia", "waveblur", "lazysusan", "weighted-rhodonea", "circlize-modulus", "cellular-color", "cubic-color"):
         if name in ("complex-branches", "pre-waves22", "bipolar-ejulia") and not linux_x86_64:

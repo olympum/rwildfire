@@ -8,7 +8,7 @@ Use a Windows 11 x64 machine with a working OpenGL driver and a signed-in intera
 
 ## Seeded CPU capture (separate from GUI preview)
 
-Use the Rust capture example and the JWildfire 9.20 Java probe compiled from the same probe checkout and pinned upstream revision. Invoke them on the unchanged flame with a new output prefix for every run. On Windows run both Java references in distinct JVMs with fresh user-home directories, using the platform classpath separator (semicolon). Use quoted paths and do not silently substitute Linux references for Windows captures.
+Use the Rust capture example and the JWildfire 9.20 Java probe compiled from the same probe checkout and pinned upstream revision. Invoke them on the unchanged flame with a new output prefix for every run. On Windows run both Java references in distinct JVMs with fresh user-home directories, using the platform classpath separator (semicolon). The pinned upstream commit is `2a26806eb7487ea60eb3b1a554c8a73120d54343`; with a clean checkout there, compile the probes with JDK 8 and use the compiled output, upstream `src`, `resources`, and `lib/*` on the runtime classpath. Use quoted paths and do not silently substitute Linux references for Windows captures.
 
 For example, Rust: `cargo run --release --locked -p rwildfire-cpu --example capture_whole_render -- <input> <prefix> 320 180 20 741103597 0.25 0.5 --cpu-no-denoising`. Java: `java -Djava.awt.headless=true -Duser.home=<fresh-home> -cp <pinned-classpath> WholeRenderProbe <input> <prefix> 320 180 20 741103597 0.25 0.5 --cpu-no-denoising`.
 
