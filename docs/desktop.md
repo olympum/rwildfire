@@ -49,13 +49,16 @@ parity: the hosted Windows job compiles and tests the portable editor and
 document contracts and runs a public synthetic ordinary-preview test natively.
 That test observes Windows CPU pixels and determinism for one repository
 fixture, not Java or cross-platform pixel equality. No Windows GUI, GPU driver,
-or interactive Windows run is observed here. CI builds a runner-local ZIP,
+or interactive Windows run is observed here. CI builds a Windows tester ZIP,
 checks the extracted x64 executable for the expected Visual C++ runtime DLL
 import and runs it with `--version`. The ZIP includes dependency, font, and
 Rust library notices. It requires the separately installed [Microsoft Visual C++
 x64 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). CI builds it offline from a separate source archive containing the
-committed project and locked Cargo dependencies. It does
-not publish either archive or create an installer or signed release.
+committed project and locked Cargo dependencies. On a successful [main parity
+run](https://github.com/olympum/rwildfire/actions/workflows/ci.yml), look for the
+`rwildfire-windows-x64-tester` artifact. It is available for 30 days when
+explicitly requested by a maintainer. Keep both archives and verify them against
+`SHA256SUMS`. There is no installer, signature, or GitHub release.
 
 ## Developer checks and demo
 
