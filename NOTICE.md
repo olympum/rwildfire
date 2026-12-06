@@ -31,4 +31,4 @@ The [strange attractor mesh sampler](crates/cpu/src/strange_attractor.rs) adapts
 
 [Solid plot routing](crates/cpu/src/solid_plot.rs) follows the sample routing in JWildfire 9.20 `DefaultRenderIterationState` (Andreas Maschke, LGPL-2.1-or-later).
 
-The Java reference, its sample flames, and all upstream libraries and binaries stay external. Dependencies fetched by Cargo retain their own licenses. No third-party executables or built artifacts are included in this source snapshot.
+The Java reference, its sample flames, and all upstream libraries and binaries stay external. Dependencies fetched by Cargo retain their own licenses. The Git tree does not bundle third-party build artifacts. The Windows source companion separately includes Cargo dependency inputs, including the x64 MSVC import library needed to link; see [Windows package notices](docs/windows-notices.md).

@@ -17,7 +17,8 @@ rustup target add x86_64-pc-windows-msvc
 cargo --config 'target.x86_64-pc-windows-msvc.rustflags=["-C","target-feature=-crt-static"]' build --offline --locked --release -p rwildfire-desktop --target x86_64-pc-windows-msvc
 ```
 
-The archive contains unmodified, checksum-verified crate payloads fetched by
+Except for the source override below, the archive carries unmodified,
+checksum-verified crate payloads fetched by
 a clean Windows x64 release build. Its local registry also carries the locked
 index rows needed for workspace resolution, without including every target's
 crate payload. See `source-registry.json` for the exact shipped payloads.
@@ -34,6 +35,14 @@ license files in its crate archive; the source companion supplies the
 [MIT and Apache-2.0 texts](https://github.com/emilk/egui/tree/21a8dcf42b84f2e8cbdcfd8b2b414488535d0d67)
 from its pinned upstream revision under `packaging/windows/source-notices/`.
 Update and review these source inputs when changing the packaged payload set.
+
+The companion supplies `libloading 0.8.9` through a Cargo path override, with
+its ISC license and all files from its checksum-pinned crate except the two
+unused prebuilt test fixtures `tests/nagisa32.dll` and `tests/nagisa64.dll`.
+The original crate archive is not included. The registry row and Cargo.lock
+are unchanged; omission hashes are recorded in `source-registry.json`.
+The Windows x64 MSVC import library from `windows_x86_64_msvc 0.52.6` remains
+in its crate because the editor needs it to link.
 
 ## What is here
 

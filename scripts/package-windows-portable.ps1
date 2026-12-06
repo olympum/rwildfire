@@ -67,6 +67,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not stage locked dependency sources' }
     New-Item -ItemType Directory -Path .cargo | Out-Null
     @'
+paths = ["overrides/libloading-0.8.9"]
 [source.crates-io]
 replace-with = "packaged-source"
 [source.packaged-source]
@@ -95,6 +96,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not archive packaged sources' }
 $rebuild = (New-Item -ItemType Directory -Path "$output/rebuild").FullName
 tar.exe -xzf $sourceArchive -C $rebuild
 if ($LASTEXITCODE -ne 0) { throw 'Could not extract packaged sources' }
+if ((Test-Path -LiteralPath "$rebuild/rwildfire/registry/libloading-0.8.9.crate") -or
+    (Get-ChildItem -LiteralPath "$rebuild/rwildfire/overrides/libloading-0.8.9" -File -Recurse -Filter '*.dll')) {
+    throw 'Unexpected libloading archive or DLL in extracted source'
+}
 $build = (New-Item -ItemType Directory -Path "$output/build").FullName
 $cargoHome = (New-Item -ItemType Directory -Path "$output/empty-cargo-home").FullName
 $previousCargoHome = $env:CARGO_HOME
