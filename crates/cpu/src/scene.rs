@@ -954,15 +954,50 @@ impl Scene {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct StillContract {
+    density_radius_zero: bool,
+    gradient_map_fallback: bool,
+    denoiser_fallback: bool,
+    writer_filter_defaults: bool,
+}
+
+impl StillContract {
+    const STRICT: Self = Self {
+        density_radius_zero: false,
+        gradient_map_fallback: false,
+        denoiser_fallback: false,
+        writer_filter_defaults: false,
+    };
+    const DENSITY_RADIUS_ZERO: Self = Self {
+        density_radius_zero: true,
+        gradient_map_fallback: false,
+        denoiser_fallback: false,
+        writer_filter_defaults: false,
+    };
+    pub(crate) const LINUX_CORPUS: Self = Self {
+        density_radius_zero: true,
+        gradient_map_fallback: true,
+        denoiser_fallback: true,
+        writer_filter_defaults: true,
+    };
+    const EXPLICIT_NO_DENOISING: Self = Self {
+        density_radius_zero: true,
+        gradient_map_fallback: false,
+        denoiser_fallback: false,
+        writer_filter_defaults: true,
+    };
+}
+
 pub fn parse(xml: &str) -> Result<Scene, String> {
-    parse_still(xml, false, false)
+    parse_still(xml, StillContract::STRICT)
 }
 
 /// Resolve an unchanged input under a still request that explicitly fixes
 /// density estimation radius to zero, as the pinned corpus oracle does.
 /// Invalid density settings and all other unsupported settings still fail.
 pub fn parse_with_density_radius_zero(xml: &str) -> Result<Scene, String> {
-    parse_still(xml, true, false)
+    parse_still(xml, StillContract::DENSITY_RADIUS_ZERO)
 }
 
 /// Resolve an unchanged input under the pinned Linux corpus contract.
@@ -971,18 +1006,26 @@ pub fn parse_linux_corpus_still(xml: &str) -> Result<Scene, String> {
     if !cfg!(target_os = "linux") {
         return Err("the pinned corpus still contract requires Linux".into());
     }
-    parse_still(xml, true, true)
+    parse_still(xml, StillContract::LINUX_CORPUS)
 }
 
-fn parse_still(xml: &str, density_radius_zero: bool, linux_corpus: bool) -> Result<Scene, String> {
+/// Resolve an unchanged input under the ordinary desktop preview's explicit
+/// no-denoising contract.
+///
+/// The preview accepts a document that omits the denoiser fields or
+/// explicitly selects `ai_post_denoiser="NONE"` with finite companion
+/// settings. Active or legacy `OPTIX`/`OIDN` requests, and companion
+/// settings without `NONE`, are rejected; unlike the Linux corpus contract,
+/// they are never resolved to `NONE`. The effective density-estimation radius
+/// is zero, the Windows gradient-map fallback is not applied, and Java writer
+/// filter defaults are accepted. The source XML is never rewritten.
+pub fn parse_explicit_no_denoising_still(xml: &str) -> Result<Scene, String> {
+    parse_still(xml, StillContract::EXPLICIT_NO_DENOISING)
+}
+
+fn parse_still(xml: &str, contract: StillContract) -> Result<Scene, String> {
     let doc = Document::parse(xml).map_err(|err| err.to_string())?;
-    parse_still_root(
-        doc.root_element(),
-        density_radius_zero,
-        linux_corpus,
-        false,
-        |_, _| false,
-    )
+    parse_still_root(doc.root_element(), contract, false, |_, _| false)
 }
 
 const ZERO_PERLIN_SETTINGS: &[(&str, f64)] = &[
@@ -1087,8 +1130,7 @@ fn read_attractor(c: Element<'_, '_>) -> Result<crate::strange_attractor::Attrac
 
 pub(crate) fn parse_still_root(
     n: Element<'_, '_>,
-    density_radius_zero: bool,
-    linux_corpus: bool,
+    contract: StillContract,
     allow_solid_focus: bool,
     extra_root_attribute: impl Fn(&str, &str) -> bool,
 ) -> Result<Scene, String> {
@@ -1225,7 +1267,7 @@ pub(crate) fn parse_still_root(
             if extra_root_attribute(key, value) {
                 return Ok(true);
             }
-            if linux_corpus
+            if contract.gradient_map_fallback
                 && !layered
                 && n.attribute("gradient_map").is_some()
                 && matches!(
@@ -1250,7 +1292,7 @@ pub(crate) fn parse_still_root(
             return Err(format!("unsupported non-default {key}"));
         }
     }
-    if number(n, "de_radius", 0.0)? != 0.0 && !density_radius_zero {
+    if number(n, "de_radius", 0.0)? != 0.0 && !contract.density_radius_zero {
         return Err("active density estimation is unsupported".into());
     }
     for key in [
@@ -1266,7 +1308,7 @@ pub(crate) fn parse_still_root(
         Some("NONE") => {
             number(n, "post_optix_denoiser_blend", 0.0)?;
         }
-        Some("OPTIX" | "OIDN") | None if linux_corpus => {
+        Some("OPTIX" | "OIDN") | None if contract.denoiser_fallback => {
             if !matches!(
                 n.attribute("ai_post_denoiser_only_for_cpu"),
                 None | Some("0" | "1")
@@ -1439,7 +1481,7 @@ pub(crate) fn parse_still_root(
             ),
             (Some("MITCHELL_SMOOTH"), None | Some("GLOBAL_SHARPENING"))
                 if filter_radius == 0.75
-                    || (linux_corpus
+                    || (contract.writer_filter_defaults
                         && number(n, "filter_sharpness", 4.0)? == 4.0
                         && number(n, "filter_low_density", 0.025)? == 0.025) =>
             {

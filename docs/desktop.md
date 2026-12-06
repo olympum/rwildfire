@@ -6,10 +6,13 @@ Build from source and open an ordinary flame on Linux X11:
 cargo run --locked -p rwildfire-desktop -- fixtures/translation-only.flame
 ```
 
-The shared egui/eframe editor modules also compile for Windows x64. They use
-the same document and editor code for opening, editing, undoing, and saving
-copies, but previews are unavailable in this slice. The Windows GUI path has
-not been run or observed here:
+The shared egui/eframe editor modules also build for Windows x64. They use the
+same document and editor code for opening, editing, undoing, and saving copies. Windows also renders a bounded ordinary CPU preview through the same
+320-pixel, quality-12 desktop request. That preview uses an explicit
+no-denoising parser contract: it never rewrites the raw XML, and a document
+requesting OPTIX or OIDN is rejected instead of being resolved to NONE. Solid
+previews remain unavailable on Windows. The Windows GUI path has not been run
+or observed here:
 
 ```powershell
 cargo run --locked -p rwildfire-desktop --target x86_64-pc-windows-msvc -- fixtures\translation-only.flame
@@ -19,7 +22,7 @@ The solid demo is `fixtures/solid-waves22.flame`. Give no argument to start with
 
 **Save copy…** (`Ctrl+S`) writes a new file without overwriting any existing path, including the opened file. The editor keeps using the original location to resolve relative backdrop paths. Copies do not bundle those assets. XML is never regenerated; everything except the changed translation tokens stays as opened. A document can be saved even if the CPU renderer rejects its preview. The UI shows the error instead of falling back silently.
 
-**Cancel preview** or `Esc` cancels the queued or running render. During a drag, `Esc` instead abandons the uncommitted gesture. **Refresh** starts a fresh job. Rendering runs on one OS thread and coalesces pending requests; only the newest noncancelled result can reach the canvas. While waiting, the previous completed preview may remain visible, dimmed and labelled. The ordinary preview uses the existing Linux corpus mode (density radius zero and denoising off). The experimental solid path is the existing fixed 160 × 120 FAST-shadow corpus slice on Linux x86-64. Cancellation is cooperative; a solid raster resolve or shading stage may finish before the worker stops.
+**Cancel preview** or `Esc` cancels the queued or running render. During a drag, `Esc` instead abandons the uncommitted gesture. **Refresh** starts a fresh job. Rendering runs on one OS thread and coalesces pending requests; only the newest noncancelled result can reach the canvas. While waiting, the previous completed preview may remain visible, dimmed and labelled. The ordinary Linux preview uses the existing corpus mode (density radius zero and denoising off). The ordinary Windows preview uses the same bounded request layout under the explicit no-denoising contract: density radius zero, raw XML preserved, active denoiser requests rejected, and Java writer filter defaults accepted. The experimental solid path is the existing fixed 160 × 120 FAST-shadow corpus slice on Linux x86-64; Windows reports it unavailable without queuing a render. Cancellation is cooperative; a solid raster resolve or shading stage may finish before the worker stops.
 
 ## Platform and packaging
 
@@ -32,15 +35,18 @@ implementation. The Linux eframe features are `glow`, `x11` and
 enabled.
 
 Windows x64 uses the same editor modules with eframe features `glow` and
-`default_fonts` (no x11, Wayland, system fonts, or wgpu). The CPU renderer
-keeps its pinned Linux corpus contract. On Windows, the editor reports preview as unavailable without queuing a render.
-It does not substitute a
-different numeric or rendering path. This is a build slice, not renderer
+`default_fonts` (no x11, Wayland, system fonts, or wgpu). The Linux CPU
+preview keeps its pinned corpus contract. The Windows ordinary preview uses
+the explicit no-denoising contract described above; it does not use the Linux
+corpus denoiser or gradient-map fallbacks. Windows solid rendering remains
+unsupported and is reported without queuing a render. This is not renderer
 parity: the hosted Windows job compiles and tests the portable editor and
-document contracts, but no Windows GUI, GPU driver, or rendered pixels have
-been observed. No Windows package, installer, signing, prebuilt binary, or
-font/asset bundle is produced. Dependencies and their embedded fonts keep
-their upstream licenses.
+document contracts and runs a public synthetic ordinary-preview test natively.
+That test observes Windows CPU pixels and determinism for one repository
+fixture, not Java or cross-platform pixel equality. No Windows GUI, GPU driver,
+or interactive Windows run is observed here. No Windows package, installer,
+signing, prebuilt binary, or font/asset bundle is produced. Dependencies and
+their embedded fonts keep their upstream licenses.
 
 ## Developer checks and demo
 
@@ -67,10 +73,15 @@ cargo test --locked -p rwildfire-desktop -p rwildfire-flame-document --target x8
 ```
 
 The Windows build is checked by `.github/workflows/ci.yml` on
-`windows-latest`; the Linux job remains the only parity gate. No job uses
-secrets or private assets, and the Windows job does not open a window or
-produce a packaged release.
+`windows-latest`; the Linux job remains the only parity gate. The Windows
+tests include `windows_ordinary_preview_renders_a_bounded_no_denoising_frame`,
+which renders the public `fixtures/translation-only.flame` fixture natively
+and checks the bounded frame, determinism, raw-XML preservation, and active
+denoiser rejection. That is Windows runtime evidence for this bounded path,
+not corpus or cross-platform pixel parity. No job uses secrets or private
+assets; the Windows job does not open a window, render solid frames, or produce
+a packaged release.
 
 The Xvfb check needs `xauth`, `xdotool`, `ffmpeg` and Python 3. It uses actual mouse and keyboard events to open, edit, save and undo both demo flames. It checks the rendered pixels and the saved copies, and leaves before/after/undo screenshots under the printed `artifacts/desktop-demo.*` directory. Pass Java-authored versions of the same two demo scenes to check that workflow as well: `./scripts/check` exports them via the pinned Java writer as `*-java.flame` in its printed `whole-render.*` directory. Pinned Java's `DocumentInteropProbe verify ORIGINAL EDITED UNDONE X Y` can reopen the smoke outputs using the coordinates in the output directory.
 
-The prototype does not implement full transform editing, animation, GPU fractal rendering, comprehensive solid support, or UI parity. Windows runtime gaps remain: no preview renderer, no exercised GUI/OpenGL path, no Windows backdrop/path smoke test, and no packaging or signing.
+The prototype does not implement full transform editing, animation, GPU fractal rendering, comprehensive solid support, or UI parity. Windows runtime gaps remain: no solid preview, no exercised GUI/OpenGL path, no Windows backdrop/path smoke test, no interactive DPI or path validation, and no packaging or signing. The ordinary CPU preview has native test evidence for one synthetic fixture only.

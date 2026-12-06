@@ -5,10 +5,11 @@ name: parity
 # a hosted result is the observed local contract rather than a separate
 # CI-only check.
 #
-# The Windows job is a build and portable-test check only. It proves that the
-# shared editor shell compiles for Windows x64 and that the document contract
-# tests pass there; it does not claim renderer parity. No Java, private assets,
-# or Windows runtime display is available to it.
+# The Windows job builds the shared editor shell, runs its portable tests, and
+# renders one public synthetic ordinary flame through the Windows CPU path.
+# That is native runtime evidence for the bounded preview, not Java or
+# cross-platform pixel parity. Solid rendering, a GUI/GPU run, Java, and
+# private assets are outside this job.
 #
 # No dependency cache: a stale cache keyed only on a lockfile hash can hide
 # toolchain or source drift. The runner starts clean and the gate uses
@@ -86,5 +87,7 @@ jobs:
       - name: Build the desktop editor
         run: cargo build --locked -p rwildfire-desktop --target x86_64-pc-windows-msvc
 
-      - name: Test portable editor and document contracts
+      # Includes windows_ordinary_preview_renders_a_bounded_no_denoising_frame,
+      # the public synthetic native runtime test for the bounded Windows CPU path.
+      - name: Test portable editor, document, and synthetic preview contracts
         run: cargo test --locked -p rwildfire-desktop -p rwildfire-flame-document --target x86_64-pc-windows-msvc

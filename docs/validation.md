@@ -124,14 +124,18 @@ part of `scripts/check` because it builds and tests a second tree.
 
 `.github/workflows/ci.yml` runs the same `./scripts/check` on Linux with
 Temurin JDK 8 and stable Rust. That Linux job remains the parity gate; it is
-the only job that runs the Java oracle or checks renders.
+the only job that runs the Java oracle or checks corpus renders.
 
 A separate Windows x64 job checks the shared editor shell. It runs
 `cargo check` for the workspace, Clippy, a desktop build, and the portable
 `rwildfire-desktop` and `rwildfire-flame-document` tests on `windows-latest`.
-It does not run the Java oracle, render pixels, or claim renderer parity. No
-Windows GUI, GPU driver, or runtime display is exercised, so the build result
-is not Windows support evidence beyond compilation and those tests.
+Those tests include a public, repository-authored synthetic ordinary-preview
+test that runs natively: it renders a fixture through the Windows CPU path and
+checks the bounded frame, non-empty pixels, determinism, raw-XML preservation,
+and rejection of active denoising. Windows solid rendering is not run. This is
+native runtime evidence for one bounded CPU path, not Java, corpus, or
+Linux-versus-Windows pixel parity. No Windows GUI, GPU driver, or interactive
+display is exercised.
 
 The workflow has `contents: read` only. It uses no repository secrets, no
 private assets, no deployment or publishing step, and no dependency cache. A

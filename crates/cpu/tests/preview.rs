@@ -989,6 +989,72 @@ fn denoiser_import_requires_explicit_none_for_companion_settings() {
 }
 
 #[test]
+fn explicit_no_denoising_contract_rejects_active_requests() {
+    use rwildfire_cpu::scene::parse_explicit_no_denoising_still;
+    let source = include_str!("../../../fixtures/neutral-fields.flame");
+    assert!(parse_explicit_no_denoising_still(source).is_ok());
+    for selector in [
+        " ai_post_denoiser=\"OPTIX\"",
+        " ai_post_denoiser=\"OIDN\"",
+        " ai_post_denoiser=\"unknown\"",
+    ] {
+        let requested = source.replace(" ai_post_denoiser=\"NONE\"", selector);
+        assert_ne!(source, requested);
+        assert!(
+            parse_explicit_no_denoising_still(&requested).is_err(),
+            "{selector}"
+        );
+    }
+    let no_selector = source.replace(" ai_post_denoiser=\"NONE\"", "");
+    let plain = no_selector
+        .replace(" ai_post_denoiser_only_for_cpu=\"1\"", "")
+        .replace(" post_optix_denoiser_blend=\"0.11111\"", "");
+    assert!(parse_explicit_no_denoising_still(&plain).is_ok());
+    for companion in [
+        " ai_post_denoiser_only_for_cpu=\"1\"",
+        " post_optix_denoiser_blend=\"0.11111\"",
+    ] {
+        let invalid = no_selector.replace(companion, "");
+        assert!(
+            parse_explicit_no_denoising_still(&invalid).is_err(),
+            "{companion}"
+        );
+    }
+    assert!(parse_explicit_no_denoising_still(&source.replace("0.11111", "NaN")).is_err());
+    let density = include_str!("../../../fixtures/zero-radius-sinepow.flame")
+        .replace("de_radius=\"0\"", "de_radius=\"1\"");
+    assert!(parse_explicit_no_denoising_still(&density).is_ok());
+}
+
+#[test]
+fn explicit_no_denoising_contract_accepts_java_writer_defaults_without_linux_fallbacks() {
+    use rwildfire_cpu::scene::parse_explicit_no_denoising_still;
+    let writer = include_str!("../../../fixtures/translation-only.flame").replacen(
+        "<flame ",
+        r#"<flame de_radius="1.0" ai_post_denoiser="NONE" ai_post_denoiser_only_for_cpu="1" post_optix_denoiser_blend="0.11111" filter_type="GLOBAL_SHARPENING" filter_kernel="MITCHELL_SMOOTH" filter_sharpness="4.0" filter_low_density="0.025" "#,
+        1,
+    );
+    let scene = parse_explicit_no_denoising_still(&writer).unwrap();
+    assert!(
+        parse(&writer).is_err(),
+        "strict loader accepted writer defaults"
+    );
+    let render = || {
+        RenderRequest::from_scene(&scene, 320, 240, 12, PREVIEW_SEED)
+            .resolve(&scene)
+            .unwrap()
+            .render()
+            .unwrap()
+    };
+    let first = render();
+    assert_eq!(first.len(), 320 * 240 * 3);
+    assert!(first.iter().any(|&channel| channel > 24));
+    assert_eq!(first, render(), "bounded preview is not deterministic");
+    let gradient = include_str!("../../../fixtures/fallback-gradient-map.flame");
+    assert!(parse_explicit_no_denoising_still(gradient).is_err());
+}
+
+#[test]
 fn nonzero_transform_color_modifiers_are_rejected() {
     let fixture = include_str!("../../../fixtures/white-level.flame");
     assert!(parse(fixture).is_ok());

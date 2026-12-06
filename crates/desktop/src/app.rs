@@ -15,6 +15,10 @@ const DRAFT_DELAY: Duration = Duration::from_millis(100);
 const PLATFORM: &str = "Linux X11";
 #[cfg(target_os = "windows")]
 const PLATFORM: &str = "Windows";
+#[cfg(target_os = "linux")]
+const ORDINARY_PREVIEW_LABEL: &str = "Linux preview · density radius 0 · denoising off";
+#[cfg(target_os = "windows")]
+const ORDINARY_PREVIEW_LABEL: &str = "Windows preview · density radius 0 · denoising off";
 
 pub(crate) fn run(document: Option<OpenDocument>) -> eframe::Result {
     eframe::run_native(
@@ -42,7 +46,7 @@ enum PreviewStatus {
     Working,
     Ready,
     Cancelled,
-    Unsupported,
+    Unsupported(&'static str),
     Failed(String),
 }
 
@@ -129,8 +133,9 @@ impl Editor {
     fn request_preview(&mut self) {
         self.draft_due = None;
         let Some(file) = &self.file else { return };
-        if !preview::RENDER_SUPPORTED {
-            self.status = PreviewStatus::Unsupported;
+        let mode = Mode::for_document(&file.document);
+        if !mode.supported() {
+            self.status = PreviewStatus::Unsupported(mode.unavailable_reason());
             return;
         }
         let snapshot = match &self.drag {
@@ -434,10 +439,10 @@ impl Editor {
             if mode == Mode::Ordinary { ACCENT } else { WARN },
             mode.label(),
         );
-        if !preview::RENDER_SUPPORTED {
+        if !mode.supported() {
             ui.small("Preview unavailable in this build");
         } else if mode == Mode::Ordinary {
-            ui.small("Linux preview · density radius 0 · denoising off");
+            ui.small(ORDINARY_PREVIEW_LABEL);
         } else {
             ui.small("160 × 120 · fixed corpus renderer");
         }
@@ -590,6 +595,10 @@ impl Editor {
                     }
                 }
             }
+            let can_preview = self
+                .file
+                .as_ref()
+                .is_some_and(|file| Mode::for_document(&file.document).supported());
             if let Some(drag) = &mut self.drag {
                 let stopped = response.drag_stopped_by(egui::PointerButton::Primary);
                 let point = if stopped {
@@ -609,7 +618,7 @@ impl Editor {
                     response.interact_pointer_pos()
                 };
                 if let Some(point) = point {
-                    if drag.move_to([point.x, point.y]) && !stopped && preview::RENDER_SUPPORTED {
+                    if drag.move_to([point.x, point.y]) && !stopped && can_preview {
                         self.worker.cancel();
                         self.draft_due = Some(Instant::now() + DRAFT_DELAY);
                         self.status = PreviewStatus::Queued;
@@ -740,9 +749,9 @@ impl Editor {
                 PreviewStatus::Cancelled => {
                     ui.label("Preview cancelled");
                 }
-                PreviewStatus::Unsupported => {
+                PreviewStatus::Unsupported(reason) => {
                     ui.colored_label(WARN, "Preview unavailable in this build");
-                    ui.small(preview::UNAVAILABLE_REASON);
+                    ui.small(*reason);
                 }
                 PreviewStatus::Failed(error) => {
                     ui.colored_label(WARN, format!("Preview unavailable: {error}"));

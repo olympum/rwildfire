@@ -1,6 +1,6 @@
 # rwildfire
 
-A parity-first Rust port of [JWildfire](https://github.com/thargor6/JWildfire). The goal is full behavioral and feature compatibility, delivered in measured slices. See the [CPU preview](docs/cpu-preview.md) for the first supported scenes and the [desktop prototype](docs/desktop.md) to edit and preview a local flame on Linux X11. A Windows x64 build slice shares the editor shell but deliberately keeps previews Linux-only.
+A parity-first Rust port of [JWildfire](https://github.com/thargor6/JWildfire). The goal is full behavioral and feature compatibility, delivered in measured slices. See the [CPU preview](docs/cpu-preview.md) for the first supported scenes and the [desktop prototype](docs/desktop.md) to edit and preview a local flame on Linux X11. A Windows x64 build shares the editor shell and a bounded ordinary CPU preview; solid previews remain Linux-only.
 
 The initial reference is JWildfire 9.20, commit `2a26806eb7487ea60eb3b1a554c8a73120d54343`. The first milestone is a falsifiable parity harness using real Java reference probes.
 

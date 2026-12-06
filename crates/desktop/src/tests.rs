@@ -9,7 +9,10 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 const ORDINARY: &str = include_str!("../../../fixtures/translation-only.flame");
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    target_os = "windows"
+))]
 const SOLID: &str = include_str!("../../../fixtures/solid-waves22.flame");
 
 #[test]
@@ -148,15 +151,72 @@ fn solid_cpu_backend_can_stop_during_sampling() {
 }
 
 #[cfg(target_os = "windows")]
-#[test]
-fn windows_preview_reports_the_linux_renderer_boundary() {
-    let document = FlameDocument::open(ORDINARY).unwrap();
-    let error = match preview::render(
+fn run_windows_preview(xml: &str) -> (FlameDocument, Result<preview::Frame, String>) {
+    let document = FlameDocument::open(xml).unwrap();
+    let result = preview::render(
         Snapshot::new(&document, Path::new("demo.flame")),
         &AtomicBool::new(false),
-    ) {
-        Ok(_) => panic!("Windows preview unexpectedly rendered"),
+    );
+    (document, result)
+}
+
+/// Native Windows runtime evidence for the bounded ordinary CPU path. The
+/// input is a public, repository-authored synthetic flame, and the test runs
+/// only on a Windows host; it does not compare pixels with Java or Linux.
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_ordinary_preview_renders_a_bounded_no_denoising_frame() {
+    // Match the pinned Java writer's ordinary metadata: an explicit NONE
+    // denoiser with companions, nonzero density radius, and default filter
+    // thresholds. The explicit no-denoising contract accepts this unchanged.
+    let java_writer = ORDINARY.replacen(
+        "<flame ",
+        r#"<flame de_radius="1.0" ai_post_denoiser="NONE" ai_post_denoiser_only_for_cpu="1" post_optix_denoiser_blend="0.11111" filter_type="GLOBAL_SHARPENING" filter_kernel="MITCHELL_SMOOTH" filter_sharpness="4.0" filter_low_density="0.025" "#,
+        1,
+    );
+    assert_ne!(ORDINARY, java_writer);
+    let (document, first) = run_windows_preview(&java_writer);
+    let first = first.unwrap();
+    assert_eq!(first.size, [320, 240]);
+    assert_eq!(first.rgb.len(), 320 * 240 * 3);
+    assert!(first.rgb.iter().any(|&channel| channel > 24));
+    let (_, second) = run_windows_preview(&java_writer);
+    assert_eq!(
+        second.unwrap().rgb,
+        first.rgb,
+        "Windows ordinary preview is not deterministic"
+    );
+    assert_eq!(
+        document.xml(),
+        java_writer.as_str(),
+        "preview rewrote the raw XML"
+    );
+
+    // Active denoising is rejected, never silently resolved to NONE.
+    let active = ORDINARY.replacen("<flame ", r#"<flame ai_post_denoiser="OPTIX" "#, 1);
+    let (document, result) = run_windows_preview(&active);
+    let before = document.xml().to_owned();
+    let error = match result {
+        Ok(_) => panic!("Windows preview accepted active denoising"),
         Err(error) => error,
     };
-    assert_eq!(error, preview::UNAVAILABLE_REASON);
+    assert!(error.contains("unsupported ai_post_denoiser"), "{error}");
+    assert_eq!(
+        document.xml(),
+        before.as_str(),
+        "failed preview rewrote the raw XML"
+    );
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_solid_preview_remains_unavailable() {
+    assert!(preview::Mode::Ordinary.supported());
+    assert!(!preview::Mode::ExperimentalSolid.supported());
+    let (_, result) = run_windows_preview(SOLID);
+    let error = match result {
+        Ok(_) => panic!("Windows solid preview unexpectedly rendered"),
+        Err(error) => error,
+    };
+    assert_eq!(error, preview::SOLID_UNAVAILABLE_REASON);
 }

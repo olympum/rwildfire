@@ -25,8 +25,9 @@ const HELP: &str = "Native Windows flame editor prototype.
 Usage: rwildfire-desktop.exe [--] [FLAME]
 
 Open a local .flame document, or launch without one and choose Open.
-This build edits and saves documents. CPU previews use the Linux-only
-corpus renderer and are unavailable on Windows.
+This build edits and saves documents and previews ordinary CPU flames
+under a bounded no-denoising contract. Solid rendering is unavailable
+on Windows.
 
 Options:
   -h, --help     Print help
