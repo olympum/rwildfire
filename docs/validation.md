@@ -135,10 +135,11 @@ checks the bounded frame, non-empty pixels, determinism, raw-XML preservation,
 rejection of active denoising by default, and acceptance of known OPTIX
 metadata under the explicit per-job CPU no-denoising choice without changing
 the document bytes. Unknown active selectors still fail closed. Windows solid
-rendering is not run. This is native runtime evidence for one bounded CPU
-path, not Java, corpus, or
-Linux-versus-Windows pixel parity. No Windows GUI, GPU driver, or interactive
-display is exercised.
+rendering is not run. A separate public fixture check uses the pinned Java
+source and two fresh JVMs to compare explicit no-denoising captures with Rust,
+byte for byte in both raster and decoded RGB. This does not measure Windows
+corpus parity, Linux-versus-Windows pixel parity, or private input parity.
+No Windows GUI, GPU driver, or interactive display is exercised.
 
 The workflow has `contents: read` only. It uses no repository secrets, no
 private assets, no deployment or publishing step, and no dependency cache. A

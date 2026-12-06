@@ -612,8 +612,9 @@ def resolve_source(source: Path | None) -> dict[str, Any]:
 def resolve_toolchain() -> dict[str, Any]:
     java_home = os.environ.get("JAVA_HOME", "").strip()
     if java_home:
-        java = Path(java_home) / "bin" / "java"
-        javac = Path(java_home) / "bin" / "javac"
+        suffix = ".exe" if os.name == "nt" else ""
+        java = Path(java_home) / "bin" / f"java{suffix}"
+        javac = Path(java_home) / "bin" / f"javac{suffix}"
         if not (java.is_file() and os.access(java, os.X_OK)):
             raise OracleError(
                 f"JAVA_HOME is set but {java} is missing or not executable"

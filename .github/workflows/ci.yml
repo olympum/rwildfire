@@ -8,9 +8,9 @@ name: parity
 # The Windows job builds and tests the shared editor shell, renders one public
 # synthetic ordinary flame through the Windows CPU path, and assembles an
 # runner-local ZIP from a locked release build without publishing it.
-# That is native runtime evidence
-# for the bounded preview, not Java or cross-platform pixel parity. Solid
-# rendering, a GUI/GPU run, Java, and private assets are outside this job.
+# A separate bounded public witness compares native Windows Java and Rust
+# CPU captures. Solid rendering, a GUI/GPU run, private assets, and
+# Linux-versus-Windows pixel comparisons are outside the Windows job.
 #
 # No dependency cache: a stale cache keyed only on a lockfile hash can hide
 # toolchain or source drift. The runner starts clean and the gate uses
@@ -70,6 +70,12 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Temurin JDK 8
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: '8'
+
       - name: Install pinned Rust 1.100.1 with Clippy
         shell: bash
         run: |
@@ -92,6 +98,12 @@ jobs:
       # the public synthetic native runtime test for the bounded Windows CPU path.
       - name: Test portable editor, document, and synthetic preview contracts
         run: cargo test --locked -p rwildfire-desktop -p rwildfire-flame-document --target x86_64-pc-windows-msvc
+
+      - name: Compare public Windows CPU captures with pinned Java
+        run: |
+          python tools/oracle.py prepare
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/check_whole_render.py --cpu-only
 
       - name: Build, package, and smoke-test the Windows ZIP
         shell: pwsh
