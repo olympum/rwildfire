@@ -42,4 +42,6 @@ $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant
     cargo_lock_sha256 = (Get-FileHash -LiteralPath Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant()
     zip_sha256 = $hash
     interactive_windows_tested = $false
+    distribution_reviewed = $false
+    release_eligible = $false
 } | ConvertTo-Json | Set-Content -Encoding utf8 "$output/download/provenance.json"

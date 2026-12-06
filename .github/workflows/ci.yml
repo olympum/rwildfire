@@ -7,8 +7,8 @@ name: parity
 #
 # The Windows job builds and tests the shared editor shell, renders one public
 # synthetic ordinary flame through the Windows CPU path, and assembles an
-# unsigned portable ZIP from a locked release build. The ZIP is a workflow
-# artifact, not a public release or installer. That is native runtime evidence
+# runner-local ZIP from a locked release build without publishing it.
+# That is native runtime evidence
 # for the bounded preview, not Java or cross-platform pixel parity. Solid
 # rendering, a GUI/GPU run, Java, and private assets are outside this job.
 #
@@ -96,14 +96,3 @@ jobs:
       - name: Build, package, and smoke-test the Windows ZIP
         shell: pwsh
         run: ./scripts/package-windows-portable.ps1
-
-      - name: Upload unsigned Windows test build
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: rwildfire-desktop-windows-x64
-          path: |
-            artifacts/windows-portable/download/rwildfire-desktop-windows-x64.zip
-            artifacts/windows-portable/download/SHA256SUMS
-            artifacts/windows-portable/download/provenance.json
-          if-no-files-found: error
-          retention-days: 14
