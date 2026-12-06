@@ -41,7 +41,7 @@ $projectZip = "$output/project.zip"
 git -c core.autocrlf=false -c core.eol=lf archive --format=zip --prefix=rwildfire/ --output="$projectZip" $commit
 if ($LASTEXITCODE -ne 0) { throw 'Source snapshot creation failed' }
 Expand-Archive -LiteralPath $projectZip -DestinationPath "$output/source-check"
-foreach ($path in $noticeInputs + @('LICENSE', 'LICENSE-LGPL-2.1', 'scripts/package-windows-portable.ps1', 'docs/windows-notices.md')) {
+foreach ($path in $noticeInputs + @('LICENSE', 'LICENSE-LGPL-2.1', 'scripts/package-windows-portable.ps1', 'scripts/stage-windows-registry.py', 'docs/windows-notices.md')) {
     $expectedBlob = git rev-parse "HEAD:$path"
     if ($LASTEXITCODE -ne 0) { throw "Could not identify source input: $path" }
     $archivedBlob = git hash-object --no-filters "$output/source-check/rwildfire/$path"
@@ -51,18 +51,34 @@ Write-Host 'Project source snapshot verified against committed inputs'
 $sourceZip = 'rwildfire-source.tar.gz'
 $sourceDir = (Resolve-Path "$output/source-check").Path
 $sourceArchive = Join-Path (Resolve-Path "$output/download").Path $sourceZip
-Push-Location (Join-Path $sourceDir 'rwildfire')
+$seedHome = (New-Item -ItemType Directory -Path "$output/seed-cargo-home").FullName
+$seedBuild = (New-Item -ItemType Directory -Path "$output/seed-build").FullName
+$sourceRoot = Join-Path $sourceDir 'rwildfire'
+$previousCargoHome = $env:CARGO_HOME
+$registryProtocol = $env:CARGO_REGISTRIES_CRATES_IO_PROTOCOL
+$crt = 'target.x86_64-pc-windows-msvc.rustflags=["-C","target-feature=-crt-static"]'
+Push-Location $sourceRoot
 try {
-    cargo vendor --locked --versioned-dirs vendor | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'Could not vendor locked dependency sources' }
+    $env:CARGO_HOME = $seedHome
+    $env:CARGO_REGISTRIES_CRATES_IO_PROTOCOL = 'sparse'
+    cargo --config $crt build --locked --release -p rwildfire-desktop --target $target --target-dir $seedBuild
+    if ($LASTEXITCODE -ne 0) { throw 'Target-scoped seed build failed' }
+    python scripts/stage-windows-registry.py $sourceRoot $seedHome
+    if ($LASTEXITCODE -ne 0) { throw 'Could not stage locked dependency sources' }
     New-Item -ItemType Directory -Path .cargo | Out-Null
     @'
 [source.crates-io]
-replace-with = "vendored-sources"
-[source.vendored-sources]
-directory = "vendor"
+replace-with = "packaged-source"
+[source.packaged-source]
+local-registry = "registry"
 '@ | Set-Content -Encoding utf8 .cargo/config.toml
-} finally { Pop-Location }
+} finally {
+    Pop-Location
+    $env:CARGO_HOME = $previousCargoHome
+    $env:CARGO_REGISTRIES_CRATES_IO_PROTOCOL = $registryProtocol
+}
+Write-Host 'Source dependency inventory:'
+Get-Content -LiteralPath "$sourceRoot/source-registry.json"
 $versionPin = '1.100.1'
 $rustRevision = '20ddd01716a87c0fcf06ae4752d85a4abc15bcdf'
 $rustSrcSha = '7fa2b6310c255785f6567c5745b38a7c75070703f777d0c8c53a867019b31128'
@@ -75,17 +91,17 @@ if ($LASTEXITCODE -ne 0 -or (Get-Content -LiteralPath "$rustExtract/rust-src-$ve
     throw 'Rust source identity mismatch'
 }
 tar.exe -czf $sourceArchive -C $sourceDir rwildfire
-if ($LASTEXITCODE -ne 0) { throw 'Could not archive vendored sources' }
+if ($LASTEXITCODE -ne 0) { throw 'Could not archive packaged sources' }
 $rebuild = (New-Item -ItemType Directory -Path "$output/rebuild").FullName
 tar.exe -xzf $sourceArchive -C $rebuild
-if ($LASTEXITCODE -ne 0) { throw 'Could not extract vendored sources' }
+if ($LASTEXITCODE -ne 0) { throw 'Could not extract packaged sources' }
 $build = (New-Item -ItemType Directory -Path "$output/build").FullName
 $cargoHome = (New-Item -ItemType Directory -Path "$output/empty-cargo-home").FullName
 $previousCargoHome = $env:CARGO_HOME
 Push-Location (Join-Path $rebuild 'rwildfire')
 try {
     $env:CARGO_HOME = $cargoHome
-    cargo --config 'target.x86_64-pc-windows-msvc.rustflags=["-C","target-feature=-crt-static"]' build --offline --locked --release -p rwildfire-desktop --target $target --target-dir $build
+    cargo --config $crt build --offline --locked --release -p rwildfire-desktop --target $target --target-dir $build
     if ($LASTEXITCODE -ne 0) { throw 'Offline release build from the source archive failed' }
 } finally {
     Pop-Location
@@ -114,8 +130,8 @@ Copy-Item -LiteralPath "$rustExtract/rust-src-$versionPin/rust-src/lib/rustlib/s
 Source commit: $commit
 Project source: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/tree/$commit
 Project source snapshot created alongside this runner-local ZIP: $sourceZip
-Project source ZIP SHA-256: $sourceHash
-The source archive includes Cargo.lock, vendored build inputs and matching Rust library sources ($rustSrcSha).
+Source archive SHA-256: $sourceHash
+The source archive includes Cargo.lock, target-scoped registry inputs and matching Rust library sources ($rustSrcSha).
 This unsigned build requires the current Microsoft Visual C++ x64 Redistributable:
 https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist
 No Microsoft runtime is bundled. This ZIP is not cleared for distribution.
