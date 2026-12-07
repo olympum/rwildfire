@@ -134,14 +134,15 @@ Copy-Item -LiteralPath "$rustExtract/rust-src-$versionPin/rust-src/lib/rustlib/s
 @"
 Source commit: $commit
 Project source: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/tree/$commit
-Project source snapshot created alongside this runner-local ZIP: $sourceZip
+Corresponding source archive produced with this ZIP: $sourceZip
 Source archive SHA-256: $sourceHash
 The source archive includes Cargo.lock, target-scoped registry inputs and matching Rust library sources ($rustSrcSha).
 It uses a libloading 0.8.9 source override that omits two unused prebuilt test DLLs.
 See source-registry.json in the source companion for its inventory and omission hashes.
 This unsigned build requires the current Microsoft Visual C++ x64 Redistributable:
 https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist
-No Microsoft runtime is bundled. This ZIP is not cleared for distribution.
+No Microsoft runtime is bundled. This is an unsigned tester build, not a release.
+This note does not authorize distribution; see the paired provenance record.
 See docs/windows-notices.md in that source archive for the locked rebuild.
 
 Compiler:
