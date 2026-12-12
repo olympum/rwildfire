@@ -142,7 +142,7 @@ corpus parity, Linux-versus-Windows pixel parity, or private input parity.
 No Windows GUI, GPU driver, or interactive display is exercised.
 
 The workflow has `contents: read` only. It uses no repository secrets, no
-private assets, no deployment or publishing step, and no dependency cache. A
+private assets, no deployment, and no dependency cache. Only an explicit, commit-approved main dispatch can publish a tester artifact. A
 weak cache key can serve stale sources or toolchains while still reporting a
 green build, so each job starts clean and the gate itself uses `--locked`.
 Official actions are pinned by full commit SHA resolved from the upstream tags;

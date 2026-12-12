@@ -56,7 +56,7 @@ import and runs it with `--version`. The ZIP includes dependency, font, and
 Rust library notices. It requires the separately installed [Microsoft Visual C++
 x64 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). CI builds it offline from a separate source archive containing the
 committed project and locked Cargo dependencies. It does
-not publish either archive or create an installer or signed release.
+not publish either archive on ordinary runs. On an approved tester dispatch, sign in to GitHub and download the paired artifact from the successful workflow run. Keep both archives and verify their checksums. There is no installer or signed release.
 
 ## Developer checks and demo
 
