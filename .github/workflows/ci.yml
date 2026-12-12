@@ -7,19 +7,24 @@ name: parity
 #
 # The Windows job builds and tests the shared editor shell, renders one public
 # synthetic ordinary flame through the Windows CPU path, and assembles an
-# runner-local ZIP from a locked release build without publishing it.
+# ZIP from a locked release build. Ordinary runs keep it on the runner.
 # A separate bounded public witness compares native Windows Java and Rust
 # CPU captures. Solid rendering, a GUI/GPU run, private assets, and
 # Linux-versus-Windows pixel comparisons are outside the Windows job.
 #
 # No dependency cache: a stale cache keyed only on a lockfile hash can hide
 # toolchain or source drift. The runner starts clean and the gate uses
-# --locked. No secrets, deployment, publishing, or write permission is needed.
+# --locked. No secrets, deployment, or repository write permission is needed.
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      tester_download:
+        description: Upload the unsigned Windows tester package and source together (approved main only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -60,6 +65,7 @@ jobs:
         run: ./scripts/check
 
   windows-build:
+    needs: parity
     name: Windows x64 build, editor tests, and portable ZIP
     runs-on: windows-latest
     timeout-minutes: 45
@@ -108,3 +114,43 @@ jobs:
       - name: Build, package, and smoke-test the Windows ZIP
         shell: pwsh
         run: ./scripts/package-windows-portable.ps1
+
+      - name: Verify the paired tester archives exist
+        shell: pwsh
+        run: |
+          $download = 'artifacts/windows-portable/download'
+          foreach ($file in @('rwildfire-desktop-windows-x64.zip', 'rwildfire-source.tar.gz', 'SHA256SUMS', 'provenance.json')) {
+            $item = Get-Item -LiteralPath (Join-Path $download $file) -ErrorAction Stop
+            if ($item.PSIsContainer -or $item.Length -eq 0) { throw "Missing or empty tester bundle file: $file" }
+          }
+
+      - name: Record reviewed tester commit
+        if: >-
+          github.event_name == 'workflow_dispatch' && inputs.tester_download &&
+          github.repository == 'olympum/rwildfire' && github.ref == 'refs/heads/main' &&
+          vars.WINDOWS_TESTER_REVIEWED_SHA == github.sha
+        shell: pwsh
+        run: |
+          $path = 'artifacts/windows-portable/download/provenance.json'
+          $record = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+          if ($record.commit -cne $env:GITHUB_SHA -or $record.release_eligible) { throw 'Unexpected tester provenance' }
+          $record.distribution_reviewed = $true
+          $record | ConvertTo-Json | Set-Content -LiteralPath $path -Encoding utf8
+
+      # Official actions/upload-artifact v6.0.0, verified against the upstream tag.
+      - name: Upload Windows tester download with corresponding source
+        if: >-
+          github.event_name == 'workflow_dispatch' && inputs.tester_download &&
+          github.repository == 'olympum/rwildfire' && github.ref == 'refs/heads/main' &&
+          vars.WINDOWS_TESTER_REVIEWED_SHA == github.sha
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: rwildfire-windows-x64-tester
+          path: |
+            artifacts/windows-portable/download/rwildfire-desktop-windows-x64.zip
+            artifacts/windows-portable/download/rwildfire-source.tar.gz
+            artifacts/windows-portable/download/SHA256SUMS
+            artifacts/windows-portable/download/provenance.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
