@@ -667,6 +667,7 @@ impl Point {
                         az += v.amount * az;
                     }
                 }
+                VariationKind::PreZScale => az *= v.amount,
                 VariationKind::PreSpherical => {
                     let scale = v.amount / (ax * ax + ay * ay + 1.0e-300);
                     ax *= scale;
@@ -739,6 +740,7 @@ impl Point {
                 | VariationKind::PreWaves22(_)
                 | VariationKind::PreCurl { .. }
                 | VariationKind::PreSpherical
+                | VariationKind::PreZScale
                 | VariationKind::Crop { .. }
                 | VariationKind::Flatten
                 | VariationKind::PrePostCirclize { .. }

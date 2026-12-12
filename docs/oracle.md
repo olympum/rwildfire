@@ -77,6 +77,11 @@ decoded RGB. Disabling AO or FAST shadows must change the corresponding
 raster fields and decoded RGB without changing other raster fields. Two
 explicit OFF captures and an omitted-mode capture agree. Rust matches their
 padded raster and RGB, rejects SMOOTH, and limits batch capture to FAST.
+A shadow-free derivative applies `pre_zscale` to nonzero affine Z. It must
+change both raster and decoded RGB, repeat across two Java captures, and
+match Rust exactly. This slice admits native priority −1 on ordinary
+shadow-free solid transforms without weighting fields; priority overrides
+and FAST placement fail closed.
 
 An isolated build adds read-only hooks to the native raster calls. Its two
 batch traces must agree, and both instrumented captures must match the
