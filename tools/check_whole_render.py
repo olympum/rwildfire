@@ -270,6 +270,37 @@ def check_solid(jdk, runtime_cp, work, export):
         if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
             raise oracle.OracleError(f"pre_zscale must reject unsupported {tag} before writing output")
     print("solid pre_zscale: Rust matches Java raster and RGB; priority and FAST rejected", flush=True)
+    inflate = work / "solid-post-inflate-z.flame"
+    inflate_text = unscaled_text.replace(
+        'yzCoefs="1 0 0 1 0 2.4"',
+        'yzCoefs="1 0 0 1 0 2.4" inflateZ_1="0.125" inflateZ_1_fx_priority="1"', 1)
+    if inflate_text == unscaled_text:
+        raise oracle.OracleError("missing synthetic inflateZ_1 input anchor")
+    inflate.write_text(inflate_text, encoding="utf-8")
+    expected = run("inflate-z-a", inflate)
+    if expected != run("inflate-z-b", inflate) or any(a == b for a, b in zip(expected, native_off)):
+        raise oracle.OracleError("inflateZ_1 must repeat across JVMs and change both raster and decoded RGB")
+    prefix = work / "solid-post-inflate-z-rust"
+    rust_capture(inflate, prefix, check=True)
+    if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != expected:
+        raise oracle.OracleError("inflateZ_1: Rust solid raster or RGB differs from pinned Java")
+    for tag, invalid, diagnostic in (
+        ("priority", inflate_text.replace('inflateZ_1_fx_priority="1"', 'inflateZ_1_fx_priority="0"'),
+         b"inflateZ_1 requires explicit post priority 1"),
+        ("fast", inflate_text.replace('sld_render_enabled="1"',
+                                     'sld_render_enabled="1" sld_render_shadow_type="FAST"'),
+         b"inflateZ_1 requires a shadow-free solid xform"),
+        ("weighted", inflate_text.replace('inflateZ_1="0.125"',
+                                         'wfield_type="VALUE_NOISE" inflateZ_1="0.125"'),
+         b"inflateZ_1 does not support weighting fields"),
+    ):
+        source = work / f"solid-inflate-z-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-inflate-z-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"inflateZ_1 must reject unsupported {tag} before writing output")
+    print("solid inflateZ_1: Rust matches Java raster and RGB; priority, FAST and weighting rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):
