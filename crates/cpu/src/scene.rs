@@ -433,6 +433,7 @@ pub enum VariationKind {
         color_shift: [f64; 3],
     },
     PostSpherical,
+    PostInflateZ,
     Separation {
         x: f64,
         xinside: f64,
@@ -504,6 +505,7 @@ impl VariationKind {
                 | Self::PostPointCrop { .. }
                 | Self::PostCircleCrop { .. }
                 | Self::PostMirror { .. }
+                | Self::PostInflateZ
                 | Self::PostSpherical
         )
     }
@@ -570,6 +572,7 @@ impl VariationKind {
             | Self::PostPointCrop { .. }
             | Self::PostCircleCrop { .. }
             | Self::PostMirror { .. }
+            | Self::PostInflateZ
             | Self::PostSpherical
             | Self::MobiusDragon { .. }
             | Self::Spherical3D
@@ -650,6 +653,7 @@ impl VariationKind {
             Self::PostCircleCrop { .. } => "post_circlecrop",
             Self::PostMirror { .. } => "post_mirror_wf",
             Self::PostSpherical => "post_spherical",
+            Self::PostInflateZ => "inflateZ_1",
             Self::Separation { .. } => "separation",
             Self::Fan2 { .. } => "fan2",
             Self::Diamond => "diamond",
@@ -2094,6 +2098,21 @@ fn read_layer(
                     }
                     return Ok(true);
                 }
+                if matches!(key, "inflateZ_1" | "inflateZ_1_fx_priority") {
+                    if !allow_solid_focus
+                        || is_final
+                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                    {
+                        return Err("inflateZ_1 requires a shadow-free solid xform".into());
+                    }
+                    if c.attribute("inflateZ_1_fx_priority") != Some("1") {
+                        return Err("inflateZ_1 requires explicit post priority 1".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("inflateZ_1 does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
                 if key == "dc_perlin" || key.starts_with("dc_perlin_") {
                     return Ok(allow_solid_focus
                         && !is_final
@@ -2883,6 +2902,7 @@ fn read_layer(
                     ],
                 },
                 "post_spherical" => VariationKind::PostSpherical,
+                "inflateZ_1" => VariationKind::PostInflateZ,
                 "inversion" => {
                     let param = |name, default| number(c, &format!("inversion_{name}"), default);
                     let shape_id = match param("shape", 0.0)? {
@@ -3212,6 +3232,7 @@ fn read_layer(
                     | VariationKind::PostPointCrop { .. }
                     | VariationKind::PostCircleCrop { .. }
                     | VariationKind::PostMirror { .. }
+                    | VariationKind::PostInflateZ
                     | VariationKind::PostSpherical => 1,
                     _ => 0,
                 };
@@ -3262,6 +3283,7 @@ fn read_layer(
                             | VariationKind::PostPointCrop { .. }
                             | VariationKind::PostCircleCrop { .. }
                             | VariationKind::PostMirror { .. }
+                            | VariationKind::PostInflateZ
                             | VariationKind::PostSpherical
                     )
                 })
@@ -3301,6 +3323,7 @@ fn read_layer(
                             | VariationKind::PostPointCrop { .. }
                             | VariationKind::PostCircleCrop { .. }
                             | VariationKind::PostMirror { .. }
+                            | VariationKind::PostInflateZ
                             | VariationKind::PostSpherical
                     )
             })

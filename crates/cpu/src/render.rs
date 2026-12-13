@@ -749,7 +749,8 @@ impl Point {
                 | VariationKind::PostPointCrop { .. }
                 | VariationKind::PostCircleCrop { .. }
                 | VariationKind::PostMirror { .. }
-                | VariationKind::PostSpherical => continue,
+                | VariationKind::PostSpherical
+                | VariationKind::PostInflateZ => continue,
                 VariationKind::StrangeAttractor => {
                     let [u, v, w] = t
                         .attractor
@@ -1729,6 +1730,10 @@ impl Point {
                         y *= v.amount;
                     }
                     z *= v.amount;
+                }
+                VariationKind::PostInflateZ => {
+                    let angle = crate::fast_atan::atan2(y, x);
+                    z += v.amount * (crate::fast_sin::sin(angle) - y * 2.0);
                 }
                 VariationKind::PostSpherical => {
                     let scale = v.amount / (x * x + y * y + 1.0e-300);
