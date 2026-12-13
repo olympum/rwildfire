@@ -401,6 +401,7 @@ pub enum VariationKind {
         shape: u8,
     },
     PreSpherical,
+    PreZScale,
     Flatten,
     Inversion {
         shape_id: u8,
@@ -496,6 +497,7 @@ impl VariationKind {
                 | Self::PreBlur
                 | Self::PreCurl { .. }
                 | Self::PreSpherical
+                | Self::PreZScale
                 | Self::Crop { .. }
                 | Self::Flatten
                 | Self::PostSmartCrop { .. }
@@ -580,6 +582,7 @@ impl VariationKind {
             | Self::PreBlur
             | Self::PreCurl { .. }
             | Self::PreSpherical
+            | Self::PreZScale
             | Self::Line { .. }
             | Self::Blur3D
             | Self::Julia3D { .. }
@@ -636,6 +639,7 @@ impl VariationKind {
             Self::Hole2 { .. } => "hole2",
             Self::W { .. } => "w",
             Self::PreSpherical => "pre_spherical",
+            Self::PreZScale => "pre_zscale",
             Self::PlusRecip { .. } => "plusrecip",
             Self::PrePostCirclize { .. } => "prepost_circlize",
             Self::Modulus { .. } => "modulus",
@@ -2078,6 +2082,18 @@ fn read_layer(
                     }
                     return Ok(true);
                 }
+                if matches!(key, "pre_zscale" | "pre_zscale_fx_priority") {
+                    if !allow_solid_focus
+                        || is_final
+                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                    {
+                        return Err("pre_zscale requires a shadow-free solid xform".into());
+                    }
+                    if !matches!(c.attribute("wfield_type"), None | Some("NONE")) {
+                        return Err("pre_zscale does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
                 if key == "dc_perlin" || key.starts_with("dc_perlin_") {
                     return Ok(allow_solid_focus
                         && !is_final
@@ -2782,6 +2798,7 @@ fn read_layer(
                 "square" => VariationKind::Square,
                 "flatten" => VariationKind::Flatten,
                 "pre_spherical" => VariationKind::PreSpherical,
+                "pre_zscale" => VariationKind::PreZScale,
                 "w" => {
                     if c.attribute("w_angle").is_none() || c.attribute("w_hypergon").is_none() {
                         return Err(
@@ -3187,6 +3204,7 @@ fn read_layer(
                     VariationKind::PreBlur
                     | VariationKind::PreCurl { .. }
                     | VariationKind::PreSpherical
+                    | VariationKind::PreZScale
                     | VariationKind::Crop { post: false, .. } => -1,
                     VariationKind::Crop { post: true, .. }
                     | VariationKind::Flatten
@@ -3235,6 +3253,7 @@ fn read_layer(
                             | VariationKind::PreBlur
                             | VariationKind::PreCurl { .. }
                             | VariationKind::PreSpherical
+                            | VariationKind::PreZScale
                             | VariationKind::Crop { .. }
                             | VariationKind::Flatten
                             | VariationKind::PrePostCirclize { .. }
@@ -3273,6 +3292,7 @@ fn read_layer(
                             | VariationKind::PreBlur
                             | VariationKind::PreCurl { .. }
                             | VariationKind::PreSpherical
+                            | VariationKind::PreZScale
                             | VariationKind::Crop { .. }
                             | VariationKind::Flatten
                             | VariationKind::PrePostCirclize { .. }

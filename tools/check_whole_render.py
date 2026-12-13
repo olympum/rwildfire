@@ -239,6 +239,37 @@ def check_solid(jdk, runtime_cp, work, export):
     if refusal.returncode != 21 or list(work.glob(rejected.name + ".*")):
         raise oracle.OracleError("unsupported SMOOTH shadows must reject before writing output")
     print("solid-waves22 OFF and omitted: Rust matches Java raster and RGB", flush=True)
+    scaled = work / "solid-pre-zscale.flame"
+    unscaled_text = omitted.read_text(encoding="utf-8")
+    scaled_text = unscaled_text.replace(
+        'yzCoefs="1 0 0 1 0 2.4"',
+        'yzCoefs="1 0 0 1 0 2.4" pre_zscale="0.5" pre_zscale_fx_priority="-1"', 1)
+    if scaled_text == unscaled_text:
+        raise oracle.OracleError("missing synthetic pre_zscale input anchor")
+    scaled.write_text(scaled_text, encoding="utf-8")
+    expected = run("pre-zscale-a", scaled)
+    if expected != run("pre-zscale-b", scaled):
+        raise oracle.OracleError("pre_zscale did not repeat across JVMs")
+    if any(a == b for a, b in zip(expected, native_off)):
+        raise oracle.OracleError("pre_zscale must change both raster and decoded RGB")
+    prefix = work / "solid-pre-zscale-rust"
+    rust_capture(scaled, prefix, check=True)
+    if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != expected:
+        raise oracle.OracleError("pre_zscale: Rust solid raster or RGB differs from pinned Java")
+    for tag, invalid, diagnostic in (
+        ("priority", scaled_text.replace('pre_zscale_fx_priority="-1"', 'pre_zscale_fx_priority="0"'),
+         b"unsupported pre_zscale priority override"),
+        ("fast", scaled_text.replace('sld_render_enabled="1"',
+                                    'sld_render_enabled="1" sld_render_shadow_type="FAST"'),
+         b"pre_zscale requires a shadow-free solid xform"),
+    ):
+        source = work / f"solid-pre-zscale-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-pre-zscale-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"pre_zscale must reject unsupported {tag} before writing output")
+    print("solid pre_zscale: Rust matches Java raster and RGB; priority and FAST rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):
