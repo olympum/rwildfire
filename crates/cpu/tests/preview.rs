@@ -1654,3 +1654,67 @@ fn layered_resolution_reports_full_rounds() {
         .unwrap();
     assert_eq!(still.settings().sample_budget, 406_722);
 }
+
+#[test]
+fn ordinary_scene_still_rejects_oversample_above_three() {
+    let source = include_str!("../../../fixtures/translation-only.flame");
+    assert_eq!(source.matches(r#"oversample="3""#).count(), 1);
+    assert_eq!(
+        parse(&source.replace(r#"oversample="3""#, r#"oversample="4""#))
+            .err()
+            .as_deref(),
+        Some("oversample must be in 1..=3")
+    );
+    let mut scene = parse(source).unwrap();
+    scene.oversample = 4;
+    assert_eq!(
+        RenderRequest::new(160, 120, 20, PREVIEW_SEED)
+            .resolve(&scene)
+            .err()
+            .as_deref(),
+        Some("oversample must be in 1..=3")
+    );
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
+#[test]
+fn solid_ao_checks_cancellation_during_oversampled_pass() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let source = include_str!("../../../fixtures/solid-waves22.flame")
+        .replace(r#" sld_render_shadow_type="FAST""#, "")
+        .replace(
+            r#"oversample="1" filter="1.0""#,
+            r#"oversample="3" filter="1.0" filter_kernel="MITCHELL" sld_render_ao_blur_radius="10""#,
+        );
+    // Count how many times cancellation is checked during orbit sampling with AO disabled,
+    // then cancel just after orbit sampling completes so cancellation fires inside AO.
+    let no_ao = source.replace(
+        r#"sld_render_ao_enabled="1""#,
+        r#"sld_render_ao_enabled="0""#,
+    );
+    let baseline_checks = AtomicUsize::new(0);
+    rwildfire_cpu::render_solid_preview_no_denoising(&no_ao, false, || {
+        baseline_checks.fetch_add(1, Ordering::Relaxed);
+        false
+    })
+    .unwrap();
+    let orbit_checks = baseline_checks.load(Ordering::Relaxed);
+    assert!(orbit_checks > 2);
+
+    let ao_checks = AtomicUsize::new(0);
+    let err = rwildfire_cpu::render_solid_preview_no_denoising(&source, false, || {
+        // Flip true mid-AO: after orbit checks + 5 AO row checks.
+        ao_checks.fetch_add(1, Ordering::Relaxed) >= orbit_checks + 5
+    })
+    .unwrap_err();
+    assert_eq!(err, "render cancelled");
+    let total_checks = ao_checks.load(Ordering::Relaxed);
+    assert!(
+        total_checks >= orbit_checks + 5 && total_checks < orbit_checks + 64,
+        "expected cancellation inside AO rows; got {total_checks} vs orbit {orbit_checks}"
+    );
+}

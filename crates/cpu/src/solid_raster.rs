@@ -98,12 +98,24 @@ impl SolidRaster {
             .plot(xyz);
     }
 
+    #[allow(dead_code)]
     pub(crate) fn finish(
         self,
         ao: Option<&AoSettings>,
         dof: f64,
         oversample: usize,
     ) -> ResolvedRaster {
+        self.finish_cancellable(ao, dof, oversample, &|| false)
+            .expect("infallible solid raster finish")
+    }
+
+    pub(crate) fn finish_cancellable(
+        self,
+        ao: Option<&AoSettings>,
+        dof: f64,
+        oversample: usize,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<ResolvedRaster, String> {
         let [w, h] = self.dims;
         let n = self.surfaces.len();
         let depth: Vec<_> = (0..n)
@@ -116,10 +128,12 @@ impl SolidRaster {
                     .unwrap_or([-f32::MAX; 3])
             })
             .collect();
-        let occlusion = ao.map_or_else(
-            || vec![0.0; n],
-            |settings| solid_ao::calculate(w, h, &depth, &normals, settings),
-        );
+        let occlusion = match ao {
+            None => vec![0.0; n],
+            Some(settings) => {
+                solid_ao::calculate_cancellable(w, h, &depth, &normals, settings, cancelled)?
+            }
+        };
         let (wf, hf) = (w as f64, h as f64);
         let amount = if dof > 1e-8 {
             dof * fast_sqrt::sqrt(wf * wf + hf * hf) / (1000.0 * oversample as f64)
@@ -151,10 +165,10 @@ impl SolidRaster {
                 })
             }));
         }
-        ResolvedRaster {
+        Ok(ResolvedRaster {
             bins,
             visibility,
             has_shadows,
-        }
+        })
     }
 }

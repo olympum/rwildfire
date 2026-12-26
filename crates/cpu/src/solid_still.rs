@@ -485,11 +485,12 @@ fn render_solid(
         &cancelled,
     )?;
     render::check_cancelled(&cancelled)?;
-    let raster = raster.into_inner().finish(
+    let raster = raster.into_inner().finish_cancellable(
         config.ao_enabled.then_some(&config.ao),
         config.dof,
         settings.oversample,
-    );
+        &cancelled,
+    )?;
     render::check_cancelled(&cancelled)?;
     let rgb = render_resolved(
         &raster,
@@ -515,6 +516,7 @@ pub fn solid_oracle_batches(xml: &str) -> Result<Vec<u8>, Error> {
         settings,
         config,
     } = prepare(xml, scene::StillContract::LINUX_CORPUS)?;
+    pixel_xml::resolve(xml, true)?;
     let dims = [settings.raster_width, settings.raster_height];
     if config.shadow_mode != ShadowMode::Fast {
         return Err("solid batch capture requires FAST shadows".into());

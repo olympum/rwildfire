@@ -2600,8 +2600,9 @@ fn resolve(scene: &Scene, request: RenderRequest, cap: usize) -> Result<Resolved
         );
     }
     let oversample = scene.oversample;
-    if !(1..=3).contains(&oversample) {
-        return Err("oversample must be in 1..=3".into());
+    let max_oversample = if scene.solid_shadow_free { 6 } else { 3 };
+    if !(1..=max_oversample).contains(&oversample) {
+        return Err(format!("oversample must be in 1..={max_oversample}"));
     }
     if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) || quality == 0 {
         return Err("width and height must be 1..=4096; quality must be positive".into());

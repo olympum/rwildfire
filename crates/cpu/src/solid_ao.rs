@@ -17,6 +17,7 @@ pub(crate) struct AoSettings {
     pub(crate) azimuth_samples: usize,
 }
 
+#[allow(dead_code)]
 pub(crate) fn calculate(
     width: usize,
     height: usize,
@@ -24,6 +25,18 @@ pub(crate) fn calculate(
     normals: &[[f32; 3]],
     settings: &AoSettings,
 ) -> Vec<f32> {
+    calculate_cancellable(width, height, depth, normals, settings, &|| false)
+        .expect("infallible AO calculation")
+}
+
+pub(crate) fn calculate_cancellable(
+    width: usize,
+    height: usize,
+    depth: &[f32],
+    normals: &[[f32; 3]],
+    settings: &AoSettings,
+    cancelled: &impl Fn() -> bool,
+) -> Result<Vec<f32>, String> {
     let len = width
         .checked_mul(height)
         .expect("AO raster dimensions overflow");
@@ -47,6 +60,9 @@ pub(crate) fn calculate(
     let mut rng = Marsaglia::seeded(32851137);
     let mut output = vec![0.0_f32; len];
     for (i, dst) in output.iter_mut().enumerate() {
+        if i % width == 0 && cancelled() {
+            return Err("render cancelled".into());
+        }
         if depth[i] == -f32::MAX || normals[i][0] == -f32::MAX {
             continue;
         }
@@ -84,13 +100,19 @@ pub(crate) fn calculate(
         }
     }
     if blur >= 0.42 {
-        smooth(width, height, &output, blur)
+        smooth(width, height, &output, blur, cancelled)
     } else {
-        output
+        Ok(output)
     }
 }
 
-fn smooth(width: usize, height: usize, source: &[f32], radius: f64) -> Vec<f32> {
+fn smooth(
+    width: usize,
+    height: usize,
+    source: &[f32],
+    radius: f64,
+    cancelled: &impl Fn() -> bool,
+) -> Result<Vec<f32>, String> {
     let span = (3.0 * radius) as usize;
     let size = (span + 1) | 1;
     let adjust = 1.5 * size as f64 / span as f64;
@@ -110,20 +132,23 @@ fn smooth(width: usize, height: usize, source: &[f32], radius: f64) -> Vec<f32> 
         *weight /= sum;
     }
     let center = size / 2;
-    (0..source.len())
-        .map(|i| {
-            let (x, y) = (i % width, i / width);
-            let mut v = 0.0;
-            for k in 0..size {
-                if let Some(px) = (x + k).checked_sub(center).filter(|&p| p < width) {
-                    for l in 0..size {
-                        if let Some(py) = (y + l).checked_sub(center).filter(|&p| p < height) {
-                            v += f64::from(source[py * width + px]) * weights[k * size + l];
-                        }
+    let mut out = Vec::with_capacity(source.len());
+    for i in 0..source.len() {
+        if i % width == 0 && cancelled() {
+            return Err("render cancelled".into());
+        }
+        let (x, y) = (i % width, i / width);
+        let mut v = 0.0;
+        for k in 0..size {
+            if let Some(px) = (x + k).checked_sub(center).filter(|&p| p < width) {
+                for l in 0..size {
+                    if let Some(py) = (y + l).checked_sub(center).filter(|&p| p < height) {
+                        v += f64::from(source[py * width + px]) * weights[k * size + l];
                     }
                 }
             }
-            (v * 0.1) as f32
-        })
-        .collect()
+        }
+        out.push((v * 0.1) as f32);
+    }
+    Ok(out)
 }

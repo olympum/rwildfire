@@ -562,6 +562,139 @@ def check_solid(jdk, runtime_cp, work, export):
             raise oracle.OracleError(f"auger must reject unsupported {tag} before writing output")
     print("solid auger: Rust matches Java raster and RGB (preserve_z=1 custom + preserve_z=0 defaults); "
           "priority, FAST, weighting, orphan, final and non-solid rejected", flush=True)
+    # Shadow-free solid spatial oversampling 1..=6 and MITCHELL primary kernel.
+    def read_scaled_solid(prefix, label, oversample, expected_border):
+        solid = prefix.with_suffix(".solid").read_bytes()
+        rgb = prefix.with_suffix(".rgb").read_bytes()
+        exp_w = WIDTH * oversample + 2 * expected_border
+        exp_h = HEIGHT * oversample + 2 * expected_border
+        if solid[:12] != struct.pack(">III", exp_w, exp_h, 2) or len(solid) != 12 + exp_w * exp_h * bindings.size:
+            raise oracle.OracleError(f"{label}: unexpected solid raster dimensions or length")
+        if len(rgb) != 3 * WIDTH * HEIGHT or not any(rgb):
+            raise oracle.OracleError(f"{label}: invalid or blank solid RGB")
+        flags = solid[12::bindings.size]
+        if any(flag > 1 for flag in flags) or not any(flags):
+            raise oracle.OracleError(f"{label}: invalid or empty solid occupancy")
+        return solid, rgb
+
+    def run_scaled_java(tag, source, oversample, expected_border):
+        prefix = work / f"solid-{tag}"
+        home = prefix.with_suffix(".home")
+        home.mkdir()
+        subprocess.run([
+            java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", runtime_cp,
+            "WholeRenderProbe", str(source), str(prefix), str(WIDTH), str(HEIGHT),
+            str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--solid",
+        ], cwd=oracle.ROOT, check=True, timeout=120)
+        return read_scaled_solid(prefix, tag, oversample, expected_border)
+
+    def rust_release_capture(source, prefix, **kwargs):
+        return subprocess.run([
+            "cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu", "--example",
+            "capture_whole_render", "--", str(source), str(prefix),
+            *map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS)), "--corpus",
+        ], cwd=oracle.ROOT, timeout=120, **kwargs)
+
+    os_captures = {}
+    for tag, xml, os_val, border in (
+        ("os3-mitchell",
+         unscaled_text.replace('oversample="1" filter="1.0"',
+                               'oversample="3" filter="1.0" filter_kernel="MITCHELL"', 1)
+         .replace('fg_opacity="1.2"', 'fg_opacity="1.0"', 1),
+         3, 5),
+        ("os3-mitchell-smooth",
+         unscaled_text.replace('oversample="1" filter="1.0"',
+                               'oversample="3" filter="1.0" filter_kernel="MITCHELL_SMOOTH"', 1)
+         .replace('fg_opacity="1.2"', 'fg_opacity="1.0"', 1),
+         3, 5),
+        ("os5-mitchell-explicit-off",
+         explicit.read_text(encoding="utf-8").replace(
+             'oversample="1" filter="1.0"',
+             'oversample="5" filter="1.0" filter_kernel="MITCHELL"', 1),
+         5, 8),
+        ("os6-gaussian",
+         unscaled_text.replace('oversample="1" filter="1.0"',
+                               'oversample="6" filter="0.5" filter_kernel="GAUSSIAN"', 1),
+         6, 2),
+    ):
+        if xml in (unscaled_text, explicit.read_text(encoding="utf-8")):
+            raise oracle.OracleError(f"missing oversample/MITCHELL fixture anchor for {tag}")
+        src = work / f"solid-{tag}.flame"
+        src.write_text(xml, encoding="utf-8")
+        exp = run_scaled_java(f"{tag}-a", src, os_val, border)
+        if exp != run_scaled_java(f"{tag}-b", src, os_val, border):
+            raise oracle.OracleError(f"{tag}: Java did not repeat across JVMs")
+        prefix = work / f"solid-{tag}-rust"
+        rust_release_capture(src, prefix, check=True)
+        if read_scaled_solid(prefix, f"{tag}-rust", os_val, border) != exp:
+            raise oracle.OracleError(f"{tag}: Rust solid raster or RGB differs from pinned Java")
+        os_captures[tag] = exp
+    if os_captures["os3-mitchell"][0] != os_captures["os3-mitchell-smooth"][0]:
+        raise oracle.OracleError("MITCHELL vs MITCHELL_SMOOTH at oversample=3 must share identical raster")
+    if os_captures["os3-mitchell"][1] == os_captures["os3-mitchell-smooth"][1]:
+        raise oracle.OracleError("MITCHELL vs MITCHELL_SMOOTH at oversample=3 must differ in RGB")
+    if os_captures["os3-mitchell"][0] == os_captures["os5-mitchell-explicit-off"][0] or (
+            os_captures["os3-mitchell"][1] == os_captures["os5-mitchell-explicit-off"][1]):
+        raise oracle.OracleError("oversample=3 and oversample=5 must differ in raster and RGB")
+    if os_captures["os3-mitchell"][1] == native_off[1] or os_captures["os6-gaussian"][1] == native_off[1]:
+        raise oracle.OracleError("oversampled solid captures must differ from oversample=1 baseline")
+    os5_replay_rgb = work / "solid-os5-mitchell-xml.rgb"
+    subprocess.run(["cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu", "--example",
+                    "replay_solid_pixels", "--", "--flame", str(work / "solid-os5-mitchell-explicit-off.flame"),
+                    str(work / "solid-os5-mitchell-explicit-off-a.solid"), str(os5_replay_rgb)],
+                   cwd=oracle.ROOT, check=True, timeout=120)
+    if os5_replay_rgb.read_bytes() != os_captures["os5-mitchell-explicit-off"][1]:
+        raise oracle.OracleError("oversample=5 MITCHELL XML replay differs from pinned Java RGB")
+    bad_replay_flame = work / "solid-os5-mitchell-adaptive.flame"
+    bad_replay_flame.write_text(
+        (work / "solid-os5-mitchell-explicit-off.flame").read_text(encoding="utf-8").replace(
+            'filter_kernel="MITCHELL"', 'filter_kernel="MITCHELL" filter_type="ADAPTIVE"', 1),
+        encoding="utf-8",
+    )
+    bad_replay_out = work / "solid-os5-mitchell-adaptive.rgb"
+    bad_replay = subprocess.run(
+        ["cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu", "--example",
+         "replay_solid_pixels", "--", "--flame", str(bad_replay_flame),
+         str(work / "solid-os5-mitchell-explicit-off-a.solid"), str(bad_replay_out)],
+        cwd=oracle.ROOT, capture_output=True, timeout=120,
+    )
+    if bad_replay.returncode == 0 or b"unsupported solid filter type" not in bad_replay.stderr or bad_replay_out.exists():
+        raise oracle.OracleError("XML replay must reject ADAPTIVE filter_type before writing output")
+    ordinary_os4 = (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+        'oversample="3"', 'oversample="4"', 1)
+    for tag, invalid, diagnostic in (
+        ("fast-os3",
+         text.replace('oversample="1"', 'oversample="3"', 1),
+         b"solid oversample > 2 requires OFF shadows"),
+        ("fast-mitchell",
+         text.replace('oversample="1" filter="1.0"', 'oversample="1" filter="1.0" filter_kernel="MITCHELL"', 1),
+         b"MITCHELL solid filter kernel requires OFF shadows"),
+        ("off-os7",
+         unscaled_text.replace('oversample="1"', 'oversample="7"', 1),
+         b"oversample must be in 1..=6"),
+        ("off-os0",
+         unscaled_text.replace('oversample="1"', 'oversample="0"', 1),
+         b"oversample must be in 1..=6"),
+        ("off-mitchell-zero",
+         unscaled_text.replace('oversample="1" filter="1.0"',
+                               'oversample="3" filter="0.0" filter_kernel="MITCHELL"', 1),
+         b"unsupported solid filter radius"),
+        ("off-mitchell-adaptive",
+         unscaled_text.replace('oversample="1" filter="1.0"',
+                               'oversample="3" filter="1.0" filter_kernel="MITCHELL" filter_type="ADAPTIVE"', 1),
+         b"unsupported filter kernel, type or thresholds"),
+        ("ordinary-os4",
+         ordinary_os4,
+         b"oversample must be in 1..=3"),
+    ):
+        source = work / f"solid-os-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-os-bad-{tag}-rust"
+        refusal = rust_release_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"solid oversample/MITCHELL must reject unsupported {tag} before writing output")
+    print("solid oversample/MITCHELL: Rust matches Java for os3/os5 MITCHELL, os3 MITCHELL_SMOOTH, os6 GAUSSIAN and "
+          "XML replay; FAST os3/MITCHELL, os7, os0, zero radius, adaptive and ordinary os4 rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):
@@ -800,6 +933,13 @@ def check_cpu_no_denoising(jdk, runtime_cp, work):
             'sld_render_material_phong_blue0="0.8" sld_render_material_light_diif_func0="COSA_HALVE_SQUARE"',
             1,
         )
+        solid_off_os3_mitchell = solid_off.replace(
+            'oversample="1" filter="1.0"',
+            'oversample="3" filter="1.0" filter_kernel="MITCHELL"',
+            1,
+        ).replace('fg_opacity="1.2"', 'fg_opacity="1.0"', 1).replace(
+            'sld_render_ao_enabled="1"', 'sld_render_ao_enabled="0"', 1
+        )
         solid_dof = solid_base.replace(
             "<flame ",
             '<flame cam_dof="0.35" new_dof="1" cam_dof_area="0.5" cam_dof_exponent="2.0" '
@@ -808,7 +948,8 @@ def check_cpu_no_denoising(jdk, runtime_cp, work):
             1,
         )
         if (solid_fast_optix == solid_base or solid_off == solid_base or solid_blob3d == solid_off
-                or solid_off_diff == solid_off or solid_dof == solid_base):
+                or solid_off_diff == solid_off or solid_off_os3_mitchell == solid_off
+                or solid_dof == solid_base):
             raise oracle.OracleError("missing solid-no-denoising fixture anchor")
         captured = {}
         for name, content in (
@@ -816,6 +957,7 @@ def check_cpu_no_denoising(jdk, runtime_cp, work):
             ("solid-off", solid_off),
             ("solid-off-blob3d", solid_blob3d),
             ("solid-off-diff", solid_off_diff),
+            ("solid-off-os3-mitchell", solid_off_os3_mitchell),
             ("solid-fast-dof", solid_dof),
         ):
             flame_path = work / f"cpu-{name}.flame"
@@ -843,6 +985,7 @@ def check_cpu_no_denoising(jdk, runtime_cp, work):
             ("solid-off", "solid-fast-optix"),
             ("solid-off-blob3d", "solid-off"),
             ("solid-off-blob3d", "solid-fast-optix"),
+            ("solid-off-os3-mitchell", "solid-off"),
             ("solid-fast-dof", "solid-fast-optix"),
         ):
             if any(a == b for a, b in zip(captured[left], captured[right])):
@@ -857,6 +1000,11 @@ def check_cpu_no_denoising(jdk, runtime_cp, work):
             ("fast-non-cosa", solid_off_diff.replace('sld_render_enabled="1"',
                                                      'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
              b"non-COSA material light_diff_func requires OFF shadows"),
+            ("fast-os3", solid_base.replace('oversample="1"', 'oversample="3"', 1),
+             b"solid oversample > 2 requires OFF shadows"),
+            ("fast-mitchell", solid_base.replace('oversample="1" filter="1.0"',
+                                                 'oversample="1" filter="1.0" filter_kernel="MITCHELL"', 1),
+             b"MITCHELL solid filter kernel requires OFF shadows"),
         ):
             source = work / f"cpu-solid-bad-{tag}.flame"
             source.write_text(invalid, encoding="utf-8")

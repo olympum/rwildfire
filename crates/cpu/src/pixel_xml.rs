@@ -98,11 +98,31 @@ pub(super) fn resolve(
     let oversample = match attr("oversample") {
         Some("1") => 1,
         Some("2") => 2,
-        _ => return Err("expected oversample 1 or 2".into()),
+        Some("3") if !shadows => 3,
+        Some("4") if !shadows => 4,
+        Some("5") if !shadows => 5,
+        Some("6") if !shadows => 6,
+        Some("3" | "4" | "5" | "6") => {
+            return Err("solid oversample > 2 requires OFF shadows".into());
+        }
+        _ => return Err("unsupported solid oversample".into()),
     };
-    let kernel = match attr("filter_kernel") {
-        None | Some("MITCHELL_SMOOTH") => PrimaryKernel::MitchellSmooth,
-        Some("GAUSSIAN") => PrimaryKernel::Gaussian,
+    let kernel = match (attr("filter_kernel"), attr("filter_type")) {
+        (None | Some("MITCHELL_SMOOTH"), None | Some("GLOBAL_SHARPENING")) => {
+            PrimaryKernel::MitchellSmooth
+        }
+        (Some("GAUSSIAN"), None | Some("GLOBAL_SMOOTHING" | "GLOBAL_SHARPENING")) => {
+            PrimaryKernel::Gaussian
+        }
+        (Some("MITCHELL"), None | Some("GLOBAL_SMOOTHING" | "GLOBAL_SHARPENING")) if !shadows => {
+            PrimaryKernel::Mitchell
+        }
+        (Some("MITCHELL"), None | Some("GLOBAL_SMOOTHING" | "GLOBAL_SHARPENING")) => {
+            return Err("MITCHELL solid filter kernel requires OFF shadows".into());
+        }
+        (None | Some("MITCHELL_SMOOTH" | "GAUSSIAN" | "MITCHELL"), _) => {
+            return Err("unsupported solid filter type".into());
+        }
         _ => return Err("unsupported solid filter kernel".into()),
     };
     let radius = real("filter", 0.0)?;
