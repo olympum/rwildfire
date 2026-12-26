@@ -479,6 +479,89 @@ def check_solid(jdk, runtime_cp, work, export):
             raise oracle.OracleError(f"light_diff_func must reject unsupported {tag} before writing output")
     print("solid light_diff_func: Rust matches Java for all 4 presets and morphed replay; "
           "FAST, unknown, orphan, reflection map and shadowed OFF replay rejected", flush=True)
+    auger = work / "solid-auger.flame"
+    auger_text = unscaled_text.replace(
+        'yzCoefs="1 0 0 1 0 2.4"',
+        'yzCoefs="1 0 0 1 0 2.4" auger="0.236" auger_fx_priority="-1" '
+        'auger_freq="3.62" auger_weight="0.75" auger_sym="0.35" auger_scale="-11.86"', 1)
+    if auger_text == unscaled_text:
+        raise oracle.OracleError("missing synthetic auger input anchor")
+    auger.write_text(auger_text, encoding="utf-8")
+    expected = run("auger-a", auger)
+    if expected != run("auger-b", auger) or any(a == b for a, b in zip(expected, native_off)):
+        raise oracle.OracleError("auger must repeat across JVMs and change both raster and decoded RGB")
+    prefix = work / "solid-auger-rust"
+    rust_capture(auger, prefix, check=True)
+    if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != expected:
+        raise oracle.OracleError("auger: Rust solid raster or RGB differs from pinned Java")
+    auger_default = work / "solid-auger-default.flame"
+    auger_default_text = unscaled_text.replace(' preserve_z="1"', '', 1).replace(
+        'yzCoefs="1 0 0 1 0 2.4"',
+        'yzCoefs="1 0 0 1 0 2.4" auger="0.236" auger_fx_priority="-1"', 1)
+    auger_default.write_text(auger_default_text, encoding="utf-8")
+    expected_default = run("auger-default-a", auger_default)
+    if (expected_default != run("auger-default-b", auger_default)
+            or any(a == b for a, b in zip(expected_default, native_off))
+            or any(a == b for a, b in zip(expected_default, expected))):
+        raise oracle.OracleError("auger defaults (preserve_z=0) must repeat across JVMs and differ from baseline and custom")
+    prefix = work / "solid-auger-default-rust"
+    rust_capture(auger_default, prefix, check=True)
+    if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != expected_default:
+        raise oracle.OracleError("auger defaults: Rust solid raster or RGB differs from pinned Java")
+    # Explicit OFF with auger + pre_blur in both attribute orders.
+    explicit_off_text = explicit.read_text(encoding="utf-8")
+    for order_tag, snippet in (
+        ("blur-first", 'yzCoefs="1 0 0 1 0 2.4" pre_blur="0.15" auger="0.236" auger_fx_priority="-1" auger_weight="0.75" auger_sym="0.35"'),
+        ("auger-first", 'yzCoefs="1 0 0 1 0 2.4" auger="0.236" auger_fx_priority="-1" auger_weight="0.75" auger_sym="0.35" pre_blur="0.15"'),
+    ):
+        combo = work / f"solid-auger-{order_tag}.flame"
+        combo.write_text(explicit_off_text.replace('yzCoefs="1 0 0 1 0 2.4"', snippet, 1), encoding="utf-8")
+        exp_combo = run(f"auger-{order_tag}-a", combo)
+        if exp_combo != run(f"auger-{order_tag}-b", combo):
+            raise oracle.OracleError(f"auger {order_tag} did not repeat across JVMs")
+        prefix = work / f"solid-auger-{order_tag}-rust"
+        rust_capture(combo, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp_combo:
+            raise oracle.OracleError(f"auger {order_tag}: Rust solid raster or RGB differs from pinned Java")
+    for tag, invalid, diagnostic in (
+        ("priority", auger_text.replace('auger_fx_priority="-1"', 'auger_fx_priority="0"'),
+         b"auger requires explicit pre priority -1"),
+        ("missing-priority", auger_text.replace(' auger_fx_priority="-1"', ''),
+         b"auger requires explicit pre priority -1"),
+        ("single-quoted-priority", auger_text.replace('auger_fx_priority="-1"', "auger_fx_priority='-1'"),
+         b"auger requires canonical double-quoted attributes"),
+        ("spaced-priority", auger_text.replace('auger_fx_priority="-1"', 'auger_fx_priority= "-1"'),
+         b"auger requires canonical double-quoted attributes"),
+        ("entity-priority", auger_text.replace('auger_fx_priority="-1"', 'auger_fx_priority="&#45;1"'),
+         b"auger requires canonical double-quoted attributes"),
+        ("entity-param", auger_text.replace('auger_weight="0.75"', 'auger_weight="&#48;.75"'),
+         b"auger requires canonical double-quoted attributes"),
+        ("single-quoted-peer", auger_text.replace('auger="0.236" ', "auger=\"0.236\" name='fixture' "),
+         b"auger requires canonical double-quoted attributes"),
+        ("fast", auger_text.replace('sld_render_enabled="1"',
+                                    'sld_render_enabled="1" sld_render_shadow_type="FAST"'),
+         b"auger requires a shadow-free solid xform"),
+        ("weighted", auger_text.replace('auger="0.236"',
+                                        'wfield_type="VALUE_NOISE" auger="0.236"'),
+         b"auger does not support weighting fields"),
+        ("orphan", unscaled_text.replace('yzCoefs="1 0 0 1 0 2.4"',
+                                         'yzCoefs="1 0 0 1 0 2.4" auger_freq="3.62"', 1),
+         b"auger parameters require an auger variation"),
+        ("final", unscaled_text.replace('</flame>',
+                                        '  <finalxform color="0" symmetry="1" auger="0.236" auger_fx_priority="-1" coefs="1 0 0 1 0 0"/>\n</flame>', 1),
+         b"auger requires a shadow-free solid xform"),
+        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'linear3D="0.75" auger="0.236" auger_fx_priority="-1"', 1),
+         b"auger requires a shadow-free solid xform"),
+    ):
+        source = work / f"solid-auger-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-auger-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"auger must reject unsupported {tag} before writing output")
+    print("solid auger: Rust matches Java raster and RGB (preserve_z=1 custom + preserve_z=0 defaults); "
+          "priority, FAST, weighting, orphan, final and non-solid rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):

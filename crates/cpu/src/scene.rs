@@ -434,6 +434,12 @@ pub enum VariationKind {
     },
     PostSpherical,
     PostInflateZ,
+    PreAuger {
+        freq: f64,
+        weight: f64,
+        sym: f64,
+        scale: f64,
+    },
     Blob3D {
         low: f64,
         high: f64,
@@ -504,6 +510,7 @@ impl VariationKind {
                 | Self::PreCurl { .. }
                 | Self::PreSpherical
                 | Self::PreZScale
+                | Self::PreAuger { .. }
                 | Self::Crop { .. }
                 | Self::Flatten
                 | Self::PostSmartCrop { .. }
@@ -592,6 +599,7 @@ impl VariationKind {
             | Self::PreCurl { .. }
             | Self::PreSpherical
             | Self::PreZScale
+            | Self::PreAuger { .. }
             | Self::Line { .. }
             | Self::Blur3D
             | Self::Julia3D { .. }
@@ -660,6 +668,7 @@ impl VariationKind {
             Self::PostMirror { .. } => "post_mirror_wf",
             Self::PostSpherical => "post_spherical",
             Self::PostInflateZ => "inflateZ_1",
+            Self::PreAuger { .. } => "auger",
             Self::Blob3D { .. } => "blob3D",
             Self::Separation { .. } => "separation",
             Self::Fan2 { .. } => "fan2",
@@ -2138,6 +2147,44 @@ fn read_layer(
                     }
                     return Ok(true);
                 }
+                if matches!(
+                    key,
+                    "auger"
+                        | "auger_fx_priority"
+                        | "auger_freq"
+                        | "auger_weight"
+                        | "auger_sym"
+                        | "auger_scale"
+                ) {
+                    if c.attribute("auger").is_none() {
+                        return Err("auger parameters require an auger variation".into());
+                    }
+                    if !allow_solid_focus
+                        || is_final
+                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                    {
+                        return Err("auger requires a shadow-free solid xform".into());
+                    }
+                    let canonical = |a: roxmltree::Attribute<'_, '_>| {
+                        let raw = &c.document().input_text()[a.range()];
+                        let k = a.name();
+                        raw.len() == k.len() + a.value().len() + 3
+                            && raw.starts_with(k)
+                            && raw.as_bytes()[k.len()..k.len() + 2] == *b"=\""
+                            && raw.ends_with('"')
+                            && &raw[k.len() + 2..raw.len() - 1] == a.value()
+                    };
+                    if !c.attributes().all(canonical) {
+                        return Err("auger requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("auger_fx_priority") != Some("-1") {
+                        return Err("auger requires explicit pre priority -1".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("auger does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
                 if key == "dc_perlin" || key.starts_with("dc_perlin_") {
                     return Ok(allow_solid_focus
                         && !is_final
@@ -3166,6 +3213,12 @@ fn read_layer(
                     c1: number(c, "pre_curl_c1", 0.0)?,
                     c2: number(c, "pre_curl_c2", 0.0)?,
                 },
+                "auger" => VariationKind::PreAuger {
+                    freq: number(c, "auger_freq", 1.0)?,
+                    weight: number(c, "auger_weight", 0.5)?,
+                    sym: number(c, "auger_sym", 0.1)?,
+                    scale: number(c, "auger_scale", 0.9)?,
+                },
                 "scry" => VariationKind::Scry,
                 "scry2" => {
                     let sides = number(c, "scry2_sides", 4.0)?;
@@ -3255,6 +3308,7 @@ fn read_layer(
                     | VariationKind::PreCurl { .. }
                     | VariationKind::PreSpherical
                     | VariationKind::PreZScale
+                    | VariationKind::PreAuger { .. }
                     | VariationKind::Crop { post: false, .. } => -1,
                     VariationKind::Crop { post: true, .. }
                     | VariationKind::Flatten
@@ -3305,6 +3359,7 @@ fn read_layer(
                             | VariationKind::PreCurl { .. }
                             | VariationKind::PreSpherical
                             | VariationKind::PreZScale
+                            | VariationKind::PreAuger { .. }
                             | VariationKind::Crop { .. }
                             | VariationKind::Flatten
                             | VariationKind::PrePostCirclize { .. }
@@ -3345,6 +3400,7 @@ fn read_layer(
                             | VariationKind::PreCurl { .. }
                             | VariationKind::PreSpherical
                             | VariationKind::PreZScale
+                            | VariationKind::PreAuger { .. }
                             | VariationKind::Crop { .. }
                             | VariationKind::Flatten
                             | VariationKind::PrePostCirclize { .. }
