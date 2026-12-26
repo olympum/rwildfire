@@ -301,6 +301,61 @@ def check_solid(jdk, runtime_cp, work, export):
         if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
             raise oracle.OracleError(f"inflateZ_1 must reject unsupported {tag} before writing output")
     print("solid inflateZ_1: Rust matches Java raster and RGB; priority, FAST and weighting rejected", flush=True)
+    blob3d = work / "solid-blob3d.flame"
+    blob3d_text = unscaled_text.replace(
+        'yzCoefs="1 0 0 1 0 2.4"',
+        'yzCoefs="1 0 0 1 0 2.4" blob3D="0.25" blob3D_fx_priority="0" '
+        'blob3D_low="0.2" blob3D_high="1.4" blob3D_waves="5.25"', 1)
+    if blob3d_text == unscaled_text:
+        raise oracle.OracleError("missing synthetic blob3D input anchor")
+    blob3d.write_text(blob3d_text, encoding="utf-8")
+    expected = run("blob3d-a", blob3d)
+    if expected != run("blob3d-b", blob3d) or any(a == b for a, b in zip(expected, native_off)):
+        raise oracle.OracleError("blob3D must repeat across JVMs and change both raster and decoded RGB")
+    prefix = work / "solid-blob3d-rust"
+    rust_capture(blob3d, prefix, check=True)
+    if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != expected:
+        raise oracle.OracleError("blob3D: Rust solid raster or RGB differs from pinned Java")
+    blob3d_default = work / "solid-blob3d-default.flame"
+    blob3d_default_text = unscaled_text.replace(
+        'yzCoefs="1 0 0 1 0 2.4"',
+        'yzCoefs="1 0 0 1 0 2.4" blob3D="0.25"', 1)
+    blob3d_default.write_text(blob3d_default_text, encoding="utf-8")
+    expected_default = run("blob3d-default-a", blob3d_default)
+    if (expected_default != run("blob3d-default-b", blob3d_default)
+            or any(a == b for a, b in zip(expected_default, native_off))
+            or any(a == b for a, b in zip(expected_default, expected))):
+        raise oracle.OracleError("blob3D defaults must repeat across JVMs and differ from baseline and custom params")
+    prefix = work / "solid-blob3d-default-rust"
+    rust_capture(blob3d_default, prefix, check=True)
+    if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != expected_default:
+        raise oracle.OracleError("blob3D defaults: Rust solid raster or RGB differs from pinned Java")
+    for tag, invalid, diagnostic in (
+        ("priority", blob3d_text.replace('blob3D_fx_priority="0"', 'blob3D_fx_priority="1"'),
+         b"unsupported blob3D priority override"),
+        ("fast", blob3d_text.replace('sld_render_enabled="1"',
+                                     'sld_render_enabled="1" sld_render_shadow_type="FAST"'),
+         b"blob3D requires a shadow-free solid xform"),
+        ("weighted", blob3d_text.replace('blob3D="0.25"',
+                                         'wfield_type="VALUE_NOISE" blob3D="0.25"'),
+         b"blob3D does not support weighting fields"),
+        ("orphan", unscaled_text.replace('yzCoefs="1 0 0 1 0 2.4"',
+                                         'yzCoefs="1 0 0 1 0 2.4" blob3D_low="0.2"', 1),
+         b"blob3D parameters require a blob3D variation"),
+        ("final", unscaled_text.replace('</flame>',
+                                        '  <finalxform color="0" symmetry="1" blob3D="0.25" coefs="1 0 0 1 0 0"/>\n</flame>', 1),
+         b"blob3D requires a shadow-free solid xform"),
+        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'linear3D="0.75" blob3D="0.25"', 1),
+         b"blob3D requires a shadow-free solid xform"),
+    ):
+        source = work / f"solid-blob3d-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-blob3d-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"blob3D must reject unsupported {tag} before writing output")
+    print("solid blob3D: Rust matches Java raster and RGB; priority, FAST, weighting, orphan, final and non-solid rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):

@@ -94,6 +94,10 @@ impl SolidGeometry {
             }
         }
         let r = crate::fast_sqrt::sqrt(nx * nx + ny * ny + nz * nz);
-        (r > 1e-8).then(|| [(nx / r) as f32, (ny / r) as f32, (nz / r) as f32])
+        if r > 1e-8 {
+            Some([(nx / r) as f32, (ny / r) as f32, (nz / r) as f32])
+        } else {
+            None
+        }
     }
 }

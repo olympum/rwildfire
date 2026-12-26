@@ -1024,6 +1024,16 @@ impl Point {
                     y += r * (ay - cy * r2);
                     z += r * (az + cz * r2);
                 }
+                VariationKind::Blob3D { low, high, waves } => {
+                    use crate::fast_sin::{cos, sin};
+                    let angle = crate::fast_atan::atan2(ax, ay);
+                    let wave_sin = sin(waves * angle);
+                    let radius = crate::fast_sqrt::sqrt(ax * ax + ay * ay)
+                        * (low + (high - low) * (0.5 + 0.5 * wave_sin));
+                    x += amount * (sin(angle) * radius);
+                    y += amount * (cos(angle) * radius);
+                    z += amount * (wave_sin * radius);
+                }
                 VariationKind::Fan2 { x: fan_x, y: fan_y } => {
                     let radius = crate::fast_sqrt::sqrt(ax * ax + ay * ay);
                     let angle = if ax.abs() > 1.0e-300 || ay.abs() > 1.0e-300 {

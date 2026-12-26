@@ -85,7 +85,11 @@ and FAST placement fail closed. A second shadow-free derivative checks
 `inflateZ_1` with an explicit enforced post priority of 1, using the
 accumulated XY rather than affine XY. It must change raster and RGB and
 match two fresh Java captures. Ordinary non-post placement, FAST and
-weighting are refused.
+weighting are refused. A third shadow-free derivative checks native-priority
+`blob3D` with both default and explicit `low`, `high`, and `waves`
+parameters. Both variants must change raster and RGB, differ from each
+other, and match two fresh Java captures. Non-zero priority, FAST, final
+or non-solid placement, weighting, and orphan parameters are refused.
 
 An isolated build adds read-only hooks to the native raster calls. Its two
 batch traces must agree, and both instrumented captures must match the
