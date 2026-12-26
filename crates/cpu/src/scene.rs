@@ -35,6 +35,7 @@ pub struct Scene {
     pub(crate) primary_kernel: crate::filter::PrimaryKernel,
     pub(crate) adaptive_filter: Option<AdaptiveFilter>,
     pub oversample: usize,
+    pub(crate) solid_shadow_free: bool,
     pub layers: Vec<Layer>,
 }
 
@@ -1385,13 +1386,16 @@ pub(crate) fn parse_still_root(
         return Err("unsupported mixer_mode".into());
     }
     let saturation = number(n, "saturation", 1.0)?;
+    let solid_shadow_free =
+        allow_solid_focus && matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"));
+    let max_oversample = if solid_shadow_free { 6 } else { 3 };
     let oversample = n
         .attribute("oversample")
         .unwrap_or("1")
         .parse::<usize>()
-        .map_err(|_| "oversample must be an integer in 1..=3")?;
-    if !(1..=3).contains(&oversample) {
-        return Err("oversample must be in 1..=3".into());
+        .map_err(|_| format!("oversample must be an integer in 1..={max_oversample}"))?;
+    if !(1..=max_oversample).contains(&oversample) {
+        return Err(format!("oversample must be in 1..={max_oversample}"));
     }
     if number(n, "temporal_samples", 1.0)? != 1.0 {
         return Err("unsupported non-default temporal_samples".into());
@@ -1712,6 +1716,7 @@ pub(crate) fn parse_still_root(
         primary_kernel,
         adaptive_filter,
         oversample,
+        solid_shadow_free,
         layers,
     })
 }
