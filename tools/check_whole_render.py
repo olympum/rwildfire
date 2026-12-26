@@ -695,6 +695,106 @@ def check_solid(jdk, runtime_cp, work, export):
             raise oracle.OracleError(f"solid oversample/MITCHELL must reject unsupported {tag} before writing output")
     print("solid oversample/MITCHELL: Rust matches Java for os3/os5 MITCHELL, os3 MITCHELL_SMOOTH, os6 GAUSSIAN and "
           "XML replay; FAST os3/MITCHELL, os7, os0, zero radius, adaptive and ordinary os4 rejected", flush=True)
+    # Zero-weight xform with zero-amount blur3D in shadow-free solids (runs warm-up step 0 and chaos transition).
+    zw_xform = ('  <xform weight="0.0" color="0.68" symmetry="0.16" blur3D="0.0" blur3D_fx_priority="0" '
+                'coefs="1 0 0 1 0 0" post="0.5 0 0 0.5 0.02 0.03" chaos="{c0}" />\n')
+
+    def zw_build(src, c0, *, trailing=False):
+        # Two disjoint nonempty closed components with fixed peer chaos rows: {x1, x2} and {x3}.
+        body = (src.replace('bubble="0.25" ', 'bubble="0.25" chaos="0 1 1 0" ', 1)
+                   .replace('xerf="0.2" ', 'xerf="0.2" chaos="0 1 1 0" ', 1)
+                   .replace('linear3D="1" ', 'linear3D="0.5" blur3D="0.35" chaos="0 0 0 1" ', 1))
+        if trailing:
+            body = (src.replace('bubble="0.25" ', 'bubble="0.25" chaos="1 1 0 0" ', 1)
+                       .replace('xerf="0.2" ', 'xerf="0.2" chaos="1 1 0 0" ', 1)
+                       .replace('linear3D="1" ', 'linear3D="0.5" blur3D="0.35" chaos="0 0 1 0" ', 1))
+            return body.replace("  <palette ", zw_xform.format(c0=c0) + "  <palette ", 1)
+        return body.replace("  <xform ", zw_xform.format(c0=c0) + "  <xform ", 1)
+
+    zw_first_text = zw_build(unscaled_text, "1.0 1.0 1.0 0.0")
+    zw_explicit_text = zw_build(explicit_off_text, "1.0 1.0 1.0 0.0")
+    # Identical peer chaos rows; only index-0 chaos changes to steer into {x3}.
+    zw_alt_text = zw_build(unscaled_text, "1.0 0.0 0.0 1.0")
+    zw_trailing_text = zw_build(unscaled_text, "1.0 1.0 0.0 1.0", trailing=True)
+    if (zw_first_text == unscaled_text or zw_explicit_text == explicit_off_text
+            or zw_alt_text == zw_first_text or zw_trailing_text == unscaled_text):
+        raise oracle.OracleError("missing synthetic zero-weight blur3D fixture anchor")
+    zw_captures = {}
+    for zw_tag, zw_xml in (
+        ("zw-blur3d-first", zw_first_text),
+        ("zw-blur3d-explicit-off", zw_explicit_text),
+        ("zw-blur3d-alt", zw_alt_text),
+        ("zw-blur3d-trailing", zw_trailing_text),
+    ):
+        src = work / f"solid-{zw_tag}.flame"
+        src.write_text(zw_xml, encoding="utf-8")
+        exp = run(f"{zw_tag}-a", src)
+        if exp != run(f"{zw_tag}-b", src):
+            raise oracle.OracleError(f"{zw_tag}: did not repeat across JVMs")
+        prefix = work / f"solid-{zw_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{zw_tag}: Rust solid raster or RGB differs from pinned Java")
+        zw_captures[zw_tag] = exp
+    if zw_captures["zw-blur3d-first"] != zw_captures["zw-blur3d-explicit-off"]:
+        raise oracle.OracleError("zero-weight blur3D omitted vs explicit OFF must match identically")
+    if any(a == b for a, b in zip(zw_captures["zw-blur3d-first"], native_off)):
+        raise oracle.OracleError("zero-weight blur3D steered orbit must differ from baseline in raster and RGB")
+    if any(a == b for a, b in zip(zw_captures["zw-blur3d-first"], zw_captures["zw-blur3d-alt"])):
+        raise oracle.OracleError("zero-weight blur3D index-0 chaos steering must isolate distinct targets in raster and RGB")
+    all_zero_weights = re.sub(r'weight="[^"]*"', 'weight="0.0"', zw_first_text)
+    for tag, invalid, diagnostic in (
+        ("fast", zw_first_text.replace('sld_render_enabled="1"',
+                                       'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"invalid xform weight, color or variation amounts"),
+        ("positive-weight", zw_first_text.replace('weight="0.0"', 'weight="0.5"', 1),
+         b"invalid xform weight, color or variation amounts"),
+        ("negative-weight", zw_first_text.replace('weight="0.0"', 'weight="-0.1"', 1),
+         b"invalid xform weight, color or variation amounts"),
+        ("all-zero-weights", all_zero_weights,
+         b"invalid total xform weight"),
+        ("linear3d-zero", zw_first_text.replace('blur3D="0.0" blur3D_fx_priority="0"',
+                                                'linear3D="0.0" linear3D_fx_priority="0"', 1),
+         b"invalid xform weight, color or variation amounts"),
+        ("extra-staged", zw_first_text.replace('blur3D="0.0"', 'blur3D="0.0" pre_blur="0.1"', 1),
+         b"invalid xform weight, color or variation amounts"),
+        ("priority", zw_first_text.replace('blur3D_fx_priority="0"', 'blur3D_fx_priority="-1"', 1),
+         b"unsupported blur3D priority override"),
+        ("weighted", zw_first_text.replace('blur3D="0.0"', 'wfield_type="VALUE_NOISE" blur3D="0.0"', 1),
+         b"invalid xform weight, color or variation amounts"),
+        ("entity-amount", zw_first_text.replace('blur3D="0.0"', 'blur3D="&#48;.0"', 1),
+         b"invalid xform weight, color or variation amounts"),
+        ("single-quoted", zw_first_text.replace('blur3D="0.0"', "blur3D='0.0'", 1),
+         b"invalid xform weight, color or variation amounts"),
+        ("newline-tag", zw_first_text.replace('<xform weight="0.0"', '<xform\nweight="0.0"', 1),
+         b"invalid xform weight, color or variation amounts"),
+        ("xmlns-decl", zw_first_text.replace('<xform weight="0.0"', "<xform xmlns:unused='urn:probe' weight=\"0.0\"", 1),
+         b"invalid xform weight, color or variation amounts"),
+        ("single-quoted-solid", zw_first_text.replace('sld_render_enabled="1"', "sld_render_enabled='1'", 1),
+         b"invalid xform weight, color or variation amounts"),
+        ("xml-comment", zw_first_text.replace('</flame>', '<!-- <xform weight="1" linear3D="1"/> --></flame>', 1),
+         b"invalid xform weight, color or variation amounts"),
+        ("double-space-chaos", zw_first_text.replace('chaos="1.0 1.0 1.0 0.0"', 'chaos="1.0  1.0 1.0 0.0"', 1),
+         b"invalid xform weight, color or variation amounts"),
+        ("null-transition", zw_first_text.replace('chaos="1.0 1.0 1.0 0.0"', 'chaos="1.0 0.0 0.0 0.0"', 1),
+         b"null solid transition"),
+        ("final", unscaled_text.replace(
+            '</flame>',
+            '  <finalxform color="0" symmetry="1" blur3D="0.0" blur3D_fx_priority="0" coefs="1 0 0 1 0 0"/>\n</flame>',
+            1),
+         b"invalid xform weight, color or variation amounts"),
+        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            '  <xform ', zw_xform.format(c0="1.0 1.0 1.0 0.0").replace(' chaos="1.0 1.0 1.0 0.0"', '') + '  <xform ', 1),
+         b"invalid xform weight, color or variation amounts"),
+    ):
+        source = work / f"solid-zw-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-zw-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"zero-weight blur3D must reject unsupported {tag} before writing output")
+    print("solid zero-weight blur3D: Rust matches Java for index-0, explicit OFF, isolated chaos steering, and trailing placement; "
+          "FAST, positive/negative/all-zero weights, linear3D=0, extra staged, priority, weighted, non-canonical spellings, null transition, final and non-solid rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):
