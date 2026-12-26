@@ -4,6 +4,8 @@ import java.io.DataOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import javax.imageio.ImageIO;
+import javax.xml.parsers.DocumentBuilderFactory;
+import org.w3c.dom.Element;
 import org.jwildfire.base.Prefs;
 import org.jwildfire.create.tina.base.Flame;
 import org.jwildfire.create.tina.base.raster.AbstractRaster;
@@ -31,12 +33,24 @@ public final class WholeRenderProbe {
     prefs.setTinaRandomNumberGenerator(RandomGeneratorType.MARSAGLIA);
     prefs.setTinaRasterType(RasterCreator.FLOAT_INT_RASTER);
     if (prefs.getTinaRenderThreads() != 1) throw new AssertionError("expected one worker");
-    boolean solid = args.length == 9 && args[8].equals("--solid");
-    boolean corpus = solid || (args.length == 9 && args[8].equals("--corpus"));
+    boolean solidCorpus = args.length == 9 && args[8].equals("--solid");
+    boolean solidNoDenoising = args.length == 9 && args[8].equals("--solid-no-denoising");
+    boolean solid = solidCorpus || solidNoDenoising;
+    boolean corpus = solidCorpus || (args.length == 9 && args[8].equals("--corpus"));
     boolean noDenoising = args.length == 9 && args[8].equals("--cpu-no-denoising");
-    boolean simpleCapture = corpus || noDenoising;
+    boolean simpleCapture = corpus || noDenoising || solidNoDenoising;
     if (corpus && Tools.getOSType() != Tools.OSType.LINUX) throw new IllegalStateException("expected Linux corpus host");
-    java.util.List<Flame> flames = new FlameReader(prefs).readFlames(args[0]);
+    String validatedSolidXml = null;
+    if (solidNoDenoising) {
+      if (width != 160 || height != 120 || quality != 20 || seed != 741103597L
+          || !args[6].equals("0.25") || !args[7].equals("0.5")) {
+        throw new IllegalArgumentException("solid-no-denoising requires 160 120 20 741103597 0.25 0.5");
+      }
+      validatedSolidXml = validateSolidNoDenoisingXml(new File(args[0]));
+    }
+    java.util.List<Flame> flames = validatedSolidXml != null
+        ? new FlameReader(prefs).readFlamesfromXML(validatedSolidXml)
+        : new FlameReader(prefs).readFlames(args[0]);
     if (simpleCapture && flames.size() != 1) throw new IllegalArgumentException("expected one scene");
     Flame flame = flames.get(0);
     if (solid && !flame.getSolidRenderSettings().isSolidRenderingEnabled()) {
@@ -46,6 +60,9 @@ public final class WholeRenderProbe {
     if (simpleCapture && !flame.getBGImageFilename().isEmpty()) throw new IllegalArgumentException("external backdrop");
     if (noDenoising) {
       if (flame.getSolidRenderSettings().isSolidRenderingEnabled()) throw new IllegalArgumentException("expected ordinary rendering");
+      flame.setAiPostDenoiser(AIPostDenoiserType.NONE);
+    }
+    if (solidNoDenoising) {
       flame.setAiPostDenoiser(AIPostDenoiserType.NONE);
     }
     flame.setSampleDensity(quality);
@@ -150,6 +167,40 @@ public final class WholeRenderProbe {
         }
       }
     }
+  }
+
+  private static String validateSolidNoDenoisingXml(File input) throws Exception {
+    byte[] bytes = java.nio.file.Files.readAllBytes(input.toPath());
+    String raw = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+    int first = raw.indexOf("<flame");
+    if (raw.contains("<!--") || first < 0 || first != raw.lastIndexOf("<flame")) {
+      throw new IllegalArgumentException("expected single uncommented flame element");
+    }
+    DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+    factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+    factory.setExpandEntityReferences(false);
+    Element root = factory.newDocumentBuilder()
+        .parse(new java.io.ByteArrayInputStream(bytes))
+        .getDocumentElement();
+    if (!"flame".equals(root.getTagName()) || !"1".equals(root.getAttribute("sld_render_enabled"))) {
+      throw new IllegalArgumentException("expected enabled solid rendering");
+    }
+    if (root.hasAttribute("sld_render_shadow_type")) {
+      String shadowType = root.getAttribute("sld_render_shadow_type");
+      if (!"FAST".equals(shadowType) && !"OFF".equals(shadowType)) {
+        throw new IllegalArgumentException("unsupported solid shadow type: " + shadowType);
+      }
+    }
+    if (root.hasAttribute("ai_post_denoiser")) {
+      String denoiser = root.getAttribute("ai_post_denoiser");
+      if (!"NONE".equals(denoiser) && !"OPTIX".equals(denoiser)) {
+        throw new IllegalArgumentException("unsupported ai_post_denoiser: " + denoiser);
+      }
+    }
+    if (root.hasAttribute("background_image") && !root.getAttribute("background_image").isEmpty()) {
+      throw new IllegalArgumentException("external backdrop");
+    }
+    return raw;
   }
 
   private static DataOutputStream output(String prefix, String suffix) throws Exception {

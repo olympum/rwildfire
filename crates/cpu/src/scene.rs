@@ -1000,14 +1000,14 @@ impl StillContract {
         writer_filter_defaults: true,
         known_optix_metadata: false,
     };
-    const EXPLICIT_NO_DENOISING: Self = Self {
+    pub(crate) const EXPLICIT_NO_DENOISING: Self = Self {
         density_radius_zero: true,
         gradient_map_fallback: false,
         denoiser_fallback: false,
         writer_filter_defaults: true,
         known_optix_metadata: false,
     };
-    const CPU_NO_DENOISING: Self = Self {
+    pub(crate) const CPU_NO_DENOISING: Self = Self {
         density_radius_zero: true,
         gradient_map_fallback: false,
         denoiser_fallback: false,

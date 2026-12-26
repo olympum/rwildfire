@@ -57,7 +57,10 @@ enum ShadowMode {
 struct RasterSettings {
     shadow_mode: ShadowMode,
     dof: f64,
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(
+        any(target_os = "linux", target_os = "windows"),
+        target_arch = "x86_64"
+    ))]
     focus: Option<crate::solid_camera::Focus>,
     ao_enabled: bool,
     ao: solid_ao::AoSettings,
@@ -165,7 +168,10 @@ fn raster_settings(
     if dof != 0.0 && !(0.0..=1.0).contains(&area) {
         return Err("unsupported focus area".into());
     }
-    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    #[cfg(not(all(
+        any(target_os = "linux", target_os = "windows"),
+        target_arch = "x86_64"
+    )))]
     let _ = center;
     // The 9.20 reader still stores these two fields for an OFF flame, but
     // no shadow calculator is allocated, so the render path never reads
@@ -187,7 +193,10 @@ fn raster_settings(
     Ok(RasterSettings {
         shadow_mode,
         dof,
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        #[cfg(all(
+            any(target_os = "linux", target_os = "windows"),
+            target_arch = "x86_64"
+        ))]
         focus: (dof != 0.0).then_some(crate::solid_camera::Focus { center, area }),
         ao_enabled,
         ao,
@@ -204,14 +213,28 @@ struct Prepared {
     config: RasterSettings,
 }
 
-fn prepare(xml: &str) -> Result<Prepared, Error> {
-    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        return Err("solid still verification requires Linux x86-64".into());
+fn prepare(xml: &str, contract: scene::StillContract) -> Result<Prepared, Error> {
+    if !cfg!(all(
+        any(target_os = "linux", target_os = "windows"),
+        target_arch = "x86_64"
+    )) {
+        return Err("solid still verification requires Linux or Windows x86-64".into());
     }
     let doc = roxmltree::Document::parse(xml)?;
     let root = doc.root_element();
     if root.attribute("sld_render_enabled") != Some("1") {
         return Err("expected solid fixture".into());
+    }
+    if root
+        .attribute("background_image")
+        .is_some_and(|s| !s.is_empty())
+    {
+        return Err(if cfg!(target_os = "windows") {
+            "Windows CPU preview does not open external background images; save remains available"
+        } else {
+            "solid preview does not open external background images"
+        }
+        .into());
     }
     // SolidRenderSettings starts at OFF, and the reader only replaces that
     // default when sld_render_shadow_type is present. SMOOTH is outside this
@@ -230,7 +253,6 @@ fn prepare(xml: &str) -> Result<Prepared, Error> {
     {
         return Err("expected FAST shadows with two lights, first casting".into());
     }
-    let contract = scene::StillContract::LINUX_CORPUS;
     let scene = scene::parse_still_root(root, contract, true, |key, _| {
         // These settings are parsed or used by the downstream native
         // raster/pixel replay, not by the direct orbit sampler.
@@ -309,28 +331,70 @@ fn prepare(xml: &str) -> Result<Prepared, Error> {
     })
 }
 
-/// Experimental fixed-contract solid renderer used by the pinned oracle.
+/// Experimental fixed-contract solid renderer used by the pinned Linux corpus oracle.
 #[doc(hidden)]
 pub fn render_solid_oracle(xml: &str, raster_output: impl Write) -> Result<Vec<[u8; 3]>, Error> {
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return Err("solid still verification requires Linux x86-64".into());
+    }
     render_solid(
         xml,
+        scene::StillContract::LINUX_CORPUS,
         || false,
         |dims, raster| write_raster(raster_output, dims, raster),
     )
 }
 
-/// Experimental fixed-size solid preview. Only the supported Linux x86-64
-/// corpus slice is accepted; unsupported settings are reported, not dropped.
+/// Experimental fixed-contract solid renderer for explicit CPU no-denoising captures.
+#[doc(hidden)]
+pub fn render_solid_no_denoising_oracle(
+    xml: &str,
+    raster_output: impl Write,
+) -> Result<Vec<[u8; 3]>, Error> {
+    render_solid(
+        xml,
+        scene::StillContract::CPU_NO_DENOISING,
+        || false,
+        |dims, raster| write_raster(raster_output, dims, raster),
+    )
+}
+
+/// Experimental fixed-size solid preview under the Linux corpus contract.
 /// Cancellation is checked between stages and during orbit sampling.
 pub fn render_solid_preview(
     xml: &str,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<[u8; 3]>, String> {
-    render_solid(xml, cancelled, |_, _| Ok(())).map_err(|error| error.to_string())
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return Err("solid still verification requires Linux x86-64".into());
+    }
+    render_solid(
+        xml,
+        scene::StillContract::LINUX_CORPUS,
+        cancelled,
+        |_, _| Ok(()),
+    )
+    .map_err(|error| error.to_string())
+}
+
+/// Experimental fixed-size solid preview under the explicit no-denoising contract
+/// (or per-job CPU no-denoising when `accept_optix_metadata` is true).
+pub fn render_solid_preview_no_denoising(
+    xml: &str,
+    accept_optix_metadata: bool,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<[u8; 3]>, String> {
+    let contract = if accept_optix_metadata {
+        scene::StillContract::CPU_NO_DENOISING
+    } else {
+        scene::StillContract::EXPLICIT_NO_DENOISING
+    };
+    render_solid(xml, contract, cancelled, |_, _| Ok(())).map_err(|error| error.to_string())
 }
 
 fn render_solid(
     xml: &str,
+    contract: scene::StillContract,
     cancelled: impl Fn() -> bool,
     capture: impl FnOnce([usize; 2], &solid_raster::ResolvedRaster) -> std::io::Result<()>,
 ) -> Result<Vec<[u8; 3]>, Error> {
@@ -339,7 +403,7 @@ fn render_solid(
         scene,
         settings,
         config,
-    } = prepare(xml)?;
+    } = prepare(xml, contract)?;
     let dims = [settings.raster_width, settings.raster_height];
     let (lights, raster_lights) = match config.shadow_mode {
         ShadowMode::Fast => {
@@ -401,7 +465,10 @@ fn render_solid(
     render::sample_solid(
         &scene,
         &lights,
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        #[cfg(all(
+            any(target_os = "linux", target_os = "windows"),
+            target_arch = "x86_64"
+        ))]
         config.focus,
         |hits| {
             let mut r = raster.borrow_mut();
@@ -440,11 +507,14 @@ fn render_solid(
 /// Generate independent batch bytes for the pinned oracle.
 #[doc(hidden)]
 pub fn solid_oracle_batches(xml: &str) -> Result<Vec<u8>, Error> {
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return Err("solid still verification requires Linux x86-64".into());
+    }
     let Prepared {
         scene,
         settings,
         config,
-    } = prepare(xml)?;
+    } = prepare(xml, scene::StillContract::LINUX_CORPUS)?;
     let dims = [settings.raster_width, settings.raster_height];
     if config.shadow_mode != ShadowMode::Fast {
         return Err("solid batch capture requires FAST shadows".into());
@@ -458,7 +528,10 @@ pub fn solid_oracle_batches(xml: &str) -> Result<Vec<u8>, Error> {
     render::sample_solid(
         &scene,
         &lights,
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        #[cfg(all(
+            any(target_os = "linux", target_os = "windows"),
+            target_arch = "x86_64"
+        ))]
         config.focus,
         |hits| {
             let mut out = batches.borrow_mut();

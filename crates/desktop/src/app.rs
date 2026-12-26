@@ -20,6 +20,10 @@ const PLATFORM: &str = "Windows";
 const ORDINARY_PREVIEW_LABEL: &str = "Linux preview · density radius 0 · denoising off";
 #[cfg(target_os = "windows")]
 const ORDINARY_PREVIEW_LABEL: &str = "Windows preview · density radius 0 · denoising off";
+#[cfg(target_os = "linux")]
+const SOLID_PREVIEW_LABEL: &str = "160 × 120 · fixed corpus renderer";
+#[cfg(target_os = "windows")]
+const SOLID_PREVIEW_LABEL: &str = "160 × 120 · Windows preview · denoising off";
 
 pub(crate) fn run(document: Option<OpenDocument>) -> eframe::Result {
     eframe::run_native(
@@ -530,7 +534,7 @@ This is not a full-resolution production render.",
             }
             let no_denoising = ui
                 .add_enabled(
-                    cfg!(target_os = "windows") && self.file.as_ref().is_some_and(|file| !file.document.is_solid()) && self.drag.is_none(),
+                    cfg!(target_os = "windows") && self.file.is_some() && self.drag.is_none(),
                     egui::Checkbox::new(&mut self.cpu_no_denoising, "CPU no-denoising · OPTIX"),
                 )
                 .on_hover_text(
@@ -560,13 +564,15 @@ This is not a full-resolution production render.",
         );
         if !mode.supported() {
             ui.small("Preview unavailable in this build");
-        } else if mode == Mode::Ordinary {
-            ui.small(ORDINARY_PREVIEW_LABEL);
+        } else {
+            ui.small(if mode == Mode::Ordinary {
+                ORDINARY_PREVIEW_LABEL
+            } else {
+                SOLID_PREVIEW_LABEL
+            });
             if self.cpu_no_denoising {
                 ui.small("Per-job choice: known OPTIX metadata accepted");
             }
-        } else {
-            ui.small("160 × 120 · fixed corpus renderer");
         }
         if file.dirty() {
             ui.colored_label(WARN, "Unsaved edits");

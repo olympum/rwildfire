@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #[cfg(target_os = "linux")]
 use rwildfire_cpu::BackdropImage;
-#[cfg(target_os = "linux")]
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
 use rwildfire_cpu::SOLID_PREVIEW_SIZE;
 use rwildfire_cpu::{scene, RenderRequest, PREVIEW_SEED};
 use rwildfire_flame_document::FlameDocument;
@@ -39,8 +42,10 @@ impl Mode {
     pub(crate) fn supported(self) -> bool {
         match self {
             Self::Ordinary => cfg!(any(target_os = "linux", target_os = "windows")),
-            // The fixed solid corpus slice is established only on Linux.
-            Self::ExperimentalSolid => cfg!(target_os = "linux"),
+            Self::ExperimentalSolid => cfg!(all(
+                any(target_os = "linux", target_os = "windows"),
+                target_arch = "x86_64"
+            )),
         }
     }
 
@@ -96,8 +101,7 @@ const PREVIEW_QUALITY: usize = 12;
 
 pub(crate) const UNAVAILABLE_ORDINARY_REASON: &str = "CPU preview is unavailable on this platform.";
 pub(crate) const SOLID_UNAVAILABLE_REASON: &str =
-    "Experimental solid CPU preview is unavailable on Windows: the fixed \
-160 × 120 corpus renderer requires Linux x86-64. Ordinary CPU previews remain available.";
+    "Experimental solid CPU preview requires Linux or Windows x86-64. Ordinary CPU previews remain available.";
 
 pub(crate) fn render(snapshot: Snapshot, cancelled: &AtomicBool) -> Result<Frame, String> {
     let cancelled = || cancelled.load(Relaxed);
@@ -155,18 +159,33 @@ fn render_ordinary(snapshot: &Snapshot, cancelled: impl Fn() -> bool) -> Result<
     Ok(Frame { size, rgb })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
 fn render_solid(snapshot: &Snapshot, cancelled: impl Fn() -> bool) -> Result<Frame, String> {
+    #[cfg(target_os = "linux")]
+    let pixels = if snapshot.cpu_no_denoising() {
+        rwildfire_cpu::render_solid_preview_no_denoising(&snapshot.xml, true, cancelled)?
+    } else {
+        rwildfire_cpu::render_solid_preview(&snapshot.xml, cancelled)?
+    };
+    #[cfg(target_os = "windows")]
+    let pixels = rwildfire_cpu::render_solid_preview_no_denoising(
+        &snapshot.xml,
+        snapshot.cpu_no_denoising(),
+        cancelled,
+    )?;
     Ok(Frame {
         size: SOLID_PREVIEW_SIZE,
-        rgb: rwildfire_cpu::render_solid_preview(&snapshot.xml, cancelled)?
-            .into_iter()
-            .flatten()
-            .collect(),
+        rgb: pixels.into_iter().flatten().collect(),
     })
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+)))]
 fn render_solid(snapshot: &Snapshot, _cancelled: impl Fn() -> bool) -> Result<Frame, String> {
     let _ = snapshot;
     Err(SOLID_UNAVAILABLE_REASON.into())

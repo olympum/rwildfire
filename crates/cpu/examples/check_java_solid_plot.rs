@@ -57,7 +57,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             orientation: [1.4227924062257775, 0.0, 0.0, 0.0],
             perspective: 0.2168,
             position: [0.0; 3],
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            #[cfg(all(
+                any(target_os = "linux", target_os = "windows"),
+                target_arch = "x86_64"
+            ))]
             focus: None,
         },
         [160, 120],

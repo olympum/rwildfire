@@ -3,7 +3,10 @@
 // LGPL-2.1-or-later). See NOTICE.md.
 use crate::camera_matrix::matrix;
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
 pub(crate) struct Focus {
     pub(crate) center: [f64; 3],
     pub(crate) area: f64,
@@ -13,7 +16,10 @@ pub(crate) struct Camera {
     pub(crate) orientation: [f64; 4], // pitch, yaw, roll, bank in degrees
     pub(crate) perspective: f64,
     pub(crate) position: [f64; 3],
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(
+        any(target_os = "linux", target_os = "windows"),
+        target_arch = "x86_64"
+    ))]
     pub(crate) focus: Option<Focus>,
 }
 
@@ -67,7 +73,10 @@ impl View {
         if !(sx >= 0.0 && sx <= self.span[0] && sy >= 0.0 && sy <= self.span[1]) {
             return None;
         }
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        #[cfg(all(
+            any(target_os = "linux", target_os = "windows"),
+            target_arch = "x86_64"
+        ))]
         let distance = self.camera.focus.as_ref().map_or(0.0, |f| {
             let [fx, fy, fz] = f.center;
             let (dx, dy, dz) = (cx - fx, cy - fy, cz - fz);
@@ -83,7 +92,10 @@ impl View {
                 0.0
             }
         });
-        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        #[cfg(not(all(
+            any(target_os = "linux", target_os = "windows"),
+            target_arch = "x86_64"
+        )))]
         let distance = 0.0;
         Some([
             self.scale[0] * sx,

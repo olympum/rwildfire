@@ -5,7 +5,10 @@ mod angle_reduce;
 mod camera_matrix;
 #[path = "../src/fast_sin.rs"]
 mod fast_sin;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
 #[path = "../src/java_half_power.rs"]
 mod java_half_power;
 #[path = "../src/solid_camera.rs"]
@@ -41,7 +44,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let position = t.doubles();
         let [area] = t.doubles();
         let center_of_focus = t.doubles::<3>();
-        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        #[cfg(not(all(
+            any(target_os = "linux", target_os = "windows"),
+            target_arch = "x86_64"
+        )))]
         if area >= 0.0 {
             return Err(format!("active focus is unsupported: {center_of_focus:?}").into());
         }
@@ -49,7 +55,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             orientation,
             perspective,
             position,
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            #[cfg(all(
+                any(target_os = "linux", target_os = "windows"),
+                target_arch = "x86_64"
+            ))]
             focus: (area >= 0.0).then_some(solid_camera::Focus {
                 center: center_of_focus,
                 area,

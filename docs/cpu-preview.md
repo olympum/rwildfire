@@ -30,14 +30,14 @@ active and legacy requests, fixes the effective density-estimation radius to
 zero, accepts Java writer filter defaults, and leaves the raw XML untouched. It
 does not apply the Linux gradient-map fallback.
 
-A user can make an explicit per-job CPU no-denoising choice for an ordinary
-preview. That job uses `scene::parse_cpu_no_denoising_still`, which accepts the
-same inputs plus known `ai_post_denoiser="OPTIX"` metadata with a valid
-CPU-only flag and finite blend. The ignored request never changes the document
-bytes. `OIDN`, unknown selectors, malformed companions, companion settings
-without a selector, and every other active unsupported feature still fail
-closed. Linux desktop previews keep the corpus contract unless that per-job
-choice is selected. Windows solid previews remain unsupported.
+A user can make an explicit per-job CPU no-denoising choice for an ordinary or
+experimental solid preview. That job uses the `CPU_NO_DENOISING` contract,
+which accepts the same inputs plus known `ai_post_denoiser="OPTIX"` metadata
+with a valid CPU-only flag and finite blend. The ignored request never changes
+the document bytes. `OIDN`, unknown selectors, malformed companions, companion
+settings without a selector, external backdrops on Windows, SMOOTH shadows, and
+every other active unsupported feature still fail closed. Linux desktop
+previews keep the corpus contract unless that per-job choice is selected.
 
 Transform `opacity` controls whether an orbit step is plotted, not whether it
 advances. As in JWildfire, final transforms do not use opacity to gate drawing.
@@ -67,7 +67,10 @@ format. It supports RGB palettes, camera roll, weighted XY transforms, and the
 `post_crop`, `post_circlecrop`, `post_point_crop`, `pre_curl`, `scry`, `scry2`, and `line` variations. Fan2 reads `fan2_x` and `fan2_y`, defaulting to `(0.5, 1.2)`. Curl3D reads `curl3D_cx`, `curl3D_cy`, and `curl3D_cz`, defaulting to `(0, 0.05, 0.05)`. Rectangles takes `rectangles_x` and `rectangles_y`, defaulting to `0.3` and `0.2`. The `pdj` preview reads `pdj_a` through `pdj_d`, defaulting to `(1, 2, 3, 4)`. The sampler carries Z between
 transforms. The camera supports pitch, yaw, roll, bank, and perspective (`cam_persp` or `cam_perspective`; the latter wins when both are present), including near-plane clipping before pixel mapping. Legacy pitch and yaw are radians in XML; `rotate` is in degrees. The finite `cam_pos_x`, `cam_pos_y`, and `cam_pos_z` settings translate camera
 coordinates after rotation; `cam_pos_z` also shifts the perspective divisor.
-Active depth of field and solid rendering remain unsupported. With `cam_dof`
+Active depth of field and solid rendering remain unsupported in the ordinary
+CPU preview path (bounded experimental 160 × 120 solid rendering, including
+SinePow15 active DOF on FAST shadows, is handled by the separate solid preview
+path on Linux and Windows x86-64). With `cam_dof`
 zero or omitted, the loader accepts finite focus and blur parameters (including
 legacy focal depth `cam_zpos`) and the
 `BUBBLE` blur shape with `new_dof` omitted, `0`, or `1`, without applying depth of field. The sine, cosine, and tangent ports use the pinned Java angle reduction. The parity gate compares those functions against Java across small and large arguments, including near tangent poles. Supported variations accumulate in the order JWildfire loads them from
