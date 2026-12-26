@@ -434,6 +434,11 @@ pub enum VariationKind {
     },
     PostSpherical,
     PostInflateZ,
+    Blob3D {
+        low: f64,
+        high: f64,
+        waves: f64,
+    },
     Separation {
         x: f64,
         xinside: f64,
@@ -574,6 +579,7 @@ impl VariationKind {
             | Self::PostMirror { .. }
             | Self::PostInflateZ
             | Self::PostSpherical
+            | Self::Blob3D { .. }
             | Self::MobiusDragon { .. }
             | Self::Spherical3D
             | Self::Bubble
@@ -654,6 +660,7 @@ impl VariationKind {
             Self::PostMirror { .. } => "post_mirror_wf",
             Self::PostSpherical => "post_spherical",
             Self::PostInflateZ => "inflateZ_1",
+            Self::Blob3D { .. } => "blob3D",
             Self::Separation { .. } => "separation",
             Self::Fan2 { .. } => "fan2",
             Self::Diamond => "diamond",
@@ -2113,6 +2120,24 @@ fn read_layer(
                     }
                     return Ok(true);
                 }
+                if matches!(
+                    key,
+                    "blob3D" | "blob3D_fx_priority" | "blob3D_low" | "blob3D_high" | "blob3D_waves"
+                ) {
+                    if c.attribute("blob3D").is_none() {
+                        return Err("blob3D parameters require a blob3D variation".into());
+                    }
+                    if !allow_solid_focus
+                        || is_final
+                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                    {
+                        return Err("blob3D requires a shadow-free solid xform".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("blob3D does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
                 if key == "dc_perlin" || key.starts_with("dc_perlin_") {
                     return Ok(allow_solid_focus
                         && !is_final
@@ -2903,6 +2928,11 @@ fn read_layer(
                 },
                 "post_spherical" => VariationKind::PostSpherical,
                 "inflateZ_1" => VariationKind::PostInflateZ,
+                "blob3D" => VariationKind::Blob3D {
+                    low: number(c, "blob3D_low", 0.3)?,
+                    high: number(c, "blob3D_high", 1.2)?,
+                    waves: number(c, "blob3D_waves", 6.0)?,
+                },
                 "inversion" => {
                     let param = |name, default| number(c, &format!("inversion_{name}"), default);
                     let shape_id = match param("shape", 0.0)? {
