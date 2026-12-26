@@ -14,6 +14,7 @@ mod fast_sin;
 #[allow(dead_code)]
 #[path = "../src/fast_sqrt.rs"]
 mod fast_sqrt;
+#[allow(dead_code)]
 #[path = "../src/solid_shading.rs"]
 mod solid_shading;
 
