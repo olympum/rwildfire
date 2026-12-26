@@ -668,6 +668,22 @@ impl Point {
                     }
                 }
                 VariationKind::PreZScale => az *= v.amount,
+                VariationKind::PreAuger {
+                    freq,
+                    weight,
+                    sym,
+                    scale,
+                } => {
+                    let s = crate::fast_sin::sin(freq * ax);
+                    let t = crate::fast_sin::sin(freq * ay);
+                    let dy = ay + weight * (scale * s * 0.5 + ay.abs() * s);
+                    let dx = ax + weight * (scale * t * 0.5 + ax.abs() * t);
+                    ax += v.amount * (ax + sym * (dx - ax));
+                    ay += v.amount * dy;
+                    if preserve_z {
+                        az += v.amount * az;
+                    }
+                }
                 VariationKind::PreSpherical => {
                     let scale = v.amount / (ax * ax + ay * ay + 1.0e-300);
                     ax *= scale;
@@ -741,6 +757,7 @@ impl Point {
                 | VariationKind::PreCurl { .. }
                 | VariationKind::PreSpherical
                 | VariationKind::PreZScale
+                | VariationKind::PreAuger { .. }
                 | VariationKind::Crop { .. }
                 | VariationKind::Flatten
                 | VariationKind::PrePostCirclize { .. }
