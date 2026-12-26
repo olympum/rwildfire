@@ -166,6 +166,7 @@ struct VariationState {
     radial_blur: Option<BlurState<4>>,
     nblur: Option<NBlurGeometry>,
     pre_blur: Option<BlurState<6>>,
+    post_point_symmetry: Vec<(usize, Vec<[f64; 2]>)>,
     point_crop_previous: [f64; 4],
 }
 
@@ -180,7 +181,7 @@ impl VariationState {
             post: AffinePath::new(transform.post.each_ref()),
             ..Self::default()
         };
-        for variation in &transform.variations {
+        for (index, variation) in transform.variations.iter().enumerate() {
             match variation.kind {
                 VariationKind::NBlur {
                     edges,
@@ -196,6 +197,19 @@ impl VariationState {
                 }
                 VariationKind::RadialBlur { .. } => state.radial_blur = Some(BlurState::new(rng)),
                 VariationKind::PreBlur => state.pre_blur = Some(BlurState::new(rng)),
+                VariationKind::PostPointSymmetry { order, .. } => {
+                    let order = order.max(1);
+                    let da = std::f64::consts::TAU / order as f64;
+                    let mut angle = 0.0;
+                    let table = (0..order)
+                        .map(|_| {
+                            let trig = [crate::fast_sin::sin(angle), crate::fast_sin::cos(angle)];
+                            angle += da;
+                            trig
+                        })
+                        .collect();
+                    state.post_point_symmetry.push((index, table));
+                }
                 _ => {}
             }
         }
@@ -767,7 +781,8 @@ impl Point {
                 | VariationKind::PostCircleCrop { .. }
                 | VariationKind::PostMirror { .. }
                 | VariationKind::PostSpherical
-                | VariationKind::PostInflateZ => continue,
+                | VariationKind::PostInflateZ
+                | VariationKind::PostPointSymmetry { .. } => continue,
                 VariationKind::StrangeAttractor => {
                     let [u, v, w] = t
                         .attractor
@@ -1718,7 +1733,7 @@ impl Point {
                 z += amount * az;
             }
         }
-        for v in &t.variations {
+        for (index, v) in t.variations.iter().enumerate() {
             match v.kind {
                 VariationKind::Flatten => z = 0.0,
                 VariationKind::PrePostCirclize {
@@ -1761,6 +1776,25 @@ impl Point {
                 VariationKind::PostInflateZ => {
                     let angle = crate::fast_atan::atan2(y, x);
                     z += v.amount * (crate::fast_sin::sin(angle) - y * 2.0);
+                }
+                VariationKind::PostPointSymmetry {
+                    centre: [cx, cy],
+                    order,
+                    colorshift,
+                } => {
+                    let order = order.max(1);
+                    let dx = (x - cx) * v.amount;
+                    let dy = (y - cy) * v.amount;
+                    let idx = ((rng.next() * order as f64) as usize).min(order - 1);
+                    let [s, c] = variation_state
+                        .post_point_symmetry
+                        .iter()
+                        .find(|(i, _)| *i == index)
+                        .map(|(_, table)| table[idx])
+                        .unwrap_or([0.0, 1.0]);
+                    x = cx + dx * c + dy * s;
+                    y = cy + dy * c - dx * s;
+                    color = (color + idx as f64 * colorshift) % 1.0;
                 }
                 VariationKind::PostSpherical => {
                     let scale = v.amount / (x * x + y * y + 1.0e-300);
