@@ -40,5 +40,9 @@ mod solid_shadow;
 mod solid_still;
 mod strange_attractor;
 #[doc(hidden)]
-pub use solid_still::{render_solid_oracle, solid_oracle_batches};
-pub use solid_still::{render_solid_preview, SOLID_PREVIEW_SIZE};
+pub use solid_still::{
+    render_solid_no_denoising_oracle, render_solid_oracle, solid_oracle_batches,
+};
+pub use solid_still::{
+    render_solid_preview, render_solid_preview_no_denoising, SOLID_PREVIEW_SIZE,
+};

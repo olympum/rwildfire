@@ -8,14 +8,38 @@ use std::{
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let (corpus, no_denoising, args) = match args.split_last() {
-        Some((arg, rest)) if arg == "--cpu-no-denoising" => (false, true, rest),
-        Some((arg, rest)) if arg == "--corpus" => (true, false, rest),
-        _ => (false, false, args.as_slice()),
+    let (corpus, no_denoising, solid_no_denoising, args) = match args.split_last() {
+        Some((arg, rest)) if arg == "--solid-no-denoising" => (false, false, true, rest),
+        Some((arg, rest)) if arg == "--cpu-no-denoising" => (false, true, false, rest),
+        Some((arg, rest)) if arg == "--corpus" => (true, false, false, rest),
+        _ => (false, false, false, args.as_slice()),
     };
     let [flame, prefix, width, height, quality, seed, amount, radius] = args else {
-        return Err("expected FLAME PREFIX WIDTH HEIGHT QUALITY SEED AMOUNT RADIUS [--corpus | --cpu-no-denoising]".into());
+        return Err("expected FLAME PREFIX WIDTH HEIGHT QUALITY SEED AMOUNT RADIUS [--corpus | --cpu-no-denoising | --solid-no-denoising]".into());
     };
+    if solid_no_denoising {
+        if [width.as_str(), height, quality, seed, amount, radius]
+            != ["160", "120", "20", "741103597", "0.25", "0.5"]
+        {
+            eprintln!("solid no-denoising capture requires 160 120 20 741103597 0.25 0.5");
+            std::process::exit(21);
+        }
+        let xml = fs::read_to_string(flame)?;
+        let mut raster = Vec::new();
+        let pixels = match rwildfire_cpu::render_solid_no_denoising_oracle(&xml, &mut raster) {
+            Ok(pixels) => pixels,
+            Err(err) => {
+                eprintln!("{err}");
+                std::process::exit(21);
+            }
+        };
+        fs::write(Path::new(prefix).with_extension("solid"), raster)?;
+        fs::write(
+            Path::new(prefix).with_extension("rgb"),
+            pixels.as_flattened(),
+        )?;
+        return Ok(());
+    }
     let scene = if no_denoising {
         let xml = fs::read_to_string(flame)?;
         let scene = scene::parse_cpu_no_denoising_still(&xml)?;

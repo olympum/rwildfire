@@ -2,7 +2,10 @@
 use crate::document::{Drag, OpenDocument};
 use crate::preview::{self, Snapshot};
 use rwildfire_flame_document::{FlameDocument, TransformId};
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
 use std::cell::Cell;
 use std::fs;
 use std::path::Path;
@@ -184,7 +187,10 @@ fn linux_preview_accepts_java_writer_filter_defaults_not_other_thresholds() {
     assert!(rwildfire_cpu::scene::parse(&attributed).is_err());
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
 #[test]
 fn solid_cpu_backend_can_stop_during_sampling() {
     let seen = Cell::new(0);
@@ -192,10 +198,11 @@ fn solid_cpu_backend_can_stop_during_sampling() {
         seen.set(seen.get() + 1);
         seen.get() >= 16
     };
-    assert_eq!(
-        rwildfire_cpu::render_solid_preview(SOLID, cancel_during_work).unwrap_err(),
-        "render cancelled"
-    );
+    #[cfg(target_os = "linux")]
+    let result = rwildfire_cpu::render_solid_preview(SOLID, cancel_during_work);
+    #[cfg(target_os = "windows")]
+    let result = rwildfire_cpu::render_solid_preview_no_denoising(SOLID, false, cancel_during_work);
+    assert_eq!(result.unwrap_err(), "render cancelled");
 }
 
 #[cfg(target_os = "windows")]
@@ -283,15 +290,70 @@ fn windows_preview_refuses_external_backdrops() {
     assert!(result.is_err_and(|error| error.contains("does not open external background images")));
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 #[test]
-fn windows_solid_preview_remains_unavailable() {
+fn windows_solid_preview_renders_bounded_no_denoising_frame() {
     assert!(preview::Mode::Ordinary.supported());
-    assert!(!preview::Mode::ExperimentalSolid.supported());
-    let (_, result) = run_windows_preview(SOLID);
+    assert!(preview::Mode::ExperimentalSolid.supported());
+    let (document, first) = run_windows_preview(SOLID);
+    let first = first.unwrap();
+    assert_eq!(first.size, [160, 120]);
+    assert_eq!(first.rgb.len(), 160 * 120 * 3);
+    assert!(first.rgb.iter().any(|&channel| channel > 24));
+    let (_, second) = run_windows_preview(SOLID);
+    assert_eq!(
+        second.unwrap().rgb,
+        first.rgb,
+        "Windows solid preview is not deterministic"
+    );
+    assert_eq!(document.xml(), SOLID, "solid preview rewrote the raw XML");
+
+    let active_optix = SOLID.replacen("<flame ", r#"<flame ai_post_denoiser="OPTIX" "#, 1);
+    let (document, result) = run_windows_preview(&active_optix);
     let error = match result {
-        Ok(_) => panic!("Windows solid preview unexpectedly rendered"),
+        Ok(_) => panic!("Windows solid preview accepted active denoising by default"),
         Err(error) => error,
     };
-    assert_eq!(error, preview::SOLID_UNAVAILABLE_REASON);
+    assert!(error.contains("unsupported ai_post_denoiser"), "{error}");
+    assert_eq!(document.xml(), active_optix.as_str());
+
+    let (document, result) = run_windows_preview_with_choice(&active_optix, true);
+    let optix_frame = result.unwrap();
+    assert_eq!(optix_frame.size, [160, 120]);
+    assert_eq!(optix_frame.rgb, first.rgb);
+    assert_eq!(document.xml(), active_optix.as_str());
+
+    let active_oidn = SOLID.replacen("<flame ", r#"<flame ai_post_denoiser="OIDN" "#, 1);
+    assert!(run_windows_preview_with_choice(&active_oidn, true)
+        .1
+        .is_err());
+
+    let unknown_denoiser = SOLID.replacen("<flame ", r#"<flame ai_post_denoiser="UNKNOWN" "#, 1);
+    assert!(run_windows_preview_with_choice(&unknown_denoiser, true)
+        .1
+        .is_err());
+
+    let backdrop = SOLID.replacen("<flame ", r#"<flame background_image="backdrop.png" "#, 1);
+    let backdrop_err = match run_windows_preview(&backdrop).1 {
+        Ok(_) => panic!("Windows solid preview accepted an external backdrop"),
+        Err(error) => error,
+    };
+    assert!(
+        backdrop_err.contains("does not open external background images"),
+        "{backdrop_err}"
+    );
+
+    let gradient_map = SOLID.replacen(
+        "<flame ",
+        r#"<flame gradient_map="C:\missing\gradient.png" "#,
+        1,
+    );
+    assert!(run_windows_preview(&gradient_map).1.is_err());
+
+    let smooth = SOLID.replacen(
+        r#"sld_render_shadow_type="FAST""#,
+        r#"sld_render_shadow_type="SMOOTH""#,
+        1,
+    );
+    assert!(run_windows_preview(&smooth).1.is_err());
 }

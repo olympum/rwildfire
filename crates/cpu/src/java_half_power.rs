@@ -3,7 +3,10 @@
 // Math.pow(x, 0.5) on Temurin 8 x86-64 uses x87, including when
 // interpreted. StrictMath.pow and hardware sqrt are not equivalent to it.
 // See HotSpot MacroAssembler::fast_pow at adoptium/jdk8u 211b90e67931.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
 pub(crate) fn half_power(x: f64) -> f64 {
     if !(x > 0.0 && x.is_finite()) {
         return if x == 0.0 { 0.0 } else { x.sqrt() };

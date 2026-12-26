@@ -2992,9 +2992,11 @@ fn sample_budget(
 pub(crate) fn sample_solid(
     scene: &Scene,
     lights: &[Option<crate::solid_shadow::LightProjection>],
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))] focus: Option<
-        crate::solid_camera::Focus,
-    >,
+    #[cfg(all(
+        any(target_os = "linux", target_os = "windows"),
+        target_arch = "x86_64"
+    ))]
+    focus: Option<crate::solid_camera::Focus>,
     mut camera_batch: impl FnMut(&[crate::solid_raster::CameraHit]),
     mut light_batch: impl FnMut(&[[f64; 3]]),
     cancelled: impl Fn() -> bool,
@@ -3017,7 +3019,10 @@ pub(crate) fn sample_solid(
             ],
             perspective: scene.perspective,
             position: scene.camera_position,
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            #[cfg(all(
+                any(target_os = "linux", target_os = "windows"),
+                target_arch = "x86_64"
+            ))]
             focus,
         },
         [width, height],

@@ -563,6 +563,89 @@ def check_cpu_no_denoising(jdk, runtime_cp, work):
         compare(baseline, candidate, f"explicit CPU {tag}")
     print(f"explicit CPU capture ({platform.system()} {platform.machine()}): "
           "two fresh pinned Java captures and Rust matched public raster and decoded RGB", flush=True)
+    if platform.system() in ("Linux", "Windows") and platform.machine().lower() in ("x86_64", "amd64"):
+        def read_solid_capture(prefix, label):
+            raster = prefix.with_suffix(".solid").read_bytes()
+            rgb = prefix.with_suffix(".rgb").read_bytes()
+            if len(rgb) != WIDTH * HEIGHT * 3 or not any(rgb):
+                raise oracle.OracleError(f"invalid or blank solid RGB capture: {label}")
+            w, h, lights = struct.unpack_from(">III", raster) if len(raster) >= 12 else (0, 0, 0)
+            stride = 85 + 8 * lights
+            if w < WIDTH or h < HEIGHT or lights != 2 or len(raster) != 12 + w * h * stride:
+                raise oracle.OracleError(f"invalid solid raster dimensions: {label}")
+            flags = raster[12::stride]
+            if any(flag > 1 for flag in flags) or not any(flags):
+                raise oracle.OracleError(f"invalid or empty solid occupancy flags: {label}")
+            return raster, rgb
+
+        solid_base = (oracle.ROOT / "fixtures/solid-waves22.flame").read_text(encoding="utf-8")
+        solid_fast_optix = solid_base.replace("<flame ", '<flame ai_post_denoiser="OPTIX" ', 1)
+        solid_off = solid_base.replace(' sld_render_shadow_type="FAST"', "", 1)
+        solid_blob3d = solid_off.replace(
+            'yzCoefs="1 0 0 1 0 2.4"',
+            'yzCoefs="1 0 0 1 0 2.4" blob3D="0.25" blob3D_fx_priority="0" '
+            'blob3D_low="0.2" blob3D_high="1.4" blob3D_waves="5.25"', 1)
+        solid_dof = solid_base.replace(
+            "<flame ",
+            '<flame cam_dof="0.35" new_dof="1" cam_dof_area="0.5" cam_dof_exponent="2.0" '
+            'post_bokeh_filter_kernel="SINEPOW15" post_bokeh_intensity="0.005" '
+            'post_bokeh_brightness="1.0" post_bokeh_size="2.0" post_bokeh_activation="0.2" ',
+            1,
+        )
+        if solid_fast_optix == solid_base or solid_off == solid_base or solid_blob3d == solid_off or solid_dof == solid_base:
+            raise oracle.OracleError("missing solid-no-denoising fixture anchor")
+        captured = {}
+        for name, content in (
+            ("solid-fast-optix", solid_fast_optix),
+            ("solid-off", solid_off),
+            ("solid-off-blob3d", solid_blob3d),
+            ("solid-fast-dof", solid_dof),
+        ):
+            flame_path = work / f"cpu-{name}.flame"
+            flame_path.write_text(content, encoding="utf-8")
+            java_runs = []
+            for tag in ("a", "b"):
+                home = work / f"cpu-{name}-{tag}.home"
+                home.mkdir()
+                prefix = work / f"cpu-{name}-java-{tag}"
+                subprocess.run([jdk["java"], "-Djava.awt.headless=true", f"-Duser.home={home}",
+                                "-cp", runtime_cp, "WholeRenderProbe", str(flame_path),
+                                str(prefix), *args, "--solid-no-denoising"], check=True, timeout=120)
+                java_runs.append(read_solid_capture(prefix, f"{name}-java-{tag}"))
+            if java_runs[0] != java_runs[1]:
+                raise oracle.OracleError(f"explicit solid CPU {name}: Java did not repeat across JVMs")
+            rust_prefix = work / f"cpu-{name}-rust"
+            subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
+                            "capture_whole_render", "--", str(flame_path), str(rust_prefix),
+                            *args, "--solid-no-denoising"], cwd=oracle.ROOT, check=True, timeout=120)
+            rust_out = read_solid_capture(rust_prefix, f"{name}-rust")
+            if rust_out != java_runs[0]:
+                raise oracle.OracleError(f"explicit solid CPU {name}: Rust raster or RGB differs from pinned Java")
+            captured[name] = java_runs[0]
+        for left, right in (
+            ("solid-off", "solid-fast-optix"),
+            ("solid-off-blob3d", "solid-off"),
+            ("solid-off-blob3d", "solid-fast-optix"),
+            ("solid-fast-dof", "solid-fast-optix"),
+        ):
+            if any(a == b for a, b in zip(captured[left], captured[right])):
+                raise oracle.OracleError(f"explicit solid CPU {left} must differ from {right} in both raster and RGB")
+        for tag, invalid, diagnostic in (
+            ("smooth", solid_base.replace('sld_render_shadow_type="FAST"', 'sld_render_shadow_type="SMOOTH"', 1),
+             b"unsupported solid shadow type: SMOOTH"),
+            ("oidn", solid_base.replace("<flame ", '<flame ai_post_denoiser="OIDN" ', 1),
+             b"unsupported ai_post_denoiser"),
+        ):
+            source = work / f"cpu-solid-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"cpu-solid-bad-{tag}-rust"
+            refusal = subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
+                                      "capture_whole_render", "--", str(source), str(rejected),
+                                      *args, "--solid-no-denoising"], cwd=oracle.ROOT, capture_output=True, timeout=120)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"explicit solid CPU must reject {tag} before writing output")
+        print(f"explicit solid CPU capture ({platform.system()} {platform.machine()}): "
+              "FAST+OPTIX, OFF, shadow-free blob3D, and active SinePow15 DOF matched pinned Java; SMOOTH and OIDN rejected", flush=True)
     return {"status": "exact", "fixture": "translation-only", "metadata": "OPTIX"}
 
 

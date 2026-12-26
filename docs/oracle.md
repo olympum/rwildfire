@@ -90,6 +90,10 @@ weighting are refused. A third shadow-free derivative checks native-priority
 parameters. Both variants must change raster and RGB, differ from each
 other, and match two fresh Java captures. Non-zero priority, FAST, final
 or non-solid placement, weighting, and orphan parameters are refused.
+The explicit `--solid-no-denoising` witness runs on both Linux and Windows
+x86-64 via `--cpu-only`, verifying FAST shadows with OPTIX metadata, plain
+OFF shadows, shadow-free `blob3D`, and active SinePow15 DOF against two fresh
+pinned Java captures while rejecting SMOOTH shadows and OIDN.
 
 An isolated build adds read-only hooks to the native raster calls. Its two
 batch traces must agree, and both instrumented captures must match the
