@@ -356,6 +356,129 @@ def check_solid(jdk, runtime_cp, work, export):
         if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
             raise oracle.OracleError(f"blob3D must reject unsupported {tag} before writing output")
     print("solid blob3D: Rust matches Java raster and RGB; priority, FAST, weighting, orphan, final and non-solid rejected", flush=True)
+    # Material light_diff_func presets (COSA, COSA_SQUARE, COSA_HALVE, COSA_HALVE_SQUARE)
+    # and morphed material interpolation in shadow-free solids.
+    mat_template = unscaled_text.replace(
+        'sld_render_enabled="1"',
+        'sld_render_enabled="1" sld_render_material_count="2" '
+        'sld_render_material_ambient0="0.4" sld_render_material_diffuse0="0.6" '
+        'sld_render_material_phong0="0.8" sld_render_material_phong_size0="12.0" '
+        'sld_render_material_phong_red0="1.0" sld_render_material_phong_green0="0.9" '
+        'sld_render_material_phong_blue0="0.8" sld_render_material_refl_map_intensity0="0.5" '
+        'sld_render_material_light_diif_func0="{func0}" '
+        'sld_render_material_ambient1="0.3" sld_render_material_diffuse1="0.5" '
+        'sld_render_material_phong1="0.7" sld_render_material_phong_size1="8.0" '
+        'sld_render_material_phong_red1="0.8" sld_render_material_phong_green1="0.9" '
+        'sld_render_material_phong_blue1="1.0" sld_render_material_refl_map_intensity1="0.45" '
+        'sld_render_material_light_diif_func1="{func1}"',
+        1,
+    )
+    if mat_template == unscaled_text:
+        raise oracle.OracleError("missing synthetic light_diff_func anchor")
+    preset_captures = {}
+    for preset in ("COSA", "COSA_SQUARE", "COSA_HALVE", "COSA_HALVE_SQUARE"):
+        src = work / f"solid-diff-{preset.lower()}.flame"
+        src.write_text(mat_template.format(func0=preset, func1="COSA"), encoding="utf-8")
+        exp = run(f"diff-{preset.lower()}-a", src)
+        if exp != run(f"diff-{preset.lower()}-b", src):
+            raise oracle.OracleError(f"light_diff_func {preset} did not repeat across JVMs")
+        prefix = work / f"solid-diff-{preset.lower()}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"light_diff_func {preset}: Rust solid raster or RGB differs from pinned Java")
+        preset_captures[preset] = exp
+    presets = list(preset_captures)
+    for idx, left in enumerate(presets):
+        for right in presets[idx + 1:]:
+            if preset_captures[left][0] != preset_captures[right][0]:
+                raise oracle.OracleError(f"light_diff_func {left} vs {right}: expected identical raster")
+            if preset_captures[left][1] == preset_captures[right][1]:
+                raise oracle.OracleError(f"light_diff_func {left} vs {right}: expected distinct decoded RGB")
+    # Exercise fractional-material morphing via pinned Java raster + Rust XML replay.
+    morph_src = work / "solid-diff-morph.flame"
+    morph_src.write_text(
+        mat_template.replace("<xform ", '<xform material="0.5" material_speed="1.0" ').format(
+            func0="COSA_SQUARE", func1="COSA_HALVE"),
+        encoding="utf-8",
+    )
+    morph_java = run("diff-morph-a", morph_src)
+    if morph_java != run("diff-morph-b", morph_src):
+        raise oracle.OracleError("morphed light_diff_func did not repeat across JVMs")
+    morph_raster = work / "solid-diff-morph-a.solid"
+    morph_rgb = work / "solid-diff-morph-xml.rgb"
+    subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example", "replay_solid_pixels", "--",
+                    "--flame", str(morph_src), str(morph_raster), str(morph_rgb)],
+                   cwd=oracle.ROOT, check=True, timeout=120)
+    if morph_rgb.read_bytes() != morph_java[1]:
+        raise oracle.OracleError("morphed light_diff_func: XML-configured Rust replay differs from pinned Java RGB")
+    for end_tag, f0, f1 in (("pure0", "COSA_SQUARE", "COSA_SQUARE"), ("pure1", "COSA_HALVE", "COSA_HALVE")):
+        end_src = work / f"solid-diff-morph-{end_tag}.flame"
+        end_src.write_text(
+            mat_template.replace("<xform ", '<xform material="0.5" material_speed="1.0" ').format(func0=f0, func1=f1),
+            encoding="utf-8",
+        )
+        end_rgb = work / f"solid-diff-morph-{end_tag}-xml.rgb"
+        subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example", "replay_solid_pixels", "--",
+                        "--flame", str(end_src), str(morph_raster), str(end_rgb)],
+                       cwd=oracle.ROOT, check=True, timeout=120)
+        if end_rgb.read_bytes() == morph_java[1]:
+            raise oracle.OracleError(f"morphed light_diff_func must differ from pure endpoint {end_tag}")
+    # Verify OFF XML replay rejects a shadowed (FAST) raster before writing output.
+    shadowed_replay_out = work / "solid-diff-off-shadowed-replay.rgb"
+    shadowed_refusal = subprocess.run(
+        ["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example", "replay_solid_pixels", "--",
+         "--flame", str(work / "solid-diff-cosa_halve.flame"), str(work / "solid-a.solid"), str(shadowed_replay_out)],
+        cwd=oracle.ROOT, capture_output=True, timeout=120,
+    )
+    if (shadowed_refusal.returncode == 0
+            or b"unexpected shadow visibility in OFF-shadow solid raster" not in shadowed_refusal.stderr
+            or shadowed_replay_out.exists()):
+        raise oracle.OracleError("OFF XML replay must reject shadowed raster bins before writing output")
+    for tag, invalid, diagnostic in (
+        ("fast-square",
+         mat_template.format(func0="COSA_SQUARE", func1="COSA").replace(
+             'sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"non-COSA material light_diff_func requires OFF shadows"),
+        ("fast-halve",
+         mat_template.format(func0="COSA_HALVE", func1="COSA").replace(
+             'sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"non-COSA material light_diff_func requires OFF shadows"),
+        ("fast-halve-square",
+         mat_template.format(func0="COSA_HALVE_SQUARE", func1="COSA").replace(
+             'sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"non-COSA material light_diff_func requires OFF shadows"),
+        ("unknown",
+         mat_template.format(func0="BOGUS", func1="COSA"),
+         b"unsupported material light_diff_func"),
+        ("refl-map",
+         mat_template.format(func0="COSA_SQUARE", func1="COSA").replace(
+             'sld_render_material_refl_map_intensity0="0.5"',
+             'sld_render_material_refl_map_intensity0="0.5" sld_render_material_refl_map_filename0="env.png"', 1),
+         b"reflection maps are unsupported"),
+        ("orphan-no-count",
+         unscaled_text.replace('sld_render_enabled="1"',
+                               'sld_render_enabled="1" sld_render_material_light_diif_func0="COSA_SQUARE"', 1),
+         b"orphan material attribute exceeds sld_render_material_count"),
+        ("orphan-count-1",
+         unscaled_text.replace('sld_render_enabled="1"',
+                               'sld_render_enabled="1" sld_render_material_count="1" '
+                               'sld_render_material_light_diif_func0="COSA" '
+                               'sld_render_material_light_diif_func1="COSA_SQUARE"', 1),
+         b"orphan material attribute exceeds sld_render_material_count"),
+        ("orphan-refl-map",
+         unscaled_text.replace('sld_render_enabled="1"',
+                               'sld_render_enabled="1" sld_render_material_count="1" '
+                               'sld_render_material_refl_map_filename1="env.png"', 1),
+         b"orphan material attribute exceeds sld_render_material_count"),
+    ):
+        source = work / f"solid-diff-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-diff-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"light_diff_func must reject unsupported {tag} before writing output")
+    print("solid light_diff_func: Rust matches Java for all 4 presets and morphed replay; "
+          "FAST, unknown, orphan, reflection map and shadowed OFF replay rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):
@@ -585,6 +708,15 @@ def check_cpu_no_denoising(jdk, runtime_cp, work):
             'yzCoefs="1 0 0 1 0 2.4"',
             'yzCoefs="1 0 0 1 0 2.4" blob3D="0.25" blob3D_fx_priority="0" '
             'blob3D_low="0.2" blob3D_high="1.4" blob3D_waves="5.25"', 1)
+        solid_off_diff = solid_off.replace(
+            'sld_render_enabled="1"',
+            'sld_render_enabled="1" sld_render_material_count="1" '
+            'sld_render_material_ambient0="0.4" sld_render_material_diffuse0="0.6" '
+            'sld_render_material_phong0="0.8" sld_render_material_phong_size0="12.0" '
+            'sld_render_material_phong_red0="1.0" sld_render_material_phong_green0="0.9" '
+            'sld_render_material_phong_blue0="0.8" sld_render_material_light_diif_func0="COSA_HALVE_SQUARE"',
+            1,
+        )
         solid_dof = solid_base.replace(
             "<flame ",
             '<flame cam_dof="0.35" new_dof="1" cam_dof_area="0.5" cam_dof_exponent="2.0" '
@@ -592,13 +724,15 @@ def check_cpu_no_denoising(jdk, runtime_cp, work):
             'post_bokeh_brightness="1.0" post_bokeh_size="2.0" post_bokeh_activation="0.2" ',
             1,
         )
-        if solid_fast_optix == solid_base or solid_off == solid_base or solid_blob3d == solid_off or solid_dof == solid_base:
+        if (solid_fast_optix == solid_base or solid_off == solid_base or solid_blob3d == solid_off
+                or solid_off_diff == solid_off or solid_dof == solid_base):
             raise oracle.OracleError("missing solid-no-denoising fixture anchor")
         captured = {}
         for name, content in (
             ("solid-fast-optix", solid_fast_optix),
             ("solid-off", solid_off),
             ("solid-off-blob3d", solid_blob3d),
+            ("solid-off-diff", solid_off_diff),
             ("solid-fast-dof", solid_dof),
         ):
             flame_path = work / f"cpu-{name}.flame"
@@ -630,11 +764,16 @@ def check_cpu_no_denoising(jdk, runtime_cp, work):
         ):
             if any(a == b for a, b in zip(captured[left], captured[right])):
                 raise oracle.OracleError(f"explicit solid CPU {left} must differ from {right} in both raster and RGB")
+        if captured["solid-off-diff"][0] != captured["solid-off"][0] or captured["solid-off-diff"][1] == captured["solid-off"][1]:
+            raise oracle.OracleError("explicit solid CPU solid-off-diff must preserve raster and change RGB vs solid-off")
         for tag, invalid, diagnostic in (
             ("smooth", solid_base.replace('sld_render_shadow_type="FAST"', 'sld_render_shadow_type="SMOOTH"', 1),
              b"unsupported solid shadow type: SMOOTH"),
             ("oidn", solid_base.replace("<flame ", '<flame ai_post_denoiser="OIDN" ', 1),
              b"unsupported ai_post_denoiser"),
+            ("fast-non-cosa", solid_off_diff.replace('sld_render_enabled="1"',
+                                                     'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+             b"non-COSA material light_diff_func requires OFF shadows"),
         ):
             source = work / f"cpu-solid-bad-{tag}.flame"
             source.write_text(invalid, encoding="utf-8")
@@ -645,7 +784,8 @@ def check_cpu_no_denoising(jdk, runtime_cp, work):
             if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
                 raise oracle.OracleError(f"explicit solid CPU must reject {tag} before writing output")
         print(f"explicit solid CPU capture ({platform.system()} {platform.machine()}): "
-              "FAST+OPTIX, OFF, shadow-free blob3D, and active SinePow15 DOF matched pinned Java; SMOOTH and OIDN rejected", flush=True)
+              "FAST+OPTIX, OFF, shadow-free blob3D, COSA_HALVE_SQUARE, and active SinePow15 DOF matched pinned Java; "
+              "SMOOTH, OIDN, and FAST non-COSA rejected", flush=True)
     return {"status": "exact", "fixture": "translation-only", "metadata": "OPTIX"}
 
 

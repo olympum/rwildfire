@@ -2,11 +2,13 @@
 use crate::{
     filter::PrimaryKernel,
     solid_pixels::Tone,
-    solid_shading::{Light, Lighting, Material},
+    solid_shading::{Light, LightDiffFuncPreset, Lighting, Material},
 };
 
 pub(super) struct PixelSettings {
     pub lighting: Lighting,
+    #[allow(dead_code)]
+    pub shadows: bool,
     pub oversample: usize,
     pub radius: f64,
     pub kernel: PrimaryKernel,
@@ -156,40 +158,69 @@ pub(super) fn resolve(
             ],
         });
     }
-    let materials = match attr("sld_render_material_count") {
-        None => vec![Material {
+    let explicit_material_count = match attr("sld_render_material_count") {
+        None => 0,
+        Some("1") => 1,
+        Some("2") => 2,
+        _ => return Err("unsupported material count".into()),
+    };
+    for attribute in n.attributes() {
+        let name = attribute.name();
+        if let Some(rest) = name.strip_prefix("sld_render_material_") {
+            if rest == "count" {
+                continue;
+            }
+            let digits_start = rest
+                .rfind(|c: char| !c.is_ascii_digit())
+                .map_or(0, |pos| pos + 1);
+            let index = rest[digits_start..].parse::<usize>().ok();
+            if index.is_none_or(|idx| idx >= explicit_material_count) {
+                return Err("orphan material attribute exceeds sld_render_material_count".into());
+            }
+        }
+    }
+    let materials = if explicit_material_count == 0 {
+        vec![Material {
             ambient: 0.5,
             diffuse: 0.7,
             phong: 0.6,
             exponent: 24.0,
             phong_rgb: [1.0; 3],
             reflection_intensity: 0.5,
-        }],
-        Some(count @ ("1" | "2")) => {
-            let mut materials = Vec::new();
-            for i in 0..count.parse::<usize>()? {
-                let key = |field| format!("sld_render_material_{field}{i}");
-                if !matches!(attr(&key("light_diif_func")), None | Some("COSA"))
-                    || attr(&key("refl_map_filename")).is_some_and(|s| !s.is_empty())
-                {
-                    return Err("expected COSA material without reflection map".into());
-                }
-                materials.push(Material {
-                    ambient: real(&key("ambient"), 1.0)?,
-                    diffuse: real(&key("diffuse"), 0.5)?,
-                    phong: real(&key("phong"), 1.0)?,
-                    exponent: real(&key("phong_size"), 24.0)?,
-                    phong_rgb: [
-                        real(&key("phong_red"), 0.0)?,
-                        real(&key("phong_green"), 0.0)?,
-                        real(&key("phong_blue"), 0.0)?,
-                    ],
-                    reflection_intensity: real(&key("refl_map_intensity"), 0.5)?,
-                });
+            light_diff_func: LightDiffFuncPreset::Cosa,
+        }]
+    } else {
+        let mut materials = Vec::with_capacity(explicit_material_count);
+        for i in 0..explicit_material_count {
+            let key = |field| format!("sld_render_material_{field}{i}");
+            if attr(&key("refl_map_filename")).is_some_and(|s| !s.is_empty()) {
+                return Err("reflection maps are unsupported".into());
             }
-            materials
+            let light_diff_func = match attr(&key("light_diif_func")) {
+                None | Some("COSA") => LightDiffFuncPreset::Cosa,
+                Some("COSA_SQUARE") if !shadows => LightDiffFuncPreset::CosaSquare,
+                Some("COSA_HALVE") if !shadows => LightDiffFuncPreset::CosaHalve,
+                Some("COSA_HALVE_SQUARE") if !shadows => LightDiffFuncPreset::CosaHalveSquare,
+                Some("COSA_SQUARE" | "COSA_HALVE" | "COSA_HALVE_SQUARE") => {
+                    return Err("non-COSA material light_diff_func requires OFF shadows".into());
+                }
+                Some(_) => return Err("unsupported material light_diff_func".into()),
+            };
+            materials.push(Material {
+                ambient: real(&key("ambient"), 1.0)?,
+                diffuse: real(&key("diffuse"), 0.5)?,
+                phong: real(&key("phong"), 1.0)?,
+                exponent: real(&key("phong_size"), 24.0)?,
+                phong_rgb: [
+                    real(&key("phong_red"), 0.0)?,
+                    real(&key("phong_green"), 0.0)?,
+                    real(&key("phong_blue"), 0.0)?,
+                ],
+                reflection_intensity: real(&key("refl_map_intensity"), 0.5)?,
+                light_diff_func,
+            });
         }
-        _ => return Err("unsupported material count".into()),
+        materials
     };
     let lighting = Lighting {
         balance: [
@@ -203,6 +234,7 @@ pub(super) fn resolve(
     };
     Ok(PixelSettings {
         lighting,
+        shadows,
         oversample,
         radius,
         kernel,

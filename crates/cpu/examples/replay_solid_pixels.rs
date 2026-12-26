@@ -45,10 +45,18 @@ use solid_trace::{lighting, Trace};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let input = args.next().ok_or("expected settings or --flame")?;
-    let (lighting, oversample, radius, kind, tone, bokeh) = if input == "--flame" {
+    let (lighting, allow_shadows, oversample, radius, kind, tone, bokeh) = if input == "--flame" {
         let xml = std::fs::read_to_string(args.next().ok_or("expected flame XML")?)?;
         let s = pixel_xml::resolve(&xml, false)?;
-        (s.lighting, s.oversample, s.radius, s.kernel, s.tone, None)
+        (
+            s.lighting,
+            s.shadows,
+            s.oversample,
+            s.radius,
+            s.kernel,
+            s.tone,
+            None,
+        )
     } else {
         let settings = std::fs::read(input)?;
         let mut t = Trace(&settings);
@@ -78,7 +86,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             activation: t.double(),
         });
         assert!(t.0.is_empty());
-        (lighting, oversample, radius, kind, tone, bokeh)
+        (lighting, true, oversample, radius, kind, tone, bokeh)
     };
     assert!(kind.supports_radius(radius));
     let filter = kind.build(radius, oversample);
@@ -99,6 +107,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for _ in 0..w * h {
         let (has_color, has_normal, _, _, has_shadows) =
             (t.flag(), t.flag(), t.flag(), t.flag(), t.flag());
+        if !allow_shadows && has_shadows {
+            return Err("unexpected shadow visibility in OFF-shadow solid raster".into());
+        }
         let (rgb, normal, _, occlusion, material, dof) = (
             t.triple(),
             t.triple(),

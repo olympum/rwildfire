@@ -48,8 +48,9 @@ pub fn lighting(t: &mut Trace<'_>) -> Lighting {
                 exponent: t.double(),
                 phong_rgb: t.triple(),
                 reflection_intensity: t.double(),
+                light_diff_func: LightDiffFuncPreset::Cosa,
             })
             .collect(),
     }
 }
-use crate::solid_shading::{Light, Lighting, Material};
+use crate::solid_shading::{Light, LightDiffFuncPreset, Lighting, Material};
