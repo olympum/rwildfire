@@ -472,6 +472,16 @@ pub enum VariationKind {
         delta: f64,
         abs_pow: f64,
     },
+    LazyJess {
+        n: i32,
+        spin: f64,
+        space: f64,
+        vertex: f64,
+        sin_vertex: f64,
+        pie_slice: f64,
+        half_slice: f64,
+        corner_rotation: f64,
+    },
     Separation {
         x: f64,
         xinside: f64,
@@ -597,7 +607,8 @@ impl VariationKind {
             | Self::Modulus { .. }
             | Self::LazySusan { .. }
             | Self::JuliaN { .. }
-            | Self::GlynnSim2 { .. } => true,
+            | Self::GlynnSim2 { .. }
+            | Self::LazyJess { .. } => true,
             Self::Linear3D
             | Self::Affine3D(_)
             | Self::StrangeAttractor
@@ -706,6 +717,7 @@ impl VariationKind {
             Self::Extrude { .. } => "extrude",
             Self::FlowerDb { .. } => "flower_db",
             Self::GlynnSim2 { .. } => "glynnSim2",
+            Self::LazyJess { .. } => "lazyjess",
             Self::Separation { .. } => "separation",
             Self::Fan2 { .. } => "fan2",
             Self::Diamond => "diamond",
@@ -2384,6 +2396,31 @@ fn read_layer(
                 }
                 if matches!(
                     key,
+                    "lazyjess"
+                        | "lazyjess_fx_priority"
+                        | "lazyjess_n"
+                        | "lazyjess_spin"
+                        | "lazyjess_space"
+                        | "lazyjess_corner"
+                ) {
+                    if c.attribute("lazyjess").is_none() {
+                        return Err("lazyjess parameters require a lazyjess variation".into());
+                    }
+                    if !allow_solid_focus
+                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                    {
+                        return Err("lazyjess requires a shadow-free solid xform".into());
+                    }
+                    if !canonical_solid_xml(n) {
+                        return Err("lazyjess requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("lazyjess does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
                     "blob3D" | "blob3D_fx_priority" | "blob3D_low" | "blob3D_high" | "blob3D_waves"
                 ) {
                     if c.attribute("blob3D").is_none() {
@@ -3283,6 +3320,37 @@ fn read_layer(
                         gamma: thickness * (2.0 * radius + thickness) / (radius + thickness),
                         delta: phi20 - phi10,
                         abs_pow: pow.abs(),
+                    }
+                }
+                "lazyjess" => {
+                    let ftoi = |val: f64| -> i32 {
+                        if val > 0.0 {
+                            (val + 0.5) as i32
+                        } else if val < 0.0 {
+                            (0.0 - (val.abs() + 0.5)) as i32
+                        } else {
+                            0
+                        }
+                    };
+                    let n = ftoi(number(c, "lazyjess_n", 4.0)?).max(2);
+                    let spin = number(c, "lazyjess_spin", std::f64::consts::PI)?;
+                    let space = number(c, "lazyjess_space", 0.0)?;
+                    let corner = ftoi(number(c, "lazyjess_corner", 1.0)?);
+                    let vertex = std::f64::consts::PI * f64::from(n.wrapping_sub(2))
+                        / f64::from(2i32.wrapping_mul(n));
+                    let sin_vertex = crate::fast_sin::sin(vertex);
+                    let pie_slice = std::f64::consts::TAU / f64::from(n);
+                    let half_slice = pie_slice / 2.0;
+                    let corner_rotation = f64::from(corner.wrapping_sub(1)) * pie_slice;
+                    VariationKind::LazyJess {
+                        n,
+                        spin,
+                        space,
+                        vertex,
+                        sin_vertex,
+                        pie_slice,
+                        half_slice,
+                        corner_rotation,
                     }
                 }
                 "inversion" => {

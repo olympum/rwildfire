@@ -1006,6 +1006,127 @@ fn glynn_sim2_pins_radius_threshold_rng_draws_and_preserve_z() {
     assert_eq!(x_gt.to_bits(), 2.0_f64.to_bits());
 }
 
+#[cfg(test)]
+#[test]
+fn lazy_jess_pins_n2_polygon_corner_flip_and_preserve_z() {
+    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let make_kind = |n: i32, spin: f64, space: f64, corner: i32| {
+        let n = n.max(2);
+        let vertex =
+            std::f64::consts::PI * f64::from(n.wrapping_sub(2)) / f64::from(2i32.wrapping_mul(n));
+        let sin_vertex = crate::fast_sin::sin(vertex);
+        let pie_slice = std::f64::consts::TAU / f64::from(n);
+        let half_slice = pie_slice / 2.0;
+        let corner_rotation = f64::from(corner.wrapping_sub(1)) * pie_slice;
+        VariationKind::LazyJess {
+            n,
+            spin,
+            space,
+            vertex,
+            sin_vertex,
+            pie_slice,
+            half_slice,
+            corner_rotation,
+        }
+    };
+    let run = |amount, kind, input: [f64; 3], preserve_z| {
+        let xform = Transform {
+            draw_mode: DrawMode::Normal,
+            diffuse_color: false,
+            weight: 1.0,
+            chaos: None,
+            color: 0.0,
+            symmetry: 0.0,
+            affine: identity,
+            affine_yz_zx: [identity, identity],
+            post: [identity, identity, identity],
+            variations: vec![crate::scene::Variation { kind, amount }],
+            affine_weight: None,
+            simplex_amount: None,
+            cellular_color: None,
+            cubic_color: None,
+            attractor: None,
+        };
+        let mut rng = Marsaglia::seeded(741103597);
+        let mut state = VariationState::new(&xform, &mut rng);
+        let mut p = Point {
+            x: input[0],
+            y: input[1],
+            z: input[2],
+            color: 0.5,
+            palette_color: None,
+            material: 0.0,
+            hidden: false,
+        };
+        p.apply(&xform, &mut rng, &mut state, preserve_z);
+        (p.x, p.y, p.z)
+    };
+
+    // n == 2 strict `<` boundary: |x| == amount takes the outer space branch; preserve_z adds amount * az.
+    let k2 = make_kind(2, std::f64::consts::FRAC_PI_2, 0.5, 3);
+    let (xo, yo, zo) = run(1.0, k2, [1.0, 0.0, 1.5], true);
+    assert_eq!(xo.to_bits(), 1.5_f64.to_bits());
+    assert_eq!(yo.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(zo.to_bits(), 1.5_f64.to_bits());
+
+    // n == 2 corner flip: input inside |x| < 1.0 (0.1, 2.0) rotated by pi/2 gives x = -2.0 (|x| >= 1.0),
+    // triggering the corner flip (note y -= amount * modulus * sina).
+    let (xc, yc, zc) = run(1.0, k2, [0.1, 2.0, 1.5], false);
+    assert_eq!(zc.to_bits(), 0.0_f64.to_bits());
+    // With spin = pi/2, corner = 3 -> corner_rotation = 2*pi, rotated point flips into corner branch.
+    let modulus = crate::fast_sqrt::sqrt(0.1_f64 * 0.1 + 2.0 * 2.0);
+    let t1 = crate::fast_atan::atan2(2.0, 0.1) + std::f64::consts::FRAC_PI_2;
+    let rx = modulus * crate::fast_sin::cos(t1);
+    let ry = modulus * crate::fast_sin::sin(t1);
+    let t2 = crate::fast_atan::atan2(ry, rx) - std::f64::consts::FRAC_PI_2 + std::f64::consts::TAU;
+    assert_eq!(xc.to_bits(), (modulus * crate::fast_sin::cos(t2)).to_bits());
+    assert_eq!(
+        yc.to_bits(),
+        (-(modulus * crate::fast_sin::sin(t2))).to_bits()
+    );
+
+    // n == 4 polygon path: inside, corner flip at (0.75, 0.75) pinning recomputed modulus
+    // and second amount multiply, and outer space branch at (3.0, 0.0).
+    let k4 = make_kind(4, std::f64::consts::FRAC_PI_4, 0.25, 2);
+    let (x4_in, y4_in, z4_in) = run(0.8, k4, [0.1, 0.2, 2.0], true);
+    assert_eq!(z4_in.to_bits(), (0.8_f64 * 2.0).to_bits());
+    let m_in = crate::fast_sqrt::sqrt(0.1_f64 * 0.1 + 0.2 * 0.2);
+    let t_in =
+        crate::fast_atan::atan2(0.2, 0.1) + std::f64::consts::FRAC_PI_4 + std::f64::consts::TAU;
+    assert_eq!(
+        x4_in.to_bits(),
+        (0.8 * m_in * crate::fast_sin::cos(t_in)).to_bits()
+    );
+    assert_eq!(
+        y4_in.to_bits(),
+        (0.8 * m_in * crate::fast_sin::sin(t_in)).to_bits()
+    );
+
+    let (x4_flip, y4_flip, _) = run(0.8, k4, [0.75, 0.75, 0.0], false);
+    let m0 = crate::fast_sqrt::sqrt(0.75_f64 * 0.75 + 0.75 * 0.75);
+    let t0 =
+        crate::fast_atan::atan2(0.75, 0.75) + std::f64::consts::FRAC_PI_4 + std::f64::consts::TAU;
+    let rx = 0.8 * m0 * crate::fast_sin::cos(t0);
+    let ry = 0.8 * m0 * crate::fast_sin::sin(t0);
+    let m1 = crate::fast_sqrt::sqrt(rx * rx + ry * ry);
+    let t1 = crate::fast_atan::atan2(ry, rx) - std::f64::consts::FRAC_PI_4
+        + std::f64::consts::FRAC_PI_2
+        + std::f64::consts::TAU;
+    assert_eq!(
+        x4_flip.to_bits(),
+        (0.8 * m1 * crate::fast_sin::cos(t1)).to_bits()
+    );
+    assert_eq!(
+        y4_flip.to_bits(),
+        (-(0.8 * m1 * crate::fast_sin::sin(t1))).to_bits()
+    );
+
+    let (x4_out, y4_out, _) = run(0.8, k4, [3.0, 0.0, 0.0], false);
+    let expected_out: f64 = 0.8 * (1.0 + 0.25 / 3.0) * 3.0;
+    assert_eq!(x4_out.to_bits(), expected_out.to_bits());
+    assert_eq!(y4_out.to_bits(), 0.0_f64.to_bits());
+}
+
 impl Point {
     fn circlize(
         [x, y]: [f64; 2],
@@ -2211,6 +2332,77 @@ impl Point {
                     } else {
                         x += amount * alpha * alpha * ax;
                         y += amount * alpha * alpha * ay;
+                    }
+                }
+                VariationKind::LazyJess {
+                    n,
+                    spin,
+                    space,
+                    vertex,
+                    sin_vertex,
+                    pie_slice,
+                    half_slice,
+                    corner_rotation,
+                } => {
+                    let mut lx = ax;
+                    let mut ly = ay;
+                    let mut modulus = crate::fast_sqrt::sqrt(lx * lx + ly * ly);
+                    if n == 2 {
+                        if lx.abs() < amount {
+                            let theta = crate::fast_atan::atan2(ly, lx) + spin;
+                            let sina = crate::fast_sin::sin(theta);
+                            let cosa = crate::fast_sin::cos(theta);
+                            lx = amount * modulus * cosa;
+                            ly = amount * modulus * sina;
+                            if lx.abs() < amount {
+                                x += lx;
+                                y += ly;
+                            } else {
+                                let theta =
+                                    crate::fast_atan::atan2(ly, lx) - spin + corner_rotation;
+                                let sina = crate::fast_sin::sin(theta);
+                                let cosa = crate::fast_sin::cos(theta);
+                                x += amount * modulus * cosa;
+                                y -= amount * modulus * sina;
+                            }
+                        } else {
+                            modulus = 1.0 + space / modulus;
+                            x += amount * modulus * lx;
+                            y += amount * modulus * ly;
+                        }
+                    } else {
+                        let theta = crate::fast_atan::atan2(ly, lx) + std::f64::consts::TAU;
+                        let theta_diff = (theta + half_slice) % pie_slice;
+                        let r = amount * std::f64::consts::SQRT_2 * sin_vertex
+                            / crate::fast_sin::sin(std::f64::consts::PI - theta_diff - vertex);
+                        if modulus < r {
+                            let theta =
+                                crate::fast_atan::atan2(ly, lx) + spin + std::f64::consts::TAU;
+                            let sina = crate::fast_sin::sin(theta);
+                            let cosa = crate::fast_sin::cos(theta);
+                            lx = amount * modulus * cosa;
+                            ly = amount * modulus * sina;
+                            let theta_diff = (theta + half_slice) % pie_slice;
+                            let r = amount * std::f64::consts::SQRT_2 * sin_vertex
+                                / crate::fast_sin::sin(std::f64::consts::PI - theta_diff - vertex);
+                            modulus = crate::fast_sqrt::sqrt(lx * lx + ly * ly);
+                            if modulus < r {
+                                x += lx;
+                                y += ly;
+                            } else {
+                                let theta = crate::fast_atan::atan2(ly, lx) - spin
+                                    + corner_rotation
+                                    + std::f64::consts::TAU;
+                                let sina = crate::fast_sin::sin(theta);
+                                let cosa = crate::fast_sin::cos(theta);
+                                x += amount * modulus * cosa;
+                                y -= amount * modulus * sina;
+                            }
+                        } else {
+                            modulus = 1.0 + space / modulus;
+                            x += amount * modulus * lx;
+                            y += amount * modulus * ly;
+                        }
                     }
                 }
             }
