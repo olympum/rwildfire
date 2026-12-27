@@ -587,6 +587,99 @@ fn affine_identity_tolerance_controls_linear_path_but_not_full_translations() {
     );
 }
 
+#[cfg(test)]
+#[test]
+fn extrude_pins_strict_root_face_boundary_signed_zero_and_preserve_z() {
+    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let make_xform = |amount, root_face| Transform {
+        draw_mode: DrawMode::Normal,
+        diffuse_color: false,
+        weight: 1.0,
+        chaos: None,
+        color: 0.0,
+        symmetry: 0.0,
+        affine: identity,
+        affine_yz_zx: [identity, identity],
+        post: [identity, identity, identity],
+        variations: vec![crate::scene::Variation {
+            kind: VariationKind::Extrude { root_face },
+            amount,
+        }],
+        affine_weight: None,
+        simplex_amount: None,
+        cellular_color: None,
+        cubic_color: None,
+        attractor: None,
+    };
+    let extrude_draw = |rng: &mut Marsaglia| {
+        let r1 = ((rng.next() * 0x0fff_ffff_u32 as f64) as u32).min(0x0fff_ffff - 1);
+        let r2 = ((rng.next() * 0x0fff_ffff_u32 as f64) as u32).min(0x0fff_ffff - 1);
+        ((r1 ^ (r2 << 15)) & 0x0fff_ffff) as f64 / 0x0fff_ffff_u32 as f64
+    };
+    let mut ref_rng = Marsaglia::seeded(741103597);
+    let u1 = extrude_draw(&mut ref_rng);
+    let mut after_2_rng = Marsaglia::seeded(741103597);
+    let _ = extrude_draw(&mut after_2_rng);
+    let next_after_2 = after_2_rng.next();
+    let u2 = extrude_draw(&mut ref_rng);
+    let next_after_4 = ref_rng.next();
+
+    // Strict `<`: root_face == u1 must take the 4-draw `else` branch.
+    let mut rng_eq = Marsaglia::seeded(741103597);
+    let xform_eq = make_xform(0.5, u1);
+    let mut state_eq = VariationState::new(&xform_eq, &mut rng_eq);
+    let mut p_eq = Point {
+        x: 0.2,
+        y: -0.3,
+        z: 1.25,
+        color: 0.5,
+        palette_color: None,
+        material: 0.0,
+        hidden: false,
+    };
+    p_eq.apply(&xform_eq, &mut rng_eq, &mut state_eq, true);
+    assert_eq!(p_eq.z.to_bits(), (0.5 * u2).to_bits());
+    assert_eq!(rng_eq.next().to_bits(), next_after_4.to_bits());
+
+    // Strict `<`: root_face == u1.next_up() must take the 2-draw root-face branch and ignore preserve_z.
+    let mut rng_gt = Marsaglia::seeded(741103597);
+    let xform_gt = make_xform(0.5, u1.next_up());
+    let mut state_gt = VariationState::new(&xform_gt, &mut rng_gt);
+    let mut p_gt = Point {
+        x: 0.2,
+        y: -0.3,
+        z: 1.25,
+        color: 0.5,
+        palette_color: None,
+        material: 0.0,
+        hidden: false,
+    };
+    p_gt.apply(&xform_gt, &mut rng_gt, &mut state_gt, true);
+    assert_eq!(p_gt.z.to_bits(), 0.5_f64.to_bits());
+    assert_eq!(rng_gt.next().to_bits(), next_after_2.to_bits());
+
+    // Signed zero: Java `pAmount < 0 ? 0 : pAmount` preserves `-0.0` bits, while `-0.45` yields `+0.0`.
+    for (amount, expected_bits) in [
+        (-0.0_f64, (-0.0_f64).to_bits()),
+        (-0.45_f64, 0.0_f64.to_bits()),
+    ] {
+        let mut rng_sign = Marsaglia::seeded(741103597);
+        let xform_sign = make_xform(amount, 2.0);
+        let mut state_sign = VariationState::new(&xform_sign, &mut rng_sign);
+        let mut p_sign = Point {
+            x: 0.2,
+            y: -0.3,
+            z: 1.25,
+            color: 0.5,
+            palette_color: None,
+            material: 0.0,
+            hidden: false,
+        };
+        p_sign.apply(&xform_sign, &mut rng_sign, &mut state_sign, true);
+        assert_eq!(p_sign.z.to_bits(), expected_bits);
+    }
+}
+
 impl Point {
     fn circlize(
         [x, y]: [f64; 2],
@@ -1727,6 +1820,20 @@ impl Point {
                     x += ax * r;
                     y += ay * r;
                     z += r;
+                }
+                VariationKind::Extrude { root_face } => {
+                    let mut draw = || {
+                        let r1 =
+                            ((rng.next() * 0x0fff_ffff_u32 as f64) as u32).min(0x0fff_ffff - 1);
+                        let r2 =
+                            ((rng.next() * 0x0fff_ffff_u32 as f64) as u32).min(0x0fff_ffff - 1);
+                        ((r1 ^ (r2 << 15)) & 0x0fff_ffff) as f64 / 0x0fff_ffff_u32 as f64
+                    };
+                    if draw() < root_face {
+                        z = if amount < 0.0 { 0.0 } else { amount };
+                    } else {
+                        z = amount * draw();
+                    }
                 }
             }
             if preserve_z && variation.kind.has_conditional_z() {
