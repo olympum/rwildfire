@@ -284,6 +284,92 @@ mod tests {
         assert_eq!(limited.written, 4);
     }
 
+    #[test]
+    fn limited_writer_forwards_flush_and_errors() {
+        struct FlushProbe {
+            flushes: usize,
+            fail_flush: bool,
+        }
+        impl Write for FlushProbe {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.flushes += 1;
+                if self.fail_flush {
+                    Err(io::Error::new(ErrorKind::BrokenPipe, "flush failed"))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+
+        let mut ok_writer = LimitedWriter::new(
+            FlushProbe {
+                flushes: 0,
+                fail_flush: false,
+            },
+            16,
+        );
+        ok_writer.flush().unwrap();
+        assert_eq!(ok_writer.inner.flushes, 1);
+
+        let mut err_writer = LimitedWriter::new(
+            FlushProbe {
+                flushes: 0,
+                fail_flush: true,
+            },
+            16,
+        );
+        assert_eq!(
+            err_writer.flush().unwrap_err().kind(),
+            ErrorKind::BrokenPipe
+        );
+        assert_eq!(err_writer.inner.flushes, 1);
+    }
+
+    #[test]
+    fn export_accepts_maximum_edge_and_pixel_bounds_above_small_byte_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, size) in [
+            ("max-width.png", [MAX_EXPORT_EDGE, 1]),
+            ("max-height.png", [1, MAX_EXPORT_EDGE]),
+        ] {
+            let dest = dir.path().join(name);
+            let frame = sample_frame(size);
+            write_preview_png(&dest, &frame).unwrap();
+            assert_eq!(decode(&dest), (size[0] as u32, size[1] as u32, frame.rgb));
+        }
+
+        // Exact maximum pixel bound (1024 x 1024) with an incompressible half
+        // so the valid PNG exceeds 8 + 1024 * 1024 bytes (~1 MiB) while staying
+        // fast to encode and well below MAX_EXPORT_BYTES (8 MiB).
+        let mut rgb = vec![0u8; MAX_EXPORT_PIXELS * 3];
+        let mut state: u32 = 0x1234_5678;
+        for byte in &mut rgb[..(MAX_EXPORT_EDGE * 512 * 3)] {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            *byte = state as u8;
+        }
+        let max_frame = Frame {
+            size: [MAX_EXPORT_EDGE, MAX_EXPORT_EDGE],
+            rgb,
+        };
+        let dest = dir.path().join("max-square.png");
+        write_preview_png(&dest, &max_frame).unwrap();
+        assert!(
+            fs::metadata(&dest).unwrap().len() > 8 + 1024 * 1024,
+            "encoded PNG should exceed 1 MiB + 8 so MAX_EXPORT_BYTES regressions fail"
+        );
+        let (dw, dh, decoded) = decode(&dest);
+        assert_eq!(
+            (dw as usize, dh as usize),
+            (MAX_EXPORT_EDGE, MAX_EXPORT_EDGE)
+        );
+        assert_eq!(decoded, max_frame.rgb);
+    }
+
     mod proptest_specs {
         use super::*;
         use proptest::prelude::*;
