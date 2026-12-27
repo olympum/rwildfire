@@ -680,6 +680,209 @@ fn extrude_pins_strict_root_face_boundary_signed_zero_and_preserve_z() {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn flower_db_pins_fold_radius_stem_clamp_and_preserve_z() {
+    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let make_xform = |variations| Transform {
+        draw_mode: DrawMode::Normal,
+        diffuse_color: false,
+        weight: 1.0,
+        chaos: None,
+        color: 0.0,
+        symmetry: 0.0,
+        affine: identity,
+        affine_yz_zx: [identity, identity],
+        post: [identity, identity, identity],
+        variations,
+        affine_weight: None,
+        simplex_amount: None,
+        cellular_color: None,
+        cubic_color: None,
+        attractor: None,
+    };
+    let run = |variations, input: [f64; 3], preserve_z| {
+        let mut rng = Marsaglia::seeded(741103597);
+        let xform = make_xform(variations);
+        let mut state = VariationState::new(&xform, &mut rng);
+        let mut p = Point {
+            x: input[0],
+            y: input[1],
+            z: input[2],
+            color: 0.5,
+            palette_color: None,
+            material: 0.0,
+            hidden: false,
+        };
+        p.apply(&xform, &mut rng, &mut state, preserve_z);
+        (p.x, p.y, p.z)
+    };
+
+    // Exact Java formula check with fold and stem_length == 0 (unclamped) vs != 0 (clamped),
+    // and verify preserve_z == true does NOT add amount * az.
+    let base = VariationKind::FlowerDb {
+        petals: 6.0,
+        petal_split: 2.3,
+        petal_spread: -6.04,
+        stem_thickness: 1.0,
+        stem_length: 0.0,
+        petal_fold_strength: 0.75,
+        petal_fold_radius: 0.1,
+    };
+    let (x0, y0, z0) = run(
+        vec![crate::scene::Variation {
+            kind: base,
+            amount: 0.26,
+        }],
+        [0.6, -0.8, 1.25],
+        false,
+    );
+    let (x1, y1, z1) = run(
+        vec![crate::scene::Variation {
+            kind: base,
+            amount: 0.26,
+        }],
+        [0.6, -0.8, 1.25],
+        true,
+    );
+    assert_eq!(
+        (x0.to_bits(), y0.to_bits(), z0.to_bits()),
+        (x1.to_bits(), y1.to_bits(), z1.to_bits())
+    );
+
+    // Exact strict `>` boundary on petal_fold_radius: rnew == radius must not fold.
+    let rnew = crate::fast_sqrt::sqrt(x0 * x0 + y0 * y0);
+    let (_, _, z_no_fold) = run(
+        vec![crate::scene::Variation {
+            kind: VariationKind::FlowerDb {
+                petals: 6.0,
+                petal_split: 2.3,
+                petal_spread: -6.04,
+                stem_thickness: 1.0,
+                stem_length: 0.0,
+                petal_fold_strength: 0.75,
+                petal_fold_radius: rnew,
+            },
+            amount: 0.26,
+        }],
+        [0.6, -0.8, 1.25],
+        false,
+    );
+    assert!(z0 > z_no_fold);
+    let (_, _, z_zero_strength) = run(
+        vec![crate::scene::Variation {
+            kind: VariationKind::FlowerDb {
+                petals: 6.0,
+                petal_split: 2.3,
+                petal_spread: -6.04,
+                stem_thickness: 1.0,
+                stem_length: 0.0,
+                petal_fold_strength: 0.0,
+                petal_fold_radius: 0.0,
+            },
+            amount: 0.26,
+        }],
+        [0.6, -0.8, 1.25],
+        false,
+    );
+    assert_eq!(z_no_fold.to_bits(), z_zero_strength.to_bits());
+
+    // Stem clamp: when stem_length > 0 and z <= -stem_length, z clamps to -stem_length.
+    let (_, _, z_clamped) = run(
+        vec![crate::scene::Variation {
+            kind: VariationKind::FlowerDb {
+                petals: 6.0,
+                petal_split: 0.0,
+                petal_spread: 1.0,
+                stem_thickness: 2.0,
+                stem_length: 0.5,
+                petal_fold_strength: 0.0,
+                petal_fold_radius: 1.0,
+            },
+            amount: 0.1,
+        }],
+        [0.2, 0.3, 0.0],
+        false,
+    );
+    assert_eq!(z_clamped.to_bits(), (-0.5_f64).to_bits());
+
+    // Attribute order matters because rnew inspects accumulated pVarTP.x/y.
+    let make_fdb_fold = || crate::scene::Variation {
+        kind: VariationKind::FlowerDb {
+            petals: 6.0,
+            petal_split: 0.0,
+            petal_spread: 1.0,
+            stem_thickness: 1.0,
+            stem_length: 0.0,
+            petal_fold_strength: 1.5,
+            petal_fold_radius: 0.2,
+        },
+        amount: 0.25,
+    };
+    let make_lin = || crate::scene::Variation {
+        kind: VariationKind::Linear3D,
+        amount: 1.0,
+    };
+    let (_, _, z_lin_first) = run(vec![make_lin(), make_fdb_fold()], [0.6, 0.4, 0.0], false);
+    let (_, _, z_fdb_first) = run(vec![make_fdb_fold(), make_lin()], [0.6, 0.4, 0.0], false);
+    assert_ne!(z_lin_first.to_bits(), z_fdb_first.to_bits());
+
+    // Strict `>` vs `>=` on petal_fold_radius via signed-zero z:
+    // Extrude with amount = -0.0 sets z = -0.0; FlowerDb with stem_thickness = 0.0
+    // and (2/r - 1) > 0 does (-0.0) - (+0.0) = -0.0; `>=` would then add `+0.0`,
+    // flipping `-0.0` to `+0.0`, while strict `>` preserves `-0.0`.
+    let make_signed_zero_fold = |petal_fold_radius| {
+        vec![
+            crate::scene::Variation {
+                kind: VariationKind::Extrude { root_face: 2.0 },
+                amount: -0.0,
+            },
+            crate::scene::Variation {
+                kind: VariationKind::FlowerDb {
+                    petals: 6.0,
+                    petal_split: 0.0,
+                    petal_spread: 1.0,
+                    stem_thickness: 0.0,
+                    stem_length: 0.0,
+                    petal_fold_strength: 0.75,
+                    petal_fold_radius,
+                },
+                amount: 0.26,
+            },
+        ]
+    };
+    let (xf, yf, zf) = run(make_signed_zero_fold(0.0), [0.6, -0.8, 0.0], false);
+    let exact_rnew = crate::fast_sqrt::sqrt(xf * xf + yf * yf);
+    assert_ne!(zf.to_bits(), (-0.0_f64).to_bits());
+    let (_, _, z_strict_gt) = run(make_signed_zero_fold(exact_rnew), [0.6, -0.8, 0.0], false);
+    assert_eq!(z_strict_gt.to_bits(), (-0.0_f64).to_bits());
+
+    // Singular stem cases: r = +0.0 -> -inf, r = -0.0 -> +inf, zero thickness -> NaN,
+    // and negative stem_length clamping up to -stem_length > 0.
+    let singular_var = |amount, stem_thickness, stem_length| {
+        vec![crate::scene::Variation {
+            kind: VariationKind::FlowerDb {
+                petals: 6.0,
+                petal_split: 0.0,
+                petal_spread: 1.0,
+                stem_thickness,
+                stem_length,
+                petal_fold_strength: 0.0,
+                petal_fold_radius: 1.0,
+            },
+            amount,
+        }]
+    };
+    let (_, _, z_pos_zero) = run(singular_var(0.0, 1.0, 0.0), [0.5, 0.5, 0.0], false);
+    assert_eq!(z_pos_zero, f64::NEG_INFINITY);
+    let (_, _, z_neg_zero) = run(singular_var(-0.0, 1.0, 0.0), [0.5, 0.5, 0.0], false);
+    assert_eq!(z_neg_zero, f64::INFINITY);
+    let (_, _, z_nan) = run(singular_var(0.0, 0.0, 0.0), [0.5, 0.5, 0.0], false);
+    assert!(z_nan.is_nan());
+    let (_, _, z_neg_stem) = run(singular_var(0.1, 2.0, -0.5), [0.2, 0.3, 0.0], false);
+    assert_eq!(z_neg_stem.to_bits(), 0.5_f64.to_bits());
+}
+
 impl Point {
     fn circlize(
         [x, y]: [f64; 2],
@@ -1833,6 +2036,32 @@ impl Point {
                         z = if amount < 0.0 { 0.0 } else { amount };
                     } else {
                         z = amount * draw();
+                    }
+                }
+                VariationKind::FlowerDb {
+                    petals,
+                    petal_split,
+                    petal_spread,
+                    stem_thickness,
+                    stem_length,
+                    petal_fold_strength,
+                    petal_fold_radius,
+                } => {
+                    let t = crate::fast_atan::atan2(ay, ax);
+                    let r = amount
+                        * crate::fast_sqrt::sqrt(ax * ax + ay * ay)
+                        * ((petal_spread + crate::fast_sin::sin(petals * t))
+                            * crate::fast_sin::cos(petal_split * petals * t))
+                        .abs();
+                    x += crate::fast_sin::sin(t) * r;
+                    y += crate::fast_sin::cos(t) * r;
+                    z -= stem_thickness * ((2.0 / r) - 1.0);
+                    let rnew = crate::fast_sqrt::sqrt(x * x + y * y);
+                    if rnew > petal_fold_radius {
+                        z += (rnew - petal_fold_radius) * petal_fold_strength;
+                    }
+                    if stem_length != 0.0 && z <= -stem_length {
+                        z = -stem_length;
                     }
                 }
             }

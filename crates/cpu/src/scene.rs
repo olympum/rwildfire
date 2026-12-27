@@ -454,6 +454,15 @@ pub enum VariationKind {
     Extrude {
         root_face: f64,
     },
+    FlowerDb {
+        petals: f64,
+        petal_split: f64,
+        petal_spread: f64,
+        stem_thickness: f64,
+        stem_length: f64,
+        petal_fold_strength: f64,
+        petal_fold_radius: f64,
+    },
     Separation {
         x: f64,
         xinside: f64,
@@ -599,6 +608,7 @@ impl VariationKind {
             | Self::PostPointSymmetry { .. }
             | Self::Blob3D { .. }
             | Self::Extrude { .. }
+            | Self::FlowerDb { .. }
             | Self::MobiusDragon { .. }
             | Self::Spherical3D
             | Self::Bubble
@@ -684,6 +694,7 @@ impl VariationKind {
             Self::PreAuger { .. } => "auger",
             Self::Blob3D { .. } => "blob3D",
             Self::Extrude { .. } => "extrude",
+            Self::FlowerDb { .. } => "flower_db",
             Self::Separation { .. } => "separation",
             Self::Fan2 { .. } => "fan2",
             Self::Diamond => "diamond",
@@ -2307,6 +2318,34 @@ fn read_layer(
                 }
                 if matches!(
                     key,
+                    "flower_db"
+                        | "flower_db_fx_priority"
+                        | "flower_db_petals"
+                        | "flower_db_petal_split"
+                        | "flower_db_petal_spread"
+                        | "flower_db_stem_thickness"
+                        | "flower_db_stem_length"
+                        | "flower_db_petal_fold_strength"
+                        | "flower_db_petal_fold_radius"
+                ) {
+                    if c.attribute("flower_db").is_none() {
+                        return Err("flower_db parameters require a flower_db variation".into());
+                    }
+                    if !allow_solid_focus
+                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                    {
+                        return Err("flower_db requires a shadow-free solid xform".into());
+                    }
+                    if !canonical_solid_xml(n) {
+                        return Err("flower_db requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("flower_db does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
                     "blob3D" | "blob3D_fx_priority" | "blob3D_low" | "blob3D_high" | "blob3D_waves"
                 ) {
                     if c.attribute("blob3D").is_none() {
@@ -3179,6 +3218,15 @@ fn read_layer(
                 },
                 "extrude" => VariationKind::Extrude {
                     root_face: number(c, "extrude_root_face", 0.5)?,
+                },
+                "flower_db" => VariationKind::FlowerDb {
+                    petals: number(c, "flower_db_petals", 6.0)?,
+                    petal_split: number(c, "flower_db_petal_split", 0.0)?,
+                    petal_spread: number(c, "flower_db_petal_spread", 1.0)?,
+                    stem_thickness: number(c, "flower_db_stem_thickness", 1.0)?,
+                    stem_length: number(c, "flower_db_stem_length", 0.0)?,
+                    petal_fold_strength: number(c, "flower_db_petal_fold_strength", 0.0)?,
+                    petal_fold_radius: number(c, "flower_db_petal_fold_radius", 1.0)?,
                 },
                 "inversion" => {
                     let param = |name, default| number(c, &format!("inversion_{name}"), default);
