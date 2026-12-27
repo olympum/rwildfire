@@ -795,6 +795,171 @@ def check_solid(jdk, runtime_cp, work, export):
             raise oracle.OracleError(f"zero-weight blur3D must reject unsupported {tag} before writing output")
     print("solid zero-weight blur3D: Rust matches Java for index-0, explicit OFF, isolated chaos steering, and trailing placement; "
           "FAST, positive/negative/all-zero weights, linear3D=0, extra staged, priority, weighted, non-canonical spellings, null transition, final and non-solid rejected", flush=True)
+    # Post point symmetry (post_point_symmetry_wf, native post priority 1) in shadow-free solids.
+    pps_final_text = unscaled_text.replace(
+        "</flame>",
+        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
+        'post_point_symmetry_wf="1.0" post_point_symmetry_wf_fx_priority="1" '
+        'post_point_symmetry_wf_centre_x="0.35" post_point_symmetry_wf_centre_y="-0.25" '
+        'post_point_symmetry_wf_order="4" coefs="1 0 0 1 0 0" />\n</flame>',
+        1,
+    )
+    pps_final_explicit_off = explicit_off_text.replace(
+        "</flame>",
+        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
+        'post_point_symmetry_wf="1.0" post_point_symmetry_wf_fx_priority="1" '
+        'post_point_symmetry_wf_centre_x="0.35" post_point_symmetry_wf_centre_y="-0.25" '
+        'post_point_symmetry_wf_order="4" coefs="1 0 0 1 0 0" />\n</flame>',
+        1,
+    )
+    pps_ordinary_color_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="1" post_point_symmetry_wf="0.85" post_point_symmetry_wf_colorshift="0.27"',
+        1,
+    )
+    pps_zero_amount_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="1" post_point_symmetry_wf="0"',
+        1,
+    )
+    pps_neg_amount_text = pps_final_text.replace(
+        'post_point_symmetry_wf="1.0"',
+        'post_point_symmetry_wf="-0.85"',
+        1,
+    )
+    pps_final_diffuse_zero_text = pps_final_text.replace(
+        '<finalxform weight="0.0"',
+        '<finalxform color_type="DIFFUSION" weight="0.0"',
+        1,
+    )
+    pps_final_diffuse_pos_text = pps_final_diffuse_zero_text.replace(
+        'post_point_symmetry_wf_order="4"',
+        'post_point_symmetry_wf_order="4" post_point_symmetry_wf_colorshift="0.31"',
+        1,
+    )
+    pps_final_diffuse_neg_text = pps_final_diffuse_zero_text.replace(
+        'post_point_symmetry_wf_order="4"',
+        'post_point_symmetry_wf_order="4" post_point_symmetry_wf_colorshift="-0.27"',
+        1,
+    )
+    pps_clamped_order_text = pps_final_text.replace(
+        'post_point_symmetry_wf_order="4"',
+        'post_point_symmetry_wf_order="-3"',
+        1,
+    )
+    pps_order_cap_text = pps_final_text.replace(
+        'post_point_symmetry_wf_order="4"',
+        'post_point_symmetry_wf_order="1023.5"',
+        1,
+    )
+    pps_post_order_ab_text = pps_final_text.replace(
+        'post_point_symmetry_wf="1.0"',
+        'post_point_symmetry_wf="1.0" post_spherical="0.35"',
+        1,
+    )
+    pps_post_order_ba_text = pps_final_text.replace(
+        'post_point_symmetry_wf="1.0"',
+        'post_spherical="0.35" post_point_symmetry_wf="1.0"',
+        1,
+    )
+    if (pps_final_text == unscaled_text or pps_final_explicit_off == explicit_off_text
+            or pps_ordinary_color_text == unscaled_text
+            or pps_zero_amount_text == unscaled_text
+            or pps_neg_amount_text == pps_final_text
+            or pps_final_diffuse_zero_text == pps_final_text
+            or pps_final_diffuse_pos_text == pps_final_diffuse_zero_text
+            or pps_final_diffuse_neg_text == pps_final_diffuse_zero_text
+            or pps_clamped_order_text == pps_final_text
+            or pps_order_cap_text == pps_final_text
+            or pps_post_order_ab_text == pps_final_text
+            or pps_post_order_ba_text == pps_final_text):
+        raise oracle.OracleError("missing synthetic post_point_symmetry_wf fixture anchor")
+    pps_captures = {}
+    for pps_tag, pps_xml in (
+        ("pps-final", pps_final_text),
+        ("pps-final-explicit-off", pps_final_explicit_off),
+        ("pps-ordinary-color", pps_ordinary_color_text),
+        ("pps-zero-amount", pps_zero_amount_text),
+        ("pps-neg-amount", pps_neg_amount_text),
+        ("pps-final-diffuse-zero", pps_final_diffuse_zero_text),
+        ("pps-final-diffuse-pos", pps_final_diffuse_pos_text),
+        ("pps-final-diffuse-neg", pps_final_diffuse_neg_text),
+        ("pps-clamped-order", pps_clamped_order_text),
+        ("pps-order-cap", pps_order_cap_text),
+        ("pps-post-order-ab", pps_post_order_ab_text),
+        ("pps-post-order-ba", pps_post_order_ba_text),
+    ):
+        src = work / f"solid-{pps_tag}.flame"
+        src.write_text(pps_xml, encoding="utf-8")
+        exp = run(f"{pps_tag}-a", src)
+        if exp != run(f"{pps_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+            raise oracle.OracleError(f"{pps_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+        prefix = work / f"solid-{pps_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{pps_tag}: Rust solid raster or RGB differs from pinned Java")
+        pps_captures[pps_tag] = exp
+    if pps_captures["pps-final"] != pps_captures["pps-final-explicit-off"]:
+        raise oracle.OracleError("post_point_symmetry_wf omitted vs explicit OFF must match identically")
+    for left, right, reason in (
+        ("pps-final-diffuse-zero", "pps-final-diffuse-pos", "positive colorshift on DIFFUSION final"),
+        ("pps-final-diffuse-zero", "pps-final-diffuse-neg", "negative colorshift on DIFFUSION final"),
+        ("pps-final-diffuse-pos", "pps-final-diffuse-neg", "positive vs negative colorshift on DIFFUSION final"),
+        ("pps-final", "pps-clamped-order", "clamped order=1 vs order=4"),
+        ("pps-final", "pps-neg-amount", "negative vs positive amount"),
+        ("pps-post-order-ab", "pps-post-order-ba", "post variation ordering with post_spherical"),
+    ):
+        if any(a == b for a, b in zip(pps_captures[left], pps_captures[right])):
+            raise oracle.OracleError(f"post_point_symmetry_wf {reason} must change raster and RGB")
+    for tag, invalid, diagnostic in (
+        ("priority-zero", pps_final_text.replace('post_point_symmetry_wf_fx_priority="1"',
+                                                 'post_point_symmetry_wf_fx_priority="0"', 1),
+         b"unsupported post_point_symmetry_wf priority override"),
+        ("priority-pre", pps_final_text.replace('post_point_symmetry_wf_fx_priority="1"',
+                                                'post_point_symmetry_wf_fx_priority="-1"', 1),
+         b"unsupported post_point_symmetry_wf priority override"),
+        ("fast", pps_final_text.replace('sld_render_enabled="1"',
+                                        'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"post_point_symmetry_wf requires a shadow-free solid xform"),
+        ("weighted", pps_ordinary_color_text.replace('post_point_symmetry_wf="0.85"',
+                                                     'wfield_type="VALUE_NOISE" post_point_symmetry_wf="0.85"', 1),
+         b"post_point_symmetry_wf does not support weighting fields"),
+        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" post_point_symmetry_wf_order="4"', 1),
+         b"post_point_symmetry_wf parameters require a post_point_symmetry_wf variation"),
+        ("order-over-cap", pps_final_text.replace('post_point_symmetry_wf_order="4"',
+                                                  'post_point_symmetry_wf_order="1025"', 1),
+         b"unsupported post_point_symmetry_wf order"),
+        ("order-frac-over-cap", pps_final_text.replace('post_point_symmetry_wf_order="4"',
+                                                       'post_point_symmetry_wf_order="1024.5"', 1),
+         b"unsupported post_point_symmetry_wf order"),
+        ("single-quoted", pps_final_text.replace('post_point_symmetry_wf="1.0"',
+                                                 "post_point_symmetry_wf='1.0'", 1),
+         b"post_point_symmetry_wf requires canonical double-quoted attributes"),
+        ("entity-order", pps_final_text.replace('post_point_symmetry_wf_order="4"',
+                                                'post_point_symmetry_wf_order="&#52;"', 1),
+         b"post_point_symmetry_wf requires canonical double-quoted attributes"),
+        ("newline-tag", pps_final_text.replace('<finalxform ', '<finalxform\n', 1),
+         b"post_point_symmetry_wf requires canonical double-quoted attributes"),
+        ("xmlns-decl", pps_final_text.replace('<finalxform ', "<finalxform xmlns:unused='urn:probe' ", 1),
+         b"post_point_symmetry_wf requires canonical double-quoted attributes"),
+        ("single-quoted-solid", pps_final_text.replace('sld_render_enabled="1"',
+                                                       "sld_render_enabled='1'", 1),
+         b"post_point_symmetry_wf requires canonical double-quoted attributes"),
+        ("xml-comment", pps_final_text.replace('</flame>', '<!-- <finalxform weight="0.0" linear3D="1"/> --></flame>', 1),
+         b"post_point_symmetry_wf requires canonical double-quoted attributes"),
+        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'linear3D="0.75" post_point_symmetry_wf="1.0"', 1),
+         b"post_point_symmetry_wf requires a shadow-free solid xform"),
+    ):
+        source = work / f"solid-pps-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-pps-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"post_point_symmetry_wf must reject unsupported {tag} before writing output")
+    print("solid post_point_symmetry_wf: Rust matches Java across 12 positive controls "
+          "(final, explicit OFF, ordinary, zero/negative amount, isolated +/- DIFFUSION colorshift, "
+          "clamped/1023.5 order, post_spherical ordering); 14 invalid/non-canonical controls rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):

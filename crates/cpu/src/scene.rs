@@ -435,6 +435,11 @@ pub enum VariationKind {
     },
     PostSpherical,
     PostInflateZ,
+    PostPointSymmetry {
+        centre: [f64; 2],
+        order: usize,
+        colorshift: f64,
+    },
     PreAuger {
         freq: f64,
         weight: f64,
@@ -520,6 +525,7 @@ impl VariationKind {
                 | Self::PostMirror { .. }
                 | Self::PostInflateZ
                 | Self::PostSpherical
+                | Self::PostPointSymmetry { .. }
         )
     }
 
@@ -587,6 +593,7 @@ impl VariationKind {
             | Self::PostMirror { .. }
             | Self::PostInflateZ
             | Self::PostSpherical
+            | Self::PostPointSymmetry { .. }
             | Self::Blob3D { .. }
             | Self::MobiusDragon { .. }
             | Self::Spherical3D
@@ -669,6 +676,7 @@ impl VariationKind {
             Self::PostMirror { .. } => "post_mirror_wf",
             Self::PostSpherical => "post_spherical",
             Self::PostInflateZ => "inflateZ_1",
+            Self::PostPointSymmetry { .. } => "post_point_symmetry_wf",
             Self::PreAuger { .. } => "auger",
             Self::Blob3D { .. } => "blob3D",
             Self::Separation { .. } => "separation",
@@ -2136,6 +2144,85 @@ fn read_layer(
                 }
                 if matches!(
                     key,
+                    "post_point_symmetry_wf"
+                        | "post_point_symmetry_wf_fx_priority"
+                        | "post_point_symmetry_wf_centre_x"
+                        | "post_point_symmetry_wf_centre_y"
+                        | "post_point_symmetry_wf_order"
+                        | "post_point_symmetry_wf_colorshift"
+                ) {
+                    if c.attribute("post_point_symmetry_wf").is_none() {
+                        return Err(
+                            "post_point_symmetry_wf parameters require a post_point_symmetry_wf variation"
+                                .into(),
+                        );
+                    }
+                    if !allow_solid_focus
+                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                    {
+                        return Err(
+                            "post_point_symmetry_wf requires a shadow-free solid xform".into()
+                        );
+                    }
+                    let canonical_element = |elem: roxmltree::Node<'_, '_>| {
+                        let text = elem.document().input_text();
+                        let raw = &text[elem.range()];
+                        let tag = elem.tag_name().name();
+                        let Some(rest) = raw.strip_prefix('<').and_then(|s| s.strip_prefix(tag))
+                        else {
+                            return false;
+                        };
+                        let starts_ok = if tag == "layer" {
+                            rest.starts_with(' ') || rest.starts_with('>') || rest.starts_with("/>")
+                        } else {
+                            rest.starts_with(' ')
+                        };
+                        if !starts_ok {
+                            return false;
+                        }
+                        let Some(end) = raw.find('>') else {
+                            return false;
+                        };
+                        let start_tag = &raw[..=end];
+                        if elem.namespaces().next().is_some() || start_tag.contains("xmlns") {
+                            return false;
+                        }
+                        elem.attributes().all(|a| {
+                            let ar = &text[a.range()];
+                            let k = a.name();
+                            ar.len() == k.len() + a.value().len() + 3
+                                && ar.starts_with(k)
+                                && ar.as_bytes()[k.len()..k.len() + 2] == *b"=\""
+                                && ar.ends_with('"')
+                                && &ar[k.len() + 2..ar.len() - 1] == a.value()
+                        })
+                    };
+                    if c.document().input_text().contains("<!--")
+                        || !n
+                            .descendants()
+                            .filter(|d| {
+                                d.is_element()
+                                    && matches!(
+                                        d.tag_name().name(),
+                                        "flame" | "layer" | "xform" | "finalxform"
+                                    )
+                            })
+                            .all(canonical_element)
+                    {
+                        return Err(
+                            "post_point_symmetry_wf requires canonical double-quoted attributes"
+                                .into(),
+                        );
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err(
+                            "post_point_symmetry_wf does not support weighting fields".into()
+                        );
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
                     "blob3D" | "blob3D_fx_priority" | "blob3D_low" | "blob3D_high" | "blob3D_waves"
                 ) {
                     if c.attribute("blob3D").is_none() {
@@ -2980,6 +3067,27 @@ fn read_layer(
                 },
                 "post_spherical" => VariationKind::PostSpherical,
                 "inflateZ_1" => VariationKind::PostInflateZ,
+                "post_point_symmetry_wf" => {
+                    let raw_order = number(c, "post_point_symmetry_wf_order", 3.0)?;
+                    let ftoi = if raw_order > 0.0 {
+                        (raw_order + 0.5) as i64
+                    } else if raw_order < 0.0 {
+                        -((raw_order.abs() + 0.5) as i64)
+                    } else {
+                        0
+                    };
+                    if ftoi > 1024 {
+                        return Err("unsupported post_point_symmetry_wf order".into());
+                    }
+                    VariationKind::PostPointSymmetry {
+                        centre: [
+                            number(c, "post_point_symmetry_wf_centre_x", 0.25)?,
+                            number(c, "post_point_symmetry_wf_centre_y", 0.5)?,
+                        ],
+                        order: ftoi.max(1) as usize,
+                        colorshift: number(c, "post_point_symmetry_wf_colorshift", 0.0)?,
+                    }
+                }
                 "blob3D" => VariationKind::Blob3D {
                     low: number(c, "blob3D_low", 0.3)?,
                     high: number(c, "blob3D_high", 1.2)?,
@@ -3322,7 +3430,8 @@ fn read_layer(
                     | VariationKind::PostCircleCrop { .. }
                     | VariationKind::PostMirror { .. }
                     | VariationKind::PostInflateZ
-                    | VariationKind::PostSpherical => 1,
+                    | VariationKind::PostSpherical
+                    | VariationKind::PostPointSymmetry { .. } => 1,
                     _ => 0,
                 };
                 match (kind, priority.parse::<i32>().ok()) {
@@ -3375,6 +3484,7 @@ fn read_layer(
                             | VariationKind::PostMirror { .. }
                             | VariationKind::PostInflateZ
                             | VariationKind::PostSpherical
+                            | VariationKind::PostPointSymmetry { .. }
                     )
                 })
                 .count()
@@ -3477,6 +3587,7 @@ fn read_layer(
                                 | VariationKind::PostMirror { .. }
                                 | VariationKind::PostInflateZ
                                 | VariationKind::PostSpherical
+                                | VariationKind::PostPointSymmetry { .. }
                         )
                 }))
         {
