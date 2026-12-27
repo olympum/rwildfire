@@ -187,7 +187,7 @@ if crate_selected "rwildfire-flame-document"; then
 fi
 if crate_selected "rwildfire-desktop"; then
     run_lane "rwildfire-desktop" -p rwildfire-desktop \
-        -C --config -C 'profile.test.package."*".opt-level=2'
+        -C --config -C 'profile.test.package.rwildfire-cpu.opt-level=2'
 fi
 if crate_selected "rwildfire-cpu"; then
     run_lane "rwildfire-cpu" -p rwildfire-cpu \
