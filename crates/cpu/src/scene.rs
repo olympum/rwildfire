@@ -463,6 +463,15 @@ pub enum VariationKind {
         petal_fold_strength: f64,
         petal_fold_radius: f64,
     },
+    GlynnSim2 {
+        radius: f64,
+        thickness: f64,
+        contrast: f64,
+        phi10: f64,
+        gamma: f64,
+        delta: f64,
+        abs_pow: f64,
+    },
     Separation {
         x: f64,
         xinside: f64,
@@ -587,7 +596,8 @@ impl VariationKind {
             | Self::Inversion { .. }
             | Self::Modulus { .. }
             | Self::LazySusan { .. }
-            | Self::JuliaN { .. } => true,
+            | Self::JuliaN { .. }
+            | Self::GlynnSim2 { .. } => true,
             Self::Linear3D
             | Self::Affine3D(_)
             | Self::StrangeAttractor
@@ -695,6 +705,7 @@ impl VariationKind {
             Self::Blob3D { .. } => "blob3D",
             Self::Extrude { .. } => "extrude",
             Self::FlowerDb { .. } => "flower_db",
+            Self::GlynnSim2 { .. } => "glynnSim2",
             Self::Separation { .. } => "separation",
             Self::Fan2 { .. } => "fan2",
             Self::Diamond => "diamond",
@@ -2346,6 +2357,33 @@ fn read_layer(
                 }
                 if matches!(
                     key,
+                    "glynnSim2"
+                        | "glynnSim2_fx_priority"
+                        | "glynnSim2_radius"
+                        | "glynnSim2_thickness"
+                        | "glynnSim2_contrast"
+                        | "glynnSim2_pow"
+                        | "glynnSim2_phi1"
+                        | "glynnSim2_phi2"
+                ) {
+                    if c.attribute("glynnSim2").is_none() {
+                        return Err("glynnSim2 parameters require a glynnSim2 variation".into());
+                    }
+                    if !allow_solid_focus
+                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                    {
+                        return Err("glynnSim2 requires a shadow-free solid xform".into());
+                    }
+                    if !canonical_solid_xml(n) {
+                        return Err("glynnSim2 requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("glynnSim2 does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
                     "blob3D" | "blob3D_fx_priority" | "blob3D_low" | "blob3D_high" | "blob3D_waves"
                 ) {
                     if c.attribute("blob3D").is_none() {
@@ -3228,6 +3266,25 @@ fn read_layer(
                     petal_fold_strength: number(c, "flower_db_petal_fold_strength", 0.0)?,
                     petal_fold_radius: number(c, "flower_db_petal_fold_radius", 1.0)?,
                 },
+                "glynnSim2" => {
+                    let radius = number(c, "glynnSim2_radius", 1.0)?;
+                    let thickness = number(c, "glynnSim2_thickness", 0.1)?.clamp(0.0, 1.0);
+                    let contrast = number(c, "glynnSim2_contrast", 0.5)?.clamp(0.0, 1.0);
+                    let pow = number(c, "glynnSim2_pow", 1.5)?;
+                    let phi1 = number(c, "glynnSim2_phi1", 110.0)?;
+                    let phi2 = number(c, "glynnSim2_phi2", 150.0)?;
+                    let phi10 = std::f64::consts::PI * phi1 / 180.0;
+                    let phi20 = std::f64::consts::PI * phi2 / 180.0;
+                    VariationKind::GlynnSim2 {
+                        radius,
+                        thickness,
+                        contrast,
+                        phi10,
+                        gamma: thickness * (2.0 * radius + thickness) / (radius + thickness),
+                        delta: phi20 - phi10,
+                        abs_pow: pow.abs(),
+                    }
+                }
                 "inversion" => {
                     let param = |name, default| number(c, &format!("inversion_{name}"), default);
                     let shape_id = match param("shape", 0.0)? {
