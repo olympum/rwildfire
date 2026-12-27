@@ -451,6 +451,9 @@ pub enum VariationKind {
         high: f64,
         waves: f64,
     },
+    Extrude {
+        root_face: f64,
+    },
     Separation {
         x: f64,
         xinside: f64,
@@ -595,6 +598,7 @@ impl VariationKind {
             | Self::PostSpherical
             | Self::PostPointSymmetry { .. }
             | Self::Blob3D { .. }
+            | Self::Extrude { .. }
             | Self::MobiusDragon { .. }
             | Self::Spherical3D
             | Self::Bubble
@@ -679,6 +683,7 @@ impl VariationKind {
             Self::PostPointSymmetry { .. } => "post_point_symmetry_wf",
             Self::PreAuger { .. } => "auger",
             Self::Blob3D { .. } => "blob3D",
+            Self::Extrude { .. } => "extrude",
             Self::Separation { .. } => "separation",
             Self::Fan2 { .. } => "fan2",
             Self::Diamond => "diamond",
@@ -1751,6 +1756,112 @@ fn affine_plane(n: Element<'_, '_>, key: &str, required: bool) -> Result<[f64; 6
     Ok(plane)
 }
 
+fn canonical_solid_xml(n: Element<'_, '_>) -> bool {
+    let text = n.document().input_text();
+    if text.contains("<!--") || text.contains("<?") || text.contains("<![CDATA[") {
+        return false;
+    }
+    let flame = if n.tag_name().name() == "flame" {
+        n
+    } else {
+        match n.parent_element() {
+            Some(parent) => parent,
+            None => return false,
+        }
+    };
+    if flame.tag_name().name() != "flame" || !text[flame.range()].ends_with("</flame>") {
+        return false;
+    }
+    let root = n.document().root_element();
+    root.descendants().filter(|d| d.is_element()).all(|elem| {
+        if elem.namespaces().next().is_some() {
+            return false;
+        }
+        let range = elem.range();
+        let raw = &text[range.clone()];
+        let tag = elem.tag_name().name();
+        let Some(after_tag) = raw.strip_prefix('<').and_then(|s| s.strip_prefix(tag)) else {
+            return false;
+        };
+        let needs_space = matches!(tag, "flame" | "xform" | "finalxform" | "palette");
+        let starts_ok = if needs_space {
+            after_tag.starts_with(' ')
+        } else {
+            after_tag.starts_with(' ') || after_tag.starts_with('>') || after_tag.starts_with("/>")
+        };
+        if !starts_ok {
+            return false;
+        }
+        if matches!(tag, "xform" | "finalxform") && !raw.ends_with("/>") {
+            return false;
+        }
+        if tag == "palette" && !raw.ends_with("</palette>") {
+            return false;
+        }
+        // Walk exact attribute ranges so gaps must be pure ASCII whitespace (catching
+        // hidden xmlns:xml declarations without false-positiving on values like name="xmlns ...").
+        let mut cursor = range.start + 1 + tag.len();
+        for a in elem.attributes() {
+            let arange = a.range();
+            if arange.start < cursor || arange.end > range.end {
+                return false;
+            }
+            if !text[cursor..arange.start]
+                .bytes()
+                .all(|b| b.is_ascii_whitespace())
+            {
+                return false;
+            }
+            let ar = &text[arange.clone()];
+            let k = a.name();
+            let v = a.value();
+            if ar.len() != k.len() + v.len() + 3
+                || !ar.starts_with(k)
+                || ar.as_bytes()[k.len()..k.len() + 2] != *b"=\""
+                || !ar.ends_with('"')
+                || &ar[k.len() + 2..ar.len() - 1] != v
+                || v.contains("/>")
+                || v.contains('>')
+            {
+                return false;
+            }
+            if matches!(
+                k,
+                "chaos"
+                    | "coefs"
+                    | "post"
+                    | "yzCoefs"
+                    | "zxCoefs"
+                    | "yzPost"
+                    | "zxPost"
+                    | "size"
+                    | "center"
+                    | "background"
+                    | "bg_color_ul"
+                    | "bg_color_ur"
+                    | "bg_color_ll"
+                    | "bg_color_lr"
+                    | "bg_color_cc"
+            ) && (v.is_empty()
+                || v.starts_with(' ')
+                || v.ends_with(' ')
+                || v.contains("  ")
+                || !v.bytes().all(|b| b.is_ascii_graphic() || b == b' '))
+            {
+                return false;
+            }
+            cursor = arange.end;
+        }
+        let tail = &text[cursor..range.end];
+        let trimmed = tail.trim_start_matches(|ch: char| ch.is_ascii_whitespace());
+        if matches!(tag, "xform" | "finalxform") {
+            trimmed == "/>"
+        } else {
+            trimmed.starts_with("/>") || trimmed.starts_with('>')
+        }
+    })
+}
+
 fn read_layer(
     n: Element<'_, '_>,
     weight: f64,
@@ -2164,51 +2275,7 @@ fn read_layer(
                             "post_point_symmetry_wf requires a shadow-free solid xform".into()
                         );
                     }
-                    let canonical_element = |elem: roxmltree::Node<'_, '_>| {
-                        let text = elem.document().input_text();
-                        let raw = &text[elem.range()];
-                        let tag = elem.tag_name().name();
-                        let Some(rest) = raw.strip_prefix('<').and_then(|s| s.strip_prefix(tag))
-                        else {
-                            return false;
-                        };
-                        let starts_ok = if tag == "layer" {
-                            rest.starts_with(' ') || rest.starts_with('>') || rest.starts_with("/>")
-                        } else {
-                            rest.starts_with(' ')
-                        };
-                        if !starts_ok {
-                            return false;
-                        }
-                        let Some(end) = raw.find('>') else {
-                            return false;
-                        };
-                        let start_tag = &raw[..=end];
-                        if elem.namespaces().next().is_some() || start_tag.contains("xmlns") {
-                            return false;
-                        }
-                        elem.attributes().all(|a| {
-                            let ar = &text[a.range()];
-                            let k = a.name();
-                            ar.len() == k.len() + a.value().len() + 3
-                                && ar.starts_with(k)
-                                && ar.as_bytes()[k.len()..k.len() + 2] == *b"=\""
-                                && ar.ends_with('"')
-                                && &ar[k.len() + 2..ar.len() - 1] == a.value()
-                        })
-                    };
-                    if c.document().input_text().contains("<!--")
-                        || !n
-                            .descendants()
-                            .filter(|d| {
-                                d.is_element()
-                                    && matches!(
-                                        d.tag_name().name(),
-                                        "flame" | "layer" | "xform" | "finalxform"
-                                    )
-                            })
-                            .all(canonical_element)
-                    {
+                    if !canonical_solid_xml(n) {
                         return Err(
                             "post_point_symmetry_wf requires canonical double-quoted attributes"
                                 .into(),
@@ -2218,6 +2285,23 @@ fn read_layer(
                         return Err(
                             "post_point_symmetry_wf does not support weighting fields".into()
                         );
+                    }
+                    return Ok(true);
+                }
+                if matches!(key, "extrude" | "extrude_fx_priority" | "extrude_root_face") {
+                    if c.attribute("extrude").is_none() {
+                        return Err("extrude parameters require an extrude variation".into());
+                    }
+                    if !allow_solid_focus
+                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                    {
+                        return Err("extrude requires a shadow-free solid xform".into());
+                    }
+                    if !canonical_solid_xml(n) {
+                        return Err("extrude requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("extrude does not support weighting fields".into());
                     }
                     return Ok(true);
                 }
@@ -3093,6 +3177,9 @@ fn read_layer(
                     high: number(c, "blob3D_high", 1.2)?,
                     waves: number(c, "blob3D_waves", 6.0)?,
                 },
+                "extrude" => VariationKind::Extrude {
+                    root_face: number(c, "extrude_root_face", 0.5)?,
+                },
                 "inversion" => {
                     let param = |name, default| number(c, &format!("inversion_{name}"), default);
                     let shape_id = match param("shape", 0.0)? {
@@ -3504,38 +3591,6 @@ fn read_layer(
             );
         }
         let canonical_zero_weight = || {
-            let canonical_element = |elem: roxmltree::Node<'_, '_>| {
-                let text = elem.document().input_text();
-                let raw = &text[elem.range()];
-                let tag = elem.tag_name().name();
-                let Some(rest) = raw.strip_prefix('<').and_then(|s| s.strip_prefix(tag)) else {
-                    return false;
-                };
-                let starts_ok = if tag == "layer" {
-                    rest.starts_with(' ') || rest.starts_with('>') || rest.starts_with("/>")
-                } else {
-                    rest.starts_with(' ')
-                };
-                if !starts_ok {
-                    return false;
-                }
-                let Some(end) = raw.find('>') else {
-                    return false;
-                };
-                let start_tag = &raw[..=end];
-                if elem.namespaces().next().is_some() || start_tag.contains("xmlns") {
-                    return false;
-                }
-                elem.attributes().all(|a| {
-                    let ar = &text[a.range()];
-                    let k = a.name();
-                    ar.len() == k.len() + a.value().len() + 3
-                        && ar.starts_with(k)
-                        && ar.as_bytes()[k.len()..k.len() + 2] == *b"=\""
-                        && ar.ends_with('"')
-                        && &ar[k.len() + 2..ar.len() - 1] == a.value()
-                })
-            };
             let canonical_chaos = c.attribute("chaos").is_none_or(|raw| {
                 !raw.is_empty()
                     && !raw.starts_with(' ')
@@ -3543,17 +3598,7 @@ fn read_layer(
                     && !raw.contains("  ")
                     && raw.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
             });
-            !c.document().input_text().contains("<!--")
-                && n.descendants()
-                    .filter(|d| {
-                        d.is_element()
-                            && matches!(
-                                d.tag_name().name(),
-                                "flame" | "layer" | "xform" | "finalxform"
-                            )
-                    })
-                    .all(canonical_element)
-                && canonical_chaos
+            canonical_solid_xml(n) && canonical_chaos
         };
         let zero_weight_blur3d = !is_final
             && allow_solid_focus

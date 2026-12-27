@@ -960,6 +960,168 @@ def check_solid(jdk, runtime_cp, work, export):
     print("solid post_point_symmetry_wf: Rust matches Java across 12 positive controls "
           "(final, explicit OFF, ordinary, zero/negative amount, isolated +/- DIFFUSION colorshift, "
           "clamped/1023.5 order, post_spherical ordering); 14 invalid/non-canonical controls rejected", flush=True)
+    # Extrude (native ordinary priority 0, Z-overwrite with 2- or 4-draw RNG branch) in shadow-free solids.
+    ext_pos_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="1" extrude="0.504" extrude_fx_priority="0"',
+        1,
+    )
+    ext_pos_explicit_off = explicit_off_text.replace(
+        'linear3D="1"',
+        'linear3D="1" extrude="0.504" extrude_fx_priority="0"',
+        1,
+    )
+    ext_neg_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="1" extrude="-0.45" extrude_root_face="0.5"',
+        1,
+    )
+    ext_rf_zero_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="1" extrude="0.504" extrude_root_face="0.0"',
+        1,
+    )
+    ext_rf_full_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="1" extrude="0.504" extrude_root_face="1.01"',
+        1,
+    )
+    ext_before_linear_text = unscaled_text.replace(
+        'linear3D="1"',
+        'extrude="0.504" extrude_fx_priority="0" linear3D="1"',
+        1,
+    )
+    ext_preserve_z_text = ext_pos_text.replace(
+        'preserve_z="1"',
+        'preserve_z="0"',
+        1,
+    )
+    ext_zero_amount_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="1" extrude="0"',
+        1,
+    )
+    ext_final_text = unscaled_text.replace(
+        "</flame>",
+        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
+        'extrude="0.504" extrude_fx_priority="0" extrude_root_face="0.35" coefs="1 0 0 1 0 0" />\n</flame>',
+        1,
+    )
+    ext_ordinary_solo_text = unscaled_text.replace(
+        'linear3D="1"',
+        'extrude="0.504" extrude_fx_priority="0" extrude_root_face="0.35"',
+        1,
+    )
+    ext_xmlns_name_text = ext_pos_text.replace(
+        '<xform ',
+        '<xform name="xmlns ornament" ',
+        1,
+    )
+    if (ext_pos_text == unscaled_text or ext_pos_explicit_off == explicit_off_text
+            or ext_neg_text == unscaled_text or ext_rf_zero_text == unscaled_text
+            or ext_rf_full_text == unscaled_text or ext_before_linear_text == unscaled_text
+            or ext_preserve_z_text == ext_pos_text or ext_zero_amount_text == unscaled_text
+            or ext_final_text == unscaled_text or ext_ordinary_solo_text == unscaled_text
+            or ext_xmlns_name_text == ext_pos_text):
+        raise oracle.OracleError("missing synthetic extrude fixture anchor")
+    ext_captures = {}
+    for ext_tag, ext_xml in (
+        ("ext-pos", ext_pos_text),
+        ("ext-pos-explicit-off", ext_pos_explicit_off),
+        ("ext-neg", ext_neg_text),
+        ("ext-rf-zero", ext_rf_zero_text),
+        ("ext-rf-full", ext_rf_full_text),
+        ("ext-before-linear", ext_before_linear_text),
+        ("ext-preserve-z", ext_preserve_z_text),
+        ("ext-zero-amount", ext_zero_amount_text),
+        ("ext-final", ext_final_text),
+        ("ext-ordinary-solo", ext_ordinary_solo_text),
+        ("ext-xmlns-name", ext_xmlns_name_text),
+    ):
+        src = work / f"solid-{ext_tag}.flame"
+        src.write_text(ext_xml, encoding="utf-8")
+        exp = run(f"{ext_tag}-a", src)
+        if exp != run(f"{ext_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+            raise oracle.OracleError(f"{ext_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+        prefix = work / f"solid-{ext_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{ext_tag}: Rust solid raster or RGB differs from pinned Java")
+        ext_captures[ext_tag] = exp
+    if ext_captures["ext-pos"] != ext_captures["ext-pos-explicit-off"]:
+        raise oracle.OracleError("extrude omitted vs explicit OFF must match identically")
+    if ext_captures["ext-pos"] != ext_captures["ext-xmlns-name"]:
+        raise oracle.OracleError("extrude xform name containing 'xmlns' word must match baseline extrude")
+    for left, right, reason in (
+        ("ext-pos", "ext-neg", "negative vs positive amount"),
+        ("ext-pos", "ext-rf-zero", "root_face=0.0 vs default 0.5"),
+        ("ext-pos", "ext-rf-full", "root_face=1.01 vs default 0.5"),
+        ("ext-rf-zero", "ext-rf-full", "root_face=0.0 vs 1.01"),
+        ("ext-pos", "ext-before-linear", "attribute ordering (z overwrite vs subsequent linear3D z add)"),
+        ("ext-pos", "ext-zero-amount", "amount=0 vs amount=0.504"),
+        ("ext-pos", "ext-ordinary-solo", "standalone ordinary extrude vs linear3D+extrude"),
+    ):
+        if any(a == b for a, b in zip(ext_captures[left], ext_captures[right])):
+            raise oracle.OracleError(f"extrude {reason} must change raster and RGB")
+    for tag, invalid, diagnostic in (
+        ("priority-pre", ext_pos_text.replace('extrude_fx_priority="0"', 'extrude_fx_priority="-1"', 1),
+         b"unsupported extrude priority override"),
+        ("priority-post", ext_pos_text.replace('extrude_fx_priority="0"', 'extrude_fx_priority="1"', 1),
+         b"unsupported extrude priority override"),
+        ("fast", ext_pos_text.replace('sld_render_enabled="1"',
+                                      'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"extrude requires a shadow-free solid xform"),
+        ("weighted", ext_pos_text.replace('extrude="0.504"', 'wfield_type="VALUE_NOISE" extrude="0.504"', 1),
+         b"extrude does not support weighting fields"),
+        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" extrude_root_face="0.5"', 1),
+         b"extrude parameters require an extrude variation"),
+        ("non-finite", ext_neg_text.replace('extrude_root_face="0.5"', 'extrude_root_face="NaN"', 1),
+         b"invalid extrude_root_face"),
+        ("standalone-zero", unscaled_text.replace('linear3D="1"', 'extrude="0"', 1),
+         b"invalid xform weight, color or variation amounts"),
+        ("single-quoted", ext_pos_text.replace('extrude="0.504"', "extrude='0.504'", 1),
+         b"extrude requires canonical double-quoted attributes"),
+        ("entity-root-face", ext_neg_text.replace('extrude_root_face="0.5"', 'extrude_root_face="&#48;.5"', 1),
+         b"extrude requires canonical double-quoted attributes"),
+        ("newline-tag", ext_pos_text.replace('<xform ', '<xform\n', 1),
+         b"extrude requires canonical double-quoted attributes"),
+        ("xmlns-decl", ext_pos_text.replace('<xform ', "<xform xmlns:unused='urn:probe' ", 1),
+         b"extrude requires canonical double-quoted attributes"),
+        ("reserved-xmlns-xml", ext_pos_text.replace('<xform ', '<xform xmlns:xml="http://www.w3.org/XML/1998/namespace" ', 1),
+         b"extrude requires canonical double-quoted attributes"),
+        ("gt-in-attr", ext_pos_text.replace('<xform ', '<xform name="a>b" ', 1),
+         b"extrude requires canonical double-quoted attributes"),
+        ("closing-xform", ext_pos_text[::-1].replace("/>"[::-1], "></xform>"[::-1], 1)[::-1],
+         b"extrude requires canonical double-quoted attributes"),
+        ("closing-flame-space", ext_pos_text.replace("</flame>", "</flame >", 1),
+         b"extrude requires canonical double-quoted attributes"),
+        ("prolog-pi", '<?jwf <jwf-flame ?>\n' + ext_pos_text,
+         b"extrude requires canonical double-quoted attributes"),
+        ("palette-tab", ext_pos_text.replace("<palette ", "<palette\t", 1),
+         b"extrude requires canonical double-quoted attributes"),
+        ("palette-cdata", re.sub(r'(<palette [^>]*>)(.*?)(</palette>)', r'\1<![CDATA[\2]]>\3', ext_pos_text, count=1, flags=re.S),
+         b"extrude requires canonical double-quoted attributes"),
+        ("double-space-coefs", re.sub(r'coefs="(\S+) ', r'coefs="\1  ', ext_pos_text, count=1),
+         b"extrude requires canonical double-quoted attributes"),
+        ("double-space-chaos", ext_pos_text.replace('extrude="0.504"', 'extrude="0.504" chaos="1  1 1"', 1),
+         b"extrude requires canonical double-quoted attributes"),
+        ("single-quoted-solid", ext_pos_text.replace('sld_render_enabled="1"', "sld_render_enabled='1'", 1),
+         b"extrude requires canonical double-quoted attributes"),
+        ("xml-comment", ext_pos_text.replace('</flame>', '<!-- <xform weight="1" linear3D="1"/> --></flame>', 1),
+         b"extrude requires canonical double-quoted attributes"),
+        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'linear3D="0.75" extrude="0.5"', 1),
+         b"extrude requires a shadow-free solid xform"),
+    ):
+        source = work / f"solid-ext-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-ext-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"extrude must reject unsupported {tag} before writing output")
+    print("solid extrude: Rust matches Java across 11 positive controls "
+          "(pos, explicit OFF, neg, root_face 0/1.01, attribute order, preserve_z, amount=0, final, solo xform, xmlns name); "
+          "23 invalid/non-canonical controls rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):
