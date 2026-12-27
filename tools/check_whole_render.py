@@ -1254,6 +1254,145 @@ def check_solid(jdk, runtime_cp, work, export):
     print("solid flower_db: Rust matches Java across 10 positive controls "
           "(default, explicit OFF, corpus params, fold, attribute order, preserve_z, neg amount, final, solo); "
           "11 invalid/non-canonical controls rejected", flush=True)
+    # glynnSim2 (native ordinary priority 0, 2D + preserve_z with 1- or 2-draw RNG branch) in shadow-free solids.
+    gs2_default_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="1" glynnSim2="0.75" glynnSim2_fx_priority="0"',
+        1,
+    )
+    gs2_explicit_off = explicit_off_text.replace(
+        'linear3D="1"',
+        'linear3D="1" glynnSim2="0.75" glynnSim2_fx_priority="0"',
+        1,
+    )
+    gs2_corpus_params = unscaled_text.replace(
+        'linear3D="1"',
+        'glynnSim2="1.0" glynnSim2_fx_priority="0" glynnSim2_radius="1.0" glynnSim2_thickness="0.1" '
+        'glynnSim2_contrast="0.5" glynnSim2_pow="1.5" glynnSim2_phi1="86.28" glynnSim2_phi2="150.0" '
+        'extrude="-0.4724" extrude_fx_priority="0" extrude_root_face="0.5"',
+        1,
+    )
+    gs2_neg_pow = gs2_default_text.replace(
+        'glynnSim2="0.75"',
+        'glynnSim2="0.75" glynnSim2_pow="-1.5"',
+        1,
+    )
+    gs2_neg_radius_even_pow = gs2_default_text.replace(
+        'glynnSim2="0.75"',
+        'glynnSim2="0.75" glynnSim2_radius="-0.75" glynnSim2_pow="2.0"',
+        1,
+    )
+    gs2_clamped = gs2_default_text.replace(
+        'glynnSim2="0.75"',
+        'glynnSim2="0.75" glynnSim2_thickness="2.5" glynnSim2_contrast="-0.5"',
+        1,
+    )
+    gs2_contrast_one = gs2_default_text.replace(
+        'glynnSim2="0.75"',
+        'glynnSim2="0.75" glynnSim2_contrast="1.0" glynnSim2_radius="0.45"',
+        1,
+    )
+    gs2_preserve_z_off = gs2_default_text.replace(
+        'preserve_z="1"',
+        'preserve_z="0"',
+        1,
+    )
+    gs2_neg_amount = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="1" glynnSim2="-0.75" glynnSim2_fx_priority="0"',
+        1,
+    )
+    gs2_final_text = unscaled_text.replace(
+        "</flame>",
+        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
+        'glynnSim2="0.5" glynnSim2_fx_priority="0" glynnSim2_radius="0.8" coefs="1 0 0 1 0 0" />\n</flame>',
+        1,
+    )
+    gs2_solo_text = unscaled_text.replace(
+        'linear3D="1"',
+        'glynnSim2="0.75" glynnSim2_fx_priority="0" glynnSim2_radius="0.75"',
+        1,
+    )
+    if (gs2_default_text == unscaled_text or gs2_explicit_off == explicit_off_text
+            or gs2_corpus_params == unscaled_text or gs2_neg_pow == gs2_default_text
+            or gs2_neg_radius_even_pow == gs2_default_text
+            or gs2_clamped == gs2_default_text or gs2_contrast_one == gs2_default_text
+            or gs2_preserve_z_off == gs2_default_text or gs2_neg_amount == unscaled_text
+            or gs2_final_text == unscaled_text or gs2_solo_text == unscaled_text):
+        raise oracle.OracleError("missing synthetic glynnSim2 fixture anchor")
+    gs2_captures = {}
+    for gs2_tag, gs2_xml in (
+        ("gs2-default", gs2_default_text),
+        ("gs2-explicit-off", gs2_explicit_off),
+        ("gs2-corpus-params", gs2_corpus_params),
+        ("gs2-neg-pow", gs2_neg_pow),
+        ("gs2-neg-radius-even-pow", gs2_neg_radius_even_pow),
+        ("gs2-clamped", gs2_clamped),
+        ("gs2-contrast-one", gs2_contrast_one),
+        ("gs2-preserve-z-off", gs2_preserve_z_off),
+        ("gs2-neg-amount", gs2_neg_amount),
+        ("gs2-final", gs2_final_text),
+        ("gs2-solo", gs2_solo_text),
+    ):
+        src = work / f"solid-{gs2_tag}.flame"
+        src.write_text(gs2_xml, encoding="utf-8")
+        exp = run(f"{gs2_tag}-a", src)
+        if exp != run(f"{gs2_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+            raise oracle.OracleError(f"{gs2_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+        prefix = work / f"solid-{gs2_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{gs2_tag}: Rust solid raster or RGB differs from pinned Java")
+        gs2_captures[gs2_tag] = exp
+    if gs2_captures["gs2-default"] != gs2_captures["gs2-explicit-off"]:
+        raise oracle.OracleError("glynnSim2 omitted vs explicit OFF must match identically")
+    if gs2_captures["gs2-default"] != gs2_captures["gs2-neg-pow"]:
+        raise oracle.OracleError("glynnSim2 pow=-1.5 must match pow=1.5 via abs(pow)")
+    for left, right, reason in (
+        ("gs2-default", "gs2-corpus-params", "corpus glynnSim2+extrude vs default"),
+        ("gs2-default", "gs2-clamped", "clamped thickness/contrast vs defaults"),
+        ("gs2-default", "gs2-contrast-one", "contrast=1 radius=0.45 vs defaults"),
+        ("gs2-default", "gs2-preserve-z-off", "preserve_z=0 vs preserve_z=1"),
+        ("gs2-default", "gs2-neg-amount", "negative vs positive amount"),
+        ("gs2-default", "gs2-solo", "standalone glynnSim2 vs linear3D+glynnSim2"),
+    ):
+        if any(a == b for a, b in zip(gs2_captures[left], gs2_captures[right])):
+            raise oracle.OracleError(f"glynnSim2 {reason} must change raster and RGB")
+    for tag, invalid, diagnostic in (
+        ("priority-pre", gs2_default_text.replace('glynnSim2_fx_priority="0"', 'glynnSim2_fx_priority="-1"', 1),
+         b"unsupported glynnSim2 priority override"),
+        ("priority-post", gs2_default_text.replace('glynnSim2_fx_priority="0"', 'glynnSim2_fx_priority="1"', 1),
+         b"unsupported glynnSim2 priority override"),
+        ("fast", gs2_default_text.replace('sld_render_enabled="1"',
+                                          'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"glynnSim2 requires a shadow-free solid xform"),
+        ("weighted", gs2_default_text.replace('glynnSim2="0.75"', 'wfield_type="VALUE_NOISE" glynnSim2="0.75"', 1),
+         b"glynnSim2 does not support weighting fields"),
+        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" glynnSim2_radius="1.0"', 1),
+         b"glynnSim2 parameters require a glynnSim2 variation"),
+        ("alt-name", gs2_default_text.replace('glynnSim2="0.75"', 'glynnSim2="0.75" GlynnSim2_radius="1.0"', 1),
+         b"unsupported xform attribute: GlynnSim2_radius"),
+        ("non-finite", gs2_default_text.replace('glynnSim2="0.75"', 'glynnSim2="0.75" glynnSim2_phi1="NaN"', 1),
+         b"invalid glynnSim2_phi1"),
+        ("standalone-zero", unscaled_text.replace('linear3D="1"', 'glynnSim2="0"', 1),
+         b"invalid xform weight, color or variation amounts"),
+        ("single-quoted", gs2_default_text.replace('glynnSim2="0.75"', "glynnSim2='0.75'", 1),
+         b"glynnSim2 requires canonical double-quoted attributes"),
+        ("xml-comment", gs2_default_text.replace('</flame>', '<!-- note --></flame>', 1),
+         b"glynnSim2 requires canonical double-quoted attributes"),
+        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'linear3D="0.75" glynnSim2="0.75"', 1),
+         b"glynnSim2 requires a shadow-free solid xform"),
+    ):
+        source = work / f"solid-gs2-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-gs2-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"glynnSim2 must reject unsupported {tag} before writing output")
+    print("solid glynnSim2: Rust matches Java across 11 positive controls "
+          "(default, explicit OFF, corpus+extrude, neg pow, neg radius+pow=2, clamped thickness/contrast, contrast=1, preserve_z, neg amount, final, solo); "
+          "11 invalid/non-canonical controls rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):

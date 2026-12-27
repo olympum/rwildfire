@@ -883,6 +883,129 @@ fn flower_db_pins_fold_radius_stem_clamp_and_preserve_z() {
     assert_eq!(z_neg_stem.to_bits(), 0.5_f64.to_bits());
 }
 
+#[cfg(test)]
+#[test]
+fn glynn_sim2_pins_radius_threshold_rng_draws_and_preserve_z() {
+    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let make_kind = |radius: f64, thickness: f64, contrast: f64, pow: f64, phi1: f64, phi2: f64| {
+        let phi10 = std::f64::consts::PI * phi1 / 180.0;
+        let phi20 = std::f64::consts::PI * phi2 / 180.0;
+        VariationKind::GlynnSim2 {
+            radius,
+            thickness,
+            contrast,
+            phi10,
+            gamma: thickness * (2.0 * radius + thickness) / (radius + thickness),
+            delta: phi20 - phi10,
+            abs_pow: pow.abs(),
+        }
+    };
+    let make_xform = |amount, kind| Transform {
+        draw_mode: DrawMode::Normal,
+        diffuse_color: false,
+        weight: 1.0,
+        chaos: None,
+        color: 0.0,
+        symmetry: 0.0,
+        affine: identity,
+        affine_yz_zx: [identity, identity],
+        post: [identity, identity, identity],
+        variations: vec![crate::scene::Variation { kind, amount }],
+        affine_weight: None,
+        simplex_amount: None,
+        cellular_color: None,
+        cubic_color: None,
+        attractor: None,
+    };
+    let run = |seed, amount, kind, input: [f64; 3], preserve_z| {
+        let mut rng = Marsaglia::seeded(seed);
+        let xform = make_xform(amount, kind);
+        let mut state = VariationState::new(&xform, &mut rng);
+        let mut p = Point {
+            x: input[0],
+            y: input[1],
+            z: input[2],
+            color: 0.5,
+            palette_color: None,
+            material: 0.0,
+            hidden: false,
+        };
+        p.apply(&xform, &mut rng, &mut state, preserve_z);
+        (p.x, p.y, p.z, rng.next())
+    };
+
+    // Strict `<`: r == radius (1.0) takes the 1-draw `else` branch, not the 2-draw `circle` branch.
+    let mut r1 = Marsaglia::seeded(741103597);
+    let draw0 = r1.next();
+    let after_1 = r1.next();
+    let after_2 = r1.next();
+
+    let kind = make_kind(1.0, 0.1, 0.5, -1.5, 86.28, 150.0);
+    let (x_eq, y_eq, z_eq, next_eq) = run(741103597, 0.75, kind, [1.0, 0.0, 1.25], true);
+    assert_eq!(next_eq.to_bits(), after_1.to_bits());
+    assert_eq!(z_eq.to_bits(), (0.75_f64 * 1.25).to_bits());
+    assert_eq!(x_eq.to_bits(), 0.75_f64.to_bits());
+    assert_eq!(y_eq.to_bits(), 0.0_f64.to_bits());
+
+    // Inside radius (r < 1.0): consumes 2 draws (first for radius, second for angle) and ignores preserve_z when false.
+    let (x_in, y_in, z_in, next_in) = run(741103597, 0.75, kind, [0.5, 0.0, 1.25], false);
+    assert_eq!(next_in.to_bits(), after_2.to_bits());
+    assert_eq!(z_in.to_bits(), 0.0_f64.to_bits());
+    let gamma = 0.1_f64 * (2.0 * 1.0 + 0.1) / (1.0 + 0.1);
+    let phi10 = std::f64::consts::PI * 86.28 / 180.0;
+    let phi20 = std::f64::consts::PI * 150.0 / 180.0;
+    let rc_expected = 1.0 + 0.1 - gamma * draw0;
+    let phi_expected = phi10 + (phi20 - phi10) * after_1;
+    assert_eq!(
+        x_in.to_bits(),
+        (0.75 * (rc_expected * crate::fast_sin::cos(phi_expected))).to_bits()
+    );
+    assert_eq!(
+        y_in.to_bits(),
+        (0.75 * (rc_expected * crate::fast_sin::sin(phi_expected))).to_bits()
+    );
+
+    // Negative radius with pow=2.0 (exact alpha*alpha = 0.25) vs non-integer pow=1.5 (NaN threshold -> else branch).
+    let (x_neg_even, _, _, _) = run(
+        741103597,
+        1.0,
+        make_kind(-1.0, 0.1, 0.5, 2.0, 110.0, 150.0),
+        [2.0, 0.0, 0.0],
+        false,
+    );
+    // draw0 (~0.7516) > 0.5 * (-0.5)^2 (0.125) -> keeps x = 2.0.
+    assert_eq!(x_neg_even.to_bits(), 2.0_f64.to_bits());
+    let (x_neg_nan, _, _, _) = run(
+        741103597,
+        1.0,
+        make_kind(-1.0, 0.1, 0.5, 1.5, 110.0, 150.0),
+        [2.0, 0.0, 0.0],
+        false,
+    );
+    // (-0.5)^1.5 is NaN -> `draw0 > NaN` is false -> alpha^2 * x = 0.25 * 2.0 = 0.5.
+    assert_eq!(x_neg_nan.to_bits(), 0.5_f64.to_bits());
+
+    // Outside radius (r = 2.0, alpha = 0.5, abs_pow = 0.0 -> pow = 1.0):
+    // strict `>` boundary: contrast == draw0 takes the `else` (alpha^2) branch,
+    // while contrast == draw0.next_down() takes the identity branch.
+    let (x_le, _, _, _) = run(
+        741103597,
+        1.0,
+        make_kind(1.0, 0.1, draw0, 0.0, 110.0, 150.0),
+        [2.0, 0.0, 0.0],
+        false,
+    );
+    let (x_gt, _, _, _) = run(
+        741103597,
+        1.0,
+        make_kind(1.0, 0.1, draw0.next_down(), 0.0, 110.0, 150.0),
+        [2.0, 0.0, 0.0],
+        false,
+    );
+    assert_eq!(x_le.to_bits(), 0.5_f64.to_bits());
+    assert_eq!(x_gt.to_bits(), 2.0_f64.to_bits());
+}
+
 impl Point {
     fn circlize(
         [x, y]: [f64; 2],
@@ -2062,6 +2185,32 @@ impl Point {
                     }
                     if stem_length != 0.0 && z <= -stem_length {
                         z = -stem_length;
+                    }
+                }
+                VariationKind::GlynnSim2 {
+                    radius,
+                    thickness,
+                    contrast,
+                    phi10,
+                    gamma,
+                    delta,
+                    abs_pow,
+                } => {
+                    let r = crate::fast_sqrt::sqrt(ax * ax + ay * ay);
+                    let alpha = radius / r;
+                    if r < radius {
+                        let rc = radius + thickness - gamma * rng.next();
+                        let phi = phi10 + delta * rng.next();
+                        let sin_phi = crate::fast_sin::sin(phi);
+                        let cos_phi = crate::fast_sin::cos(phi);
+                        x += amount * (rc * cos_phi);
+                        y += amount * (rc * sin_phi);
+                    } else if rng.next() > contrast * pow_signed(alpha, abs_pow) {
+                        x += amount * ax;
+                        y += amount * ay;
+                    } else {
+                        x += amount * alpha * alpha * ax;
+                        y += amount * alpha * alpha * ay;
                     }
                 }
             }
