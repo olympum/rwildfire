@@ -1122,6 +1122,138 @@ def check_solid(jdk, runtime_cp, work, export):
     print("solid extrude: Rust matches Java across 11 positive controls "
           "(pos, explicit OFF, neg, root_face 0/1.01, attribute order, preserve_z, amount=0, final, solo xform, xmlns name); "
           "23 invalid/non-canonical controls rejected", flush=True)
+    # flower_db (native ordinary priority 0, 3D petal/stem variation) in shadow-free solids.
+    fdb_default_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="1" flower_db="0.26" flower_db_fx_priority="0"',
+        1,
+    )
+    fdb_explicit_off = explicit_off_text.replace(
+        'linear3D="1"',
+        'linear3D="1" flower_db="0.26" flower_db_fx_priority="0"',
+        1,
+    )
+    fdb_corpus_params = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="1" flower_db="0.26" flower_db_fx_priority="0" '
+        'flower_db_petals="6.0" flower_db_petal_split="2.3" flower_db_petal_spread="-6.04" '
+        'flower_db_stem_thickness="1.0" flower_db_stem_length="4.98" '
+        'flower_db_petal_fold_strength="0.0" flower_db_petal_fold_radius="1.0"',
+        1,
+    )
+    fdb_fold_text = fdb_corpus_params.replace(
+        'flower_db_petal_fold_strength="0.0" flower_db_petal_fold_radius="1.0"',
+        'flower_db_petal_fold_strength="0.75" flower_db_petal_fold_radius="0.2"',
+        1,
+    )
+    fdb_before_linear = unscaled_text.replace(
+        'linear3D="1"',
+        'flower_db="0.26" flower_db_fx_priority="0" flower_db_petal_fold_strength="0.75" '
+        'flower_db_petal_fold_radius="0.2" linear3D="1"',
+        1,
+    )
+    fdb_after_linear = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="1" flower_db="0.26" flower_db_fx_priority="0" flower_db_petal_fold_strength="0.75" '
+        'flower_db_petal_fold_radius="0.2"',
+        1,
+    )
+    fdb_preserve_z_off = fdb_default_text.replace(
+        'preserve_z="1"',
+        'preserve_z="0"',
+        1,
+    )
+    fdb_neg_amount = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="1" flower_db="-0.26" flower_db_fx_priority="0"',
+        1,
+    )
+    fdb_final_text = unscaled_text.replace(
+        "</flame>",
+        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
+        'flower_db="0.26" flower_db_fx_priority="0" flower_db_stem_length="2.5" coefs="1 0 0 1 0 0" />\n</flame>',
+        1,
+    )
+    fdb_solo_text = unscaled_text.replace(
+        'linear3D="1"',
+        'flower_db="0.26" flower_db_fx_priority="0" flower_db_stem_length="4.0"',
+        1,
+    )
+    if (fdb_default_text == unscaled_text or fdb_explicit_off == explicit_off_text
+            or fdb_corpus_params == unscaled_text or fdb_fold_text == fdb_corpus_params
+            or fdb_before_linear == unscaled_text or fdb_after_linear == unscaled_text
+            or fdb_preserve_z_off == fdb_default_text or fdb_neg_amount == unscaled_text
+            or fdb_final_text == unscaled_text or fdb_solo_text == unscaled_text):
+        raise oracle.OracleError("missing synthetic flower_db fixture anchor")
+    fdb_captures = {}
+    for fdb_tag, fdb_xml in (
+        ("fdb-default", fdb_default_text),
+        ("fdb-explicit-off", fdb_explicit_off),
+        ("fdb-corpus-params", fdb_corpus_params),
+        ("fdb-fold", fdb_fold_text),
+        ("fdb-before-linear", fdb_before_linear),
+        ("fdb-after-linear", fdb_after_linear),
+        ("fdb-preserve-z-off", fdb_preserve_z_off),
+        ("fdb-neg-amount", fdb_neg_amount),
+        ("fdb-final", fdb_final_text),
+        ("fdb-solo", fdb_solo_text),
+    ):
+        src = work / f"solid-{fdb_tag}.flame"
+        src.write_text(fdb_xml, encoding="utf-8")
+        exp = run(f"{fdb_tag}-a", src)
+        if exp != run(f"{fdb_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+            raise oracle.OracleError(f"{fdb_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+        prefix = work / f"solid-{fdb_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{fdb_tag}: Rust solid raster or RGB differs from pinned Java")
+        fdb_captures[fdb_tag] = exp
+    if fdb_captures["fdb-default"] != fdb_captures["fdb-explicit-off"]:
+        raise oracle.OracleError("flower_db omitted vs explicit OFF must match identically")
+    for left, right, reason in (
+        ("fdb-default", "fdb-corpus-params", "corpus params vs defaults"),
+        ("fdb-corpus-params", "fdb-fold", "nonzero petal_fold_strength vs 0"),
+        ("fdb-before-linear", "fdb-after-linear", "attribute ordering (rnew on accumulated pVarTP)"),
+        ("fdb-default", "fdb-neg-amount", "negative vs positive amount"),
+        ("fdb-default", "fdb-solo", "standalone flower_db vs linear3D+flower_db"),
+    ):
+        if any(a == b for a, b in zip(fdb_captures[left], fdb_captures[right])):
+            raise oracle.OracleError(f"flower_db {reason} must change raster and RGB")
+    for tag, invalid, diagnostic in (
+        ("priority-pre", fdb_default_text.replace('flower_db_fx_priority="0"', 'flower_db_fx_priority="-1"', 1),
+         b"unsupported flower_db priority override"),
+        ("priority-post", fdb_default_text.replace('flower_db_fx_priority="0"', 'flower_db_fx_priority="1"', 1),
+         b"unsupported flower_db priority override"),
+        ("fast", fdb_default_text.replace('sld_render_enabled="1"',
+                                          'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"flower_db requires a shadow-free solid xform"),
+        ("weighted", fdb_default_text.replace('flower_db="0.26"', 'wfield_type="VALUE_NOISE" flower_db="0.26"', 1),
+         b"flower_db does not support weighting fields"),
+        ("orphan-petals", unscaled_text.replace('linear3D="1"', 'linear3D="1" flower_db_petals="6.0"', 1),
+         b"flower_db parameters require a flower_db variation"),
+        ("orphan-fold", unscaled_text.replace('linear3D="1"', 'linear3D="1" flower_db_petal_fold_radius="1.0"', 1),
+         b"flower_db parameters require a flower_db variation"),
+        ("non-finite", fdb_corpus_params.replace('flower_db_stem_length="4.98"', 'flower_db_stem_length="NaN"', 1),
+         b"invalid flower_db_stem_length"),
+        ("standalone-zero", unscaled_text.replace('linear3D="1"', 'flower_db="0"', 1),
+         b"invalid xform weight, color or variation amounts"),
+        ("single-quoted", fdb_default_text.replace('flower_db="0.26"', "flower_db='0.26'", 1),
+         b"flower_db requires canonical double-quoted attributes"),
+        ("xml-comment", fdb_default_text.replace('</flame>', '<!-- note --></flame>', 1),
+         b"flower_db requires canonical double-quoted attributes"),
+        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'linear3D="0.75" flower_db="0.26"', 1),
+         b"flower_db requires a shadow-free solid xform"),
+    ):
+        source = work / f"solid-fdb-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-fdb-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"flower_db must reject unsupported {tag} before writing output")
+    print("solid flower_db: Rust matches Java across 10 positive controls "
+          "(default, explicit OFF, corpus params, fold, attribute order, preserve_z, neg amount, final, solo); "
+          "11 invalid/non-canonical controls rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):
