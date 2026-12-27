@@ -3393,31 +3393,92 @@ fn read_layer(
                 "prepost_circlize requires an ordinary xform and no other staged variations".into(),
             );
         }
+        let canonical_zero_weight = || {
+            let canonical_element = |elem: roxmltree::Node<'_, '_>| {
+                let text = elem.document().input_text();
+                let raw = &text[elem.range()];
+                let tag = elem.tag_name().name();
+                let Some(rest) = raw.strip_prefix('<').and_then(|s| s.strip_prefix(tag)) else {
+                    return false;
+                };
+                let starts_ok = if tag == "layer" {
+                    rest.starts_with(' ') || rest.starts_with('>') || rest.starts_with("/>")
+                } else {
+                    rest.starts_with(' ')
+                };
+                if !starts_ok {
+                    return false;
+                }
+                let Some(end) = raw.find('>') else {
+                    return false;
+                };
+                let start_tag = &raw[..=end];
+                if elem.namespaces().next().is_some() || start_tag.contains("xmlns") {
+                    return false;
+                }
+                elem.attributes().all(|a| {
+                    let ar = &text[a.range()];
+                    let k = a.name();
+                    ar.len() == k.len() + a.value().len() + 3
+                        && ar.starts_with(k)
+                        && ar.as_bytes()[k.len()..k.len() + 2] == *b"=\""
+                        && ar.ends_with('"')
+                        && &ar[k.len() + 2..ar.len() - 1] == a.value()
+                })
+            };
+            let canonical_chaos = c.attribute("chaos").is_none_or(|raw| {
+                !raw.is_empty()
+                    && !raw.starts_with(' ')
+                    && !raw.ends_with(' ')
+                    && !raw.contains("  ")
+                    && raw.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+            });
+            !c.document().input_text().contains("<!--")
+                && n.descendants()
+                    .filter(|d| {
+                        d.is_element()
+                            && matches!(
+                                d.tag_name().name(),
+                                "flame" | "layer" | "xform" | "finalxform"
+                            )
+                    })
+                    .all(canonical_element)
+                && canonical_chaos
+        };
+        let zero_weight_blur3d = !is_final
+            && allow_solid_focus
+            && matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+            && c.attribute("wfield_type").is_none()
+            && weight == 0.0
+            && variations.len() == 1
+            && matches!(variations[0].kind, VariationKind::Blur3D)
+            && canonical_zero_weight();
         if weight < 0.
             || !(0.0..=1.0).contains(&color)
             || !(-1.0..=1.0).contains(&symmetry)
-            || variations.iter().all(|v| {
-                v.amount == 0.0
-                    || matches!(
-                        v.kind,
-                        VariationKind::PreWaves22(_)
-                            | VariationKind::PreBlur
-                            | VariationKind::PreCurl { .. }
-                            | VariationKind::PreSpherical
-                            | VariationKind::PreZScale
-                            | VariationKind::PreAuger { .. }
-                            | VariationKind::Crop { .. }
-                            | VariationKind::Flatten
-                            | VariationKind::PrePostCirclize { .. }
-                            | VariationKind::PrePostMobius { .. }
-                            | VariationKind::PostSmartCrop { .. }
-                            | VariationKind::PostPointCrop { .. }
-                            | VariationKind::PostCircleCrop { .. }
-                            | VariationKind::PostMirror { .. }
-                            | VariationKind::PostInflateZ
-                            | VariationKind::PostSpherical
-                    )
-            })
+            || (!zero_weight_blur3d
+                && variations.iter().all(|v| {
+                    v.amount == 0.0
+                        || matches!(
+                            v.kind,
+                            VariationKind::PreWaves22(_)
+                                | VariationKind::PreBlur
+                                | VariationKind::PreCurl { .. }
+                                | VariationKind::PreSpherical
+                                | VariationKind::PreZScale
+                                | VariationKind::PreAuger { .. }
+                                | VariationKind::Crop { .. }
+                                | VariationKind::Flatten
+                                | VariationKind::PrePostCirclize { .. }
+                                | VariationKind::PrePostMobius { .. }
+                                | VariationKind::PostSmartCrop { .. }
+                                | VariationKind::PostPointCrop { .. }
+                                | VariationKind::PostCircleCrop { .. }
+                                | VariationKind::PostMirror { .. }
+                                | VariationKind::PostInflateZ
+                                | VariationKind::PostSpherical
+                        )
+                }))
         {
             return Err("invalid xform weight, color or variation amounts".into());
         }
