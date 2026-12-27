@@ -9,3 +9,6 @@ repository.workspace = true
 roxmltree = "0.20"
 png = "0.17"
 libm = { version = "=0.2.16", default-features = false }
+
+[dev-dependencies]
+proptest.workspace = true

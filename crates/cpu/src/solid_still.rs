@@ -207,13 +207,13 @@ fn raster_settings(
     })
 }
 
-struct Prepared {
+pub(crate) struct Prepared {
     scene: scene::Scene,
     settings: render::StillSettings,
     config: RasterSettings,
 }
 
-fn prepare(xml: &str, contract: scene::StillContract) -> Result<Prepared, Error> {
+pub(crate) fn prepare(xml: &str, contract: scene::StillContract) -> Result<Prepared, Error> {
     if !cfg!(all(
         any(target_os = "linux", target_os = "windows"),
         target_arch = "x86_64"

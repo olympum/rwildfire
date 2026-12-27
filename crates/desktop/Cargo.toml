@@ -17,3 +17,6 @@ eframe = { version = "0.38.0", default-features = false, features = ["glow", "x1
 
 [target.'cfg(target_os = "windows")'.dependencies]
 eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts"] }
+
+[dev-dependencies]
+proptest.workspace = true

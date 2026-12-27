@@ -5,7 +5,7 @@ This file is generated from the locked Windows desktop dependency graph.
 Do not edit it by hand.
 
 Target:                 x86_64-pc-windows-msvc
-Cargo.lock SHA-256:     f0f85f82ceee61b6028bbea5384ebca616f529677ce3b8c434034ff40fc5fe87
+Cargo.lock SHA-256:     668c9ec50e868d344008055291c0fcda0359b19d495f8095cbddafda1086eb5d
 Generator:              cargo-about 0.9.3
 Third-party crates:     110
 Workspace crates:       3 (rwildfire-cpu 0.1.0, rwildfire-desktop 0.1.0, rwildfire-flame-document 0.1.0)
