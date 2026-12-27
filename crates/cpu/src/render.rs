@@ -1127,6 +1127,154 @@ fn lazy_jess_pins_n2_polygon_corner_flip_and_preserve_z() {
     assert_eq!(y4_out.to_bits(), 0.0_f64.to_bits());
 }
 
+#[cfg(test)]
+#[test]
+fn fract_julia_pins_iterate_clip_z_fill_direct_color_and_powers() {
+    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let make_base = || crate::scene::FractJulia {
+        power: 2,
+        xseed: 0.35,
+        yseed: 0.09,
+        max_iter: 100,
+        xmin: -1.0,
+        xmax: 1.0,
+        ymin: -1.2,
+        ymax: 1.2,
+        direct_color: 1,
+        scalez: 1.0,
+        clip_iter_min: 4,
+        clip_iter_max: -5,
+        max_clip_iter: 3,
+        scale: 3.8,
+        offsetx: 0.0,
+        offsety: 0.0,
+        offsetz: 0.0,
+        z_fill: 0.0,
+        color_only: 0,
+    };
+    let run = |seed, amount, fj, input: [f64; 3], start_color, preserve_z| {
+        let xform = Transform {
+            draw_mode: DrawMode::Normal,
+            diffuse_color: false,
+            weight: 1.0,
+            chaos: None,
+            color: 0.0,
+            symmetry: 0.0,
+            affine: identity,
+            affine_yz_zx: [identity, identity],
+            post: [identity, identity, identity],
+            variations: vec![crate::scene::Variation {
+                kind: VariationKind::FractJulia(fj),
+                amount,
+            }],
+            affine_weight: None,
+            simplex_amount: None,
+            cellular_color: None,
+            cubic_color: None,
+            attractor: None,
+        };
+        let mut rng = Marsaglia::seeded(seed);
+        let mut state = VariationState::new(&xform, &mut rng);
+        let mut p = Point {
+            x: input[0],
+            y: input[1],
+            z: input[2],
+            color: start_color,
+            palette_color: None,
+            material: 0.0,
+            hidden: false,
+        };
+        p.apply(&xform, &mut rng, &mut state, preserve_z);
+        (p.x, p.y, p.z, p.color, p.hidden, rng.next())
+    };
+
+    // color_only = 1 with point (3.0, 0.0): bails out on first nextIteration() (xs=9 >= 4),
+    // so Java `while ((currIter++ < pMaxIter) && !bailout())` returns currIter = 2.
+    let mut fj = make_base();
+    fj.color_only = 1;
+    fj.clip_iter_min = 0;
+    fj.clip_iter_max = 0;
+    fj.max_iter = 10;
+    let (x0, y0, z0, c0, hidden0, _) = run(741103597, 1.0, fj, [3.0, 0.0, 5.0], 0.1, true);
+    assert!(!hidden0);
+    assert_eq!(x0.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(y0.to_bits(), 0.0_f64.to_bits());
+    let expected_z: f64 = 3.8 * 1.0 * (1.0 / 10.0 * (2.0 / 10.0));
+    assert_eq!(z0.to_bits(), expected_z.to_bits()); // also proves preserve_z is ignored!
+    assert_eq!(c0.to_bits(), (0.1_f64 + 2.0 / 10.0).to_bits());
+
+    // Clip hides point when iterCount <= clip_iter_min or iterCount >= max_iter + clip_iter_max.
+    fj.clip_iter_min = 2;
+    let (_, _, _, _, hidden_clip, _) = run(741103597, 1.0, fj, [3.0, 0.0, 0.0], 0.1, false);
+    assert!(hidden_clip);
+    fj.clip_iter_min = 0;
+    fj.clip_iter_max = -8; // max_iter(10) + (-8) == 2 == iterCount -> inclusive upper clip hides!
+    let (_, _, _, _, hidden_upper, _) = run(741103597, 1.0, fj, [3.0, 0.0, 0.0], 0.1, false);
+    assert!(hidden_upper);
+
+    // Direct color wrap (> 1.0 subtracts 1.0) and strict `z_fill > 1e-8` boundary:
+    // z_fill == 1e-8 consumes 0 RNG draws; z_fill == 1e-8.next_up() consumes 1 draw; z_fill == 1.0 consumes 2 draws.
+    let mut r_ref = Marsaglia::seeded(741103597);
+    let draw0 = r_ref.next();
+    let u_interp = r_ref.next();
+    let after_2 = r_ref.next();
+
+    let mut fj_eps = make_base();
+    fj_eps.color_only = 1;
+    fj_eps.clip_iter_min = 0;
+    fj_eps.clip_iter_max = 0;
+    fj_eps.max_iter = 10;
+    fj_eps.z_fill = 1.0e-8;
+    let (_, _, _, _, _, next_eps) = run(741103597, 1.0, fj_eps, [3.0, 0.0, 0.0], 0.0, false);
+    assert_eq!(next_eps.to_bits(), draw0.to_bits());
+    fj_eps.z_fill = 1.0e-8_f64.next_up();
+    let (_, _, _, _, _, next_above) = run(741103597, 1.0, fj_eps, [3.0, 0.0, 0.0], 0.0, false);
+    assert_eq!(next_above.to_bits(), u_interp.to_bits());
+
+    let mut fj_fill = make_base();
+    fj_fill.color_only = 1;
+    fj_fill.clip_iter_min = 0;
+    fj_fill.clip_iter_max = 0;
+    fj_fill.max_iter = 10;
+    fj_fill.z_fill = 1.0;
+    let (_, _, z_fill_out, c_wrap, hidden_fill, next_rng) =
+        run(741103597, 1.0, fj_fill, [3.0, 0.0, 0.0], 0.9, false);
+    assert!(!hidden_fill);
+    assert_eq!(next_rng.to_bits(), after_2.to_bits());
+    assert_eq!(c_wrap.to_bits(), ((0.9_f64 + 0.2) - 1.0).to_bits());
+    let z_cur = 3.8 * (0.1 * 0.2);
+    let z_prev = 3.8 * (0.1 * 0.1);
+    assert_eq!(
+        z_fill_out.to_bits(),
+        ((z_prev - z_cur) * u_interp + z_cur).to_bits()
+    );
+
+    // Powers 2..=6 at (-0.9, 0.5) with default seeds (0.35, 0.09) and max_iter=50:
+    // five distinct Java escape counts (6, 5, 7, 4, 51 — where 51 pins max_iter+1 non-escape).
+    for (power, expected_iters) in [(2, 6), (3, 5), (4, 7), (5, 4), (6, 51)] {
+        let mut fjp = make_base();
+        fjp.color_only = 1;
+        fjp.clip_iter_min = 0;
+        fjp.clip_iter_max = 0;
+        fjp.max_iter = 50;
+        fjp.power = power;
+        let (_, _, zp, cp, hp, _) = run(741103597, 1.0, fjp, [-0.9, 0.5, 0.0], 0.0, false);
+        assert!(!hp);
+        let ratio = f64::from(expected_iters) / 50.0;
+        let expected_color = if ratio > 1.0 {
+            (ratio - 1.0).clamp(0.0, 1.0)
+        } else {
+            ratio.clamp(0.0, 1.0)
+        };
+        assert_eq!(cp.to_bits(), expected_color.to_bits(), "power={power}");
+        assert_eq!(
+            zp.to_bits(),
+            (3.8 * (0.1 * ratio)).to_bits(),
+            "power={power}"
+        );
+    }
+}
+
 impl Point {
     fn circlize(
         [x, y]: [f64; 2],
@@ -2402,6 +2550,111 @@ impl Point {
                             modulus = 1.0 + space / modulus;
                             x += amount * modulus * lx;
                             y += amount * modulus * ly;
+                        }
+                    }
+                }
+                VariationKind::FractJulia(fj) => {
+                    self.hidden = false;
+                    let mut x0 = 0.0;
+                    let mut y0 = 0.0;
+                    let mut iter_count = 0i32;
+                    let mut clipped_out = false;
+                    let iterate = |start_x: f64, start_y: f64| -> i32 {
+                        let mut xs = 0.0;
+                        let mut ys = 0.0;
+                        let mut cx = start_x;
+                        let mut cy = start_y;
+                        let mut curr_iter = 0i32;
+                        loop {
+                            let below = curr_iter < fj.max_iter;
+                            curr_iter = curr_iter.wrapping_add(1);
+                            if !below || xs + ys >= 4.0 {
+                                break;
+                            }
+                            let x1 = cx;
+                            let y1 = cy;
+                            xs = x1 * x1;
+                            ys = y1 * y1;
+                            match fj.power {
+                                2 => {
+                                    cy = 2.0 * x1 * y1 + fj.yseed;
+                                    cx = xs - ys + fj.xseed;
+                                }
+                                3 => {
+                                    let x2 = xs * x1 - 3.0 * x1 * ys + fj.xseed;
+                                    cy = 3.0 * xs * y1 - ys * y1 + fj.yseed;
+                                    cx = x2;
+                                }
+                                4 => {
+                                    let x2 = xs * xs + ys * ys - 6.0 * xs * ys + fj.xseed;
+                                    cy = 4.0 * x1 * y1 * (xs - ys) + fj.yseed;
+                                    cx = x2;
+                                }
+                                _ => {
+                                    let mut x2 = x1 * (xs * xs - 10.0 * xs * ys + 5.0 * ys * ys);
+                                    let mut y2 = y1 * (ys * ys - 10.0 * xs * ys + 5.0 * xs * xs);
+                                    for _ in 5..fj.power {
+                                        let xa = x1 * x2 - y1 * y2;
+                                        let ya = x1 * y2 + x2 * y1;
+                                        x2 = xa;
+                                        y2 = ya;
+                                    }
+                                    cx = x2 + fj.xseed;
+                                    cy = y2 + fj.yseed;
+                                }
+                            }
+                        }
+                        curr_iter
+                    };
+                    for i in 0..fj.max_clip_iter {
+                        if fj.color_only > 0 {
+                            x0 = ax;
+                            y0 = ay;
+                        } else {
+                            x0 = (fj.xmax - fj.xmin) * rng.next() + fj.xmin;
+                            y0 = (fj.ymax - fj.ymin) * rng.next() + fj.ymin;
+                        }
+                        iter_count = iterate(x0, y0);
+                        if (fj.clip_iter_max < 0
+                            && iter_count >= fj.max_iter.wrapping_add(fj.clip_iter_max))
+                            || (fj.clip_iter_min > 0 && iter_count <= fj.clip_iter_min)
+                        {
+                            if i == fj.max_clip_iter - 1 {
+                                self.hidden = true;
+                                clipped_out = true;
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    if !clipped_out {
+                        if fj.color_only <= 0 {
+                            x += fj.scale * amount * (x0 + fj.offsetx);
+                            y += fj.scale * amount * (y0 + fj.offsety);
+                        }
+                        let max_iter_f = f64::from(fj.max_iter);
+                        let base = fj.scale
+                            * amount
+                            * (fj.scalez / 10.0 * (f64::from(iter_count) / max_iter_f)
+                                + fj.offsetz);
+                        let dz = if fj.z_fill > 1.0e-8 && rng.next() < fj.z_fill {
+                            let prev_z = fj.scale
+                                * amount
+                                * (fj.scalez / 10.0
+                                    * (f64::from(iter_count.wrapping_sub(1)) / max_iter_f)
+                                    + fj.offsetz);
+                            (prev_z - base) * rng.next() + base
+                        } else {
+                            base
+                        };
+                        z += dz;
+                        if fj.direct_color != 0 {
+                            color += f64::from(iter_count) / max_iter_f;
+                            if color > 1.0 {
+                                color -= 1.0;
+                            }
+                            color = color.clamp(0.0, 1.0);
                         }
                     }
                 }

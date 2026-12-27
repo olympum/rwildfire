@@ -1516,6 +1516,145 @@ def check_solid(jdk, runtime_cp, work, export):
     print("solid lazyjess: Rust matches Java across 10 positive controls "
           "(default, explicit OFF, corpus n=2+extrude, n=2 spin/space/corner, n<2 clamp, n=4.6/corner=1.6/spin=-12 poly, preserve_z, neg amount, final, solo); "
           "10 invalid/non-canonical controls rejected", flush=True)
+    # fract_julia_wf (native ordinary priority 0, escape-time Julia fractal) in shadow-free solids.
+    fj_default_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="1" fract_julia_wf="0.5" fract_julia_wf_fx_priority="0"',
+        1,
+    )
+    fj_explicit_off = explicit_off_text.replace(
+        'linear3D="1"',
+        'linear3D="1" fract_julia_wf="0.5" fract_julia_wf_fx_priority="0"',
+        1,
+    )
+    fj_corpus_params = unscaled_text.replace(
+        'linear3D="1"',
+        'fract_julia_wf="1.0" fract_julia_wf_fx_priority="0" fract_julia_wf_max_iter="100" '
+        'fract_julia_wf_xmin="-0.36" fract_julia_wf_xmax="2.0" fract_julia_wf_ymin="-2.0" fract_julia_wf_ymax="2.0" '
+        'fract_julia_wf_buddhabrot_mode="0" fract_julia_wf_power="2" fract_julia_wf_xseed="0.57956625" '
+        'fract_julia_wf_yseed="-0.34342143" fract_julia_wf_direct_color="1" fract_julia_wf_scalez="11.580063" '
+        'fract_julia_wf_clip_iter_min="4" fract_julia_wf_clip_iter_max="-5" fract_julia_wf_max_clip_iter="4" '
+        'fract_julia_wf_buddhabrot_min_iter="7" fract_julia_wf_scale="2.0" fract_julia_wf_offsetx="0.0" '
+        'fract_julia_wf_offsety="0.0" fract_julia_wf_offsetz="0.0" fract_julia_wf_z_fill="1.0" fract_julia_wf_z_logscale="0"',
+        1,
+    )
+    fj_p3_z_fill = fj_default_text.replace(
+        'fract_julia_wf="0.5"',
+        'fract_julia_wf="0.5" fract_julia_wf_power="3" fract_julia_wf_z_fill="0.6"',
+        1,
+    )
+    fj_power4 = fj_default_text.replace(
+        'fract_julia_wf="0.5"',
+        'fract_julia_wf="0.5" fract_julia_wf_power="4" fract_julia_wf_direct_color="0"',
+        1,
+    )
+    fj_power5 = fj_default_text.replace(
+        'fract_julia_wf="0.5"',
+        'fract_julia_wf="0.5" fract_julia_wf_power="5" fract_julia_wf_xseed="0.2" fract_julia_wf_yseed="-0.15"',
+        1,
+    )
+    fj_power6 = fj_default_text.replace(
+        'fract_julia_wf="0.5"',
+        'fract_julia_wf="0.5" fract_julia_wf_power="6" fract_julia_wf_xseed="0.2" fract_julia_wf_yseed="-0.15"',
+        1,
+    )
+    fj_color_only = fj_default_text.replace(
+        'fract_julia_wf="0.5"',
+        'fract_julia_wf="0.5" fract_julia_wf_color_only="1" fract_julia_wf_clip_iter_min="0" fract_julia_wf_clip_iter_max="0"',
+        1,
+    )
+    fj_final_text = unscaled_text.replace(
+        "</flame>",
+        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
+        'fract_julia_wf="0.4" fract_julia_wf_fx_priority="0" fract_julia_wf_z_fill="0.5" coefs="1 0 0 1 0 0" />\n</flame>',
+        1,
+    )
+    if (fj_default_text == unscaled_text or fj_explicit_off == explicit_off_text
+            or fj_corpus_params == unscaled_text or fj_p3_z_fill == fj_default_text
+            or fj_power4 == fj_default_text or fj_power5 == fj_default_text
+            or fj_power6 == fj_default_text or fj_color_only == fj_default_text
+            or fj_final_text == unscaled_text):
+        raise oracle.OracleError("missing synthetic fract_julia_wf fixture anchor")
+    fj_captures = {}
+    for fj_tag, fj_xml in (
+        ("fj-default", fj_default_text),
+        ("fj-explicit-off", fj_explicit_off),
+        ("fj-corpus-params", fj_corpus_params),
+        ("fj-p3-z-fill", fj_p3_z_fill),
+        ("fj-power4", fj_power4),
+        ("fj-power5", fj_power5),
+        ("fj-power6", fj_power6),
+        ("fj-color-only", fj_color_only),
+        ("fj-final", fj_final_text),
+    ):
+        src = work / f"solid-{fj_tag}.flame"
+        src.write_text(fj_xml, encoding="utf-8")
+        exp = run(f"{fj_tag}-a", src)
+        if exp != run(f"{fj_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+            raise oracle.OracleError(f"{fj_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+        prefix = work / f"solid-{fj_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{fj_tag}: Rust solid raster or RGB differs from pinned Java")
+        fj_captures[fj_tag] = exp
+    if fj_captures["fj-default"] != fj_captures["fj-explicit-off"]:
+        raise oracle.OracleError("fract_julia_wf omitted vs explicit OFF must match identically")
+    for left, right, reason in (
+        ("fj-default", "fj-corpus-params", "corpus params vs defaults"),
+        ("fj-default", "fj-p3-z-fill", "power=3 + z_fill vs defaults"),
+        ("fj-default", "fj-power4", "power=4 + direct_color=0 vs defaults"),
+        ("fj-power5", "fj-power6", "power=5 vs power=6"),
+        ("fj-default", "fj-color-only", "color_only=1 vs default"),
+    ):
+        if any(a == b for a, b in zip(fj_captures[left], fj_captures[right])):
+            raise oracle.OracleError(f"fract_julia_wf {reason} must change raster and RGB")
+    for tag, invalid, diagnostic in (
+        ("priority-pre", fj_default_text.replace('fract_julia_wf_fx_priority="0"', 'fract_julia_wf_fx_priority="-1"', 1),
+         b"unsupported fract_julia_wf priority override"),
+        ("priority-post", fj_default_text.replace('fract_julia_wf_fx_priority="0"', 'fract_julia_wf_fx_priority="1"', 1),
+         b"unsupported fract_julia_wf priority override"),
+        ("fast", fj_default_text.replace('sld_render_enabled="1"',
+                                         'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"fract_julia_wf requires a shadow-free solid xform"),
+        ("weighted", fj_default_text.replace('fract_julia_wf="0.5"', 'wfield_type="VALUE_NOISE" fract_julia_wf="0.5"', 1),
+         b"fract_julia_wf does not support weighting fields"),
+        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" fract_julia_wf_power="3"', 1),
+         b"fract_julia_wf parameters require a fract_julia_wf variation"),
+        ("buddhabrot", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_buddhabrot_mode="1"', 1),
+         b"unsupported fract_julia_wf buddhabrot_mode"),
+        ("z-logscale", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_z_logscale="1"', 1),
+         b"unsupported fract_julia_wf z_logscale"),
+        ("zero-iter", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_max_iter="0.49"', 1),
+         b"unsupported fract_julia_wf max_iter"),
+        ("huge-power", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_power="17"', 1),
+         b"unsupported fract_julia_wf power"),
+        ("huge-iter", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_max_iter="1001"', 1),
+         b"unsupported fract_julia_wf max_iter"),
+        ("huge-clip", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_max_clip_iter="65"', 1),
+         b"unsupported fract_julia_wf max_clip_iter"),
+        ("budget-cap", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_power="16" fract_julia_wf_max_iter="1000" fract_julia_wf_max_clip_iter="10"', 1),
+         b"unsupported fract_julia_wf iteration budget"),
+        ("non-finite", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_xseed="NaN"', 1),
+         b"invalid fract_julia_wf_xseed"),
+        ("standalone-zero", unscaled_text.replace('linear3D="1"', 'fract_julia_wf="0"', 1),
+         b"invalid xform weight, color or variation amounts"),
+        ("single-quoted", fj_default_text.replace('fract_julia_wf="0.5"', "fract_julia_wf='0.5'", 1),
+         b"fract_julia_wf requires canonical double-quoted attributes"),
+        ("xml-comment", fj_default_text.replace('</flame>', '<!-- note --></flame>', 1),
+         b"fract_julia_wf requires canonical double-quoted attributes"),
+        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'linear3D="0.75" fract_julia_wf="0.5"', 1),
+         b"fract_julia_wf requires a shadow-free solid xform"),
+    ):
+        source = work / f"solid-fj-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-fj-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"fract_julia_wf must reject unsupported {tag} before writing output")
+    print("solid fract_julia_wf: Rust matches Java across 9 positive controls "
+          "(default, explicit OFF, corpus params, power=3+z_fill, power=4, power=5, power=6, color_only, final); "
+          "17 invalid/non-canonical controls rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):
