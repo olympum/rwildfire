@@ -241,6 +241,29 @@ pub struct Variation {
 }
 
 #[derive(Clone, Copy)]
+pub struct FractJulia {
+    pub power: i32,
+    pub xseed: f64,
+    pub yseed: f64,
+    pub max_iter: i32,
+    pub xmin: f64,
+    pub xmax: f64,
+    pub ymin: f64,
+    pub ymax: f64,
+    pub direct_color: i32,
+    pub scalez: f64,
+    pub clip_iter_min: i32,
+    pub clip_iter_max: i32,
+    pub max_clip_iter: i32,
+    pub scale: f64,
+    pub offsetx: f64,
+    pub offsety: f64,
+    pub offsetz: f64,
+    pub z_fill: f64,
+    pub color_only: i32,
+}
+
+#[derive(Clone, Copy)]
 pub enum VariationKind {
     StrangeAttractor,
     ZeroDcPerlin,
@@ -482,6 +505,7 @@ pub enum VariationKind {
         half_slice: f64,
         corner_rotation: f64,
     },
+    FractJulia(FractJulia),
     Separation {
         x: f64,
         xinside: f64,
@@ -630,6 +654,7 @@ impl VariationKind {
             | Self::Blob3D { .. }
             | Self::Extrude { .. }
             | Self::FlowerDb { .. }
+            | Self::FractJulia(_)
             | Self::MobiusDragon { .. }
             | Self::Spherical3D
             | Self::Bubble
@@ -718,6 +743,7 @@ impl VariationKind {
             Self::FlowerDb { .. } => "flower_db",
             Self::GlynnSim2 { .. } => "glynnSim2",
             Self::LazyJess { .. } => "lazyjess",
+            Self::FractJulia(_) => "fract_julia_wf",
             Self::Separation { .. } => "separation",
             Self::Fan2 { .. } => "fan2",
             Self::Diamond => "diamond",
@@ -2421,6 +2447,53 @@ fn read_layer(
                 }
                 if matches!(
                     key,
+                    "fract_julia_wf"
+                        | "fract_julia_wf_fx_priority"
+                        | "fract_julia_wf_power"
+                        | "fract_julia_wf_xseed"
+                        | "fract_julia_wf_yseed"
+                        | "fract_julia_wf_max_iter"
+                        | "fract_julia_wf_xmin"
+                        | "fract_julia_wf_xmax"
+                        | "fract_julia_wf_ymin"
+                        | "fract_julia_wf_ymax"
+                        | "fract_julia_wf_buddhabrot_mode"
+                        | "fract_julia_wf_buddhabrot_min_iter"
+                        | "fract_julia_wf_direct_color"
+                        | "fract_julia_wf_scalez"
+                        | "fract_julia_wf_clip_iter_min"
+                        | "fract_julia_wf_clip_iter_max"
+                        | "fract_julia_wf_max_clip_iter"
+                        | "fract_julia_wf_scale"
+                        | "fract_julia_wf_offsetx"
+                        | "fract_julia_wf_offsety"
+                        | "fract_julia_wf_offsetz"
+                        | "fract_julia_wf_z_fill"
+                        | "fract_julia_wf_z_logscale"
+                        | "fract_julia_wf_color_only"
+                ) {
+                    if c.attribute("fract_julia_wf").is_none() {
+                        return Err(
+                            "fract_julia_wf parameters require a fract_julia_wf variation".into(),
+                        );
+                    }
+                    if !allow_solid_focus
+                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                    {
+                        return Err("fract_julia_wf requires a shadow-free solid xform".into());
+                    }
+                    if !canonical_solid_xml(n) {
+                        return Err(
+                            "fract_julia_wf requires canonical double-quoted attributes".into()
+                        );
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("fract_julia_wf does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
                     "blob3D" | "blob3D_fx_priority" | "blob3D_low" | "blob3D_high" | "blob3D_waves"
                 ) {
                     if c.attribute("blob3D").is_none() {
@@ -3352,6 +3425,65 @@ fn read_layer(
                         half_slice,
                         corner_rotation,
                     }
+                }
+                "fract_julia_wf" => {
+                    let ftoi = |val: f64| -> i32 {
+                        if val > 0.0 {
+                            (val + 0.5) as i32
+                        } else if val < 0.0 {
+                            (0.0 - (val.abs() + 0.5)) as i32
+                        } else {
+                            0
+                        }
+                    };
+                    let buddhabrot_mode = ftoi(number(c, "fract_julia_wf_buddhabrot_mode", 0.0)?);
+                    if buddhabrot_mode > 0 {
+                        return Err("unsupported fract_julia_wf buddhabrot_mode".into());
+                    }
+                    let _buddhabrot_min_iter =
+                        ftoi(number(c, "fract_julia_wf_buddhabrot_min_iter", 7.0)?);
+                    let power = ftoi(number(c, "fract_julia_wf_power", 2.0)?).max(2);
+                    if power > 16 {
+                        return Err("unsupported fract_julia_wf power".into());
+                    }
+                    let max_iter = ftoi(number(c, "fract_julia_wf_max_iter", 100.0)?);
+                    if !(1..=1_000).contains(&max_iter) {
+                        return Err("unsupported fract_julia_wf max_iter".into());
+                    }
+                    let max_clip_iter = ftoi(number(c, "fract_julia_wf_max_clip_iter", 3.0)?);
+                    if !(0..=64).contains(&max_clip_iter) {
+                        return Err("unsupported fract_julia_wf max_clip_iter".into());
+                    }
+                    if i64::from(power) * i64::from(max_iter) * i64::from(max_clip_iter.max(1))
+                        > 100_000
+                    {
+                        return Err("unsupported fract_julia_wf iteration budget".into());
+                    }
+                    let z_logscale = ftoi(number(c, "fract_julia_wf_z_logscale", 0.0)?).clamp(0, 1);
+                    if z_logscale != 0 {
+                        return Err("unsupported fract_julia_wf z_logscale".into());
+                    }
+                    VariationKind::FractJulia(FractJulia {
+                        power,
+                        xseed: number(c, "fract_julia_wf_xseed", 0.35)?,
+                        yseed: number(c, "fract_julia_wf_yseed", 0.09)?,
+                        max_iter,
+                        xmin: number(c, "fract_julia_wf_xmin", -1.0)?,
+                        xmax: number(c, "fract_julia_wf_xmax", 1.0)?,
+                        ymin: number(c, "fract_julia_wf_ymin", -1.2)?,
+                        ymax: number(c, "fract_julia_wf_ymax", 1.2)?,
+                        direct_color: ftoi(number(c, "fract_julia_wf_direct_color", 1.0)?),
+                        scalez: number(c, "fract_julia_wf_scalez", 1.0)?,
+                        clip_iter_min: ftoi(number(c, "fract_julia_wf_clip_iter_min", 4.0)?),
+                        clip_iter_max: ftoi(number(c, "fract_julia_wf_clip_iter_max", -5.0)?),
+                        max_clip_iter,
+                        scale: number(c, "fract_julia_wf_scale", 3.8)?,
+                        offsetx: number(c, "fract_julia_wf_offsetx", 0.0)?,
+                        offsety: number(c, "fract_julia_wf_offsety", 0.0)?,
+                        offsetz: number(c, "fract_julia_wf_offsetz", 0.0)?,
+                        z_fill: number(c, "fract_julia_wf_z_fill", 0.0)?.clamp(0.0, 1.0),
+                        color_only: ftoi(number(c, "fract_julia_wf_color_only", 0.0)?).clamp(0, 1),
+                    })
                 }
                 "inversion" => {
                     let param = |name, default| number(c, &format!("inversion_{name}"), default);
