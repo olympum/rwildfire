@@ -1393,6 +1393,129 @@ def check_solid(jdk, runtime_cp, work, export):
     print("solid glynnSim2: Rust matches Java across 11 positive controls "
           "(default, explicit OFF, corpus+extrude, neg pow, neg radius+pow=2, clamped thickness/contrast, contrast=1, preserve_z, neg amount, final, solo); "
           "11 invalid/non-canonical controls rejected", flush=True)
+    # lazyjess (native ordinary priority 0, 2D polygon/strip fold + preserve_z) in shadow-free solids.
+    lj_default_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.35" lazyjess="0.55" lazyjess_fx_priority="0"',
+        1,
+    )
+    lj_explicit_off = explicit_off_text.replace(
+        'linear3D="1"',
+        'linear3D="0.35" lazyjess="0.55" lazyjess_fx_priority="0"',
+        1,
+    )
+    lj_corpus_n2 = unscaled_text.replace(
+        'linear3D="1"',
+        'lazyjess="0.8956" lazyjess_fx_priority="0" lazyjess_n="2" '
+        'lazyjess_spin="3.141592653589793" lazyjess_space="0.0" lazyjess_corner="3" '
+        'extrude="-0.05" extrude_fx_priority="0" extrude_root_face="0.5"',
+        1,
+    )
+    lj_n2_spin_corner = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.35" lazyjess="0.55" lazyjess_fx_priority="0" lazyjess_n="2" '
+        'lazyjess_spin="1.2" lazyjess_space="0.35" lazyjess_corner="3"',
+        1,
+    )
+    lj_n_clamped = lj_n2_spin_corner.replace('lazyjess_n="2"', 'lazyjess_n="-3"', 1)
+    lj_n5_poly = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.35" lazyjess="0.55" lazyjess_fx_priority="0" lazyjess_n="4.6" '
+        'lazyjess_spin="-12.0" lazyjess_space="0.25" lazyjess_corner="1.6"',
+        1,
+    )
+    lj_preserve_z_off = lj_default_text.replace('preserve_z="1"', 'preserve_z="0"', 1)
+    lj_neg_amount = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="1" lazyjess="-0.8956" lazyjess_fx_priority="0"',
+        1,
+    )
+    lj_final_text = unscaled_text.replace(
+        "</flame>",
+        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
+        'lazyjess="0.6" lazyjess_fx_priority="0" lazyjess_n="3" lazyjess_spin="1.0" coefs="1 0 0 1 0 0" />\n</flame>',
+        1,
+    )
+    lj_solo_text = unscaled_text.replace(
+        'linear3D="1"',
+        'lazyjess="0.8956" lazyjess_fx_priority="0" lazyjess_n="4" lazyjess_spin="1.1"',
+        1,
+    )
+    if (lj_default_text == unscaled_text or lj_explicit_off == explicit_off_text
+            or lj_corpus_n2 == unscaled_text or lj_n2_spin_corner == unscaled_text
+            or lj_n_clamped == lj_n2_spin_corner or lj_n5_poly == unscaled_text
+            or lj_preserve_z_off == lj_default_text or lj_neg_amount == unscaled_text
+            or lj_final_text == unscaled_text or lj_solo_text == unscaled_text):
+        raise oracle.OracleError("missing synthetic lazyjess fixture anchor")
+    lj_captures = {}
+    for lj_tag, lj_xml in (
+        ("lj-default", lj_default_text),
+        ("lj-explicit-off", lj_explicit_off),
+        ("lj-corpus-n2", lj_corpus_n2),
+        ("lj-n2-spin-corner", lj_n2_spin_corner),
+        ("lj-n-clamped", lj_n_clamped),
+        ("lj-n5-poly", lj_n5_poly),
+        ("lj-preserve-z-off", lj_preserve_z_off),
+        ("lj-neg-amount", lj_neg_amount),
+        ("lj-final", lj_final_text),
+        ("lj-solo", lj_solo_text),
+    ):
+        src = work / f"solid-{lj_tag}.flame"
+        src.write_text(lj_xml, encoding="utf-8")
+        exp = run(f"{lj_tag}-a", src)
+        if exp != run(f"{lj_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+            raise oracle.OracleError(f"{lj_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+        prefix = work / f"solid-{lj_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{lj_tag}: Rust solid raster or RGB differs from pinned Java")
+        lj_captures[lj_tag] = exp
+    if lj_captures["lj-default"] != lj_captures["lj-explicit-off"]:
+        raise oracle.OracleError("lazyjess omitted vs explicit OFF must match identically")
+    if lj_captures["lj-n2-spin-corner"] != lj_captures["lj-n-clamped"]:
+        raise oracle.OracleError("lazyjess n < 2 must clamp to n = 2")
+    for left, right, reason in (
+        ("lj-default", "lj-corpus-n2", "corpus lazyjess n=2 + extrude vs default"),
+        ("lj-default", "lj-n5-poly", "n=5 spin/space/corner vs defaults"),
+        ("lj-default", "lj-preserve-z-off", "preserve_z=0 vs preserve_z=1"),
+        ("lj-default", "lj-neg-amount", "negative vs positive amount"),
+        ("lj-default", "lj-solo", "standalone lazyjess vs linear3D+lazyjess"),
+    ):
+        if any(a == b for a, b in zip(lj_captures[left], lj_captures[right])):
+            raise oracle.OracleError(f"lazyjess {reason} must change raster and RGB")
+    for tag, invalid, diagnostic in (
+        ("priority-pre", lj_default_text.replace('lazyjess_fx_priority="0"', 'lazyjess_fx_priority="-1"', 1),
+         b"unsupported lazyjess priority override"),
+        ("priority-post", lj_default_text.replace('lazyjess_fx_priority="0"', 'lazyjess_fx_priority="1"', 1),
+         b"unsupported lazyjess priority override"),
+        ("fast", lj_default_text.replace('sld_render_enabled="1"',
+                                         'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"lazyjess requires a shadow-free solid xform"),
+        ("weighted", lj_default_text.replace('lazyjess="0.55"', 'wfield_type="VALUE_NOISE" lazyjess="0.55"', 1),
+         b"lazyjess does not support weighting fields"),
+        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" lazyjess_n="2"', 1),
+         b"lazyjess parameters require a lazyjess variation"),
+        ("non-finite", lj_default_text.replace('lazyjess="0.55"', 'lazyjess="0.55" lazyjess_spin="NaN"', 1),
+         b"invalid lazyjess_spin"),
+        ("standalone-zero", unscaled_text.replace('linear3D="1"', 'lazyjess="0"', 1),
+         b"invalid xform weight, color or variation amounts"),
+        ("single-quoted", lj_default_text.replace('lazyjess="0.55"', "lazyjess='0.55'", 1),
+         b"lazyjess requires canonical double-quoted attributes"),
+        ("xml-comment", lj_default_text.replace('</flame>', '<!-- note --></flame>', 1),
+         b"lazyjess requires canonical double-quoted attributes"),
+        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'linear3D="0.75" lazyjess="0.8956"', 1),
+         b"lazyjess requires a shadow-free solid xform"),
+    ):
+        source = work / f"solid-lj-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-lj-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"lazyjess must reject unsupported {tag} before writing output")
+    print("solid lazyjess: Rust matches Java across 10 positive controls "
+          "(default, explicit OFF, corpus n=2+extrude, n=2 spin/space/corner, n<2 clamp, n=4.6/corner=1.6/spin=-12 poly, preserve_z, neg amount, final, solo); "
+          "10 invalid/non-canonical controls rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):
