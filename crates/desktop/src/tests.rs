@@ -357,3 +357,125 @@ fn windows_solid_preview_renders_bounded_no_denoising_frame() {
     );
     assert!(run_windows_preview(&smooth).1.is_err());
 }
+
+mod proptest_specs {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn config() -> ProptestConfig {
+        ProptestConfig {
+            cases: 48,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        }
+    }
+
+    fn small_coord() -> impl Strategy<Value = f64> {
+        (-256i32..=256i32).prop_map(|n| f64::from(n) / 16.0)
+    }
+
+    fn pointer_coord() -> impl Strategy<Value = f32> {
+        (-256i16..=256i16).prop_map(|n| f32::from(n) / 2.0)
+    }
+
+    proptest! {
+        #![proptest_config(config())]
+
+        #[test]
+        fn drag_stages_relative_to_origin_without_mutating_authoritative_document(
+            init_x in small_coord(),
+            init_y in small_coord(),
+            start_x in pointer_coord(),
+            start_y in pointer_coord(),
+            moves in proptest::collection::vec((pointer_coord(), pointer_coord()), 1..=8),
+            return_to_origin in any::<bool>(),
+        ) {
+            let xml = format!(
+                "<flame><xform coefs=\"1 0 0 1 {init_x} {init_y}\" linear3D=\"1\" /></flame>"
+            );
+            let mut doc = FlameDocument::open(&xml).unwrap();
+            let id = TransformId::ordinary(0);
+            let scale = 0.0625;
+            let mut drag = Drag::new(id, [init_x, init_y], [start_x, start_y], scale);
+            let mut expected = [init_x, init_y];
+
+            // Include a repeated pointer position and optional return-to-origin to test no-op semantics.
+            let mut sequence = moves;
+            if let Some(&last) = sequence.last() {
+                sequence.push(last);
+            }
+            if return_to_origin {
+                sequence.push((start_x, start_y));
+            }
+
+            for (px, py) in sequence {
+                let next = [
+                    init_x + f64::from(px - start_x) * scale,
+                    init_y - f64::from(py - start_y) * scale,
+                ];
+                let moved = drag.move_to([px, py]);
+                prop_assert_eq!(moved, next != expected);
+                expected = next;
+                prop_assert_eq!(drag.target, expected);
+                // Previewing must never mutate the authoritative document.
+                let draft = drag.preview(&doc).unwrap();
+                prop_assert_eq!(draft.transform(id).unwrap().translation(), Some(expected));
+                prop_assert_eq!(doc.xml(), xml.as_str());
+            }
+
+            // Non-finite pointer moves leave drag state unchanged.
+            prop_assert!(!drag.move_to([f32::NAN, start_y]));
+            prop_assert!(!drag.move_to([start_x, f32::INFINITY]));
+            prop_assert_eq!(drag.target, expected);
+
+            // Applying once commits the staged translation and one undo restores it.
+            let applied = drag.apply(&mut doc).unwrap();
+            prop_assert_eq!(applied, expected != [init_x, init_y]);
+            prop_assert_eq!(doc.transform(id).unwrap().translation(), Some(expected));
+            if applied {
+                prop_assert!(doc.undo());
+                prop_assert_eq!(doc.xml(), xml.as_str());
+            } else {
+                prop_assert_eq!(doc.xml(), xml.as_str());
+            }
+        }
+    }
+
+    #[test]
+    fn open_document_rejects_directories_and_oversized_xml_and_tracks_dirty() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(OpenDocument::open(dir.path().to_path_buf()).is_err());
+
+        // Exact 16 MiB cap: exact 16 MiB opens cleanly; 16 MiB + 1 byte is rejected before XML parsing.
+        let exact_path = dir.path().join("exact.flame");
+        let shell = "<flame></flame>";
+        let mut exact = String::with_capacity(16 * 1024 * 1024);
+        exact.push_str("<flame>");
+        exact.push_str(&" ".repeat(16 * 1024 * 1024 - shell.len()));
+        exact.push_str("</flame>");
+        assert_eq!(exact.len(), 16 * 1024 * 1024);
+        fs::write(&exact_path, &exact).unwrap();
+        assert!(OpenDocument::open(exact_path).is_ok());
+
+        let huge_path = dir.path().join("huge.flame");
+        exact.push(' ');
+        assert_eq!(exact.len(), 16 * 1024 * 1024 + 1);
+        fs::write(&huge_path, &exact).unwrap();
+        let err = OpenDocument::open(huge_path).err().unwrap();
+        assert!(err.contains("16 MiB"), "{err}");
+
+        // Valid size just below cap opens cleanly and tracks dirty state.
+        let ok_path = dir.path().join("ok.flame");
+        fs::write(&ok_path, ORDINARY).unwrap();
+        let mut open = OpenDocument::open(ok_path).unwrap();
+        assert!(!open.dirty());
+        assert!(open
+            .document
+            .translate(TransformId::ordinary(0), 0.25, 0.0)
+            .unwrap());
+        assert!(open.dirty());
+        let copy = dir.path().join("saved.flame");
+        open.save_copy(&copy).unwrap();
+        assert!(!open.dirty());
+    }
+}

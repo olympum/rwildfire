@@ -65,7 +65,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Target-scoped seed build failed' }
     python scripts/stage-windows-registry.py $sourceRoot $seedHome
     if ($LASTEXITCODE -ne 0) { throw 'Could not stage locked dependency sources' }
-    New-Item -ItemType Directory -Path .cargo | Out-Null
+    New-Item -ItemType Directory -Force -Path .cargo | Out-Null
     @'
 paths = ["overrides/libloading-0.8.9"]
 [source.crates-io]

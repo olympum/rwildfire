@@ -7,3 +7,6 @@ repository.workspace = true
 
 [dependencies]
 roxmltree = "0.20"
+
+[dev-dependencies]
+proptest.workspace = true

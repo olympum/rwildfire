@@ -1,0 +1,20 @@
+# cargo-mutants configuration for rwildfire.
+#
+# Run locally or via scripts/mutants-nightly. Interactive GUI entrypoints,
+# test modules, and oracle replay examples are excluded from mutation so
+# overnight sweeps focus on core parser, math, renderer, document, export,
+# and parity-comparator contracts.
+
+additional_cargo_args = ["--locked"]
+cap_lints = true
+timeout_multiplier = 3.0
+minimum_test_timeout = 30
+
+exclude_globs = [
+    "crates/desktop/src/app.rs",
+    "crates/desktop/src/main.rs",
+    "crates/desktop/src/tests.rs",
+    "crates/cpu/src/main.rs",
+    "crates/cpu/examples/**",
+    "crates/flame-document/examples/**",
+]

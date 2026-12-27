@@ -283,4 +283,106 @@ mod tests {
         );
         assert_eq!(limited.written, 4);
     }
+
+    mod proptest_specs {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn config() -> ProptestConfig {
+            ProptestConfig {
+                cases: 48,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            }
+        }
+
+        proptest! {
+            #![proptest_config(config())]
+
+            #[test]
+            fn ready_preview_only_yields_frame_for_matching_revision(
+                stored in any::<u64>(),
+                delta in 1u64..=1024u64,
+            ) {
+                let ready = ReadyPreview::new(stored, sample_frame([2, 2]));
+                prop_assert!(ready.frame_if_current(stored).is_some());
+                prop_assert!(ready.frame_if_current(stored.wrapping_add(delta)).is_none());
+                prop_assert!(ready.frame_if_current(stored.wrapping_sub(delta)).is_none());
+            }
+
+            #[test]
+            fn valid_preview_frames_roundtrip_through_png_without_clobber(
+                width in 1usize..=24usize,
+                height in 1usize..=24usize,
+                seed in any::<u8>(),
+            ) {
+                let rgb: Vec<u8> = (0..(width * height * 3))
+                    .map(|i| seed.wrapping_add((i * 31) as u8))
+                    .collect();
+                let frame = Frame { size: [width, height], rgb: rgb.clone() };
+                let dir = tempfile::tempdir().unwrap();
+                let dest = dir.path().join("out.png");
+                write_preview_png(&dest, &frame).unwrap();
+                let first_bytes = fs::read(&dest).unwrap();
+                let (dw, dh, decoded) = decode(&dest);
+                prop_assert_eq!((dw as usize, dh as usize), (width, height));
+                prop_assert_eq!(decoded, rgb);
+                prop_assert_eq!(
+                    write_preview_png(&dest, &frame).unwrap_err().kind(),
+                    ErrorKind::AlreadyExists
+                );
+                prop_assert_eq!(fs::read(&dest).unwrap(), first_bytes);
+            }
+
+            #[test]
+            fn invalid_or_oversized_frames_fail_before_creating_output(
+                good in 1usize..=16usize,
+                oversized in prop_oneof![Just(1025usize), 1025usize..=1088usize],
+                delta in 1usize..=16usize,
+            ) {
+                prop_assert_eq!(MAX_EXPORT_EDGE, 1024);
+                let dir = tempfile::tempdir().unwrap();
+                let dest = dir.path().join("bad.png");
+                for frame in [
+                    Frame { size: [0, good], rgb: Vec::new() },
+                    Frame { size: [good, 0], rgb: Vec::new() },
+                    // Oversized width and height carry exact expected RGB lengths so
+                    // the edge bound itself must reject them (not the length check).
+                    Frame { size: [oversized, 1], rgb: vec![0; oversized * 3] },
+                    Frame { size: [1, oversized], rgb: vec![0; oversized * 3] },
+                    Frame { size: [good, good], rgb: vec![0; good * good * 3 - 1] },
+                    Frame { size: [good, good], rgb: vec![0; good * good * 3 + delta] },
+                ] {
+                    prop_assert_eq!(
+                        write_preview_png(&dest, &frame).unwrap_err().kind(),
+                        ErrorKind::InvalidInput
+                    );
+                    prop_assert!(!dest.exists());
+                }
+            }
+
+            #[test]
+            fn limited_writer_never_exceeds_byte_limit(
+                limit in 0u64..=64u64,
+                chunks in proptest::collection::vec(proptest::collection::vec(any::<u8>(), 0..=24), 1..=12),
+            ) {
+                let mut writer = LimitedWriter::new(Vec::new(), limit);
+                let mut expected_bytes = Vec::new();
+                for chunk in chunks {
+                    let next = expected_bytes.len() as u64 + chunk.len() as u64;
+                    let result = writer.write(&chunk);
+                    if next > limit {
+                        prop_assert_eq!(result.unwrap_err().kind(), ErrorKind::InvalidData);
+                        prop_assert_eq!(writer.written, expected_bytes.len() as u64);
+                    } else {
+                        prop_assert_eq!(result.unwrap(), chunk.len());
+                        expected_bytes.extend_from_slice(&chunk);
+                        prop_assert_eq!(writer.written, expected_bytes.len() as u64);
+                    }
+                    prop_assert!(writer.written <= limit);
+                }
+                prop_assert_eq!(writer.inner, expected_bytes);
+            }
+        }
+    }
 }
