@@ -362,4 +362,75 @@ mod tests {
             "completed but explicitly cancelled pixels reached the consumer"
         );
     }
+
+    #[test]
+    fn mode_metadata_and_snapshot_cpu_no_denoising_match_contract() {
+        assert_eq!(Mode::Ordinary.label(), "Ordinary CPU");
+        assert_eq!(Mode::ExperimentalSolid.label(), "Experimental solid CPU");
+        assert_eq!(
+            Mode::Ordinary.unavailable_reason(),
+            UNAVAILABLE_ORDINARY_REASON
+        );
+        assert_eq!(
+            Mode::ExperimentalSolid.unavailable_reason(),
+            SOLID_UNAVAILABLE_REASON
+        );
+        assert_eq!(
+            Mode::Ordinary.supported(),
+            cfg!(any(target_os = "linux", target_os = "windows"))
+        );
+        assert_eq!(
+            Mode::ExperimentalSolid.supported(),
+            cfg!(all(
+                any(target_os = "linux", target_os = "windows"),
+                target_arch = "x86_64"
+            ))
+        );
+
+        let ordinary = FlameDocument::open("<flame/>").unwrap();
+        assert!(Mode::for_document(&ordinary) == Mode::Ordinary);
+        let snap = Snapshot::new(&ordinary, Path::new("demo.flame"));
+        assert!(!snap.cpu_no_denoising());
+        let enabled = snap.with_cpu_no_denoising(true);
+        assert!(enabled.cpu_no_denoising());
+        assert!(!enabled.with_cpu_no_denoising(false).cpu_no_denoising());
+    }
+
+    #[test]
+    fn dropping_worker_cancels_inflight_render_and_joins_thread() {
+        const WAIT: Duration = Duration::from_secs(5);
+        let (begin_tx, begin_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let saw_cancel = Arc::new(AtomicBool::new(false));
+        let saw_cancel_worker = Arc::clone(&saw_cancel);
+        let worker = Worker::spawn(
+            move |_snapshot, cancelled| {
+                begin_tx.send(()).unwrap();
+                let deadline = std::time::Instant::now() + WAIT;
+                while !cancelled.load(Relaxed) && std::time::Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                saw_cancel_worker.store(cancelled.load(Relaxed), Relaxed);
+                let _ = done_tx.send(());
+                Err("cancelled".into())
+            },
+            || {},
+        )
+        .unwrap();
+
+        let document = FlameDocument::open("<flame/>").unwrap();
+        worker.submit(Snapshot::new(&document, Path::new("drop.flame")));
+        begin_rx.recv_timeout(WAIT).unwrap();
+
+        drop(worker);
+
+        assert!(
+            saw_cancel.load(Relaxed),
+            "dropping Worker must cancel an in-flight render"
+        );
+        assert!(
+            done_rx.try_recv().is_ok(),
+            "dropping Worker must join the background thread before returning"
+        );
+    }
 }
