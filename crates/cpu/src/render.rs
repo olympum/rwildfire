@@ -1391,6 +1391,143 @@ fn fract_dragon_pins_iterate_z_logscale_clip_and_direct_color() {
     assert!(hidden_clipped);
 }
 
+#[cfg(test)]
+#[test]
+fn fract_pearls_and_post_curl3d_pin_iterate_singular_origin_and_additive_post() {
+    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let run = |variations, input: [f64; 3], preserve_z| {
+        let xform = Transform {
+            draw_mode: DrawMode::Normal,
+            diffuse_color: false,
+            weight: 1.0,
+            chaos: None,
+            color: 0.0,
+            symmetry: 0.0,
+            affine: identity,
+            affine_yz_zx: [identity, identity],
+            post: [identity, identity, identity],
+            variations,
+            affine_weight: None,
+            simplex_amount: None,
+            cellular_color: None,
+            cubic_color: None,
+            attractor: None,
+        };
+        let mut rng = Marsaglia::seeded(741103597);
+        let mut state = VariationState::new(&xform, &mut rng);
+        let mut p = Point {
+            x: input[0],
+            y: input[1],
+            z: input[2],
+            color: 0.0,
+            palette_color: None,
+            material: 0.0,
+            hidden: false,
+        };
+        p.apply(&xform, &mut rng, &mut state, preserve_z);
+        (p.x, p.y, p.z, p.color, p.hidden)
+    };
+
+    let make_pearls = |max_iter, z_logscale| crate::scene::EscapeFract {
+        kind: crate::scene::EscapeFractKind::Pearls {
+            xseed: 0.0,
+            yseed: -0.31,
+        },
+        max_iter,
+        xmin: -2.0,
+        xmax: 2.0,
+        ymin: -2.0,
+        ymax: 2.0,
+        direct_color: 1,
+        scalez: 5.0,
+        clip_iter_min: 0,
+        clip_iter_max: 0,
+        max_clip_iter: 3,
+        scale: 2.45,
+        offsetx: 0.0,
+        offsety: 0.0,
+        offsetz: 0.14,
+        z_fill: 0.0,
+        z_logscale,
+        color_only: 1,
+    };
+
+    // Near-origin (0.05, 0.0) jumps via 1/(xs+ys) on iteration 1 and escapes immediately (currIter=3):
+    // iter 0 -> nextIteration sets (cx, cy) = (0, 0.31/0.05 - 0.31*0.05) = (0, 6.1845);
+    // iter 1 -> xs+ys still 0.0025 < 4 -> nextIteration updates xs=0, ys=6.1845^2 >= 4;
+    // iter 2 -> bailout() true -> while increments currIter to 3 and exits.
+    let (_, _, z_p, c_p, h_p) = run(
+        vec![crate::scene::Variation {
+            kind: VariationKind::EscapeFract(make_pearls(100, 1)),
+            amount: 0.5,
+        }],
+        [0.05, 0.0, 2.0],
+        true,
+    );
+    assert!(!h_p);
+    assert_eq!(c_p.to_bits(), (3.0_f64 / 100.0).to_bits());
+    let expected_z =
+        2.45_f64 * 0.5 * (5.0 / 10.0 * crate::java_log::log10(1.0 + 3.0 / 100.0) + 0.14);
+    assert_eq!(z_p.to_bits(), expected_z.to_bits());
+
+    // Exact origin (0.0, 0.0) divides by 0 -> NaN -> bailout (NaN >= 4.0) is false -> returns max_iter + 1 (11).
+    let (_, _, z_origin, _, h_origin) = run(
+        vec![crate::scene::Variation {
+            kind: VariationKind::EscapeFract(make_pearls(10, 0)),
+            amount: 1.0,
+        }],
+        [0.0, 0.0, 0.0],
+        false,
+    );
+    assert!(!h_origin);
+    assert_eq!(
+        z_origin.to_bits(),
+        (2.45_f64 * (0.5 * (11.0 / 10.0) + 0.14)).to_bits()
+    );
+
+    // Enforced post curl3D (priority 1) adds curl3D(pVarTP) onto pVarTP rather than replacing it
+    // or reading pAffineTP.
+    let make_lin = || crate::scene::Variation {
+        kind: VariationKind::Linear3D,
+        amount: 0.5,
+    };
+    let make_post_curl = || crate::scene::Variation {
+        kind: VariationKind::PostCurl3D {
+            cx: 0.2,
+            cy: -0.3,
+            cz: 0.1,
+        },
+        amount: 0.8,
+    };
+    let (px, py, pz, _, _) = run(vec![make_lin(), make_post_curl()], [1.0, -2.0, 0.5], false);
+    // After Linear3D(0.5): (vx, vy, vz) = (0.5, -1.0, 0.25).
+    let (vx, vy, vz) = (0.5_f64, -1.0_f64, 0.25_f64);
+    let r2 = vx * vx + vy * vy + vz * vz;
+    let c2 = 0.2_f64 * 0.2 + (-0.3) * (-0.3) + 0.1 * 0.1;
+    let r = 0.8 / (r2 * c2 + (2.0 * 0.2) * vx - (2.0 * -0.3) * vy + (2.0 * 0.1) * vz + 1.0);
+    assert_eq!(px.to_bits(), (vx + r * (vx + 0.2 * r2)).to_bits());
+    assert_eq!(py.to_bits(), (vy + r * (vy - (-0.3) * r2)).to_bits());
+    assert_eq!(pz.to_bits(), (vz + r * (vz + 0.1 * r2)).to_bits());
+
+    // Post-stage attribute order: post curl3D before flatten zeroes Z, while flatten before post curl3D leaves curl3D's Z.
+    let make_flat = || crate::scene::Variation {
+        kind: VariationKind::Flatten,
+        amount: 1.0,
+    };
+    let (_, _, z_curl_then_flat, _, _) = run(
+        vec![make_lin(), make_post_curl(), make_flat()],
+        [1.0, -2.0, 0.5],
+        false,
+    );
+    let (_, _, z_flat_then_curl, _, _) = run(
+        vec![make_lin(), make_flat(), make_post_curl()],
+        [1.0, -2.0, 0.5],
+        false,
+    );
+    assert_eq!(z_curl_then_flat.to_bits(), 0.0_f64.to_bits());
+    assert_ne!(z_flat_then_curl.to_bits(), 0.0_f64.to_bits());
+}
+
 impl Point {
     fn circlize(
         [x, y]: [f64; 2],
@@ -1586,6 +1723,7 @@ impl Point {
                 | VariationKind::PostMirror { .. }
                 | VariationKind::PostSpherical
                 | VariationKind::PostInflateZ
+                | VariationKind::PostCurl3D { .. }
                 | VariationKind::PostPointSymmetry { .. } => continue,
                 VariationKind::StrangeAttractor => {
                     let [u, v, w] = t
@@ -2731,6 +2869,16 @@ impl Point {
                                     cy = (x1 - xs + ys) * yseed + (y1 - 2.0 * x1 * y1) * xseed;
                                     cx = x2;
                                 }
+                                crate::scene::EscapeFractKind::Pearls { xseed, yseed } => {
+                                    let denom = xs + ys;
+                                    let x2 = xseed * x1
+                                        - yseed * y1
+                                        - ((xseed * x1 + yseed * y1) / denom);
+                                    cy = xseed * y1
+                                        + yseed * x1
+                                        + ((xseed * y1 - yseed * x1) / denom);
+                                    cx = x2;
+                                }
                             }
                         }
                         curr_iter
@@ -2837,6 +2985,18 @@ impl Point {
                 VariationKind::PostInflateZ => {
                     let angle = crate::fast_atan::atan2(y, x);
                     z += v.amount * (crate::fast_sin::sin(angle) - y * 2.0);
+                }
+                VariationKind::PostCurl3D { cx, cy, cz } => {
+                    let tx = x;
+                    let ty = y;
+                    let tz = z;
+                    let r2 = tx * tx + ty * ty + tz * tz;
+                    let c2 = cx * cx + cy * cy + cz * cz;
+                    let r = v.amount
+                        / (r2 * c2 + (2.0 * cx) * tx - (2.0 * cy) * ty + (2.0 * cz) * tz + 1.0);
+                    x += r * (tx + cx * r2);
+                    y += r * (ty - cy * r2);
+                    z += r * (tz + cz * r2);
                 }
                 VariationKind::PostPointSymmetry {
                     centre: [cx, cy],
