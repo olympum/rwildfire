@@ -16,6 +16,7 @@ mod fast_tan;
 mod filter;
 mod java_log;
 mod marsaglia;
+mod obj_mesh;
 mod perlin_noise;
 mod render;
 mod saturation;
