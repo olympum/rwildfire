@@ -3042,6 +3042,136 @@ def check_solid(jdk, runtime_cp, work, export):
             raise oracle.OracleError(f"small-batch must reject unsupported {tag} before writing output")
     print("solid small-batch (ztranslate, pre_blur3D, waves2_3D, spherical3D_wf, waves3_wf, post_curl3D): "
           "Rust matches Java across 4 positive controls; 12 invalid/non-canonical controls rejected", flush=True)
+    # subflame_wf (inline hex recursive sub-flames, CM_OFF / CM_DIRECT, scale/angle/offset/colorscale_z)
+    # in shadow-free solids.
+    sf_pal = "000000" * 256
+    sf_leaf_xml = (
+        '<flame name="sf-leaf" version="JWildfire 9.20" size="64 64" center="0 0" scale="20" '
+        'preserve_z="1" oversample="1" filter="0.4" quality="1" background="0 0 0" '
+        'brightness="4" gamma="4" gamma_threshold="0.01">\n'
+        '  <xform weight="0.6" color="0.2" symmetry="0.2" opacity="0.7" linear3D="0.55" obj_mesh_wf="0.45" '
+        'coefs="0.8 -0.2 0.2 0.8 0.1 -0.1" />\n'
+        '  <xform weight="0.4" color="0.8" symmetry="-0.2" linear3D="0.7" spherical3D="0.3" '
+        'coefs="0.6 0.1 -0.1 0.6 -0.15 0.15" />\n'
+        '  <finalxform weight="0.0" color="0.9" symmetry="0.0" linear3D="0.85" coefs="1 0 0 1 0.05 -0.05" />\n'
+        f'  <palette count="256" format="RGB">{sf_pal}</palette>\n'
+        '</flame>'
+    )
+    sf_leaf_hex = sf_leaf_xml.encode("utf-8").hex().upper()
+    sf_mid_xml = (
+        '<flame name="sf-mid" version="JWildfire 9.20" size="64 64" center="0 0" scale="20" '
+        'new_linear="1" oversample="1" filter="0.4" quality="1" background="0 0 0" '
+        'brightness="4" gamma="4" gamma_threshold="0.01">\n'
+        f'  <xform weight="0.7" color="0.3" symmetry="0.1" subflame_wf="1.0" subflame_wf_scale="0.75" '
+        f'subflame_wf_angle="25.0" subflame_wf_offset_x="0.1" subflame_wf_offset_y="-0.15" '
+        f'subflame_wf_offset_z="0.05" subflame_wf_colorscale_z="0.25" subflame_wf_color_mode="0" '
+        f'subflame_wf_flame="{sf_leaf_hex}" coefs="1 0 0 1 0 0" />\n'
+        '  <xform weight="0.3" color="0.7" symmetry="0.0" linear3D="0.65" coefs="0.7 0.1 -0.1 0.7 0.0 0.1" />\n'
+        f'  <palette count="256" format="RGB">{sf_pal}</palette>\n'
+        '</flame>'
+    )
+    sf_mid_hex = sf_mid_xml.encode("utf-8").hex().upper()
+    sf_default_text = unscaled_text.replace(
+        'linear3D="1"',
+        f'subflame_wf="1.0" subflame_wf_flame="{sf_leaf_hex}"',
+        1,
+    )
+    sf_explicit_off = explicit_off_text.replace(
+        'linear3D="1"',
+        f'subflame_wf="1.0" subflame_wf_fx_priority="0" subflame_wf_scale="1.0" subflame_wf_angle="0.0" '
+        f'subflame_wf_offset_x="0.0" subflame_wf_offset_y="0.0" subflame_wf_offset_z="0.0" '
+        f'subflame_wf_colorscale_z="0.0" subflame_wf_color_mode="-1" subflame_wf_flame_is_sequence="0" '
+        f'subflame_wf_flame_sequence_start="1" subflame_wf_flame_sequence_end="0" '
+        f'subflame_wf_flame_sequence_repeat="1" subflame_wf_flame_sequence_digits="4" '
+        f'subflame_wf_flame="{sf_leaf_hex}" subflame_wf_flame_filename=""',
+        1,
+    )
+    sf_direct_transform = unscaled_text.replace(
+        'linear3D="1"',
+        f'subflame_wf="2.0" subflame_wf_fx_priority="0" subflame_wf_scale="0.85" subflame_wf_angle="35.0" '
+        f'subflame_wf_offset_x="0.2" subflame_wf_offset_y="-0.15" subflame_wf_offset_z="0.1" '
+        f'subflame_wf_colorscale_z="0.45" subflame_wf_color_mode="0" subflame_wf_flame="{sf_leaf_hex}"',
+        1,
+    ).replace(
+        "</flame>",
+        f'  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.5" linear3D_fx_priority="0" '
+        f'subflame_wf="1.0" subflame_wf_fx_priority="0" subflame_wf_scale="0.5" subflame_wf_color_mode="0" '
+        f'subflame_wf_flame="{sf_leaf_hex}" coefs="1 0 0 1 0 0" />\n</flame>',
+        1,
+    )
+    sf_nested_text = unscaled_text.replace(
+        'linear3D="1"',
+        f'subflame_wf="1.0" subflame_wf_fx_priority="0" subflame_wf_scale="0.9" subflame_wf_angle="-20.0" '
+        f'subflame_wf_color_mode="0" subflame_wf_flame="{sf_mid_hex}"',
+        1,
+    )
+    if (sf_default_text == unscaled_text or sf_explicit_off == explicit_off_text
+            or sf_direct_transform == unscaled_text or "<finalxform " not in sf_direct_transform
+            or sf_nested_text == unscaled_text):
+        raise oracle.OracleError("missing synthetic subflame_wf fixture anchor")
+    sf_captures = {}
+    for sf_tag, sf_xml in (
+        ("sf-default", sf_default_text),
+        ("sf-explicit-off", sf_explicit_off),
+        ("sf-direct-transform", sf_direct_transform),
+        ("sf-nested", sf_nested_text),
+    ):
+        src = work / f"solid-{sf_tag}.flame"
+        src.write_text(sf_xml, encoding="utf-8")
+        exp = run(f"{sf_tag}-a", src)
+        if exp != run(f"{sf_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+            raise oracle.OracleError(f"{sf_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+        prefix = work / f"solid-{sf_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{sf_tag}: Rust solid raster or RGB differs from pinned Java")
+        sf_captures[sf_tag] = exp
+    if sf_captures["sf-default"] != sf_captures["sf-explicit-off"]:
+        raise oracle.OracleError("subflame_wf omitted vs explicit OFF must match identically")
+    for left, right, reason in (
+        ("sf-default", "sf-direct-transform", "default CM_OFF vs transformed CM_DIRECT + final subflame"),
+        ("sf-default", "sf-nested", "single-level vs depth-2 nested subflame"),
+    ):
+        if any(a == b for a, b in zip(sf_captures[left], sf_captures[right])):
+            raise oracle.OracleError(f"subflame_wf {reason} must change raster and RGB")
+    for tag, invalid, diagnostic in (
+        ("missing-flame", unscaled_text.replace('linear3D="1"', 'subflame_wf="1.0"', 1),
+         b"subflame_wf requires non-empty inline subflame_wf_flame XML"),
+        ("empty-flame", sf_default_text.replace(f'subflame_wf_flame="{sf_leaf_hex}"', 'subflame_wf_flame=""', 1),
+         b"subflame_wf requires non-empty inline subflame_wf_flame XML"),
+        ("bad-flame-hex", sf_default_text.replace(f'subflame_wf_flame="{sf_leaf_hex}"', 'subflame_wf_flame="ABC"', 1),
+         b"invalid subflame_wf_flame hex"),
+        ("non-empty-filename", sf_explicit_off.replace('subflame_wf_flame_filename=""', 'subflame_wf_flame_filename="612E666C616D65"', 1),
+         b"unsupported non-empty subflame_wf_flame_filename"),
+        ("bad-filename-hex", sf_explicit_off.replace('subflame_wf_flame_filename=""', 'subflame_wf_flame_filename="F"', 1),
+         b"invalid subflame_wf_flame_filename hex"),
+        ("seq-mode", sf_explicit_off.replace('subflame_wf_flame_is_sequence="0"', 'subflame_wf_flame_is_sequence="1"', 1),
+         b"unsupported subflame_wf_flame_is_sequence mode"),
+        ("color-mode-flame", sf_explicit_off.replace('subflame_wf_color_mode="-1"', 'subflame_wf_color_mode="-2"', 1),
+         b"unsupported subflame_wf_color_mode: -2"),
+        ("color-mode-red", sf_explicit_off.replace('subflame_wf_color_mode="-1"', 'subflame_wf_color_mode="1"', 1),
+         b"unsupported subflame_wf_color_mode: 1"),
+        ("bad-prio", sf_explicit_off.replace('subflame_wf_fx_priority="0"', 'subflame_wf_fx_priority="1"', 1),
+         b"unsupported subflame_wf priority override"),
+        ("fast", sf_default_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"subflame_wf requires a shadow-free solid xform"),
+        ("weighted", sf_default_text.replace('subflame_wf="1.0"', 'wfield_type="VALUE_NOISE" subflame_wf="1.0"', 1),
+         b"subflame_wf does not support weighting fields"),
+        ("non-canonical", sf_default_text.replace('subflame_wf="1.0"', "subflame_wf='1.0'", 1),
+         b"subflame_wf requires canonical double-quoted attributes"),
+        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', f'linear3D="0.75" subflame_wf="1.0" subflame_wf_flame="{sf_leaf_hex}"', 1),
+         b"subflame_wf requires a shadow-free solid xform"),
+    ):
+        source = work / f"solid-sf-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-sf-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"subflame_wf must reject unsupported {tag} before writing output")
+    print("solid subflame_wf: Rust matches Java across 4 positive controls "
+          "(default, explicit OFF, transformed CM_DIRECT+final, depth-2 nested); "
+          "13 invalid/non-canonical controls rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):

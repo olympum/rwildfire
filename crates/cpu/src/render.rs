@@ -269,7 +269,190 @@ struct VariationState {
     post_point_symmetry: Vec<(usize, Vec<[f64; 2]>)>,
     brownian_js: Vec<(usize, BrownianCanvas)>,
     obj_meshes: Vec<(usize, crate::obj_mesh::ObjMesh)>,
+    subflames: Vec<(usize, SubFlameState)>,
     point_crop_previous: [f64; 4],
+}
+
+struct SubFlameState {
+    variations: Vec<VariationState>,
+    final_variations: Vec<VariationState>,
+    tables: Vec<Option<[usize; TABLE_SIZE]>>,
+    xf: Option<usize>,
+    p: Point,
+    q: Point,
+}
+
+impl SubFlameState {
+    fn try_new(
+        plan: &crate::scene::SubFlamePlan,
+        rng: &mut Marsaglia,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Self, String> {
+        if cancelled() {
+            return Err("render cancelled".into());
+        }
+        let variations = plan
+            .transforms
+            .iter()
+            .map(|t| VariationState::try_new(t, rng, cancelled))
+            .collect::<Result<Vec<_>, _>>()?;
+        let final_variations = plan
+            .final_transforms
+            .iter()
+            .map(|t| VariationState::try_new(t, rng, cancelled))
+            .collect::<Result<Vec<_>, _>>()?;
+        let tables = plan
+            .transforms
+            .iter()
+            .map(|from| table(&plan.transforms, from.chaos.as_deref()))
+            .collect();
+        let zero = Point {
+            hidden: false,
+            palette_color: None,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            color: 0.0,
+            material: 0.0,
+        };
+        let mut state = Self {
+            variations,
+            final_variations,
+            tables,
+            xf: Some(0),
+            p: zero,
+            q: zero,
+        };
+        state.warm_up_after_init(plan, rng);
+        Ok(state)
+    }
+
+    fn prefuse(&mut self, plan: &crate::scene::SubFlamePlan, rng: &mut Marsaglia) {
+        // Direct layer refresh keeps existing BrownianJs / PostPointCrop state (Java
+        // Layer.refreshModWeightTables), while immediate child SubFlameWFFunc.init keeps
+        // its own q and reparses fresh grandchildren.
+        for (t, st) in plan.transforms.iter().zip(&mut self.variations) {
+            st.reinit(t, rng, false);
+        }
+        for (t, st) in plan.final_transforms.iter().zip(&mut self.final_variations) {
+            st.reinit(t, rng, false);
+        }
+        self.warm_up_after_init(plan, rng);
+    }
+
+    fn reinit_from_init(&mut self, plan: &crate::scene::SubFlamePlan, rng: &mut Marsaglia) {
+        // Existing immediate child SubFlameWFFunc: init() preserves its own `q`, while
+        // parseFlame() allocates fresh layer transforms and fresh grandchild SubFlameWFFunc.
+        for (t, st) in plan.transforms.iter().zip(&mut self.variations) {
+            st.reinit(t, rng, true);
+        }
+        for (t, st) in plan.final_transforms.iter().zip(&mut self.final_variations) {
+            st.reinit(t, rng, true);
+        }
+        self.warm_up_after_init(plan, rng);
+    }
+
+    fn reset_fresh(&mut self, plan: &crate::scene::SubFlamePlan, rng: &mut Marsaglia) {
+        self.q = Point {
+            hidden: false,
+            palette_color: None,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            color: 0.0,
+            material: 0.0,
+        };
+        self.reinit_from_init(plan, rng);
+    }
+
+    fn warm_up_after_init(&mut self, plan: &crate::scene::SubFlamePlan, rng: &mut Marsaglia) {
+        if plan.transforms.is_empty() {
+            self.xf = None;
+            return;
+        }
+        self.xf = Some(0);
+        self.p = Point {
+            hidden: false,
+            palette_color: None,
+            x: rng.next() - 0.5,
+            y: rng.next() - 0.5,
+            z: 0.0,
+            color: rng.next(),
+            material: 0.0,
+        };
+        for _ in 0..42 {
+            let Some(cur) = self.xf else {
+                return;
+            };
+            let Some(next) = select(rng, self.tables[cur].as_ref()) else {
+                self.xf = None;
+                return;
+            };
+            self.xf = Some(next);
+            self.p.apply(
+                &plan.transforms[next],
+                rng,
+                &mut self.variations[next],
+                plan.preserve_z,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step(
+        &mut self,
+        plan: &crate::scene::SubFlamePlan,
+        scale: f64,
+        cosa: f64,
+        sina: f64,
+        offset: [f64; 3],
+        colorscale_z: f64,
+        rng: &mut Marsaglia,
+    ) {
+        if !self.p.x.is_finite() || !self.p.y.is_finite() || !self.p.z.is_finite() {
+            self.prefuse(plan, rng);
+        }
+        let mut iter = 0;
+        while let Some(cur) = self.xf {
+            iter += 1;
+            if iter > 1000 {
+                return;
+            }
+            let Some(next) = select(rng, self.tables[cur].as_ref()) else {
+                self.xf = None;
+                return;
+            };
+            self.xf = Some(next);
+            self.p.apply(
+                &plan.transforms[next],
+                rng,
+                &mut self.variations[next],
+                plan.preserve_z,
+            );
+            match plan.transforms[next].draw_mode {
+                DrawMode::Hidden => continue,
+                DrawMode::Stochastic(opacity) if rng.next() > opacity => continue,
+                _ => {}
+            }
+            if !plan.final_transforms.is_empty() {
+                let mut q = self.p;
+                for (final_xform, state) in
+                    plan.final_transforms.iter().zip(&mut self.final_variations)
+                {
+                    q.apply(final_xform, rng, state, plan.preserve_z);
+                }
+                self.q = q;
+            } else {
+                self.q = self.p;
+            }
+            break;
+        }
+        let x = scale * self.q.x;
+        let y = scale * self.q.y;
+        self.q.x = x * cosa - y * sina + offset[0];
+        self.q.y = x * sina + y * cosa + offset[1];
+        self.q.z = scale * self.q.z + offset[2] + colorscale_z * self.q.color;
+    }
 }
 
 impl VariationState {
@@ -377,10 +560,55 @@ impl VariationState {
                 } if idx >= transform.plot_formulas.len() => {
                     return Err("invalid plot formula index".into());
                 }
+                VariationKind::SubFlameWf { plan, .. } => {
+                    let Some(sub_plan) = transform.subflames.get(plan) else {
+                        return Err("invalid subflame_wf plan index".into());
+                    };
+                    let sub_state = SubFlameState::try_new(sub_plan, rng, cancelled)?;
+                    state.subflames.push((index, sub_state));
+                }
                 _ => {}
             }
         }
         Ok(state)
+    }
+
+    fn reinit(&mut self, transform: &Transform, rng: &mut Marsaglia, fresh_subflame: bool) {
+        if fresh_subflame {
+            self.point_crop_previous = [0.0; 4];
+        }
+        for (index, variation) in transform.variations.iter().enumerate() {
+            match variation.kind {
+                VariationKind::Blur3D => self.blur3d = Some(BlurState::new(rng)),
+                VariationKind::DcCylinder2 { scale, .. } => {
+                    self.dc_cylinder2 = Some(DcCylinder2State::new(scale, rng));
+                }
+                VariationKind::RadialBlur { .. } => self.radial_blur = Some(BlurState::new(rng)),
+                VariationKind::PreBlur => self.pre_blur = Some(BlurState::new(rng)),
+                VariationKind::PreBlur3D => {
+                    if let Some((_, st)) = self.pre_blur3d.iter_mut().find(|(i, _)| *i == index) {
+                        *st = BlurState::new(rng);
+                    }
+                }
+                VariationKind::BrownianJs { .. } if fresh_subflame => {
+                    if let Some((_, canvas)) =
+                        self.brownian_js.iter_mut().find(|(i, _)| *i == index)
+                    {
+                        canvas.next_segment = 0;
+                    }
+                }
+                VariationKind::SubFlameWf { plan, .. } => {
+                    if let Some((_, sub)) = self.subflames.iter_mut().find(|(i, _)| *i == index) {
+                        if fresh_subflame {
+                            sub.reset_fresh(&transform.subflames[plan], rng);
+                        } else {
+                            sub.reinit_from_init(&transform.subflames[plan], rng);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -792,6 +1020,7 @@ fn extrude_pins_strict_root_face_boundary_signed_zero_and_preserve_z() {
         cubic_color: None,
         attractor: None,
         plot_formulas: Vec::new(),
+        subflames: Vec::new(),
     };
     let extrude_draw = |rng: &mut Marsaglia| {
         let r1 = ((rng.next() * 0x0fff_ffff_u32 as f64) as u32).min(0x0fff_ffff - 1);
@@ -883,6 +1112,7 @@ fn flower_db_pins_fold_radius_stem_clamp_and_preserve_z() {
         cubic_color: None,
         attractor: None,
         plot_formulas: Vec::new(),
+        subflames: Vec::new(),
     };
     let run = |variations, input: [f64; 3], preserve_z| {
         let mut rng = Marsaglia::seeded(741103597);
@@ -1100,6 +1330,7 @@ fn glynn_sim2_pins_radius_threshold_rng_draws_and_preserve_z() {
         cubic_color: None,
         attractor: None,
         plot_formulas: Vec::new(),
+        subflames: Vec::new(),
     };
     let run = |seed, amount, kind, input: [f64; 3], preserve_z| {
         let mut rng = Marsaglia::seeded(seed);
@@ -1231,6 +1462,7 @@ fn lazy_jess_pins_n2_polygon_corner_flip_and_preserve_z() {
             cubic_color: None,
             attractor: None,
             plot_formulas: Vec::new(),
+            subflames: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -1361,6 +1593,7 @@ fn fract_julia_pins_iterate_clip_z_fill_direct_color_and_powers() {
             cubic_color: None,
             attractor: None,
             plot_formulas: Vec::new(),
+            subflames: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(seed);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -1516,6 +1749,7 @@ fn fract_dragon_pins_iterate_z_logscale_clip_and_direct_color() {
             cubic_color: None,
             attractor: None,
             plot_formulas: Vec::new(),
+            subflames: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(seed);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -1600,6 +1834,7 @@ fn fract_pearls_and_post_curl3d_pin_iterate_singular_origin_and_additive_post() 
             cubic_color: None,
             attractor: None,
             plot_formulas: Vec::new(),
+            subflames: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -1738,6 +1973,7 @@ fn hypertile3d2_poincare3d_ovoid3d_taurus_pin_formulas_rng_and_preserve_z() {
             cubic_color: None,
             attractor: None,
             plot_formulas: Vec::new(),
+            subflames: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(seed);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -1896,6 +2132,7 @@ fn bubble_t3d_pins_stripes_holes_blur_exponent_and_preserve_z() {
             cubic_color: None,
             attractor: None,
             plot_formulas: Vec::new(),
+            subflames: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -2048,6 +2285,7 @@ fn brownian_js_pins_canvas_cycling_line_dot_rng_and_preserve_z() {
         cubic_color: None,
         attractor: None,
         plot_formulas: Vec::new(),
+        subflames: Vec::new(),
     };
 
     // Level 1 produces 2 segments; canvas cycles 0 -> 1 -> 0 across successive calls.
@@ -2233,6 +2471,7 @@ fn obj_mesh_wf_default_cube_pins_scale_offset_rng_and_ignores_preserve_z() {
             cubic_color: None,
             attractor: None,
             plot_formulas: Vec::new(),
+            subflames: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -2308,6 +2547,7 @@ fn obj_mesh_primitive_wf_propagates_errors_cancellation_and_selector_bounds() {
         cubic_color: None,
         attractor: None,
         plot_formulas: Vec::new(),
+        subflames: Vec::new(),
     };
     let mut rng = Marsaglia::seeded(741103597);
     // Direct Rust scene initialization propagates mandelbulb and budget errors instead of cube fallback.
@@ -2423,6 +2663,7 @@ fn parplot2d_wf_pins_solid_modes_color_modes_preserve_z_and_error_bounds() {
         cubic_color: None,
         attractor: None,
         plot_formulas: formulas.clone(),
+        subflames: Vec::new(),
     };
     let mut rng = Marsaglia::seeded(741103597);
     assert!(VariationState::try_new(&make_xform(1, 1, 3, true), &mut rng, &|| false).is_err());
@@ -2543,6 +2784,7 @@ fn polarplot3d_and_yplot3d_pin_empty_formula_modes_and_bounds() {
         cubic_color: None,
         attractor: None,
         plot_formulas: formulas,
+        subflames: Vec::new(),
     };
     let mut rng = Marsaglia::seeded(741103597);
     // Out-of-bounds formula indices propagate errors from VariationState::try_new.
@@ -2765,6 +3007,7 @@ fn waves2b_pins_normal_post_safediv_sgn_and_preserve_z() {
             cubic_color: None,
             attractor: None,
             plot_formulas: Vec::new(),
+            subflames: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut st = VariationState::new(&xform, &mut rng);
@@ -2875,6 +3118,7 @@ fn small_solid_batch_pins_java_reference_bits() {
         cubic_color: None,
         attractor: None,
         plot_formulas: Vec::new(),
+        subflames: Vec::new(),
     };
     let run_once = |variations, input: [f64; 3], preserve_z| {
         let xform = make_xform(variations);
@@ -3102,6 +3346,449 @@ fn small_solid_batch_pins_java_reference_bits() {
     let st_two = VariationState::new(&two_pb, &mut rng_two);
     assert_eq!(st_two.pre_blur3d.len(), 2);
     assert_ne!(st_two.pre_blur3d[0].1.draws, st_two.pre_blur3d[1].1.draws);
+}
+
+#[test]
+fn subflame_wf_pins_java_bits_nested_color_modes_refuse_and_guards() {
+    let hex_encode = |s: &str| -> String {
+        let mut out = String::with_capacity(s.len() * 2);
+        for b in s.as_bytes() {
+            out.push_str(&format!("{b:02X}"));
+        }
+        out
+    };
+    let pal = "000000".repeat(256);
+    let inner_leaf = format!(
+        "<flame name=\"leaf\" version=\"JWildfire 9.20\" size=\"64 64\" center=\"0 0\" scale=\"20\" preserve_z=\"1\" oversample=\"1\" filter=\"0.4\" quality=\"1\" background=\"0 0 0\" brightness=\"4\" gamma=\"4\" gamma_threshold=\"0.01\">\n  <xform weight=\"0.6\" color=\"0.2\" symmetry=\"0.3\" opacity=\"0.5\" linear3D=\"0.7\" spherical=\"0.3\" coefs=\"0.8 -0.2 0.2 0.8 0.1 -0.15\" />\n  <xform weight=\"0.4\" color=\"0.8\" symmetry=\"-0.2\" opacity=\"0.0\" linear3D=\"1.0\" coefs=\"0.5 0.0 0.0 0.5 -0.2 0.25\" />\n  <xform weight=\"0.5\" color=\"0.65\" symmetry=\"0.1\" linear3D=\"0.5\" ztranslate=\"0.3\" coefs=\"0.7 0.1 -0.1 0.7 0.15 0.05\" />\n  <finalxform weight=\"0.0\" color=\"0.9\" symmetry=\"0.0\" linear3D=\"0.85\" coefs=\"1 0 0 1 0.05 -0.05\" />\n  <palette count=\"256\" format=\"RGB\">{pal}</palette>\n</flame>"
+    );
+    let inner_leaf_hex = hex_encode(&inner_leaf);
+    let inner_nested = format!(
+        "<flame name=\"mid\" version=\"JWildfire 9.20\" size=\"64 64\" center=\"0 0\" scale=\"20\" preserve_z=\"0\" new_linear=\"1\" oversample=\"1\" filter=\"0.4\" quality=\"1\" background=\"0 0 0\" brightness=\"4\" gamma=\"4\" gamma_threshold=\"0.01\">\n  <xform weight=\"0.7\" color=\"0.3\" symmetry=\"0.2\" subflame_wf=\"1.0\" subflame_wf_scale=\"0.75\" subflame_wf_angle=\"25.0\" subflame_wf_offset_x=\"0.1\" subflame_wf_offset_y=\"-0.2\" subflame_wf_offset_z=\"0.05\" subflame_wf_colorscale_z=\"0.3\" subflame_wf_color_mode=\"0\" subflame_wf_flame=\"{inner_leaf_hex}\" coefs=\"1 0 0 1 0 0\" />\n  <xform weight=\"0.3\" color=\"0.7\" symmetry=\"0.0\" linear3D=\"0.6\" coefs=\"0.6 0.1 -0.1 0.6 0.0 0.1\" />\n  <palette count=\"256\" format=\"RGB\">{pal}</palette>\n</flame>"
+    );
+    let inner_nested_hex = hex_encode(&inner_nested);
+
+    let base = include_str!("../../../fixtures/solid-waves22.flame")
+        .replace(" sld_render_shadow_type=\"FAST\"", "");
+    let parse_solid = |xml: &str| {
+        let doc = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
+        crate::scene::parse_still_root(
+            doc.root_element(),
+            crate::scene::StillContract::LINUX_CORPUS,
+            true,
+            |k, _| k.starts_with("sld_"),
+        )
+    };
+
+    // 1. Pin single-level 5th iteration against Java 9.20 reference bits (including pAmount=2.5 ignored,
+    //    scale/angle/offset/colorscale_z, CM_DIRECT, hidden+stochastic skips, and finalxform DIFFUSION default).
+    let single_xml = base.replace(
+        "linear3D=\"1\"",
+        &format!(
+            "subflame_wf=\"2.5\" subflame_wf_fx_priority=\"0\" subflame_wf_scale=\"1.35\" subflame_wf_angle=\"37.5\" subflame_wf_offset_x=\"0.25\" subflame_wf_offset_y=\"-0.4\" subflame_wf_offset_z=\"0.15\" subflame_wf_colorscale_z=\"0.6\" subflame_wf_color_mode=\"0\" subflame_wf_flame=\"{inner_leaf_hex}\""
+        ),
+    );
+    let isolate_subflame = |scene: &mut Scene| {
+        let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let xf = scene.layers[0]
+            .transforms
+            .iter_mut()
+            .find(|t| {
+                t.variations
+                    .iter()
+                    .any(|v| matches!(v.kind, VariationKind::SubFlameWf { .. }))
+            })
+            .expect("subflame transform");
+        xf.variations
+            .retain(|v| matches!(v.kind, VariationKind::SubFlameWf { .. }));
+        xf.affine = identity;
+        xf.affine_yz_zx = [identity, identity];
+        xf.post = [identity, identity, identity];
+    };
+    let mut single_scene = parse_solid(&single_xml).expect("valid single subflame");
+    isolate_subflame(&mut single_scene);
+    let xf_single = single_scene.layers[0]
+        .transforms
+        .iter()
+        .find(|t| {
+            t.variations
+                .iter()
+                .any(|v| matches!(v.kind, VariationKind::SubFlameWf { .. }))
+        })
+        .expect("subflame transform");
+    let mut rng = Marsaglia::seeded(741103597);
+    let mut st = VariationState::new(xf_single, &mut rng);
+    let mut last_bits = [0u64; 4];
+    for _ in 0..5 {
+        let mut pt = Point {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            color: 0.25,
+            palette_color: None,
+            material: 0.0,
+            hidden: false,
+        };
+        pt.apply(xf_single, &mut rng, &mut st, false);
+        last_bits = [
+            pt.x.to_bits(),
+            pt.y.to_bits(),
+            pt.z.to_bits(),
+            pt.color.to_bits(),
+        ];
+    }
+    assert_eq!(
+        last_bits,
+        [
+            0x3fffacbe001ad012,
+            0x3fd8e9ef56aeb90a,
+            0x3ff3f53710c64367,
+            0x3fe5ce6ecfcee780,
+        ]
+    );
+
+    // Verify pAmount=1.0 produces the exact same bits as pAmount=2.5, and CM_OFF keeps outer color.
+    let mut single_amt1 =
+        parse_solid(&single_xml.replace("subflame_wf=\"2.5\"", "subflame_wf=\"1.0\""))
+            .expect("valid single amt=1");
+    isolate_subflame(&mut single_amt1);
+    let xf_amt1 = single_amt1.layers[0]
+        .transforms
+        .iter()
+        .find(|t| {
+            t.variations
+                .iter()
+                .any(|v| matches!(v.kind, VariationKind::SubFlameWf { .. }))
+        })
+        .unwrap();
+    let mut rng1 = Marsaglia::seeded(741103597);
+    let mut st1 = VariationState::new(xf_amt1, &mut rng1);
+    let mut pt1 = Point {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        color: 0.25,
+        palette_color: None,
+        material: 0.0,
+        hidden: true,
+    };
+    for _ in 0..5 {
+        pt1.x = 0.0;
+        pt1.y = 0.0;
+        pt1.z = 0.0;
+        pt1.color = 0.25;
+        pt1.hidden = true;
+        pt1.apply(xf_amt1, &mut rng1, &mut st1, false);
+    }
+    assert_eq!(
+        [
+            pt1.x.to_bits(),
+            pt1.y.to_bits(),
+            pt1.z.to_bits(),
+            pt1.color.to_bits(),
+        ],
+        last_bits
+    );
+    // !q.doHide clears outer hidden flag.
+    assert!(!pt1.hidden);
+
+    // 2. Pin nested depth-2 subflame (with new_linear="1" overriding preserve_z) over 3 steps.
+    let nested_xml = base.replace(
+        "linear3D=\"1\"",
+        &format!(
+            "subflame_wf=\"1.0\" subflame_wf_fx_priority=\"0\" subflame_wf_scale=\"0.9\" subflame_wf_angle=\"-20.0\" subflame_wf_offset_x=\"-0.1\" subflame_wf_offset_y=\"0.3\" subflame_wf_offset_z=\"-0.05\" subflame_wf_colorscale_z=\"0.25\" subflame_wf_color_mode=\"0\" subflame_wf_flame=\"{inner_nested_hex}\""
+        ),
+    );
+    let mut nested_scene = parse_solid(&nested_xml).expect("valid nested subflame");
+    isolate_subflame(&mut nested_scene);
+    let xf_nested = nested_scene.layers[0]
+        .transforms
+        .iter()
+        .find(|t| {
+            t.variations
+                .iter()
+                .any(|v| matches!(v.kind, VariationKind::SubFlameWf { .. }))
+        })
+        .unwrap();
+    assert!(xf_nested.subflames[0].preserve_z);
+    let mut rng_n = Marsaglia::seeded(741103597);
+    let mut st_n = VariationState::new(xf_nested, &mut rng_n);
+    let mut nested_bits = [0u64; 4];
+    for _ in 0..3 {
+        let mut pt = Point {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            color: 0.5,
+            palette_color: None,
+            material: 0.0,
+            hidden: false,
+        };
+        pt.apply(xf_nested, &mut rng_n, &mut st_n, false);
+        nested_bits = [
+            pt.x.to_bits(),
+            pt.y.to_bits(),
+            pt.z.to_bits(),
+            pt.color.to_bits(),
+        ];
+    }
+    assert_eq!(
+        nested_bits,
+        [
+            0x3fc39317a7ba3f9b,
+            0xbf9fab62bfdf92f0,
+            0x3fe665b99b1e9a52,
+            0x3fe631e6e75baeee,
+        ]
+    );
+
+    // Verify CM_OFF vs CM_DIRECT in isolation (identical geometry, differing only in color_mode).
+    let mut single_off = parse_solid(&single_xml.replace(
+        "subflame_wf_color_mode=\"0\"",
+        "subflame_wf_color_mode=\"-1\"",
+    ))
+    .expect("valid single CM_OFF");
+    isolate_subflame(&mut single_off);
+    let xf_off = single_off.layers[0]
+        .transforms
+        .iter()
+        .find(|t| {
+            t.variations
+                .iter()
+                .any(|v| matches!(v.kind, VariationKind::SubFlameWf { .. }))
+        })
+        .unwrap();
+    let mut rng_off = Marsaglia::seeded(741103597);
+    let mut st_off = VariationState::new(xf_off, &mut rng_off);
+    let mut pt_off = Point {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        color: 0.25,
+        palette_color: None,
+        material: 0.0,
+        hidden: false,
+    };
+    for _ in 0..5 {
+        pt_off.x = 0.0;
+        pt_off.y = 0.0;
+        pt_off.z = 0.0;
+        pt_off.color = 0.25;
+        pt_off.apply(xf_off, &mut rng_off, &mut st_off, false);
+    }
+    assert_eq!(
+        [pt_off.x.to_bits(), pt_off.y.to_bits(), pt_off.z.to_bits()],
+        [last_bits[0], last_bits[1], last_bits[2]]
+    );
+    assert_ne!(pt_off.color.to_bits(), last_bits[3]);
+
+    // 3. NaN/Inf recovery pins exact Java 9.20 bits (reinit_existing + reset_fresh), and cancellation aborts init.
+    st_n.subflames[0].1.p.x = f64::NAN;
+    let mut pt_rec = Point {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        color: 0.5,
+        palette_color: None,
+        material: 0.0,
+        hidden: false,
+    };
+    pt_rec.apply(xf_nested, &mut rng_n, &mut st_n, false);
+    assert_eq!(
+        [
+            pt_rec.x.to_bits(),
+            pt_rec.y.to_bits(),
+            pt_rec.z.to_bits(),
+            pt_rec.color.to_bits(),
+        ],
+        [
+            0x3fb62cd614ffdb22,
+            0xbfb68facfeee045c,
+            0x3fe5fe2494dc140c,
+            0x3fe56ab4a03d8d14,
+        ]
+    );
+    assert!(VariationState::try_new(xf_nested, &mut rng_n, &|| true).is_err());
+
+    // 4. Depth limit: depth 3 accepted, depth 4 rejected; fail-closed guards (including adjacent >< tags).
+    let mut chain = "<flame name=\"d\" version=\"JWildfire 9.20\" size=\"16 16\" center=\"0 0\" scale=\"4\">\n  <xform weight=\"1\" color=\"0\" symmetry=\"0\" linear3D=\"1\" coefs=\"1 0 0 1 0 0\" />\n</flame>".to_string();
+    for _ in 0..2 {
+        let h = hex_encode(&chain);
+        chain = format!(
+            "<flame name=\"d\" version=\"JWildfire 9.20\" size=\"16 16\" center=\"0 0\" scale=\"4\">\n  <xform weight=\"1\" color=\"0\" symmetry=\"0\" subflame_wf=\"1\" subflame_wf_flame=\"{h}\" coefs=\"1 0 0 1 0 0\" />\n</flame>"
+        );
+    }
+    let depth3_hex = hex_encode(&chain);
+    let depth3_xml = base.replace(
+        "linear3D=\"1\"",
+        &format!("subflame_wf=\"1\" subflame_wf_flame=\"{depth3_hex}\""),
+    );
+    assert!(parse_solid(&depth3_xml).is_ok());
+    let depth4_hex = hex_encode(&format!(
+        "<flame name=\"d4\" version=\"JWildfire 9.20\" size=\"16 16\" center=\"0 0\" scale=\"4\">\n  <xform weight=\"1\" color=\"0\" symmetry=\"0\" subflame_wf=\"1\" subflame_wf_flame=\"{depth3_hex}\" coefs=\"1 0 0 1 0 0\" />\n</flame>"
+    ));
+    assert!(parse_solid(&base.replace(
+        "linear3D=\"1\"",
+        &format!("subflame_wf=\"1\" subflame_wf_flame=\"{depth4_hex}\""),
+    ))
+    .is_err());
+
+    // Motion curves (snake_case & camelCase), bgxform, non-flame root, adjacent >< tags,
+    // invalid palette / <color> child, multiplicative step fanout, retained mesh budget,
+    // node budget, color_mode outside {-1,0}, sequence != 0.
+    let bad_curve = hex_encode(
+        "<flame name=\"b\" cam_zoom_curve_enabled=\"true\">\n  <xform weight=\"1\" color=\"0\" symmetry=\"0\" linear3D=\"1\" coefs=\"1 0 0 1 0 0\" />\n</flame>",
+    );
+    let bad_camel_curve = hex_encode(
+        "<flame name=\"b\" camZoomCurve_enabled=\"true\">\n  <xform weight=\"1\" color=\"0\" symmetry=\"0\" linear3D=\"1\" coefs=\"1 0 0 1 0 0\" />\n</flame>",
+    );
+    let bad_bg = hex_encode(
+        "<flame name=\"b\">\n  <xform weight=\"1\" color=\"0\" symmetry=\"0\" linear3D=\"1\" coefs=\"1 0 0 1 0 0\" />\n  <bgxform weight=\"1\" color=\"0\" coefs=\"1 0 0 1 0 0\" />\n</flame>",
+    );
+    let bad_root = hex_encode(
+        "<flames>\n  <flame name=\"b\">\n    <xform weight=\"1\" color=\"0\" symmetry=\"0\" linear3D=\"1\" coefs=\"1 0 0 1 0 0\" />\n  </flame>\n</flames>",
+    );
+    let bad_adjacent = hex_encode(
+        "<flame name=\"b\"><xform weight=\"1\" color=\"0\" symmetry=\"0\" linear3D=\"1\" coefs=\"1 0 0 1 0 0\" /></flame>",
+    );
+    let bad_palette = hex_encode(
+        "<flame name=\"b\">\n  <xform weight=\"1\" color=\"0\" symmetry=\"0\" linear3D=\"1\" coefs=\"1 0 0 1 0 0\" />\n  <palette count=\"256\" format=\"RGB\">ZZ</palette>\n</flame>",
+    );
+    let entity_pal = format!("&#x30;{}", &pal[1..]);
+    let bad_palette_entity = hex_encode(&format!(
+        "<flame name=\"b\">\n  <xform weight=\"1\" color=\"0\" symmetry=\"0\" linear3D=\"1\" coefs=\"1 0 0 1 0 0\" />\n  <palette count=\"256\" format=\"RGB\">{entity_pal}</palette>\n</flame>"
+    ));
+    let bad_color_tag = hex_encode(
+        "<flame name=\"b\">\n  <xform weight=\"1\" color=\"0\" symmetry=\"0\" linear3D=\"1\" coefs=\"1 0 0 1 0 0\" />\n  <color index=\"0\" rgb=\"0 0 0\" />\n</flame>",
+    );
+    // Out-of-range primitive fallback cube (12 faces) at subdiv_level 5 (12,288 faces) * 41 = 503,808 > 500,000.
+    let mut fallback_prims = String::from("<flame name=\"fb\">\n");
+    for _ in 0..41 {
+        fallback_prims.push_str(
+            "  <xform weight=\"1\" color=\"0\" symmetry=\"0\" obj_mesh_primitive_wf=\"1\" obj_mesh_primitive_wf_primitive=\"999\" obj_mesh_primitive_wf_subdiv_level=\"5\" coefs=\"1 0 0 1 0 0\" />\n",
+        );
+    }
+    fallback_prims.push_str("</flame>");
+    let bad_fallback_mesh = hex_encode(&fallback_prims);
+    // Two nested stochastic/hidden layers multiply 1000 * 1000 > MAX_SUBFLAME_STEP_FANOUT.
+    let bad_fanout = hex_encode(&format!(
+        "<flame name=\"f\">\n  <xform weight=\"1\" color=\"0\" symmetry=\"0\" opacity=\"0.5\" subflame_wf=\"1\" subflame_wf_flame=\"{inner_leaf_hex}\" coefs=\"1 0 0 1 0 0\" />\n</flame>"
+    ));
+    // 10 sibling depth-2 subflames (each reinit_fanout = 1,890) inside a depth-1 parent push
+    // recovery warm-up + 43 * 1,935 = 102,105 > MAX_SUBFLAME_STEP_FANOUT (100,000), while staying
+    // within depth 3 and MAX_SUBFLAME_NODES (21 <= 64).
+    let tiny_leaf_hex = hex_encode(
+        "<flame name=\"l\">\n  <xform weight=\"1\" color=\"0\" symmetry=\"0\" linear3D=\"1\" coefs=\"1 0 0 1 0 0\" />\n</flame>",
+    );
+    let mid_leaf_hex = hex_encode(&format!(
+        "<flame name=\"m2\">\n  <xform weight=\"1\" color=\"0\" symmetry=\"0\" subflame_wf=\"1\" subflame_wf_flame=\"{tiny_leaf_hex}\" coefs=\"1 0 0 1 0 0\" />\n</flame>"
+    ));
+    let mut sibling_reinit = String::from("<flame name=\"sib\">\n");
+    for _ in 0..10 {
+        sibling_reinit.push_str(&format!(
+            "  <xform weight=\"1\" color=\"0\" symmetry=\"0\" subflame_wf=\"1\" subflame_wf_flame=\"{mid_leaf_hex}\" coefs=\"1 0 0 1 0 0\" />\n"
+        ));
+    }
+    sibling_reinit.push_str("</flame>");
+    let bad_sibling_reinit_fanout = hex_encode(&sibling_reinit);
+    // Unsubdivided primitive 25 (12,384 faces) repeated 41 times exceeds 500,000 retained faces.
+    let mut many_prims = String::from("<flame name=\"m\">\n");
+    for _ in 0..41 {
+        many_prims.push_str(
+            "  <xform weight=\"1\" color=\"0\" symmetry=\"0\" obj_mesh_primitive_wf=\"1\" obj_mesh_primitive_wf_primitive=\"25\" coefs=\"1 0 0 1 0 0\" />\n",
+        );
+    }
+    many_prims.push_str("</flame>");
+    let bad_mesh_budget = hex_encode(&many_prims);
+    // 65 subflame nodes (1 parent + 64 children) exceeds MAX_SUBFLAME_NODES = 64.
+    let mut many_nodes = String::from("<flame name=\"n\">\n");
+    for _ in 0..64 {
+        many_nodes.push_str(&format!(
+            "  <xform weight=\"1\" color=\"0\" symmetry=\"0\" subflame_wf=\"1\" subflame_wf_flame=\"{tiny_leaf_hex}\" coefs=\"1 0 0 1 0 0\" />\n"
+        ));
+    }
+    many_nodes.push_str("</flame>");
+    let bad_node_budget = hex_encode(&many_nodes);
+    for bad in [
+        base.replace("linear3D=\"1\"", "subflame_wf=\"1\""),
+        base.replace(
+            "linear3D=\"1\"",
+            &format!("subflame_wf=\"1\" subflame_wf_flame=\"{bad_curve}\""),
+        ),
+        base.replace(
+            "linear3D=\"1\"",
+            &format!("subflame_wf=\"1\" subflame_wf_flame=\"{bad_camel_curve}\""),
+        ),
+        base.replace(
+            "linear3D=\"1\"",
+            &format!("subflame_wf=\"1\" subflame_wf_flame=\"{bad_bg}\""),
+        ),
+        base.replace(
+            "linear3D=\"1\"",
+            &format!("subflame_wf=\"1\" subflame_wf_flame=\"{bad_root}\""),
+        ),
+        base.replace(
+            "linear3D=\"1\"",
+            &format!("subflame_wf=\"1\" subflame_wf_flame=\"{bad_adjacent}\""),
+        ),
+        base.replace(
+            "linear3D=\"1\"",
+            &format!("subflame_wf=\"1\" subflame_wf_flame=\"{bad_palette}\""),
+        ),
+        base.replace(
+            "linear3D=\"1\"",
+            &format!("subflame_wf=\"1\" subflame_wf_flame=\"{bad_palette_entity}\""),
+        ),
+        base.replace(
+            "linear3D=\"1\"",
+            &format!("subflame_wf=\"1\" subflame_wf_flame=\"{bad_color_tag}\""),
+        ),
+        base.replace(
+            "linear3D=\"1\"",
+            &format!("subflame_wf=\"1\" subflame_wf_flame=\"{bad_fallback_mesh}\""),
+        ),
+        base.replace(
+            "linear3D=\"1\"",
+            &format!("subflame_wf=\"1\" subflame_wf_flame=\"{bad_fanout}\""),
+        ),
+        base.replace(
+            "linear3D=\"1\"",
+            &format!("subflame_wf=\"1\" subflame_wf_flame=\"{bad_sibling_reinit_fanout}\""),
+        ),
+        base.replace(
+            "linear3D=\"1\"",
+            &format!("subflame_wf=\"1\" subflame_wf_flame=\"{bad_mesh_budget}\""),
+        ),
+        base.replace(
+            "linear3D=\"1\"",
+            &format!("subflame_wf=\"1\" subflame_wf_flame=\"{bad_node_budget}\""),
+        ),
+        single_xml.replace(
+            "subflame_wf_color_mode=\"0\"",
+            "subflame_wf_color_mode=\"-2\"",
+        ),
+        single_xml.replace(
+            "subflame_wf_color_mode=\"0\"",
+            "subflame_wf_color_mode=\"1\"",
+        ),
+        single_xml.replace(
+            "subflame_wf_color_mode=\"0\"",
+            "subflame_wf_color_mode=\"-99\"",
+        ),
+        single_xml.replace(
+            "subflame_wf_color_mode=\"0\"",
+            "subflame_wf_color_mode=\"99\"",
+        ),
+        single_xml.replace(
+            "subflame_wf_color_mode=\"0\"",
+            "subflame_wf_flame_is_sequence=\"1\"",
+        ),
+        single_xml.replace(
+            "subflame_wf_color_mode=\"0\"",
+            "subflame_wf_flame_is_sequence=\"2\"",
+        ),
+    ] {
+        assert!(parse_solid(&bad).is_err());
+    }
 }
 
 impl Point {
@@ -4962,6 +5649,41 @@ impl Point {
                 }
                 VariationKind::ZTranslate => {
                     z += amount;
+                }
+                VariationKind::SubFlameWf {
+                    plan,
+                    scale,
+                    cosa,
+                    sina,
+                    offset,
+                    colorscale_z,
+                    direct_color,
+                } => {
+                    let (_, sub) = variation_state
+                        .subflames
+                        .iter_mut()
+                        .find(|(i, _)| *i == var_index)
+                        .expect("initialized subflame_wf state");
+                    sub.step(
+                        &t.subflames[plan],
+                        scale,
+                        cosa,
+                        sina,
+                        offset,
+                        colorscale_z,
+                        rng,
+                    );
+                    x += sub.q.x;
+                    y += sub.q.y;
+                    z += sub.q.z;
+                    if !sub.q.hidden {
+                        self.hidden = false;
+                        if direct_color {
+                            color = sub.q.color;
+                        }
+                    } else {
+                        self.hidden = true;
+                    }
                 }
             }
             if preserve_z && variation.kind.has_conditional_z() {

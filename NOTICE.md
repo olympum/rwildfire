@@ -29,6 +29,8 @@ The [strange attractor mesh sampler](crates/cpu/src/strange_attractor.rs) and [O
 
 The [parametric plot formula evaluator and preset table](crates/cpu/src/formula.rs) adapts pinned JWildfire `ParPlot2DWFFunc`, `ParPlot2DWFFuncPresets`, `parplot2d_wf_presets.txt`, `PolarPlot3DWFFunc`, `PolarPlot3DWFFuncPresets`, `polarplot3d_wf_presets.txt`, `YPlot3DWFFunc`, `YPlot3DWFFuncPresets`, `yplot3d_wf_presets.txt` (including presets contributed by Andreas Maschke, Dimitri Augusto Rocha, Frank Baumann, Don Town, Sarah Griffin, and Rick Sidwell), `MathLib`, and `odk.lang.FastMath.pow` (LGPL-2.1-or-later / Apache-2.0, distributed here under GPL-3.0-or-later).
 
+Embedded sub-flame evaluation in [scene.rs](crates/cpu/src/scene.rs) and [render.rs](crates/cpu/src/render.rs) adapts pinned JWildfire `SubFlameWFFunc` (Andreas Maschke, LGPL-2.1-or-later, distributed here under GPL-3.0-or-later).
+
 [Zero-amount direct Perlin color](crates/cpu/src/direct_perlin.rs) adapts `DCPerlinFunc` (which credits slobo777) and `NoiseTools` from pinned JWildfire, including the numeric permutation and gradient tables (LGPL-2.1-or-later, distributed here under GPL-3.0-or-later).
 
 [Solid plot routing](crates/cpu/src/solid_plot.rs) follows the sample routing in JWildfire 9.20 `DefaultRenderIterationState` (Andreas Maschke, LGPL-2.1-or-later).
