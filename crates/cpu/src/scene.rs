@@ -202,6 +202,12 @@ pub(crate) enum DrawMode {
     Stochastic(f64),
 }
 
+pub(crate) struct SubFlamePlan {
+    pub(crate) preserve_z: bool,
+    pub(crate) transforms: Vec<Transform>,
+    pub(crate) final_transforms: Vec<Transform>,
+}
+
 pub struct Transform {
     pub(crate) draw_mode: DrawMode,
     pub(crate) diffuse_color: bool,
@@ -219,6 +225,7 @@ pub struct Transform {
     pub(crate) cubic_color: Option<CubicColor>,
     pub(crate) attractor: Option<crate::strange_attractor::Attractor>,
     pub(crate) plot_formulas: Vec<crate::formula::CompiledFormula>,
+    pub(crate) subflames: Vec<SubFlamePlan>,
 }
 pub(crate) struct AffineWeight {
     pub(crate) sample: fn([f64; 3], i32, f64) -> f64,
@@ -672,6 +679,15 @@ pub enum VariationKind {
         direct_color: i32,
         color_mode: i32,
     },
+    SubFlameWf {
+        plan: usize,
+        scale: f64,
+        cosa: f64,
+        sina: f64,
+        offset: [f64; 3],
+        colorscale_z: f64,
+        direct_color: bool,
+    },
     Separation {
         x: f64,
         xinside: f64,
@@ -843,6 +859,7 @@ impl VariationKind {
             | Self::ParPlot2dWf { .. }
             | Self::PolarPlot3dWf { .. }
             | Self::YPlot3dWf { .. }
+            | Self::SubFlameWf { .. }
             | Self::MobiusDragon { .. }
             | Self::Spherical3D
             | Self::Bubble
@@ -959,6 +976,7 @@ impl VariationKind {
             Self::ParPlot2dWf { .. } => "parplot2d_wf",
             Self::PolarPlot3dWf { .. } => "polarplot3d_wf",
             Self::YPlot3dWf { .. } => "yplot3d_wf",
+            Self::SubFlameWf { .. } => "subflame_wf",
             Self::Separation { .. } => "separation",
             Self::Fan2 { .. } => "fan2",
             Self::Diamond => "diamond",
@@ -1946,8 +1964,10 @@ pub(crate) fn parse_still_root(
                     matches!(
                         v.kind,
                         VariationKind::PreBlur
+                            | VariationKind::PreBlur3D
                             | VariationKind::Blur3D
                             | VariationKind::RadialBlur { .. }
+                            | VariationKind::SubFlameWf { .. }
                     )
                 })
             {
@@ -2073,8 +2093,19 @@ fn canonical_solid_xml(n: Element<'_, '_>) -> bool {
         if matches!(tag, "xform" | "finalxform") && !raw.ends_with("/>") {
             return false;
         }
-        if tag == "palette" && !raw.ends_with("</palette>") {
-            return false;
+        if tag == "palette" {
+            let Some(body) = raw.strip_suffix("</palette>") else {
+                return false;
+            };
+            let Some(gt) = body.find('>') else {
+                return false;
+            };
+            if !body[gt + 1..]
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b.is_ascii_whitespace())
+            {
+                return false;
+            }
         }
         // Walk exact attribute ranges so gaps must be pure ASCII whitespace (catching
         // hidden xmlns:xml declarations without false-positiving on values like name="xmlns ...").
@@ -2140,12 +2171,121 @@ fn canonical_solid_xml(n: Element<'_, '_>) -> bool {
     })
 }
 
+const MAX_SUBFLAME_DEPTH: usize = 3;
+const MAX_SUBFLAME_NODES: usize = 64;
+const MAX_SUBFLAME_XML_BYTES: usize = 512 * 1024;
+const MAX_TOTAL_SUBFLAME_XML_BYTES: usize = 2 * 1024 * 1024;
+const MAX_SUBFLAME_STEP_FANOUT: usize = 100_000;
+const SUBFLAME_ATTRACTOR_FACE_WEIGHT: usize = 50_000;
+
+#[derive(Default)]
+struct SubFlameBudget {
+    depth: usize,
+    nodes: usize,
+    total_xml_bytes: usize,
+}
+
+fn parse_subflame_xml(raw_hex: &str, budget: &mut SubFlameBudget) -> Result<SubFlamePlan, String> {
+    if raw_hex.is_empty() {
+        return Err("subflame_wf requires non-empty inline subflame_wf_flame XML".into());
+    }
+    if !raw_hex.len().is_multiple_of(2) || !raw_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("invalid subflame_wf_flame hex".into());
+    }
+    let byte_len = raw_hex.len() / 2;
+    if byte_len > MAX_SUBFLAME_XML_BYTES {
+        return Err("subflame_wf_flame exceeds maximum XML size".into());
+    }
+    if budget.depth >= MAX_SUBFLAME_DEPTH {
+        return Err("subflame_wf exceeds maximum recursion depth".into());
+    }
+    if budget.nodes >= MAX_SUBFLAME_NODES {
+        return Err("subflame_wf exceeds maximum subflame node budget".into());
+    }
+    if budget.total_xml_bytes.saturating_add(byte_len) > MAX_TOTAL_SUBFLAME_XML_BYTES {
+        return Err("subflame_wf exceeds total subflame XML budget".into());
+    }
+    budget.nodes += 1;
+    budget.total_xml_bytes += byte_len;
+
+    let mut bytes = Vec::with_capacity(byte_len);
+    for chunk in raw_hex.as_bytes().as_chunks::<2>().0 {
+        let hex_val = |b: u8| match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => unreachable!(),
+        };
+        bytes.push((hex_val(chunk[0]) << 4) | hex_val(chunk[1]));
+    }
+    let xml =
+        String::from_utf8(bytes).map_err(|_| "non-UTF-8 subflame_wf_flame XML".to_string())?;
+    let doc = Document::parse(&xml).map_err(|e| format!("invalid subflame_wf_flame XML: {e}"))?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "flame" {
+        return Err("subflame_wf_flame must contain a single flame element".into());
+    }
+    if !canonical_solid_xml(root) {
+        return Err("subflame_wf_flame requires canonical double-quoted XML".into());
+    }
+    for attr in root.attributes() {
+        let k = attr.name();
+        if k.to_ascii_lowercase().contains("curve")
+            && !k.starts_with("grad_edit_")
+            && k != "estimator_curve"
+        {
+            return Err(format!("unsupported subflame motion curve attribute: {k}"));
+        }
+    }
+    let mut preserve_z = match root.attribute("preserve_z") {
+        None | Some("0") => false,
+        Some("1") => true,
+        Some(_) => return Err("unsupported subflame preserve_z".into()),
+    };
+    if let Some(nl) = root.attribute("new_linear") {
+        preserve_z = match nl {
+            "0" => false,
+            "1" => true,
+            _ => return Err("unsupported subflame new_linear".into()),
+        };
+    }
+    budget.depth += 1;
+    let parsed = read_layer_inner(root, 1.0, 1.0, true, budget);
+    budget.depth -= 1;
+    let layer = parsed?;
+    Ok(SubFlamePlan {
+        preserve_z,
+        transforms: layer.transforms,
+        final_transforms: layer.final_transforms,
+    })
+}
+
 fn read_layer(
     n: Element<'_, '_>,
     weight: f64,
     density: f64,
     allow_solid_focus: bool,
 ) -> Result<Layer, String> {
+    read_layer_inner(
+        n,
+        weight,
+        density,
+        allow_solid_focus,
+        &mut SubFlameBudget::default(),
+    )
+}
+
+fn read_layer_inner(
+    n: Element<'_, '_>,
+    weight: f64,
+    density: f64,
+    allow_solid_focus: bool,
+    budget: &mut SubFlameBudget,
+) -> Result<Layer, String> {
+    let in_subflame = budget.depth > 0;
+    let shadow_free_solid = in_subflame
+        || (allow_solid_focus
+            && matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF")));
     let canonical_solid = std::cell::OnceCell::new();
     let is_canonical_solid = || *canonical_solid.get_or_init(|| canonical_solid_xml(n));
     let mut transforms = Vec::new();
@@ -2158,7 +2298,7 @@ fn read_layer(
         match c.tag_name().name() {
             "xform" => xforms.push(c),
             "finalxform" => finals.push(c),
-            "bgxform" => background_transforms.push(read_background_transform(c)?),
+            "bgxform" if !in_subflame => background_transforms.push(read_background_transform(c)?),
             "palette" if palette.is_none() => palette = Some(read_palette(c)?),
             name => return Err(format!("unsupported or duplicate flame child: {name}")),
         }
@@ -2507,10 +2647,7 @@ fn read_layer(
                     return Ok(true);
                 }
                 if matches!(key, "pre_zscale" | "pre_zscale_fx_priority") {
-                    if !allow_solid_focus
-                        || is_final
-                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                    {
+                    if !shadow_free_solid || is_final {
                         return Err("pre_zscale requires a shadow-free solid xform".into());
                     }
                     if !matches!(c.attribute("wfield_type"), None | Some("NONE")) {
@@ -2519,10 +2656,7 @@ fn read_layer(
                     return Ok(true);
                 }
                 if matches!(key, "inflateZ_1" | "inflateZ_1_fx_priority") {
-                    if !allow_solid_focus
-                        || is_final
-                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                    {
+                    if !shadow_free_solid || is_final {
                         return Err("inflateZ_1 requires a shadow-free solid xform".into());
                     }
                     if c.attribute("inflateZ_1_fx_priority") != Some("1") {
@@ -2548,9 +2682,7 @@ fn read_layer(
                                 .into(),
                         );
                     }
-                    if !allow_solid_focus
-                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                    {
+                    if !shadow_free_solid {
                         return Err(
                             "post_point_symmetry_wf requires a shadow-free solid xform".into()
                         );
@@ -2572,9 +2704,7 @@ fn read_layer(
                     if c.attribute("extrude").is_none() {
                         return Err("extrude parameters require an extrude variation".into());
                     }
-                    if !allow_solid_focus
-                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                    {
+                    if !shadow_free_solid {
                         return Err("extrude requires a shadow-free solid xform".into());
                     }
                     if !is_canonical_solid() {
@@ -2600,9 +2730,7 @@ fn read_layer(
                     if c.attribute("flower_db").is_none() {
                         return Err("flower_db parameters require a flower_db variation".into());
                     }
-                    if !allow_solid_focus
-                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                    {
+                    if !shadow_free_solid {
                         return Err("flower_db requires a shadow-free solid xform".into());
                     }
                     if !is_canonical_solid() {
@@ -2627,9 +2755,7 @@ fn read_layer(
                     if c.attribute("glynnSim2").is_none() {
                         return Err("glynnSim2 parameters require a glynnSim2 variation".into());
                     }
-                    if !allow_solid_focus
-                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                    {
+                    if !shadow_free_solid {
                         return Err("glynnSim2 requires a shadow-free solid xform".into());
                     }
                     if !is_canonical_solid() {
@@ -2652,9 +2778,7 @@ fn read_layer(
                     if c.attribute("lazyjess").is_none() {
                         return Err("lazyjess parameters require a lazyjess variation".into());
                     }
-                    if !allow_solid_focus
-                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                    {
+                    if !shadow_free_solid {
                         return Err("lazyjess requires a shadow-free solid xform".into());
                     }
                     if !is_canonical_solid() {
@@ -2697,9 +2821,7 @@ fn read_layer(
                             "fract_julia_wf parameters require a fract_julia_wf variation".into(),
                         );
                     }
-                    if !allow_solid_focus
-                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                    {
+                    if !shadow_free_solid {
                         return Err("fract_julia_wf requires a shadow-free solid xform".into());
                     }
                     if !is_canonical_solid() {
@@ -2743,9 +2865,7 @@ fn read_layer(
                             "fract_dragon_wf parameters require a fract_dragon_wf variation".into(),
                         );
                     }
-                    if !allow_solid_focus
-                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                    {
+                    if !shadow_free_solid {
                         return Err("fract_dragon_wf requires a shadow-free solid xform".into());
                     }
                     if !is_canonical_solid() {
@@ -2789,9 +2909,7 @@ fn read_layer(
                             "fract_pearls_wf parameters require a fract_pearls_wf variation".into(),
                         );
                     }
-                    if !allow_solid_focus
-                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                    {
+                    if !shadow_free_solid {
                         return Err("fract_pearls_wf requires a shadow-free solid xform".into());
                     }
                     if !is_canonical_solid() {
@@ -2816,9 +2934,7 @@ fn read_layer(
                             "hypertile3D2 parameters require a hypertile3D2 variation".into()
                         );
                     }
-                    if !allow_solid_focus
-                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                    {
+                    if !shadow_free_solid {
                         return Err("hypertile3D2 requires a shadow-free solid xform".into());
                     }
                     if !is_canonical_solid() {
@@ -2842,9 +2958,7 @@ fn read_layer(
                     if c.attribute("poincare3D").is_none() {
                         return Err("poincare3D parameters require a poincare3D variation".into());
                     }
-                    if !allow_solid_focus
-                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                    {
+                    if !shadow_free_solid {
                         return Err("poincare3D requires a shadow-free solid xform".into());
                     }
                     if !is_canonical_solid() {
@@ -2862,9 +2976,7 @@ fn read_layer(
                     if c.attribute("ovoid3d").is_none() {
                         return Err("ovoid3d parameters require an ovoid3d variation".into());
                     }
-                    if !allow_solid_focus
-                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                    {
+                    if !shadow_free_solid {
                         return Err("ovoid3d requires a shadow-free solid xform".into());
                     }
                     if !is_canonical_solid() {
@@ -2887,9 +2999,7 @@ fn read_layer(
                     if c.attribute("taurus").is_none() {
                         return Err("taurus parameters require a taurus variation".into());
                     }
-                    if !allow_solid_focus
-                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                    {
+                    if !shadow_free_solid {
                         return Err("taurus requires a shadow-free solid xform".into());
                     }
                     if !is_canonical_solid() {
@@ -2914,9 +3024,7 @@ fn read_layer(
                     if c.attribute("bubbleT3D").is_none() {
                         return Err("bubbleT3D parameters require a bubbleT3D variation".into());
                     }
-                    if !allow_solid_focus
-                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                    {
+                    if !shadow_free_solid {
                         return Err("bubbleT3D requires a shadow-free solid xform".into());
                     }
                     if !is_canonical_solid() {
@@ -2942,9 +3050,7 @@ fn read_layer(
                     if c.attribute("brownian_js").is_none() {
                         return Err("brownian_js parameters require a brownian_js variation".into());
                     }
-                    if !allow_solid_focus
-                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                    {
+                    if !shadow_free_solid {
                         return Err("brownian_js requires a shadow-free solid xform".into());
                     }
                     if !is_canonical_solid() {
@@ -2984,9 +3090,7 @@ fn read_layer(
                             "obj_mesh_wf parameters require an obj_mesh_wf variation".into()
                         );
                     }
-                    if !allow_solid_focus
-                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                    {
+                    if !shadow_free_solid {
                         return Err("obj_mesh_wf requires a shadow-free solid xform".into());
                     }
                     if !is_canonical_solid() {
@@ -3028,9 +3132,7 @@ fn read_layer(
                                 .into(),
                         );
                     }
-                    if !allow_solid_focus
-                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                    {
+                    if !shadow_free_solid {
                         return Err(
                             "obj_mesh_primitive_wf requires a shadow-free solid xform".into()
                         );
@@ -3082,9 +3184,7 @@ fn read_layer(
                             "parplot2d_wf parameters require a parplot2d_wf variation".into()
                         );
                     }
-                    if !allow_solid_focus
-                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                    {
+                    if !shadow_free_solid {
                         return Err("parplot2d_wf requires a shadow-free solid xform".into());
                     }
                     if !is_canonical_solid() {
@@ -3129,9 +3229,7 @@ fn read_layer(
                             "polarplot3d_wf parameters require a polarplot3d_wf variation".into(),
                         );
                     }
-                    if !allow_solid_focus
-                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                    {
+                    if !shadow_free_solid {
                         return Err("polarplot3d_wf requires a shadow-free solid xform".into());
                     }
                     if !is_canonical_solid() {
@@ -3174,9 +3272,7 @@ fn read_layer(
                     if c.attribute("yplot3d_wf").is_none() {
                         return Err("yplot3d_wf parameters require a yplot3d_wf variation".into());
                     }
-                    if !allow_solid_focus
-                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                    {
+                    if !shadow_free_solid {
                         return Err("yplot3d_wf requires a shadow-free solid xform".into());
                     }
                     if !is_canonical_solid() {
@@ -3206,9 +3302,7 @@ fn read_layer(
                     if c.attribute("waves2b").is_none() {
                         return Err("waves2b parameters require a waves2b variation".into());
                     }
-                    if !allow_solid_focus
-                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                    {
+                    if !shadow_free_solid {
                         return Err("waves2b requires a shadow-free solid xform".into());
                     }
                     if !is_canonical_solid() {
@@ -3272,9 +3366,7 @@ fn read_layer(
                                 "{var_name} parameters require a {var_name} variation"
                             ));
                         }
-                        if !allow_solid_focus
-                            || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                        {
+                        if !shadow_free_solid {
                             return Err(format!("{var_name} requires a shadow-free solid xform"));
                         }
                         if !is_canonical_solid() {
@@ -3290,15 +3382,47 @@ fn read_layer(
                 }
                 if matches!(
                     key,
+                    "subflame_wf"
+                        | "subflame_wf_fx_priority"
+                        | "subflame_wf_scale"
+                        | "subflame_wf_angle"
+                        | "subflame_wf_offset_x"
+                        | "subflame_wf_offset_y"
+                        | "subflame_wf_offset_z"
+                        | "subflame_wf_colorscale_z"
+                        | "subflame_wf_color_mode"
+                        | "subflame_wf_flame_is_sequence"
+                        | "subflame_wf_flame_sequence_start"
+                        | "subflame_wf_flame_sequence_end"
+                        | "subflame_wf_flame_sequence_repeat"
+                        | "subflame_wf_flame_sequence_digits"
+                        | "subflame_wf_flame"
+                        | "subflame_wf_flame_filename"
+                ) {
+                    if c.attribute("subflame_wf").is_none() {
+                        return Err("subflame_wf parameters require a subflame_wf variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("subflame_wf requires a shadow-free solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err(
+                            "subflame_wf requires canonical double-quoted attributes".into()
+                        );
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("subflame_wf does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
                     "blob3D" | "blob3D_fx_priority" | "blob3D_low" | "blob3D_high" | "blob3D_waves"
                 ) {
                     if c.attribute("blob3D").is_none() {
                         return Err("blob3D parameters require a blob3D variation".into());
                     }
-                    if !allow_solid_focus
-                        || is_final
-                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                    {
+                    if !shadow_free_solid || is_final {
                         return Err("blob3D requires a shadow-free solid xform".into());
                     }
                     if c.attribute("wfield_type").is_some() {
@@ -3318,10 +3442,7 @@ fn read_layer(
                     if c.attribute("auger").is_none() {
                         return Err("auger parameters require an auger variation".into());
                     }
-                    if !allow_solid_focus
-                        || is_final
-                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                    {
+                    if !shadow_free_solid || is_final {
                         return Err("auger requires a shadow-free solid xform".into());
                     }
                     let canonical = |a: roxmltree::Attribute<'_, '_>| {
@@ -3333,7 +3454,7 @@ fn read_layer(
                             && raw.ends_with('"')
                             && &raw[k.len() + 2..raw.len() - 1] == a.value()
                     };
-                    if !c.attributes().all(canonical) {
+                    if !in_subflame && !c.attributes().all(canonical) {
                         return Err("auger requires canonical double-quoted attributes".into());
                     }
                     if c.attribute("auger_fx_priority") != Some("-1") {
@@ -3505,7 +3626,7 @@ fn read_layer(
         }
         let symmetry = number(c, "symmetry", 0.)?;
         let diffuse_color = match c.attribute("color_type") {
-            None | Some("UNSET") => !is_final,
+            None | Some("UNSET") => in_subflame || !is_final,
             Some("DIFFUSION") => true,
             Some("NONE") => false,
             Some(mode) => return Err(format!("unsupported color_type: {mode}")),
@@ -3897,6 +4018,7 @@ fn read_layer(
             .collect();
         let mut variations = Vec::new();
         let mut plot_formulas = Vec::new();
+        let mut subflames = Vec::new();
         for attr in c.attributes() {
             let mut kind = match attr.name() {
                 "sattractor3D" => VariationKind::StrangeAttractor,
@@ -5312,6 +5434,56 @@ fn read_layer(
                     cy: number(c, "post_curl3D_cy", 0.0)?,
                     cz: number(c, "post_curl3D_cz", 0.0)?,
                 },
+                "subflame_wf" => {
+                    if let Some(raw_fn) = c.attribute("subflame_wf_flame_filename") {
+                        if !raw_fn.len().is_multiple_of(2)
+                            || !raw_fn.bytes().all(|b| b.is_ascii_hexdigit())
+                        {
+                            return Err("invalid subflame_wf_flame_filename hex".into());
+                        }
+                        if !raw_fn.is_empty() {
+                            return Err("unsupported non-empty subflame_wf_flame_filename".into());
+                        }
+                    }
+                    let ftoi = |raw: f64| (raw.abs() + 0.5).copysign(raw) as i32;
+                    let seq = ftoi(number(c, "subflame_wf_flame_is_sequence", 0.0)?).clamp(0, 2);
+                    if seq != 0 {
+                        return Err("unsupported subflame_wf_flame_is_sequence mode".into());
+                    }
+                    let _ = ftoi(number(c, "subflame_wf_flame_sequence_start", 1.0)?);
+                    let _ = ftoi(number(c, "subflame_wf_flame_sequence_end", 0.0)?);
+                    let _ = ftoi(number(c, "subflame_wf_flame_sequence_repeat", 1.0)?);
+                    let _ = ftoi(number(c, "subflame_wf_flame_sequence_digits", 4.0)?);
+                    let color_mode = ftoi(number(c, "subflame_wf_color_mode", -1.0)?).clamp(-2, 4);
+                    let direct_color = match color_mode {
+                        -1 => false,
+                        0 => true,
+                        _ => {
+                            return Err(format!("unsupported subflame_wf_color_mode: {color_mode}"))
+                        }
+                    };
+                    let raw_flame = c
+                        .attribute("subflame_wf_flame")
+                        .ok_or("subflame_wf requires non-empty inline subflame_wf_flame XML")?;
+                    let sub_plan = parse_subflame_xml(raw_flame, budget)?;
+                    let plan = subflames.len();
+                    subflames.push(sub_plan);
+                    let angle = number(c, "subflame_wf_angle", 0.0)?;
+                    let rad = angle * std::f64::consts::PI / 180.0;
+                    VariationKind::SubFlameWf {
+                        plan,
+                        scale: number(c, "subflame_wf_scale", 1.0)?,
+                        cosa: crate::fast_sin::cos(rad),
+                        sina: crate::fast_sin::sin(rad),
+                        offset: [
+                            number(c, "subflame_wf_offset_x", 0.0)?,
+                            number(c, "subflame_wf_offset_y", 0.0)?,
+                            number(c, "subflame_wf_offset_z", 0.0)?,
+                        ],
+                        colorscale_z: number(c, "subflame_wf_colorscale_z", 0.0)?,
+                        direct_color,
+                    }
+                }
                 "waves2b" => {
                     if c.attribute("waves2b_description").is_some_and(|raw| {
                         raw.len() % 2 != 0 || !raw.bytes().all(|b| b.is_ascii_hexdigit())
@@ -5508,9 +5680,7 @@ fn read_layer(
                         kind = VariationKind::PostWaves23D { freq, scale };
                     }
                     (VariationKind::Curl3D { cx, cy, cz }, Some(1)) => {
-                        if !allow_solid_focus
-                            || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
-                        {
+                        if !shadow_free_solid {
                             return Err("post curl3D requires a shadow-free solid xform".into());
                         }
                         if !is_canonical_solid() {
@@ -5604,8 +5774,7 @@ fn read_layer(
             is_canonical_solid() && canonical_chaos
         };
         let zero_weight_blur3d = !is_final
-            && allow_solid_focus
-            && matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+            && shadow_free_solid
             && c.attribute("wfield_type").is_none()
             && weight == 0.0
             && variations.len() == 1
@@ -5848,14 +6017,84 @@ fn read_layer(
                 .map(|_| read_attractor(c))
                 .transpose()?,
             plot_formulas,
+            subflames,
         });
     }
     let total = transforms.iter().map(|t| t.weight).sum::<f64>();
     if total <= 0. || !total.is_finite() {
         return Err("invalid total xform weight".into());
     }
-    let escape_work = |t: &Transform| -> i64 {
-        t.variations
+    // Include the 42-step warm-up triggered on nonfinite recovery (42 + 1 normal, or 42 + 1000
+    // when any transform in the sub-flame is Hidden or Stochastic).
+    fn subflame_step_multiplier(sf: &SubFlamePlan) -> usize {
+        if sf
+            .transforms
+            .iter()
+            .any(|t| !matches!(t.draw_mode, DrawMode::Normal))
+        {
+            1_042
+        } else {
+            43
+        }
+    }
+    fn subflame_reinit_fanout(sf: &SubFlamePlan) -> usize {
+        let child_reinit = sf
+            .transforms
+            .iter()
+            .chain(sf.final_transforms.iter())
+            .flat_map(|sub_t| sub_t.subflames.iter())
+            .fold(0usize, |acc, child| {
+                acc.saturating_add(subflame_reinit_fanout(child))
+            });
+        let warmup =
+            42usize.saturating_mul(sf.transforms.iter().map(step_fanout).max().unwrap_or(1));
+        child_reinit.saturating_add(warmup)
+    }
+    fn step_fanout(t: &Transform) -> usize {
+        t.subflames.iter().fold(1usize, |acc, sf| {
+            let child_reinit = sf
+                .transforms
+                .iter()
+                .chain(sf.final_transforms.iter())
+                .flat_map(|sub_t| sub_t.subflames.iter())
+                .fold(0usize, |a, child| {
+                    a.saturating_add(subflame_reinit_fanout(child))
+                });
+            let inner_ord = sf.transforms.iter().map(step_fanout).max().unwrap_or(1);
+            let inner_fin = sf
+                .final_transforms
+                .iter()
+                .map(step_fanout)
+                .fold(0usize, usize::saturating_add);
+            let inner = child_reinit
+                .saturating_add(subflame_step_multiplier(sf).saturating_mul(inner_ord))
+                .saturating_add(inner_fin);
+            acc.saturating_add(inner)
+        })
+    }
+    let worst_ordinary_fanout = transforms.iter().map(step_fanout).max().unwrap_or(1);
+    let total_final_fanout = final_transforms
+        .iter()
+        .map(step_fanout)
+        .fold(0usize, usize::saturating_add);
+    if worst_ordinary_fanout.saturating_add(total_final_fanout) > MAX_SUBFLAME_STEP_FANOUT {
+        return Err("unsupported scene subflame_wf step fanout budget".into());
+    }
+    fn subflame_reinit_escape(sf: &SubFlamePlan) -> i64 {
+        let child_reinit = sf
+            .transforms
+            .iter()
+            .chain(sf.final_transforms.iter())
+            .flat_map(|sub_t| sub_t.subflames.iter())
+            .fold(0i64, |acc, child| {
+                acc.saturating_add(subflame_reinit_escape(child))
+            });
+        let warmup = 42i64.saturating_mul(sf.transforms.iter().map(escape_work).max().unwrap_or(0));
+        child_reinit.saturating_add(warmup)
+    }
+    fn escape_work(t: &Transform) -> i64 {
+        let local = t
+            .variations
             .iter()
             .map(|v| match v.kind {
                 VariationKind::EscapeFract(ef) => {
@@ -5869,8 +6108,33 @@ fn read_layer(
                 }
                 _ => 0,
             })
-            .fold(0i64, i64::saturating_add)
-    };
+            .fold(0i64, i64::saturating_add);
+        let nested = t.subflames.iter().fold(0i64, |acc, sf| {
+            let child_reinit = sf
+                .transforms
+                .iter()
+                .chain(sf.final_transforms.iter())
+                .flat_map(|sub_t| sub_t.subflames.iter())
+                .fold(0i64, |a, child| {
+                    a.saturating_add(subflame_reinit_escape(child))
+                });
+            let mult = subflame_step_multiplier(sf) as i64;
+            let ord = sf
+                .transforms
+                .iter()
+                .map(escape_work)
+                .max()
+                .unwrap_or(0)
+                .saturating_mul(mult);
+            let fin = sf
+                .final_transforms
+                .iter()
+                .map(escape_work)
+                .fold(0i64, i64::saturating_add);
+            acc.saturating_add(child_reinit.saturating_add(ord).saturating_add(fin))
+        });
+        local.saturating_add(nested)
+    }
     let worst_ordinary_escape = transforms.iter().map(escape_work).max().unwrap_or(0);
     let total_final_escape = final_transforms
         .iter()
@@ -5879,24 +6143,34 @@ fn read_layer(
     if worst_ordinary_escape.saturating_add(total_final_escape) > 100_000 {
         return Err("unsupported scene escape fractal iteration budget".into());
     }
-    let brownian_segments = transforms
-        .iter()
-        .chain(final_transforms.iter())
-        .flat_map(|t| t.variations.iter())
-        .fold(0usize, |acc, v| match v.kind {
+    fn count_brownian_segments(t: &Transform) -> usize {
+        let local = t.variations.iter().fold(0usize, |acc, v| match v.kind {
             VariationKind::BrownianJs { level, .. } => {
                 acc.saturating_add(1usize << level.clamp(1, 15))
             }
             _ => acc,
         });
+        let nested = t.subflames.iter().fold(0usize, |acc, sf| {
+            sf.transforms
+                .iter()
+                .chain(sf.final_transforms.iter())
+                .fold(acc, |a, sub_t| {
+                    a.saturating_add(count_brownian_segments(sub_t))
+                })
+        });
+        local.saturating_add(nested)
+    }
+    let brownian_segments = transforms
+        .iter()
+        .chain(final_transforms.iter())
+        .fold(0usize, |acc, t| {
+            acc.saturating_add(count_brownian_segments(t))
+        });
     if brownian_segments > 65_536 {
         return Err("unsupported scene brownian_js segment budget".into());
     }
-    let subdivided_primitive_faces = transforms
-        .iter()
-        .chain(final_transforms.iter())
-        .flat_map(|t| t.variations.iter())
-        .fold(0usize, |acc, v| match v.kind {
+    fn count_subdiv_faces(t: &Transform) -> usize {
+        let local = t.variations.iter().fold(0usize, |acc, v| match v.kind {
             VariationKind::ObjMeshPrimitiveWf {
                 primitive,
                 subdiv_level,
@@ -5905,44 +6179,150 @@ fn read_layer(
                 let raw = crate::obj_mesh::primitive_raw_face_count(primitive)
                     .ok()
                     .flatten()
-                    .unwrap_or(0);
+                    .unwrap_or(12);
                 let factor = 1_usize << (2 * subdiv_level.clamp(0, 6) as u32);
                 acc.saturating_add(raw.saturating_mul(factor))
             }
             _ => acc,
         });
+        let nested = t.subflames.iter().fold(0usize, |acc, sf| {
+            sf.transforms
+                .iter()
+                .chain(sf.final_transforms.iter())
+                .fold(acc, |a, sub_t| a.saturating_add(count_subdiv_faces(sub_t)))
+        });
+        local.saturating_add(nested)
+    }
+    let subdivided_primitive_faces = transforms
+        .iter()
+        .chain(final_transforms.iter())
+        .fold(0usize, |acc, t| acc.saturating_add(count_subdiv_faces(t)));
     if subdivided_primitive_faces > crate::obj_mesh::MAX_SCENE_SUBDIV_FACES {
         return Err("unsupported scene obj_mesh_primitive_wf subdivided face budget".into());
+    }
+    fn count_subflame_retained_faces(t: &Transform, inside_subflame: bool) -> usize {
+        let local = if inside_subflame {
+            t.variations.iter().fold(0usize, |acc, v| match v.kind {
+                VariationKind::ObjMeshPrimitiveWf {
+                    primitive,
+                    subdiv_level,
+                    ..
+                } => {
+                    let raw = crate::obj_mesh::primitive_raw_face_count(primitive)
+                        .ok()
+                        .flatten()
+                        .unwrap_or(12);
+                    let factor = 1_usize << (2 * subdiv_level.clamp(0, 6) as u32);
+                    acc.saturating_add(raw.saturating_mul(factor))
+                }
+                VariationKind::ObjMeshWf { .. } => acc.saturating_add(12),
+                VariationKind::StrangeAttractor => {
+                    acc.saturating_add(SUBFLAME_ATTRACTOR_FACE_WEIGHT)
+                }
+                _ => acc,
+            })
+        } else {
+            0
+        };
+        let nested = t.subflames.iter().fold(0usize, |acc, sf| {
+            sf.transforms
+                .iter()
+                .chain(sf.final_transforms.iter())
+                .fold(acc, |a, sub_t| {
+                    a.saturating_add(count_subflame_retained_faces(sub_t, true))
+                })
+        });
+        local.saturating_add(nested)
+    }
+    let subflame_retained_faces = transforms
+        .iter()
+        .chain(final_transforms.iter())
+        .fold(0usize, |acc, t| {
+            acc.saturating_add(count_subflame_retained_faces(t, in_subflame))
+        });
+    if subflame_retained_faces > crate::obj_mesh::MAX_SCENE_SUBDIV_FACES {
+        return Err("unsupported scene subflame_wf retained mesh face budget".into());
+    }
+    fn count_smooth_work(t: &Transform) -> Result<usize, String> {
+        let mut total =
+            t.variations
+                .iter()
+                .try_fold(0usize, |acc, v| -> Result<usize, String> {
+                    match v.kind {
+                        VariationKind::ObjMeshPrimitiveWf {
+                            primitive,
+                            subdiv_level,
+                            subdiv_smooth_passes,
+                            ..
+                        } => Ok(
+                            acc.saturating_add(crate::obj_mesh::primitive_smooth_face_passes(
+                                primitive,
+                                subdiv_level,
+                                subdiv_smooth_passes,
+                            )?),
+                        ),
+                        _ => Ok(acc),
+                    }
+                })?;
+        for sf in &t.subflames {
+            for sub_t in sf.transforms.iter().chain(sf.final_transforms.iter()) {
+                total = total.saturating_add(count_smooth_work(sub_t)?);
+            }
+        }
+        Ok(total)
     }
     let primitive_smooth_work = transforms
         .iter()
         .chain(final_transforms.iter())
-        .flat_map(|t| t.variations.iter())
-        .try_fold(0usize, |acc, v| -> Result<usize, String> {
-            match v.kind {
-                VariationKind::ObjMeshPrimitiveWf {
-                    primitive,
-                    subdiv_level,
-                    subdiv_smooth_passes,
-                    ..
-                } => Ok(
-                    acc.saturating_add(crate::obj_mesh::primitive_smooth_face_passes(
-                        primitive,
-                        subdiv_level,
-                        subdiv_smooth_passes,
-                    )?),
-                ),
-                _ => Ok(acc),
-            }
+        .try_fold(0usize, |acc, t| {
+            Ok::<_, String>(acc.saturating_add(count_smooth_work(t)?))
         })?;
     if primitive_smooth_work > crate::obj_mesh::MAX_SCENE_SMOOTH_FACE_PASSES {
         return Err("unsupported scene obj_mesh_primitive_wf smoothing budget".into());
     }
-    let plot_ops = |t: &Transform| -> usize {
-        t.plot_formulas
+    fn subflame_reinit_plot_ops(sf: &SubFlamePlan) -> usize {
+        let child_reinit = sf
+            .transforms
             .iter()
-            .fold(0usize, |acc, f| acc.saturating_add(f.op_count()))
-    };
+            .chain(sf.final_transforms.iter())
+            .flat_map(|sub_t| sub_t.subflames.iter())
+            .fold(0usize, |acc, child| {
+                acc.saturating_add(subflame_reinit_plot_ops(child))
+            });
+        let warmup = 42usize.saturating_mul(sf.transforms.iter().map(plot_ops).max().unwrap_or(0));
+        child_reinit.saturating_add(warmup)
+    }
+    fn plot_ops(t: &Transform) -> usize {
+        let local = t
+            .plot_formulas
+            .iter()
+            .fold(0usize, |acc, f| acc.saturating_add(f.op_count()));
+        let nested = t.subflames.iter().fold(0usize, |acc, sf| {
+            let child_reinit = sf
+                .transforms
+                .iter()
+                .chain(sf.final_transforms.iter())
+                .flat_map(|sub_t| sub_t.subflames.iter())
+                .fold(0usize, |a, child| {
+                    a.saturating_add(subflame_reinit_plot_ops(child))
+                });
+            let mult = subflame_step_multiplier(sf);
+            let ord = sf
+                .transforms
+                .iter()
+                .map(plot_ops)
+                .max()
+                .unwrap_or(0)
+                .saturating_mul(mult);
+            let fin = sf
+                .final_transforms
+                .iter()
+                .map(plot_ops)
+                .fold(0usize, usize::saturating_add);
+            acc.saturating_add(child_reinit.saturating_add(ord).saturating_add(fin))
+        });
+        local.saturating_add(nested)
+    }
     let worst_ordinary_plot_ops = transforms.iter().map(plot_ops).max().unwrap_or(0);
     let total_final_plot_ops = final_transforms
         .iter()
@@ -5960,14 +6340,17 @@ fn read_layer(
                 .zip(row)
                 .map(|(target, multiplier)| target.weight * multiplier)
                 .sum::<f64>();
-            if !outgoing.is_finite() || (allow_solid_focus && outgoing == 0.0) {
+            if !outgoing.is_finite() || (!in_subflame && allow_solid_focus && outgoing == 0.0) {
                 return Err(format!(
                     "unsupported chaos row {index}: nonfinite weight or null solid transition"
                 ));
             }
         }
     }
-    let fallback_gradient_map = if let Some(path) = n.attribute("gradient_map") {
+    let fallback_gradient_map = if let Some(path) = (!in_subflame)
+        .then(|| n.attribute("gradient_map"))
+        .flatten()
+    {
         // On Linux a Windows absolute path without forward slashes is a single
         // relative filename. Do not silently substitute for a present resource.
         let bytes = path.as_bytes();
@@ -6004,16 +6387,24 @@ fn read_layer(
     Ok(Layer {
         weight,
         density,
-        smooth_gradient: match n.attribute("smooth_gradient") {
-            None | Some("0") => false,
-            Some("1") => true,
-            Some(_) => return Err("expected smooth_gradient 0 or 1".into()),
+        smooth_gradient: if in_subflame {
+            false
+        } else {
+            match n.attribute("smooth_gradient") {
+                None | Some("0") => false,
+                Some("1") => true,
+                Some(_) => return Err("expected smooth_gradient 0 or 1".into()),
+            }
         },
         fallback_gradient_map,
         transforms,
         final_transforms,
         background_transforms,
-        palette: palette.ok_or("missing palette")?,
+        palette: if in_subflame {
+            palette.unwrap_or([[0; 3]; 256])
+        } else {
+            palette.ok_or("missing palette")?
+        },
     })
 }
 fn read_background_transform(n: Element<'_, '_>) -> Result<BackgroundTransform, String> {
