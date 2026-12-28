@@ -382,6 +382,20 @@ impl VariationState {
     }
 }
 
+fn waves2b_delta(w: crate::scene::Waves2B, ax: f64, ay: f64) -> (f64, f64) {
+    let safediv = |q: f64, r: f64| if r < 1.0e-10 { 1.0 / r } else { q / r };
+    let sgn = |v: f64| if v < 0.0 { -1.0 } else { 1.0 };
+    let csx = safediv(w.unity, w.unity + ax * ax) * w.six + w.scaleinfx;
+    let csy = safediv(w.unity, w.unity + ay * ay) * w.siy + w.scaleinfy;
+    let wx = crate::fast_sin::sin(
+        sgn(ay) * crate::formula::fast_math_pow(ay.abs() + 1.0e-10, w.pwx) * w.freqx,
+    );
+    let wy = crate::fast_sin::sin(
+        sgn(ax) * crate::formula::fast_math_pow(ax.abs() + 1.0e-10, w.pwy) * w.freqy,
+    );
+    (ax + csx * wx, ay + csy * wy)
+}
+
 // Numerical Recipes Chebyshev fit, as evaluated by JWildfire MathLib.erf.
 fn xerf_component(value: f64, radius_sq: f64) -> f64 {
     if value.abs() >= 2.0 {
@@ -2728,6 +2742,117 @@ fn polarplot3d_and_yplot3d_pin_empty_formula_modes_and_bounds() {
     .is_err());
 }
 
+#[test]
+fn waves2b_pins_normal_post_safediv_sgn_and_preserve_z() {
+    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let run = |variations, input: [f64; 3], preserve_z| {
+        let xform = Transform {
+            draw_mode: DrawMode::Normal,
+            diffuse_color: false,
+            weight: 1.0,
+            chaos: None,
+            color: 0.0,
+            symmetry: 0.0,
+            affine: identity,
+            affine_yz_zx: [identity, identity],
+            post: [identity, identity, identity],
+            variations,
+            affine_weight: None,
+            simplex_amount: None,
+            cellular_color: None,
+            cubic_color: None,
+            attractor: None,
+            plot_formulas: Vec::new(),
+        };
+        let mut rng = Marsaglia::seeded(741103597);
+        let mut st = VariationState::new(&xform, &mut rng);
+        let mut pt = Point {
+            x: input[0],
+            y: input[1],
+            z: input[2],
+            color: 0.5,
+            palette_color: None,
+            material: 0.0,
+            hidden: false,
+        };
+        pt.apply(&xform, &mut rng, &mut st, preserve_z);
+        (pt.x, pt.y, pt.z)
+    };
+    let w = crate::scene::Waves2B {
+        freqx: 1.75,
+        freqy: 2.25,
+        pwx: 1.3,
+        pwy: -0.8,
+        six: 2.0 - 0.5,
+        scaleinfx: 0.5,
+        siy: 0.75 - 1.5,
+        scaleinfy: 1.5,
+        unity: 1.2,
+    };
+    // Match independent Java 9.20 reference bits (normal + preserve_z; note Point::apply starts var at 0).
+    let (nx, ny, nz) = run(
+        vec![crate::scene::Variation {
+            kind: VariationKind::Waves2B(w),
+            amount: 0.65,
+        }],
+        [0.4, -0.6, 1.5],
+        true,
+    );
+    assert_eq!((nx + 0.1).to_bits(), 0xbfe235d57d88ba5d, "waves2b normal x");
+    assert_eq!((ny - 0.2).to_bits(), 0xbff3092fd26d1af0, "waves2b normal y");
+    assert_eq!((nz + 0.3).to_bits(), 0x3ff4666666666667, "waves2b normal z");
+
+    // safediv branch (unity = -0.5 < 1e-10) + sgn(-0.0) == +1.0.
+    let w_safe = crate::scene::Waves2B {
+        freqx: 1.5,
+        freqy: 2.5,
+        pwx: 1.0,
+        pwy: 1.0,
+        six: 1.0,
+        scaleinfx: 1.0,
+        siy: -0.75,
+        scaleinfy: 1.5,
+        unity: -0.5,
+    };
+    let (sx, sy, sz) = run(
+        vec![crate::scene::Variation {
+            kind: VariationKind::Waves2B(w_safe),
+            amount: 0.5,
+        }],
+        [0.0, -0.0, 2.0],
+        true,
+    );
+    assert_eq!(
+        [sx.to_bits(), sy.to_bits(), sz.to_bits()],
+        [0xbdd49da7e361ce4c, 0x3df9c511dc3a41e0, 0x3ff0000000000000]
+    );
+
+    // Enforced post waves2b (priority 1) snapshots pVarTP before updating x/y/z and respects preserve_z.
+    let post_vars = || {
+        vec![
+            crate::scene::Variation {
+                kind: VariationKind::Linear3D,
+                amount: 0.5,
+            },
+            crate::scene::Variation {
+                kind: VariationKind::PostWaves2B(w),
+                amount: 0.65,
+            },
+        ]
+    };
+    let (px0, py0, pz0) = run(post_vars(), [0.8, -1.2, 3.0], false);
+    let (px1, py1, pz1) = run(post_vars(), [0.8, -1.2, 3.0], true);
+    assert_eq!(
+        (px0.to_bits(), py0.to_bits()),
+        (px1.to_bits(), py1.to_bits())
+    );
+    // Linear3D(0.5) turns [0.8, -1.2, 3.0] -> [0.4, -0.6, 1.5]; post waves2b adds (nx, ny, 0.65*1.5).
+    assert_eq!(px0.to_bits(), (0.4 + nx).to_bits());
+    assert_eq!(py0.to_bits(), (-0.6 + ny).to_bits());
+    assert_eq!(pz0.to_bits(), 1.5_f64.to_bits());
+    assert_eq!(pz1.to_bits(), (1.5_f64 + 0.65 * 1.5).to_bits());
+}
+
 impl Point {
     fn circlize(
         [x, y]: [f64; 2],
@@ -2924,6 +3049,7 @@ impl Point {
                 | VariationKind::PostSpherical
                 | VariationKind::PostInflateZ
                 | VariationKind::PostCurl3D { .. }
+                | VariationKind::PostWaves2B(_)
                 | VariationKind::PostPointSymmetry { .. } => continue,
                 VariationKind::StrangeAttractor => {
                     let [u, v, w] = t
@@ -4513,6 +4639,11 @@ impl Point {
                         z += amount * pz;
                     }
                 }
+                VariationKind::Waves2B(w) => {
+                    let (dx, dy) = waves2b_delta(w, ax, ay);
+                    x += amount * dx;
+                    y += amount * dy;
+                }
             }
             if preserve_z && variation.kind.has_conditional_z() {
                 z += amount * az;
@@ -4573,6 +4704,15 @@ impl Point {
                     x += r * (tx + cx * r2);
                     y += r * (ty - cy * r2);
                     z += r * (tz + cz * r2);
+                }
+                VariationKind::PostWaves2B(w) => {
+                    let (tx, ty, tz) = (x, y, z);
+                    let (dx, dy) = waves2b_delta(w, tx, ty);
+                    x += v.amount * dx;
+                    y += v.amount * dy;
+                    if preserve_z {
+                        z += v.amount * tz;
+                    }
                 }
                 VariationKind::PostPointSymmetry {
                     centre: [cx, cy],

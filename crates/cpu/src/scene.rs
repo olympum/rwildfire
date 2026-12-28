@@ -140,6 +140,19 @@ pub struct Waves22 {
     pub(crate) powers: [i32; 2],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Waves2B {
+    pub(crate) freqx: f64,
+    pub(crate) freqy: f64,
+    pub(crate) pwx: f64,
+    pub(crate) pwy: f64,
+    pub(crate) six: f64,
+    pub(crate) scaleinfx: f64,
+    pub(crate) siy: f64,
+    pub(crate) scaleinfy: f64,
+    pub(crate) unity: f64,
+}
+
 const WAVES22_PARAMS: &[&str] = &[
     "waves22_scalex",
     "waves22_scaley",
@@ -363,6 +376,7 @@ pub enum VariationKind {
     Xerf,
     Glynnia,
     Waves22(Waves22),
+    Waves2B(Waves2B),
     Waves3([f64; 6]),
     PreWaves22(Waves22),
     Waves2Radial {
@@ -470,6 +484,7 @@ pub enum VariationKind {
         cy: f64,
         cz: f64,
     },
+    PostWaves2B(Waves2B),
     PostPointSymmetry {
         centre: [f64; 2],
         order: usize,
@@ -698,6 +713,7 @@ impl VariationKind {
                 | Self::PostMirror { .. }
                 | Self::PostInflateZ
                 | Self::PostCurl3D { .. }
+                | Self::PostWaves2B(_)
                 | Self::PostSpherical
                 | Self::PostPointSymmetry { .. }
         )
@@ -732,6 +748,7 @@ impl VariationKind {
             | Self::Waves2Radial { .. }
             | Self::BWraps7 { .. }
             | Self::Waves22(_)
+            | Self::Waves2B(_)
             | Self::Waves3(_)
             | Self::Waves2 { .. }
             | Self::Square
@@ -770,6 +787,7 @@ impl VariationKind {
             | Self::PostMirror { .. }
             | Self::PostInflateZ
             | Self::PostCurl3D { .. }
+            | Self::PostWaves2B(_)
             | Self::PostSpherical
             | Self::PostPointSymmetry { .. }
             | Self::Blob3D { .. }
@@ -868,6 +886,7 @@ impl VariationKind {
             Self::PostSpherical => "post_spherical",
             Self::PostInflateZ => "inflateZ_1",
             Self::PostCurl3D { .. } => "curl3D",
+            Self::Waves2B(_) | Self::PostWaves2B(_) => "waves2b",
             Self::PostPointSymmetry { .. } => "post_point_symmetry_wf",
             Self::PreAuger { .. } => "auger",
             Self::Blob3D { .. } => "blob3D",
@@ -3121,6 +3140,38 @@ fn read_layer(
                 }
                 if matches!(
                     key,
+                    "waves2b"
+                        | "waves2b_fx_priority"
+                        | "waves2b_freqx"
+                        | "waves2b_freqy"
+                        | "waves2b_pwx"
+                        | "waves2b_pwy"
+                        | "waves2b_scalex"
+                        | "waves2b_scaleinfx"
+                        | "waves2b_scaley"
+                        | "waves2b_scaleinfy"
+                        | "waves2b_unity"
+                        | "waves2b_jacok"
+                        | "waves2b_description"
+                ) {
+                    if c.attribute("waves2b").is_none() {
+                        return Err("waves2b parameters require a waves2b variation".into());
+                    }
+                    if !allow_solid_focus
+                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                    {
+                        return Err("waves2b requires a shadow-free solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err("waves2b requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("waves2b does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
                     "blob3D" | "blob3D_fx_priority" | "blob3D_low" | "blob3D_high" | "blob3D_waves"
                 ) {
                     if c.attribute("blob3D").is_none() {
@@ -5099,6 +5150,36 @@ fn read_layer(
                     outer: number(c, "waves2_radial_w2r_distance", 10.0)?,
                 },
                 "waves22" => VariationKind::Waves22(read_waves22(c)?),
+                "waves2b" => {
+                    if c.attribute("waves2b_description").is_some_and(|raw| {
+                        raw.len() % 2 != 0 || !raw.bytes().all(|b| b.is_ascii_hexdigit())
+                    }) {
+                        return Err("invalid waves2b_description hex".into());
+                    }
+                    let pwx = number(c, "waves2b_pwx", 1.0)?.clamp(-10.0, 10.0);
+                    let pwy = number(c, "waves2b_pwy", 1.5)?.clamp(-10.0, 10.0);
+                    if pwx.abs() < 1.0e-4 || pwy.abs() < 1.0e-4 {
+                        return Err(
+                            "waves2b jacobi/bessel branches (|pw| < 1e-4) are unsupported".into(),
+                        );
+                    }
+                    let _ = number(c, "waves2b_jacok", 0.25)?.clamp(-1.0, 1.0);
+                    let scalex = number(c, "waves2b_scalex", 2.0)?;
+                    let scaleinfx = number(c, "waves2b_scaleinfx", 1.0)?;
+                    let scaley = number(c, "waves2b_scaley", 0.75)?;
+                    let scaleinfy = number(c, "waves2b_scaleinfy", 1.5)?;
+                    VariationKind::Waves2B(Waves2B {
+                        freqx: number(c, "waves2b_freqx", 1.5)?,
+                        freqy: number(c, "waves2b_freqy", 2.5)?,
+                        pwx,
+                        pwy,
+                        six: scalex - scaleinfx,
+                        scaleinfx,
+                        siy: scaley - scaleinfy,
+                        scaleinfy,
+                        unity: number(c, "waves2b_unity", 1.0)?,
+                    })
+                }
                 "waves3" => VariationKind::Waves3([
                     number(c, "waves3_scalex", 0.05)?,
                     number(c, "waves3_scaley", 0.05)?,
@@ -5256,6 +5337,9 @@ fn read_layer(
                     (VariationKind::Waves22(waves), Some(-1)) => {
                         kind = VariationKind::PreWaves22(waves);
                     }
+                    (VariationKind::Waves2B(waves), Some(1)) => {
+                        kind = VariationKind::PostWaves2B(waves);
+                    }
                     (VariationKind::Curl3D { cx, cy, cz }, Some(1)) => {
                         if !allow_solid_focus
                             || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
@@ -5318,6 +5402,7 @@ fn read_layer(
                             | VariationKind::PostMirror { .. }
                             | VariationKind::PostInflateZ
                             | VariationKind::PostCurl3D { .. }
+                            | VariationKind::PostWaves2B(_)
                             | VariationKind::PostSpherical
                             | VariationKind::PostPointSymmetry { .. }
                     )
@@ -5380,6 +5465,7 @@ fn read_layer(
                                 | VariationKind::PostMirror { .. }
                                 | VariationKind::PostInflateZ
                                 | VariationKind::PostCurl3D { .. }
+                                | VariationKind::PostWaves2B(_)
                                 | VariationKind::PostSpherical
                                 | VariationKind::PostPointSymmetry { .. }
                         )
