@@ -2932,6 +2932,116 @@ def check_solid(jdk, runtime_cp, work, export):
     print("solid waves2b: Rust matches Java across 4 positive controls "
           "(default, explicit OFF, enforced post priority 1, custom negative pwy+final); "
           "12 invalid/non-canonical controls rejected", flush=True)
+    # Small shadow-free solid variation batch: ztranslate, pre_blur3D, waves2_3D (prio 0 & 1),
+    # spherical3D_wf, waves3_wf, post_curl3D.
+    sb_default_text = unscaled_text.replace(
+        'linear3D="1"',
+        'pre_blur3D="0.12" linear3D="0.5" spherical3D_wf="0.45" ztranslate="0.25"',
+        1,
+    )
+    sb_explicit_off = explicit_off_text.replace(
+        'linear3D="1"',
+        'pre_blur3D="0.12" pre_blur3D_fx_priority="-1" linear3D="0.5" '
+        'spherical3D_wf="0.45" spherical3D_wf_fx_priority="0" spherical3D_wf_invert="0" '
+        'spherical3D_wf_exponent="2.0" ztranslate="0.25" ztranslate_fx_priority="0"',
+        1,
+    )
+    sb_waves3_postcurl = unscaled_text.replace(
+        'preserve_z="1"',
+        'preserve_z="0"',
+        1,
+    ).replace(
+        'linear3D="1"',
+        'linear3D="0.35" waves3_wf="0.65" waves3_wf_fx_priority="0" waves3_wf_scalex="0.4" '
+        'waves3_wf_scaley="-0.3" waves3_wf_freqx="2.2" waves3_wf_freqy="-1.8" '
+        'waves3_wf_use_cos_x="2" waves3_wf_use_cos_y="0.6" waves3_wf_dampx="0.25" waves3_wf_dampy="-0.15" '
+        'post_curl3D="0.6" post_curl3D_fx_priority="1" post_curl3D_cx="0.2" post_curl3D_cy="-0.35" post_curl3D_cz="0.45"',
+        1,
+    ).replace(
+        "</flame>",
+        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.5" linear3D_fx_priority="0" '
+        'waves3_wf="0.35" waves3_wf_fx_priority="0" post_curl3D="0.4" post_curl3D_fx_priority="1" '
+        'post_curl3D_cz="-0.5" coefs="1 0 0 1 0 0" />\n</flame>',
+        1,
+    )
+    sb_waves23d_sph_inv = unscaled_text.replace(
+        'linear3D="1"',
+        'spherical3D_wf="0.55" spherical3D_wf_invert="-1.6" spherical3D_wf_exponent="3.0" '
+        'waves2_3D="0.45" waves2_3D_fx_priority="0" waves2_3D_freq="2.8" waves2_3D_scale="0.75"',
+        1,
+    ).replace(
+        'bubble="0.25"',
+        'bubble="0.25" waves2_3D="0.35" waves2_3D_fx_priority="1" waves2_3D_freq="3.4" waves2_3D_scale="0.8" '
+        'post_curl3D="0.45" post_curl3D_fx_priority="1" post_curl3D_cz="-0.35"',
+        1,
+    )
+    sb_single_ztrans = unscaled_text.replace('linear3D="1"', 'linear3D="0.5" ztranslate="0.25"', 1)
+    if (sb_default_text == unscaled_text or sb_explicit_off == explicit_off_text
+            or sb_waves3_postcurl == unscaled_text or 'preserve_z="0"' not in sb_waves3_postcurl
+            or "<finalxform " not in sb_waves3_postcurl
+            or sb_waves23d_sph_inv == unscaled_text or sb_waves23d_sph_inv.count("waves2_3D=") != 2
+            or sb_single_ztrans == unscaled_text):
+        raise oracle.OracleError("missing synthetic small-batch fixture anchor")
+    sb_captures = {}
+    for sb_tag, sb_xml in (
+        ("sb-default", sb_default_text),
+        ("sb-explicit-off", sb_explicit_off),
+        ("sb-waves3-postcurl", sb_waves3_postcurl),
+        ("sb-waves23d-sph-inv", sb_waves23d_sph_inv),
+    ):
+        src = work / f"solid-{sb_tag}.flame"
+        src.write_text(sb_xml, encoding="utf-8")
+        exp = run(f"{sb_tag}-a", src)
+        if exp != run(f"{sb_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+            raise oracle.OracleError(f"{sb_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+        prefix = work / f"solid-{sb_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{sb_tag}: Rust solid raster or RGB differs from pinned Java")
+        sb_captures[sb_tag] = exp
+    if sb_captures["sb-default"] != sb_captures["sb-explicit-off"]:
+        raise oracle.OracleError("small-batch omitted vs explicit OFF must match identically")
+    for left, right, reason in (
+        ("sb-default", "sb-waves3-postcurl", "pre_blur3D+ztranslate+spherical3D_wf vs waves3_wf+post_curl3D"),
+        ("sb-default", "sb-waves23d-sph-inv", "default vs inverted spherical3D_wf + waves2_3D prio 0/1"),
+    ):
+        if any(a == b for a, b in zip(sb_captures[left], sb_captures[right])):
+            raise oracle.OracleError(f"small-batch {reason} must change raster and RGB")
+    for tag, invalid, diagnostic in (
+        ("preblur3d-prio", sb_explicit_off.replace('pre_blur3D_fx_priority="-1"', 'pre_blur3D_fx_priority="0"', 1),
+         b"unsupported pre_blur3D priority override"),
+        ("postcurl3d-prio", sb_waves3_postcurl.replace('post_curl3D_fx_priority="1"', 'post_curl3D_fx_priority="0"', 1),
+         b"unsupported post_curl3D priority override"),
+        ("waves23d-prio", sb_waves23d_sph_inv.replace('waves2_3D_fx_priority="0"', 'waves2_3D_fx_priority="-1"', 1),
+         b"unsupported waves2_3D priority override"),
+        ("ztranslate-prio", sb_explicit_off.replace('ztranslate_fx_priority="0"', 'ztranslate_fx_priority="1"', 1),
+         b"unsupported ztranslate priority override"),
+        ("spherical3dwf-prio", sb_explicit_off.replace('spherical3D_wf_fx_priority="0"', 'spherical3D_wf_fx_priority="1"', 1),
+         b"unsupported spherical3D_wf priority override"),
+        ("waves3wf-prio", sb_waves3_postcurl.replace('waves3_wf_fx_priority="0"', 'waves3_wf_fx_priority="1"', 1),
+         b"unsupported waves3_wf priority override"),
+        ("fast", sb_single_ztrans.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"ztranslate requires a shadow-free solid xform"),
+        ("weighted", sb_waves3_postcurl.replace('waves3_wf="0.65"', 'wfield_type="VALUE_NOISE" waves3_wf="0.65"', 1),
+         b"waves3_wf does not support weighting fields"),
+        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" post_curl3D_cz="0.5"', 1),
+         b"post_curl3D parameters require a post_curl3D variation"),
+        ("unknown-param", sb_waves23d_sph_inv.replace('waves2_3D="0.45"', 'waves2_3D="0.45" waves2_3D_bogus="1"', 1),
+         b"unsupported xform attribute: waves2_3D_bogus"),
+        ("non-canonical", sb_single_ztrans.replace('ztranslate="0.25"', "ztranslate='0.25'", 1),
+         b"ztranslate requires canonical double-quoted attributes"),
+        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'linear3D="0.75" ztranslate="0.25"', 1),
+         b"ztranslate requires a shadow-free solid xform"),
+    ):
+        source = work / f"solid-sb-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-sb-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"small-batch must reject unsupported {tag} before writing output")
+    print("solid small-batch (ztranslate, pre_blur3D, waves2_3D, spherical3D_wf, waves3_wf, post_curl3D): "
+          "Rust matches Java across 4 positive controls; 12 invalid/non-canonical controls rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):
