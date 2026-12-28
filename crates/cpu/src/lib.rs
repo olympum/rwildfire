@@ -14,6 +14,7 @@ mod fast_sin;
 mod fast_sqrt;
 mod fast_tan;
 mod filter;
+mod formula;
 mod java_log;
 mod marsaglia;
 mod obj_mesh;

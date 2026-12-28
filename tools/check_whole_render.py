@@ -2621,6 +2621,124 @@ def check_solid(jdk, runtime_cp, work, export):
     print("solid obj_mesh_primitive_wf: Rust matches Java across 5 positive controls "
           "(default ball, explicit OFF, gear15 distributeFaces, wedge subdiv=2+taubin, out-of-range fallback+final box); "
           "15 invalid/non-canonical controls rejected", flush=True)
+    # parplot2d_wf (safe MathLib formula evaluator + 47 presets) in shadow-free solids.
+    def hex_str(s):
+        return s.encode("utf-8").hex().upper()
+    pp_preset_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.35" parplot2d_wf="0.65" parplot2d_wf_preset_id="12" parplot2d_wf_use_preset="1" '
+        f'parplot2d_wf_xformula="{hex_str("legacy^ignored")}"',
+        1,
+    )
+    pp_explicit_off = explicit_off_text.replace(
+        'linear3D="1"',
+        'linear3D="0.35" parplot2d_wf="0.65" parplot2d_wf_fx_priority="0" '
+        'parplot2d_wf_preset_id="12" parplot2d_wf_direct_color="1" parplot2d_wf_color_mode="3" '
+        'parplot2d_wf_solid="1" parplot2d_wf_colormap_filename="" parplot2d_wf_displ_map_filename="" '
+        'parplot2d_wf_preset_id_reference="FF"',
+        1,
+    )
+    pp_custom_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.35" parplot2d_wf="0.65" parplot2d_wf_umin="-2.0" parplot2d_wf_umax="2.0" '
+        'parplot2d_wf_vmin="-3.141592653589793" parplot2d_wf_vmax="3.141592653589793" '
+        'parplot2d_wf_direct_color="1" parplot2d_wf_color_mode="1" parplot2d_wf_param_a="1.75" '
+        f'parplot2d_wf_xformula="{hex_str("u*cos(v)")}" '
+        f'parplot2d_wf_yformula="{hex_str("u*sin(v)")}" '
+        f'parplot2d_wf_zformula="{hex_str("exp(-u*u)*sin(param_a*pi*u) + pow(1.2, u)*0.1")}"',
+        1,
+    )
+    pp_solid0_final = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.35" parplot2d_wf="0.65" parplot2d_wf_preset_id="23" parplot2d_wf_solid="0" '
+        'parplot2d_wf_direct_color="1" parplot2d_wf_color_mode="2"',
+        1,
+    ).replace(
+        "</flame>",
+        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.6" linear3D_fx_priority="0" '
+        'parplot2d_wf="0.25" parplot2d_wf_preset_id="35" parplot2d_wf_param_a="3.0" '
+        'parplot2d_wf_direct_color="1" parplot2d_wf_color_mode="0" coefs="1 0 0 1 0 0" />\n</flame>',
+        1,
+    )
+    if (pp_preset_text == unscaled_text or pp_explicit_off == explicit_off_text
+            or pp_custom_text == unscaled_text or pp_solid0_final == unscaled_text):
+        raise oracle.OracleError("missing synthetic parplot2d_wf fixture anchor")
+    pp_captures = {}
+    for pp_tag, pp_xml in (
+        ("pp2d-preset", pp_preset_text),
+        ("pp2d-explicit-off", pp_explicit_off),
+        ("pp2d-custom-params", pp_custom_text),
+        ("pp2d-solid0-final", pp_solid0_final),
+    ):
+        src = work / f"solid-{pp_tag}.flame"
+        src.write_text(pp_xml, encoding="utf-8")
+        exp = run(f"{pp_tag}-a", src)
+        if exp != run(f"{pp_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+            raise oracle.OracleError(f"{pp_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+        prefix = work / f"solid-{pp_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{pp_tag}: Rust solid raster or RGB differs from pinned Java")
+        pp_captures[pp_tag] = exp
+    if pp_captures["pp2d-preset"] != pp_captures["pp2d-explicit-off"]:
+        raise oracle.OracleError("parplot2d_wf omitted vs explicit OFF must match identically")
+    for left, right, reason in (
+        ("pp2d-preset", "pp2d-custom-params", "preset 12 vs custom formula+param_a"),
+        ("pp2d-preset", "pp2d-solid0-final", "preset 12 vs solid=0 breather + final preset 35"),
+    ):
+        if any(a == b for a, b in zip(pp_captures[left], pp_captures[right])):
+            raise oracle.OracleError(f"parplot2d_wf {reason} must change raster and RGB")
+    pp_heavy_hex = hex_str("+".join(["sin(u)"] * 120))
+    pp_heavy_final = (
+        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" parplot2d_wf="1" '
+        'parplot2d_wf_umin="0" parplot2d_wf_umax="1" parplot2d_wf_vmin="0" parplot2d_wf_vmax="1" '
+        f'parplot2d_wf_xformula="{pp_heavy_hex}" parplot2d_wf_yformula="{pp_heavy_hex}" '
+        f'parplot2d_wf_zformula="{pp_heavy_hex}" coefs="1 0 0 1 0 0" />\n'
+    )
+    for tag, invalid, diagnostic in (
+        ("legacy-caret", pp_custom_text.replace(hex_str("u*cos(v)"), hex_str("sin(2*v)*(cos(u))^2"), 1),
+         b"unexpected trailing token in plot formula"),
+        ("inc-op", pp_custom_text.replace(hex_str("u*cos(v)"), hex_str("++u"), 1),
+         b"increment/decrement operators are not supported in plot formulas"),
+        ("unknown-fn", pp_custom_text.replace(hex_str("u*cos(v)"), hex_str("abs(u)"), 1),
+         b"unsupported plot formula function: abs"),
+        ("scene-ops", unscaled_text.replace("</flame>", pp_heavy_final * 3 + "</flame>", 1),
+         b"unsupported scene plot formula operation budget"),
+        ("missing-preset-bounds", unscaled_text.replace(
+            'linear3D="1"',
+            f'linear3D="0.35" parplot2d_wf="0.65" parplot2d_wf_xformula="{hex_str("u")}" '
+            f'parplot2d_wf_yformula="{hex_str("v")}" parplot2d_wf_zformula="{hex_str("0.0")}"', 1),
+         b"parplot2d_wf without preset_id requires explicit u/v bounds"),
+        ("missing-used-param", pp_custom_text.replace(' parplot2d_wf_param_a="1.75"', '', 1),
+         b"parplot2d_wf without preset_id requires explicit referenced params"),
+        ("bad-hex", pp_preset_text.replace(hex_str("legacy^ignored"), "F", 1),
+         b"invalid parplot2d_wf_xformula hex"),
+        ("nonempty-cmap", pp_preset_text.replace('parplot2d_wf="0.65"', 'parplot2d_wf="0.65" parplot2d_wf_colormap_filename="612E706E67"', 1),
+         b"unsupported non-empty parplot2d_wf_colormap_filename"),
+        ("nonempty-dmap", pp_preset_text.replace('parplot2d_wf="0.65"', 'parplot2d_wf="0.65" parplot2d_wf_displ_map_filename="612E706E67"', 1),
+         b"unsupported non-empty parplot2d_wf_displ_map_filename"),
+        ("prio", pp_explicit_off.replace('parplot2d_wf_fx_priority="0"', 'parplot2d_wf_fx_priority="1"', 1),
+         b"unsupported parplot2d_wf priority override"),
+        ("fast", pp_preset_text.replace('sld_render_enabled="1"',
+                                        'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"parplot2d_wf requires a shadow-free solid xform"),
+        ("weighted", pp_preset_text.replace('parplot2d_wf="0.65"', 'wfield_type="VALUE_NOISE" parplot2d_wf="0.65"', 1),
+         b"parplot2d_wf does not support weighting fields"),
+        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" parplot2d_wf_preset_id="12"', 1),
+         b"parplot2d_wf parameters require a parplot2d_wf variation"),
+        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'linear3D="0.75" parplot2d_wf="0.65" parplot2d_wf_preset_id="12"', 1),
+         b"parplot2d_wf requires a shadow-free solid xform"),
+    ):
+        source = work / f"solid-pp2d-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-pp2d-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"parplot2d_wf must reject unsupported {tag} before writing output")
+    print("solid parplot2d_wf: Rust matches Java across 4 positive controls "
+          "(preset 12+legacy override, explicit OFF, custom formula+param_a+pow, solid=0 breather+final preset 35); "
+          "14 invalid/non-canonical controls rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):
