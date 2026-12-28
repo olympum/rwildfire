@@ -218,3 +218,20 @@ fn write_stdout(text: &str) -> Result<(), String> {
 fn is_arg(argument: &OsStr, expected: &str) -> bool {
     argument == OsStr::new(expected)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finish_maps_ok_to_success_and_err_to_exit_code_2() {
+        assert_eq!(
+            format!("{:?}", finish(Ok(()))),
+            format!("{:?}", ExitCode::SUCCESS)
+        );
+        assert_eq!(
+            format!("{:?}", finish(Err("io error".to_owned()))),
+            format!("{:?}", ExitCode::from(2))
+        );
+    }
+}
