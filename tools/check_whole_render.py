@@ -2836,6 +2836,102 @@ def check_solid(jdk, runtime_cp, work, export):
     print("solid polarplot3d_wf/yplot3d_wf: Rust matches Java across 4 positive controls "
           "(polar spherical, polar cylindrical OFF, yplot preset OFF, yplot custom+final polar); "
           "10 invalid/non-canonical controls rejected", flush=True)
+    # waves2b (normal |pw| >= 1e-4, priority 0 and enforced post priority 1) in shadow-free solids.
+    w2b_default_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.35" waves2b="0.65"',
+        1,
+    )
+    w2b_explicit_off = explicit_off_text.replace(
+        'linear3D="1"',
+        'linear3D="0.35" waves2b="0.65" waves2b_fx_priority="0" waves2b_freqx="1.5" waves2b_freqy="2.5" '
+        'waves2b_pwx="1.0" waves2b_pwy="1.5" waves2b_scalex="2.0" waves2b_scaleinfx="1.0" '
+        'waves2b_scaley="0.75" waves2b_scaleinfy="1.5" waves2b_unity="1.0" waves2b_jacok="0.25" '
+        'waves2b_description="FF"',
+        1,
+    )
+    w2b_post_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.7" waves2b="0.35" waves2b_fx_priority="1" waves2b_pwx="1.0" waves2b_pwy="1.0" '
+        'waves2b_freqx="2.0" waves2b_freqy="1.5" waves2b_unity="1.0"',
+        1,
+    )
+    w2b_final_custom = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.4" waves2b="0.6" waves2b_pwx="1.25" waves2b_pwy="-0.75" waves2b_unity="10.5"',
+        1,
+    ).replace(
+        "</flame>",
+        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.5" linear3D_fx_priority="0" '
+        'waves2b="0.4" waves2b_fx_priority="0" waves2b_pwx="1.0" waves2b_pwy="1.0" '
+        'coefs="1 0 0 1 0 0" />\n</flame>',
+        1,
+    )
+    if (w2b_default_text == unscaled_text or w2b_explicit_off == explicit_off_text
+            or w2b_post_text == unscaled_text or w2b_final_custom == unscaled_text
+            or "<finalxform " not in w2b_final_custom):
+        raise oracle.OracleError("missing synthetic waves2b fixture anchor")
+    w2b_captures = {}
+    for w2b_tag, w2b_xml in (
+        ("w2b-default", w2b_default_text),
+        ("w2b-explicit-off", w2b_explicit_off),
+        ("w2b-post", w2b_post_text),
+        ("w2b-final-custom", w2b_final_custom),
+    ):
+        src = work / f"solid-{w2b_tag}.flame"
+        src.write_text(w2b_xml, encoding="utf-8")
+        exp = run(f"{w2b_tag}-a", src)
+        if exp != run(f"{w2b_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+            raise oracle.OracleError(f"{w2b_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+        prefix = work / f"solid-{w2b_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{w2b_tag}: Rust solid raster or RGB differs from pinned Java")
+        w2b_captures[w2b_tag] = exp
+    if w2b_captures["w2b-default"] != w2b_captures["w2b-explicit-off"]:
+        raise oracle.OracleError("waves2b omitted vs explicit OFF must match identically")
+    for left, right, reason in (
+        ("w2b-default", "w2b-post", "normal vs enforced post priority 1"),
+        ("w2b-default", "w2b-final-custom", "default vs custom negative pwy + final"),
+    ):
+        if any(a == b for a, b in zip(w2b_captures[left], w2b_captures[right])):
+            raise oracle.OracleError(f"waves2b {reason} must change raster and RGB")
+    for tag, invalid, diagnostic in (
+        ("jacobi-x", w2b_default_text.replace('waves2b="0.65"', 'waves2b="0.65" waves2b_pwx="0"', 1),
+         b"waves2b jacobi/bessel branches (|pw| < 1e-4) are unsupported"),
+        ("bessel-x", w2b_default_text.replace('waves2b="0.65"', 'waves2b="0.65" waves2b_pwx="-1e-5"', 1),
+         b"waves2b jacobi/bessel branches (|pw| < 1e-4) are unsupported"),
+        ("jacobi-y", w2b_default_text.replace('waves2b="0.65"', 'waves2b="0.65" waves2b_pwy="5e-5"', 1),
+         b"waves2b jacobi/bessel branches (|pw| < 1e-4) are unsupported"),
+        ("bessel-y", w2b_default_text.replace('waves2b="0.65"', 'waves2b="0.65" waves2b_pwy="-5e-5"', 1),
+         b"waves2b jacobi/bessel branches (|pw| < 1e-4) are unsupported"),
+        ("bad-desc", w2b_explicit_off.replace('waves2b_description="FF"', 'waves2b_description="F"', 1),
+         b"invalid waves2b_description hex"),
+        ("bad-prio", w2b_explicit_off.replace('waves2b_fx_priority="0"', 'waves2b_fx_priority="-1"', 1),
+         b"unsupported waves2b priority override"),
+        ("fast", w2b_default_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"waves2b requires a shadow-free solid xform"),
+        ("weighted", w2b_default_text.replace('waves2b="0.65"', 'wfield_type="VALUE_NOISE" waves2b="0.65"', 1),
+         b"waves2b does not support weighting fields"),
+        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" waves2b_freqx="2"', 1),
+         b"waves2b parameters require a waves2b variation"),
+        ("unknown-param", w2b_default_text.replace('waves2b="0.65"', 'waves2b="0.65" waves2b_bogus="1"', 1),
+         b"unsupported xform attribute: waves2b_bogus"),
+        ("non-canonical", w2b_default_text.replace('waves2b="0.65"', "waves2b='0.65'", 1),
+         b"waves2b requires canonical double-quoted attributes"),
+        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'linear3D="0.75" waves2b="0.65"', 1),
+         b"waves2b requires a shadow-free solid xform"),
+    ):
+        source = work / f"solid-w2b-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-w2b-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"waves2b must reject unsupported {tag} before writing output")
+    print("solid waves2b: Rust matches Java across 4 positive controls "
+          "(default, explicit OFF, enforced post priority 1, custom negative pwy+final); "
+          "12 invalid/non-canonical controls rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):
