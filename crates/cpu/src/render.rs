@@ -265,6 +265,7 @@ struct VariationState {
     radial_blur: Option<BlurState<4>>,
     nblur: Option<NBlurGeometry>,
     pre_blur: Option<BlurState<6>>,
+    pre_blur3d: Vec<(usize, BlurState<6>)>,
     post_point_symmetry: Vec<(usize, Vec<[f64; 2]>)>,
     brownian_js: Vec<(usize, BrownianCanvas)>,
     obj_meshes: Vec<(usize, crate::obj_mesh::ObjMesh)>,
@@ -307,6 +308,7 @@ impl VariationState {
                 }
                 VariationKind::RadialBlur { .. } => state.radial_blur = Some(BlurState::new(rng)),
                 VariationKind::PreBlur => state.pre_blur = Some(BlurState::new(rng)),
+                VariationKind::PreBlur3D => state.pre_blur3d.push((index, BlurState::new(rng))),
                 VariationKind::PostPointSymmetry { order, .. } => {
                     let order = order.max(1);
                     let da = std::f64::consts::TAU / order as f64;
@@ -2853,6 +2855,255 @@ fn waves2b_pins_normal_post_safediv_sgn_and_preserve_z() {
     assert_eq!(pz1.to_bits(), (1.5_f64 + 0.65 * 1.5).to_bits());
 }
 
+#[test]
+fn small_solid_batch_pins_java_reference_bits() {
+    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let make_xform = |variations| Transform {
+        draw_mode: DrawMode::Normal,
+        diffuse_color: false,
+        weight: 1.0,
+        chaos: None,
+        color: 0.0,
+        symmetry: 0.0,
+        affine: identity,
+        affine_yz_zx: [identity, identity],
+        post: [identity, identity, identity],
+        variations,
+        affine_weight: None,
+        simplex_amount: None,
+        cellular_color: None,
+        cubic_color: None,
+        attractor: None,
+        plot_formulas: Vec::new(),
+    };
+    let run_once = |variations, input: [f64; 3], preserve_z| {
+        let xform = make_xform(variations);
+        let mut rng = Marsaglia::seeded(741103597);
+        let mut st = VariationState::new(&xform, &mut rng);
+        let mut pt = Point {
+            x: input[0],
+            y: input[1],
+            z: input[2],
+            color: 0.5,
+            palette_color: None,
+            material: 0.0,
+            hidden: false,
+        };
+        pt.apply(&xform, &mut rng, &mut st, preserve_z);
+        [pt.x.to_bits(), pt.y.to_bits(), pt.z.to_bits()]
+    };
+
+    // 1. spherical3D_wf non-regular exponent + inverted (invert=2 -> subtract).
+    assert_eq!(
+        run_once(
+            vec![crate::scene::Variation {
+                kind: VariationKind::Spherical3DWf {
+                    invert: true,
+                    exponent: 3.5,
+                    regular_form: false,
+                },
+                amount: 0.75,
+            }],
+            [0.4, -0.6, 0.8],
+            false,
+        ),
+        [0xbfcd9dc11c6b74df, 0x3fd63650d55097a7, 0xbfdd9dc11c6b74df]
+    );
+
+    // 2. waves3_wf sin/cos + exp damping + preserve_z (true vs false).
+    let w3_var = || {
+        vec![crate::scene::Variation {
+            kind: VariationKind::Waves3Wf(crate::scene::Waves3Wf {
+                scalex: 0.4,
+                scaley: -0.3,
+                freqx: 2.1,
+                freqy: -1.7,
+                use_cos_x: false,
+                use_cos_y: true,
+                damping_x: crate::fast_ejulia::exp(0.35),
+                damping_y: crate::fast_ejulia::exp(-0.25),
+            }),
+            amount: 0.6,
+        }]
+    };
+    let w3_pz1 = run_once(w3_var(), [0.4, -0.6, 0.8], true);
+    let w3_pz0 = run_once(w3_var(), [0.4, -0.6, 0.8], false);
+    assert_eq!(
+        w3_pz1,
+        [0x3fe8eaeb50d93800, 0xbfd62b0e42313df9, 0x3fdeb851eb851eb8]
+    );
+    assert_eq!(w3_pz0, [w3_pz1[0], w3_pz1[1], 0.0_f64.to_bits()]);
+
+    // 3. waves2_3D normal + enforced post (priority 1).
+    let w23_bits = run_once(
+        vec![crate::scene::Variation {
+            kind: VariationKind::Waves23D {
+                freq: 3.2,
+                scale: 0.85,
+            },
+            amount: 0.55,
+        }],
+        [0.4, -0.6, 0.8],
+        false,
+    );
+    assert_eq!(
+        w23_bits,
+        [0xbfcc1181b05ab950, 0x3fbe2ce2f62c6d08, 0x3fd2bf87f8a2bcf5]
+    );
+    let post_w23 = run_once(
+        vec![
+            crate::scene::Variation {
+                kind: VariationKind::Linear3D,
+                amount: 1.0,
+            },
+            crate::scene::Variation {
+                kind: VariationKind::PostWaves23D {
+                    freq: 3.2,
+                    scale: 0.85,
+                },
+                amount: 0.55,
+            },
+        ],
+        [0.4, -0.6, 0.8],
+        false,
+    );
+    assert_eq!(
+        post_w23,
+        [
+            (0.4 + f64::from_bits(w23_bits[0])).to_bits(),
+            (-0.6 + f64::from_bits(w23_bits[1])).to_bits(),
+            (0.8 + f64::from_bits(w23_bits[2])).to_bits(),
+        ]
+    );
+
+    // 4. post_curl3D replaces pVarTP with amount-scaled coefficients and -c2y sign.
+    assert_eq!(
+        run_once(
+            vec![
+                crate::scene::Variation {
+                    kind: VariationKind::Linear3D,
+                    amount: 1.0,
+                },
+                crate::scene::Variation {
+                    kind: VariationKind::NativePostCurl3D {
+                        cx: 0.3,
+                        cy: -0.4,
+                        cz: 0.5,
+                    },
+                    amount: 0.7,
+                },
+            ],
+            [0.4, -0.6, 0.8],
+            false,
+        ),
+        [0x3fd892dc9917cb77, 0xbfe1a7b9611a7b96, 0x3fe7060475a91171]
+    );
+
+    // 5. pre_blur3D 4 consecutive steps from seed 741103597 (pins the Java & 5 slot mask).
+    let pb_xform = make_xform(vec![
+        crate::scene::Variation {
+            kind: VariationKind::PreBlur3D,
+            amount: 0.5,
+        },
+        crate::scene::Variation {
+            kind: VariationKind::Linear3D,
+            amount: 1.0,
+        },
+    ]);
+    let mut rng = Marsaglia::seeded(741103597);
+    let mut st = VariationState::new(&pb_xform, &mut rng);
+    let mut pt = Point {
+        x: 0.25,
+        y: -0.5,
+        z: 0.75,
+        color: 0.5,
+        palette_color: None,
+        material: 0.0,
+        hidden: false,
+    };
+    for _ in 0..4 {
+        pt.apply(&pb_xform, &mut rng, &mut st, false);
+    }
+    assert_eq!(
+        [pt.x.to_bits(), pt.y.to_bits(), pt.z.to_bits()],
+        [0x3fe7faed6a07a3cd, 0xbfe304735e492075, 0x3fd08b76c6f201d2]
+    );
+
+    // 6. ztranslate adds amount to z regardless of preserve_z.
+    assert_eq!(
+        run_once(
+            vec![crate::scene::Variation {
+                kind: VariationKind::ZTranslate,
+                amount: -1.25,
+            }],
+            [0.4, -0.6, 0.8],
+            false,
+        ),
+        [0.0_f64.to_bits(), 0.0_f64.to_bits(), (-1.25_f64).to_bits()]
+    );
+
+    // 7. Tools.FTOI flag rounding and independent per-instance PreBlur3D buffers.
+    let xml = include_str!("../../../fixtures/solid-waves22.flame")
+        .replace(" sld_render_shadow_type=\"FAST\"", "")
+        .replace(
+            "linear3D=\"1\"",
+            "spherical3D_wf=\"0.5\" spherical3D_wf_invert=\"-1.6\" spherical3D_wf_exponent=\"2.000000005\" waves3_wf=\"0.5\" waves3_wf_use_cos_x=\"2\" waves3_wf_use_cos_y=\"0.6\" waves3_wf_dampx=\"1e-9\"",
+        );
+    let doc = roxmltree::Document::parse(&xml).expect("valid xml");
+    let parsed = crate::scene::parse_still_root(
+        doc.root_element(),
+        crate::scene::StillContract::LINUX_CORPUS,
+        true,
+        |k, _| k.starts_with("sld_"),
+    )
+    .expect("valid solid small-batch xml");
+    let vars = &parsed.layers[0]
+        .transforms
+        .iter()
+        .find(|t| {
+            t.variations
+                .iter()
+                .any(|v| matches!(v.kind, VariationKind::Spherical3DWf { .. }))
+        })
+        .expect("transform with spherical3D_wf")
+        .variations;
+    assert!(matches!(
+        vars[0].kind,
+        VariationKind::Spherical3DWf {
+            invert: true,
+            regular_form: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        vars[1].kind,
+        VariationKind::Waves3Wf(crate::scene::Waves3Wf {
+            use_cos_x: false,
+            use_cos_y: true,
+            damping_x,
+            ..
+        }) if damping_x == 1.0
+    ));
+    let two_pb = make_xform(vec![
+        crate::scene::Variation {
+            kind: VariationKind::PreBlur3D,
+            amount: 0.4,
+        },
+        crate::scene::Variation {
+            kind: VariationKind::PreBlur3D,
+            amount: 0.3,
+        },
+        crate::scene::Variation {
+            kind: VariationKind::Linear3D,
+            amount: 1.0,
+        },
+    ]);
+    let mut rng_two = Marsaglia::seeded(741103597);
+    let st_two = VariationState::new(&two_pb, &mut rng_two);
+    assert_eq!(st_two.pre_blur3d.len(), 2);
+    assert_ne!(st_two.pre_blur3d[0].1.draws, st_two.pre_blur3d[1].1.draws);
+}
+
 impl Point {
     fn circlize(
         [x, y]: [f64; 2],
@@ -2917,7 +3168,7 @@ impl Point {
             })
         });
         // Pre-stage order also determines which variation consumes the next draw.
-        for v in &t.variations {
+        for (index, v) in t.variations.iter().enumerate() {
             match v.kind {
                 VariationKind::PrePostCirclize {
                     sides,
@@ -2986,6 +3237,27 @@ impl Point {
                     ax += radius * crate::fast_sin::cos(angle);
                     ay += radius * crate::fast_sin::sin(angle);
                 }
+                VariationKind::PreBlur3D => {
+                    let (_, state) = variation_state
+                        .pre_blur3d
+                        .iter_mut()
+                        .find(|(i, _)| *i == index)
+                        .expect("initialized pre_blur3D state");
+                    let azimuth = rng.next() * 2.0 * std::f64::consts::PI;
+                    let sina = crate::fast_sin::sin(azimuth);
+                    let cosa = crate::fast_sin::cos(azimuth);
+                    let [a, b, c, d, e, f] = state.draws;
+                    let radius = v.amount * (a + b + c + d + e + f - 3.0);
+                    state.draws[state.index] = rng.next();
+                    // The Java mask visits only slots 0 and 1, not all six.
+                    state.index = (state.index + 1) & 5;
+                    let polar = rng.next() * std::f64::consts::PI;
+                    let sinb = crate::fast_sin::sin(polar);
+                    let cosb = crate::fast_sin::cos(polar);
+                    ax += radius * sinb * cosa;
+                    ay += radius * sinb * sina;
+                    az += radius * cosb;
+                }
                 VariationKind::Crop {
                     post: false,
                     bounds,
@@ -3033,6 +3305,7 @@ impl Point {
             }
             match variation.kind {
                 VariationKind::PreBlur
+                | VariationKind::PreBlur3D
                 | VariationKind::PreWaves22(_)
                 | VariationKind::PreCurl { .. }
                 | VariationKind::PreSpherical
@@ -3049,7 +3322,9 @@ impl Point {
                 | VariationKind::PostSpherical
                 | VariationKind::PostInflateZ
                 | VariationKind::PostCurl3D { .. }
+                | VariationKind::NativePostCurl3D { .. }
                 | VariationKind::PostWaves2B(_)
+                | VariationKind::PostWaves23D { .. }
                 | VariationKind::PostPointSymmetry { .. } => continue,
                 VariationKind::StrangeAttractor => {
                     let [u, v, w] = t
@@ -4644,6 +4919,50 @@ impl Point {
                     x += amount * dx;
                     y += amount * dy;
                 }
+                VariationKind::Waves23D { freq, scale } => {
+                    let avgxy = (ax + ay) / 2.0;
+                    x += amount * (ax + scale * crate::fast_sin::sin(ay * freq));
+                    y += amount * (ay + scale * crate::fast_sin::sin(ax * freq));
+                    z += amount * (az + scale * crate::fast_sin::sin(avgxy * freq));
+                }
+                VariationKind::Waves3Wf(w) => {
+                    let tx = if w.use_cos_x {
+                        crate::fast_sin::cos(ay * w.freqx)
+                    } else {
+                        crate::fast_sin::sin(ay * w.freqx)
+                    };
+                    x += amount * (ax + w.damping_x * w.scalex * tx * tx) * w.damping_x;
+                    let ty = if w.use_cos_y {
+                        crate::fast_sin::cos(ax * w.freqy)
+                    } else {
+                        crate::fast_sin::sin(ax * w.freqy)
+                    };
+                    y += amount * (ay + w.damping_y * w.scaley * ty * ty) * w.damping_y;
+                }
+                VariationKind::Spherical3DWf {
+                    invert,
+                    exponent,
+                    regular_form,
+                } => {
+                    let r2 = ax * ax + ay * ay + az * az + 1.0e-300;
+                    let r = if regular_form {
+                        amount / r2
+                    } else {
+                        amount / crate::formula::fast_math_pow(r2, exponent / 2.0)
+                    };
+                    if !invert {
+                        x += ax * r;
+                        y += ay * r;
+                        z += az * r;
+                    } else {
+                        x -= ax * r;
+                        y -= ay * r;
+                        z -= az * r;
+                    }
+                }
+                VariationKind::ZTranslate => {
+                    z += amount;
+                }
             }
             if preserve_z && variation.kind.has_conditional_z() {
                 z += amount * az;
@@ -4713,6 +5032,27 @@ impl Point {
                     if preserve_z {
                         z += v.amount * tz;
                     }
+                }
+                VariationKind::PostWaves23D { freq, scale } => {
+                    let (tx, ty, tz) = (x, y, z);
+                    let avgxy = (tx + ty) / 2.0;
+                    x += v.amount * (tx + scale * crate::fast_sin::sin(ty * freq));
+                    y += v.amount * (ty + scale * crate::fast_sin::sin(tx * freq));
+                    z += v.amount * (tz + scale * crate::fast_sin::sin(avgxy * freq));
+                }
+                VariationKind::NativePostCurl3D { cx, cy, cz } => {
+                    let c_x = v.amount * cx;
+                    let c_y = v.amount * cy;
+                    let c_z = v.amount * cz;
+                    let c2x = 2.0 * c_x;
+                    let c2y = 2.0 * c_y;
+                    let c2z = 2.0 * c_z;
+                    let c_2 = c_x * c_x + c_y * c_y + c_z * c_z;
+                    let r2 = x * x + y * y + z * z;
+                    let r = 1.0 / (r2 * c_2 + c2x * x - c2y * y + c2z * z + 1.0);
+                    x = r * (x + c_x * r2);
+                    y = r * (y + c_y * r2);
+                    z = r * (z + c_z * r2);
                 }
                 VariationKind::PostPointSymmetry {
                     centre: [cx, cy],
