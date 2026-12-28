@@ -244,6 +244,7 @@ pub struct Variation {
 pub enum EscapeFractKind {
     Julia { power: i32, xseed: f64, yseed: f64 },
     Dragon { xseed: f64, yseed: f64 },
+    Pearls { xseed: f64, yseed: f64 },
 }
 
 #[derive(Clone, Copy)]
@@ -463,6 +464,11 @@ pub enum VariationKind {
     },
     PostSpherical,
     PostInflateZ,
+    PostCurl3D {
+        cx: f64,
+        cy: f64,
+        cz: f64,
+    },
     PostPointSymmetry {
         centre: [f64; 2],
         order: usize,
@@ -584,6 +590,7 @@ impl VariationKind {
                 | Self::PostCircleCrop { .. }
                 | Self::PostMirror { .. }
                 | Self::PostInflateZ
+                | Self::PostCurl3D { .. }
                 | Self::PostSpherical
                 | Self::PostPointSymmetry { .. }
         )
@@ -654,6 +661,7 @@ impl VariationKind {
             | Self::PostCircleCrop { .. }
             | Self::PostMirror { .. }
             | Self::PostInflateZ
+            | Self::PostCurl3D { .. }
             | Self::PostSpherical
             | Self::PostPointSymmetry { .. }
             | Self::Blob3D { .. }
@@ -741,6 +749,7 @@ impl VariationKind {
             Self::PostMirror { .. } => "post_mirror_wf",
             Self::PostSpherical => "post_spherical",
             Self::PostInflateZ => "inflateZ_1",
+            Self::PostCurl3D { .. } => "curl3D",
             Self::PostPointSymmetry { .. } => "post_point_symmetry_wf",
             Self::PreAuger { .. } => "auger",
             Self::Blob3D { .. } => "blob3D",
@@ -751,6 +760,7 @@ impl VariationKind {
             Self::EscapeFract(f) => match f.kind {
                 EscapeFractKind::Julia { .. } => "fract_julia_wf",
                 EscapeFractKind::Dragon { .. } => "fract_dragon_wf",
+                EscapeFractKind::Pearls { .. } => "fract_pearls_wf",
             },
             Self::Separation { .. } => "separation",
             Self::Fan2 { .. } => "fan2",
@@ -1846,6 +1856,9 @@ fn canonical_solid_xml(n: Element<'_, '_>) -> bool {
             return false;
         }
         let range = elem.range();
+        if range.start > 0 && text.as_bytes()[range.start - 1] == b'>' {
+            return false;
+        }
         let raw = &text[range.clone()];
         let tag = elem.tag_name().name();
         let Some(after_tag) = raw.strip_prefix('<').and_then(|s| s.strip_prefix(tag)) else {
@@ -2543,6 +2556,52 @@ fn read_layer(
                     }
                     if c.attribute("wfield_type").is_some() {
                         return Err("fract_dragon_wf does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "fract_pearls_wf"
+                        | "fract_pearls_wf_fx_priority"
+                        | "fract_pearls_wf_xseed"
+                        | "fract_pearls_wf_yseed"
+                        | "fract_pearls_wf_max_iter"
+                        | "fract_pearls_wf_xmin"
+                        | "fract_pearls_wf_xmax"
+                        | "fract_pearls_wf_ymin"
+                        | "fract_pearls_wf_ymax"
+                        | "fract_pearls_wf_buddhabrot_mode"
+                        | "fract_pearls_wf_buddhabrot_min_iter"
+                        | "fract_pearls_wf_direct_color"
+                        | "fract_pearls_wf_scalez"
+                        | "fract_pearls_wf_clip_iter_min"
+                        | "fract_pearls_wf_clip_iter_max"
+                        | "fract_pearls_wf_max_clip_iter"
+                        | "fract_pearls_wf_scale"
+                        | "fract_pearls_wf_offsetx"
+                        | "fract_pearls_wf_offsety"
+                        | "fract_pearls_wf_offsetz"
+                        | "fract_pearls_wf_z_fill"
+                        | "fract_pearls_wf_z_logscale"
+                        | "fract_pearls_wf_color_only"
+                ) {
+                    if c.attribute("fract_pearls_wf").is_none() {
+                        return Err(
+                            "fract_pearls_wf parameters require a fract_pearls_wf variation".into(),
+                        );
+                    }
+                    if !allow_solid_focus
+                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                    {
+                        return Err("fract_pearls_wf requires a shadow-free solid xform".into());
+                    }
+                    if !canonical_solid_xml(n) {
+                        return Err(
+                            "fract_pearls_wf requires canonical double-quoted attributes".into(),
+                        );
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("fract_pearls_wf does not support weighting fields".into());
                     }
                     return Ok(true);
                 }
@@ -3480,7 +3539,7 @@ fn read_layer(
                         corner_rotation,
                     }
                 }
-                name @ ("fract_julia_wf" | "fract_dragon_wf") => {
+                name @ ("fract_julia_wf" | "fract_dragon_wf" | "fract_pearls_wf") => {
                     let ftoi = |val: f64| -> i32 {
                         if val > 0.0 {
                             (val + 0.5) as i32
@@ -3496,29 +3555,38 @@ fn read_layer(
                         return Err(format!("unsupported {name} buddhabrot_mode"));
                     }
                     let _buddhabrot_min_iter = ftoi(param("buddhabrot_min_iter", 7.0)?);
-                    let (kind, work_factor, defs) = if name == "fract_julia_wf" {
-                        let power = ftoi(param("power", 2.0)?).max(2);
-                        if power > 16 {
-                            return Err("unsupported fract_julia_wf power".into());
-                        }
-                        (
-                            EscapeFractKind::Julia {
+                    let (kind, work_factor, defs) = match name {
+                        "fract_julia_wf" => {
+                            let power = ftoi(param("power", 2.0)?).max(2);
+                            if power > 16 {
+                                return Err("unsupported fract_julia_wf power".into());
+                            }
+                            (
+                                EscapeFractKind::Julia {
+                                    power,
+                                    xseed: param("xseed", 0.35)?,
+                                    yseed: param("yseed", 0.09)?,
+                                },
                                 power,
-                                xseed: param("xseed", 0.35)?,
-                                yseed: param("yseed", 0.09)?,
-                            },
-                            power,
-                            (-1.0, 1.0, -1.2, 1.2, 4.0, 3.8, 0.0),
-                        )
-                    } else {
-                        (
+                                (-1.0, 1.0, -1.2, 1.2, 4.0, 3.8, 0.0),
+                            )
+                        }
+                        "fract_dragon_wf" => (
                             EscapeFractKind::Dragon {
                                 xseed: param("xseed", 1.4)?,
                                 yseed: param("yseed", 0.85)?,
                             },
                             1,
                             (-0.25, 1.2, -0.75, 0.75, 4.0, 5.0, -0.5),
-                        )
+                        ),
+                        _ => (
+                            EscapeFractKind::Pearls {
+                                xseed: param("xseed", 0.0)?,
+                                yseed: param("yseed", -0.31)?,
+                            },
+                            1,
+                            (-2.0, 2.0, -2.0, 2.0, 1.0, 2.45, 0.0),
+                        ),
                     };
                     let max_iter = ftoi(param("max_iter", 100.0)?);
                     if !(1..=1_000).contains(&max_iter) {
@@ -3901,6 +3969,22 @@ fn read_layer(
                     (VariationKind::Waves22(waves), Some(-1)) => {
                         kind = VariationKind::PreWaves22(waves);
                     }
+                    (VariationKind::Curl3D { cx, cy, cz }, Some(1)) => {
+                        if !allow_solid_focus
+                            || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                        {
+                            return Err("post curl3D requires a shadow-free solid xform".into());
+                        }
+                        if !canonical_solid_xml(n) {
+                            return Err(
+                                "post curl3D requires canonical double-quoted attributes".into()
+                            );
+                        }
+                        if c.attribute("wfield_type").is_some() {
+                            return Err("post curl3D does not support weighting fields".into());
+                        }
+                        kind = VariationKind::PostCurl3D { cx, cy, cz };
+                    }
                     (_, Some(priority)) if priority == native => {}
                     _ => return Err(format!("unsupported {name} priority override")),
                 }
@@ -3946,6 +4030,7 @@ fn read_layer(
                             | VariationKind::PostCircleCrop { .. }
                             | VariationKind::PostMirror { .. }
                             | VariationKind::PostInflateZ
+                            | VariationKind::PostCurl3D { .. }
                             | VariationKind::PostSpherical
                             | VariationKind::PostPointSymmetry { .. }
                     )
@@ -4007,6 +4092,7 @@ fn read_layer(
                                 | VariationKind::PostCircleCrop { .. }
                                 | VariationKind::PostMirror { .. }
                                 | VariationKind::PostInflateZ
+                                | VariationKind::PostCurl3D { .. }
                                 | VariationKind::PostSpherical
                                 | VariationKind::PostPointSymmetry { .. }
                         )
@@ -4228,7 +4314,7 @@ fn read_layer(
                 VariationKind::EscapeFract(ef) => {
                     let factor = match ef.kind {
                         EscapeFractKind::Julia { power, .. } => i64::from(power),
-                        EscapeFractKind::Dragon { .. } => 1,
+                        EscapeFractKind::Dragon { .. } | EscapeFractKind::Pearls { .. } => 1,
                     };
                     factor
                         .saturating_mul(i64::from(ef.max_iter))

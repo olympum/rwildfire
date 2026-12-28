@@ -1790,6 +1790,159 @@ def check_solid(jdk, runtime_cp, work, export):
     print("solid fract_dragon_wf: Rust matches Java across 8 positive controls "
           "(default, explicit OFF, corpus params+z_logscale, logscale off, z_fill off, color_only, neg amount, final); "
           "16 invalid/non-canonical controls rejected", flush=True)
+    # fract_pearls_wf (native priority 0) + enforced post curl3D (priority 1) in shadow-free solids.
+    fp_default_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="1" fract_pearls_wf="0.5" fract_pearls_wf_fx_priority="0"',
+        1,
+    )
+    fp_explicit_off = explicit_off_text.replace(
+        'linear3D="1"',
+        'linear3D="1" fract_pearls_wf="0.5" fract_pearls_wf_fx_priority="0"',
+        1,
+    )
+    fp_corpus_post_curl = unscaled_text.replace(
+        'linear3D="1"',
+        'fract_pearls_wf="0.508" fract_pearls_wf_fx_priority="0" fract_pearls_wf_max_iter="100" '
+        'fract_pearls_wf_xmin="-2.0" fract_pearls_wf_xmax="2.0" fract_pearls_wf_ymin="-2.0" fract_pearls_wf_ymax="2.0" '
+        'fract_pearls_wf_buddhabrot_mode="-6" fract_pearls_wf_xseed="0.0" fract_pearls_wf_yseed="-0.31" '
+        'fract_pearls_wf_direct_color="1" fract_pearls_wf_scalez="5.0" fract_pearls_wf_clip_iter_min="1" '
+        'fract_pearls_wf_clip_iter_max="-5" fract_pearls_wf_max_clip_iter="3" fract_pearls_wf_buddhabrot_min_iter="7" '
+        'fract_pearls_wf_scale="2.45" fract_pearls_wf_offsetx="0.0" fract_pearls_wf_offsety="0.0" '
+        'fract_pearls_wf_offsetz="0.14" fract_pearls_wf_z_fill="1.0" fract_pearls_wf_z_logscale="1" '
+        'curl3D="0.35" curl3D_fx_priority="1" curl3D_cx="0.05" curl3D_cy="-0.08" curl3D_cz="0.04"',
+        1,
+    )
+    fp_post_curl_linear = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.7" curl3D="0.25" curl3D_fx_priority="1" curl3D_cx="0.12" curl3D_cy="-0.08" curl3D_cz="0.05"',
+        1,
+    )
+    fp_ord_curl_linear = fp_post_curl_linear.replace('curl3D_fx_priority="1"', 'curl3D_fx_priority="0"', 1)
+    fp_logscale_off = fp_corpus_post_curl.replace('fract_pearls_wf_z_logscale="1"', 'fract_pearls_wf_z_logscale="0"', 1)
+    fp_color_only = fp_default_text.replace(
+        'fract_pearls_wf="0.5"',
+        'fract_pearls_wf="0.5" fract_pearls_wf_color_only="1" fract_pearls_wf_clip_iter_min="0" fract_pearls_wf_clip_iter_max="0"',
+        1,
+    )
+    fp_final_text = unscaled_text.replace(
+        "</flame>",
+        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
+        'fract_pearls_wf="0.35" fract_pearls_wf_fx_priority="0" fract_pearls_wf_z_logscale="1" '
+        'curl3D="0.15" curl3D_fx_priority="1" coefs="1 0 0 1 0 0" />\n</flame>',
+        1,
+    )
+    if (fp_default_text == unscaled_text or fp_explicit_off == explicit_off_text
+            or fp_corpus_post_curl == unscaled_text or fp_post_curl_linear == unscaled_text
+            or fp_ord_curl_linear == fp_post_curl_linear or fp_logscale_off == fp_corpus_post_curl
+            or fp_color_only == fp_default_text or fp_final_text == unscaled_text):
+        raise oracle.OracleError("missing synthetic fract_pearls_wf / post curl3D fixture anchor")
+    fp_captures = {}
+    for fp_tag, fp_xml in (
+        ("fp-default", fp_default_text),
+        ("fp-explicit-off", fp_explicit_off),
+        ("fp-corpus-post-curl", fp_corpus_post_curl),
+        ("fp-post-curl-linear", fp_post_curl_linear),
+        ("fp-ord-curl-linear", fp_ord_curl_linear),
+        ("fp-logscale-off", fp_logscale_off),
+        ("fp-color-only", fp_color_only),
+        ("fp-final", fp_final_text),
+    ):
+        src = work / f"solid-{fp_tag}.flame"
+        src.write_text(fp_xml, encoding="utf-8")
+        exp = run(f"{fp_tag}-a", src)
+        if exp != run(f"{fp_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+            raise oracle.OracleError(f"{fp_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+        prefix = work / f"solid-{fp_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{fp_tag}: Rust solid raster or RGB differs from pinned Java")
+        fp_captures[fp_tag] = exp
+    if fp_captures["fp-default"] != fp_captures["fp-explicit-off"]:
+        raise oracle.OracleError("fract_pearls_wf omitted vs explicit OFF must match identically")
+    for left, right, reason in (
+        ("fp-default", "fp-corpus-post-curl", "corpus pearls+post-curl3D vs default"),
+        ("fp-post-curl-linear", "fp-ord-curl-linear", "post curl3D priority 1 vs ordinary priority 0"),
+        ("fp-corpus-post-curl", "fp-logscale-off", "z_logscale=1 vs z_logscale=0"),
+        ("fp-default", "fp-color-only", "color_only=1 vs default"),
+    ):
+        if any(a == b for a, b in zip(fp_captures[left], fp_captures[right])):
+            raise oracle.OracleError(f"fract_pearls_wf {reason} must change raster and RGB")
+    for tag, invalid, diagnostic in (
+        ("priority-pre", fp_default_text.replace('fract_pearls_wf_fx_priority="0"', 'fract_pearls_wf_fx_priority="-1"', 1),
+         b"unsupported fract_pearls_wf priority override"),
+        ("priority-post", fp_default_text.replace('fract_pearls_wf_fx_priority="0"', 'fract_pearls_wf_fx_priority="1"', 1),
+         b"unsupported fract_pearls_wf priority override"),
+        ("fast", fp_default_text.replace('sld_render_enabled="1"',
+                                         'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"fract_pearls_wf requires a shadow-free solid xform"),
+        ("weighted", fp_default_text.replace('fract_pearls_wf="0.5"', 'wfield_type="VALUE_NOISE" fract_pearls_wf="0.5"', 1),
+         b"fract_pearls_wf does not support weighting fields"),
+        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" fract_pearls_wf_xseed="0.0"', 1),
+         b"fract_pearls_wf parameters require a fract_pearls_wf variation"),
+        ("unknown-power", fp_default_text.replace('fract_pearls_wf="0.5"', 'fract_pearls_wf="0.5" fract_pearls_wf_power="2"', 1),
+         b"unsupported xform attribute: fract_pearls_wf_power"),
+        ("buddhabrot", fp_default_text.replace('fract_pearls_wf="0.5"', 'fract_pearls_wf="0.5" fract_pearls_wf_buddhabrot_mode="1"', 1),
+         b"unsupported fract_pearls_wf buddhabrot_mode"),
+        ("zero-iter", fp_default_text.replace('fract_pearls_wf="0.5"', 'fract_pearls_wf="0.5" fract_pearls_wf_max_iter="0"', 1),
+         b"unsupported fract_pearls_wf max_iter"),
+        ("huge-iter", fp_default_text.replace('fract_pearls_wf="0.5"', 'fract_pearls_wf="0.5" fract_pearls_wf_max_iter="1001"', 1),
+         b"unsupported fract_pearls_wf max_iter"),
+        ("huge-clip", fp_default_text.replace('fract_pearls_wf="0.5"', 'fract_pearls_wf="0.5" fract_pearls_wf_max_clip_iter="65"', 1),
+         b"unsupported fract_pearls_wf max_clip_iter"),
+        ("non-finite", fp_default_text.replace('fract_pearls_wf="0.5"', 'fract_pearls_wf="0.5" fract_pearls_wf_yseed="NaN"', 1),
+         b"invalid fract_pearls_wf_yseed"),
+        ("standalone-zero", unscaled_text.replace('linear3D="1"', 'fract_pearls_wf="0"', 1),
+         b"invalid xform weight, color or variation amounts"),
+        ("single-quoted", fp_default_text.replace('fract_pearls_wf="0.5"', "fract_pearls_wf='0.5'", 1),
+         b"fract_pearls_wf requires canonical double-quoted attributes"),
+        ("xml-comment", fp_default_text.replace('</flame>', '<!-- note --></flame>', 1),
+         b"fract_pearls_wf requires canonical double-quoted attributes"),
+        ("adjacent-xform", fp_default_text.replace('/>\n  <xform', '/><xform', 1),
+         b"fract_pearls_wf requires canonical double-quoted attributes"),
+        ("adjacent-final", fp_default_text.replace(
+            '/>\n  <xform',
+            '/><finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
+            'coefs="1 0 0 1 0 0" />\n  <xform',
+            1,
+        ),
+         b"fract_pearls_wf requires canonical double-quoted attributes"),
+        ("scene-budget", fp_default_text.replace(
+            'fract_pearls_wf="0.5"',
+            'fract_pearls_wf="0.5" fract_pearls_wf_max_iter="1000" fract_pearls_wf_max_clip_iter="64"',
+            1,
+        ).replace(
+            "</flame>",
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" fract_pearls_wf="0.5" fract_pearls_wf_fx_priority="0" '
+            'fract_pearls_wf_max_iter="1000" fract_pearls_wf_max_clip_iter="64" coefs="1 0 0 1 0 0" />\n</flame>',
+            1,
+        ),
+         b"unsupported scene escape fractal iteration budget"),
+        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'linear3D="0.75" fract_pearls_wf="0.5"', 1),
+         b"fract_pearls_wf requires a shadow-free solid xform"),
+        ("post-curl3d-fast", fp_post_curl_linear.replace('sld_render_enabled="1"',
+                                                         'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"post curl3D requires a shadow-free solid xform"),
+        ("post-curl3d-weighted", fp_post_curl_linear.replace('curl3D="0.25"', 'wfield_type="VALUE_NOISE" curl3D="0.25"', 1),
+         b"post curl3D does not support weighting fields"),
+        ("post-curl3d-pre", fp_post_curl_linear.replace('curl3D_fx_priority="1"', 'curl3D_fx_priority="-1"', 1),
+         b"unsupported curl3D priority override"),
+        ("post-curl3d-solo", unscaled_text.replace('linear3D="1"', 'curl3D="0.25" curl3D_fx_priority="1"', 1),
+         b"invalid xform weight, color or variation amounts"),
+        ("post-curl3d-non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'linear3D="0.75" curl3D="0.25" curl3D_fx_priority="1"', 1),
+         b"post curl3D requires a shadow-free solid xform"),
+    ):
+        source = work / f"solid-fp-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-fp-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"fract_pearls_wf / post curl3D must reject unsupported {tag} before writing output")
+    print("solid fract_pearls_wf + post curl3D: Rust matches Java across 8 positive controls "
+          "(default, explicit OFF, corpus+post-curl3D, post vs ordinary curl3D, logscale off, color_only, final); "
+          "23 invalid/non-canonical controls rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):
