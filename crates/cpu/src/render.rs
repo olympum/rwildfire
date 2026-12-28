@@ -267,6 +267,7 @@ struct VariationState {
     pre_blur: Option<BlurState<6>>,
     post_point_symmetry: Vec<(usize, Vec<[f64; 2]>)>,
     brownian_js: Vec<(usize, BrownianCanvas)>,
+    obj_meshes: Vec<(usize, crate::obj_mesh::ObjMesh)>,
     point_crop_previous: [f64; 4],
 }
 
@@ -319,6 +320,11 @@ impl VariationState {
                     state
                         .brownian_js
                         .push((index, BrownianCanvas::new(level, variation, seed)));
+                }
+                VariationKind::ObjMeshWf { .. } => {
+                    state
+                        .obj_meshes
+                        .push((index, crate::obj_mesh::ObjMesh::create_default()));
                 }
                 _ => {}
             }
@@ -2128,6 +2134,73 @@ fn brownian_js_pins_canvas_cycling_line_dot_rng_and_preserve_z() {
     assert_eq!(rng_z.next().to_bits(), ref_z.next().to_bits());
 }
 
+#[test]
+fn obj_mesh_wf_default_cube_pins_scale_offset_rng_and_ignores_preserve_z() {
+    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let run = |amount, scale, offset, input: [f64; 3], preserve_z| {
+        let xform = Transform {
+            draw_mode: DrawMode::Normal,
+            diffuse_color: false,
+            weight: 1.0,
+            chaos: None,
+            color: 0.0,
+            symmetry: 0.0,
+            affine: identity,
+            affine_yz_zx: [identity, identity],
+            post: [identity, identity, identity],
+            variations: vec![crate::scene::Variation {
+                kind: VariationKind::ObjMeshWf { scale, offset },
+                amount,
+            }],
+            affine_weight: None,
+            simplex_amount: None,
+            cellular_color: None,
+            cubic_color: None,
+            attractor: None,
+        };
+        let mut rng = Marsaglia::seeded(741103597);
+        let mut state = VariationState::new(&xform, &mut rng);
+        let mut point = Point {
+            x: input[0],
+            y: input[1],
+            z: input[2],
+            color: 0.5,
+            palette_color: None,
+            material: 0.0,
+            hidden: false,
+        };
+        point.apply(&xform, &mut rng, &mut state, preserve_z);
+        (point.x, point.y, point.z, rng.next())
+    };
+    let (x0, y0, z0, rng0) = run(
+        0.8,
+        [1.5, 0.75, 2.0],
+        [0.2, -0.3, 0.5],
+        [0.4, -0.6, 3.0],
+        false,
+    );
+    let (x1, y1, z1, rng1) = run(
+        0.8,
+        [1.5, 0.75, 2.0],
+        [0.2, -0.3, 0.5],
+        [0.4, -0.6, 3.0],
+        true,
+    );
+    assert_eq!(
+        (x0.to_bits(), y0.to_bits(), z0.to_bits(), rng0.to_bits()),
+        (x1.to_bits(), y1.to_bits(), z1.to_bits(), rng1.to_bits())
+    );
+    // Independent JWildfire 9.20 reference bits for OBJMeshWFFunc default cube.
+    assert_eq!(x0.to_bits(), 0xbfe1_570c_2c32_a8d9);
+    assert_eq!(y0.to_bits(), 0x3fd7_0a3d_6666_6667);
+    assert_eq!(z0.to_bits(), 0xbff0_00cb_12fd_4fe0);
+    let mut ref_rng = Marsaglia::seeded(741103597);
+    for _ in 0..3 {
+        let _ = ref_rng.next();
+    }
+    assert_eq!(rng0.to_bits(), ref_rng.next().to_bits());
+}
+
 impl Point {
     fn circlize(
         [x, y]: [f64; 2],
@@ -3781,6 +3854,19 @@ impl Point {
                     };
                     x += amount * ox;
                     y += amount * oy;
+                }
+                VariationKind::ObjMeshWf { scale, offset } => {
+                    let mesh = &variation_state
+                        .obj_meshes
+                        .iter()
+                        .find(|(idx, _)| *idx == var_index)
+                        .expect("validated obj_mesh_wf state")
+                        .1;
+                    if let Some([mx, my, mz]) = mesh.sample(rng, scale, offset) {
+                        x += amount * mx;
+                        y += amount * my;
+                        z += amount * mz;
+                    }
                 }
             }
             if preserve_z && variation.kind.has_conditional_z() {

@@ -2408,6 +2408,95 @@ def check_solid(jdk, runtime_cp, work, export):
     print("solid brownian_js: Rust matches Java across 10 positive controls "
           "(default, explicit OFF, corpus params, reordered attrs, points-only, point-thickness=0, mixed+neg-seed, level<1 clamp, final); "
           "13 invalid/non-canonical controls rejected", flush=True)
+    # obj_mesh_wf (default cube when obj_filename is omitted or empty, native priority 0, VARTYPE_BASE_SHAPE) in shadow-free solids.
+    om_default_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.35" obj_mesh_wf="0.65"',
+        1,
+    )
+    om_explicit_off = explicit_off_text.replace(
+        'linear3D="1"',
+        'linear3D="0.35" obj_mesh_wf="0.65" obj_mesh_wf_fx_priority="0" obj_mesh_wf_obj_filename="" '
+        'obj_mesh_wf_subdiv_level="2" obj_mesh_wf_subdiv_smooth_passes="12" '
+        'obj_mesh_wf_subdiv_smooth_lambda="0.42" obj_mesh_wf_subdiv_smooth_mu="-0.45" '
+        'obj_mesh_wf_colormap_filename="" obj_mesh_wf_displ_map_filename="" '
+        'obj_mesh_wf_receive_only_shadows="0"',
+        1,
+    )
+    om_scaled_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.35" obj_mesh_wf="0.65" obj_mesh_wf_scale_x="1.4" obj_mesh_wf_scale_y="0.7" '
+        'obj_mesh_wf_scale_z="1.2" obj_mesh_wf_offset_x="0.2" obj_mesh_wf_offset_y="-0.15" obj_mesh_wf_offset_z="0.1"',
+        1,
+    )
+    om_final_text = unscaled_text.replace(
+        "</flame>",
+        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.6" linear3D_fx_priority="0" '
+        'obj_mesh_wf="0.35" obj_mesh_wf_scale_x="0.8" obj_mesh_wf_scale_y="0.8" obj_mesh_wf_scale_z="0.8" '
+        'coefs="1 0 0 1 0 0" />\n</flame>',
+        1,
+    )
+    if (om_default_text == unscaled_text or om_explicit_off == explicit_off_text
+            or om_scaled_text == unscaled_text or om_final_text == unscaled_text):
+        raise oracle.OracleError("missing synthetic obj_mesh_wf fixture anchor")
+    om_captures = {}
+    for om_tag, om_xml in (
+        ("om-default", om_default_text),
+        ("om-explicit-off", om_explicit_off),
+        ("om-scaled", om_scaled_text),
+        ("om-final", om_final_text),
+    ):
+        src = work / f"solid-{om_tag}.flame"
+        src.write_text(om_xml, encoding="utf-8")
+        exp = run(f"{om_tag}-a", src)
+        if exp != run(f"{om_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+            raise oracle.OracleError(f"{om_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+        prefix = work / f"solid-{om_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{om_tag}: Rust solid raster or RGB differs from pinned Java")
+        om_captures[om_tag] = exp
+    if om_captures["om-default"] != om_captures["om-explicit-off"]:
+        raise oracle.OracleError("obj_mesh_wf omitted vs explicit empty filename + subdiv must match default cube identically")
+    if any(a == b for a, b in zip(om_captures["om-default"], om_captures["om-scaled"])):
+        raise oracle.OracleError("obj_mesh_wf scale/offset must change raster and RGB")
+    for tag, invalid, diagnostic in (
+        ("nonempty-obj", om_default_text.replace('obj_mesh_wf="0.65"', 'obj_mesh_wf="0.65" obj_mesh_wf_obj_filename="612E6F626A"', 1),
+         b"unsupported non-empty obj_mesh_wf_obj_filename"),
+        ("nonempty-cmap", om_default_text.replace('obj_mesh_wf="0.65"', 'obj_mesh_wf="0.65" obj_mesh_wf_colormap_filename="612E706E67"', 1),
+         b"unsupported non-empty obj_mesh_wf_colormap_filename"),
+        ("nonempty-dmap", om_default_text.replace('obj_mesh_wf="0.65"', 'obj_mesh_wf="0.65" obj_mesh_wf_displ_map_filename="612E706E67"', 1),
+         b"unsupported non-empty obj_mesh_wf_displ_map_filename"),
+        ("recv-shadows", om_default_text.replace('obj_mesh_wf="0.65"', 'obj_mesh_wf="0.65" obj_mesh_wf_receive_only_shadows="1"', 1),
+         b"unsupported obj_mesh_wf_receive_only_shadows"),
+        ("prio", om_explicit_off.replace('obj_mesh_wf_fx_priority="0"', 'obj_mesh_wf_fx_priority="1"', 1),
+         b"unsupported obj_mesh_wf priority override"),
+        ("fast", om_default_text.replace('sld_render_enabled="1"',
+                                         'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"obj_mesh_wf requires a shadow-free solid xform"),
+        ("weighted", om_default_text.replace('obj_mesh_wf="0.65"', 'wfield_type="VALUE_NOISE" obj_mesh_wf="0.65"', 1),
+         b"obj_mesh_wf does not support weighting fields"),
+        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" obj_mesh_wf_scale_x="1.2"', 1),
+         b"obj_mesh_wf parameters require an obj_mesh_wf variation"),
+        ("unknown-param", om_default_text.replace('obj_mesh_wf="0.65"', 'obj_mesh_wf="0.65" obj_mesh_wf_bogus="1"', 1),
+         b"unsupported xform attribute: obj_mesh_wf_bogus"),
+        ("non-finite", om_default_text.replace('obj_mesh_wf="0.65"', 'obj_mesh_wf="0.65" obj_mesh_wf_scale_x="NaN"', 1),
+         b"invalid obj_mesh_wf_scale_x"),
+        ("single-quoted", om_default_text.replace('obj_mesh_wf="0.65"', "obj_mesh_wf='0.65'", 1),
+         b"obj_mesh_wf requires canonical double-quoted attributes"),
+        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'linear3D="0.75" obj_mesh_wf="0.65"', 1),
+         b"obj_mesh_wf requires a shadow-free solid xform"),
+    ):
+        source = work / f"solid-om-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-om-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"obj_mesh_wf must reject unsupported {tag} before writing output")
+    print("solid obj_mesh_wf: Rust matches Java across 4 positive controls "
+          "(default cube, explicit OFF+empty filename+subdiv ignored, scale/offset, final); "
+          "12 invalid/non-canonical controls rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):

@@ -572,6 +572,10 @@ pub enum VariationKind {
         line_threshold: f64,
         point_threshold: f64,
     },
+    ObjMeshWf {
+        scale: [f64; 3],
+        offset: [f64; 3],
+    },
     Separation {
         x: f64,
         xinside: f64,
@@ -729,6 +733,7 @@ impl VariationKind {
             | Self::Ovoid3D { .. }
             | Self::Taurus { .. }
             | Self::BubbleT3D { .. }
+            | Self::ObjMeshWf { .. }
             | Self::MobiusDragon { .. }
             | Self::Spherical3D
             | Self::Bubble
@@ -829,6 +834,7 @@ impl VariationKind {
             Self::Taurus { .. } => "taurus",
             Self::BubbleT3D { .. } => "bubbleT3D",
             Self::BrownianJs { .. } => "brownian_js",
+            Self::ObjMeshWf { .. } => "obj_mesh_wf",
             Self::Separation { .. } => "separation",
             Self::Fan2 { .. } => "fan2",
             Self::Diamond => "diamond",
@@ -2829,6 +2835,48 @@ fn read_layer(
                 }
                 if matches!(
                     key,
+                    "obj_mesh_wf"
+                        | "obj_mesh_wf_fx_priority"
+                        | "obj_mesh_wf_scale_x"
+                        | "obj_mesh_wf_scale_y"
+                        | "obj_mesh_wf_scale_z"
+                        | "obj_mesh_wf_offset_x"
+                        | "obj_mesh_wf_offset_y"
+                        | "obj_mesh_wf_offset_z"
+                        | "obj_mesh_wf_subdiv_level"
+                        | "obj_mesh_wf_subdiv_smooth_passes"
+                        | "obj_mesh_wf_subdiv_smooth_lambda"
+                        | "obj_mesh_wf_subdiv_smooth_mu"
+                        | "obj_mesh_wf_blend_colormap"
+                        | "obj_mesh_wf_displ_amount"
+                        | "obj_mesh_wf_blend_displ_map"
+                        | "obj_mesh_wf_receive_only_shadows"
+                        | "obj_mesh_wf_obj_filename"
+                        | "obj_mesh_wf_colormap_filename"
+                        | "obj_mesh_wf_displ_map_filename"
+                ) {
+                    if c.attribute("obj_mesh_wf").is_none() {
+                        return Err(
+                            "obj_mesh_wf parameters require an obj_mesh_wf variation".into()
+                        );
+                    }
+                    if !allow_solid_focus
+                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                    {
+                        return Err("obj_mesh_wf requires a shadow-free solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err(
+                            "obj_mesh_wf requires canonical double-quoted attributes".into()
+                        );
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("obj_mesh_wf does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
                     "blob3D" | "blob3D_fx_priority" | "blob3D_low" | "blob3D_high" | "blob3D_waves"
                 ) {
                     if c.attribute("blob3D").is_none() {
@@ -4005,6 +4053,52 @@ fn read_layer(
                         point_thickness,
                         line_threshold: line_fraction,
                         point_threshold: line_fraction + point_fraction,
+                    }
+                }
+                "obj_mesh_wf" => {
+                    if let Some(raw) = c.attribute("obj_mesh_wf_obj_filename") {
+                        if !raw.is_empty() {
+                            return Err("unsupported non-empty obj_mesh_wf_obj_filename".into());
+                        }
+                    }
+                    if let Some(raw) = c.attribute("obj_mesh_wf_colormap_filename") {
+                        if !raw.is_empty() {
+                            return Err(
+                                "unsupported non-empty obj_mesh_wf_colormap_filename".into()
+                            );
+                        }
+                    }
+                    if let Some(raw) = c.attribute("obj_mesh_wf_displ_map_filename") {
+                        if !raw.is_empty() {
+                            return Err(
+                                "unsupported non-empty obj_mesh_wf_displ_map_filename".into()
+                            );
+                        }
+                    }
+                    let ftoi = |raw: f64| (raw.abs() + 0.5).copysign(raw) as i32;
+                    let receive_only =
+                        ftoi(number(c, "obj_mesh_wf_receive_only_shadows", 0.0)?).clamp(0, 1);
+                    if receive_only != 0 {
+                        return Err("unsupported obj_mesh_wf_receive_only_shadows".into());
+                    }
+                    let _ = ftoi(number(c, "obj_mesh_wf_subdiv_level", 0.0)?).clamp(0, 6);
+                    let _ = ftoi(number(c, "obj_mesh_wf_subdiv_smooth_passes", 12.0)?).clamp(0, 24);
+                    let _ = number(c, "obj_mesh_wf_subdiv_smooth_lambda", 0.42)?;
+                    let _ = number(c, "obj_mesh_wf_subdiv_smooth_mu", -0.45)?;
+                    let _ = ftoi(number(c, "obj_mesh_wf_blend_colormap", 0.0)?).clamp(0, 1);
+                    let _ = number(c, "obj_mesh_wf_displ_amount", 0.0)?;
+                    let _ = ftoi(number(c, "obj_mesh_wf_blend_displ_map", 0.0)?).clamp(0, 1);
+                    VariationKind::ObjMeshWf {
+                        scale: [
+                            number(c, "obj_mesh_wf_scale_x", 1.0)?,
+                            number(c, "obj_mesh_wf_scale_y", 1.0)?,
+                            number(c, "obj_mesh_wf_scale_z", 1.0)?,
+                        ],
+                        offset: [
+                            number(c, "obj_mesh_wf_offset_x", 0.0)?,
+                            number(c, "obj_mesh_wf_offset_y", 0.0)?,
+                            number(c, "obj_mesh_wf_offset_z", 0.0)?,
+                        ],
                     }
                 }
                 "inversion" => {
