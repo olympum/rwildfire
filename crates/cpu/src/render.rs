@@ -1528,6 +1528,164 @@ fn fract_pearls_and_post_curl3d_pin_iterate_singular_origin_and_additive_post() 
     assert_ne!(z_flat_then_curl.to_bits(), 0.0_f64.to_bits());
 }
 
+#[cfg(test)]
+#[test]
+fn hypertile3d2_poincare3d_ovoid3d_taurus_pin_formulas_rng_and_preserve_z() {
+    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let run = |seed, amount, kind, input: [f64; 3], preserve_z| {
+        let xform = Transform {
+            draw_mode: DrawMode::Normal,
+            diffuse_color: false,
+            weight: 1.0,
+            chaos: None,
+            color: 0.0,
+            symmetry: 0.0,
+            affine: identity,
+            affine_yz_zx: [identity, identity],
+            post: [identity, identity, identity],
+            variations: vec![crate::scene::Variation { kind, amount }],
+            affine_weight: None,
+            simplex_amount: None,
+            cellular_color: None,
+            cubic_color: None,
+            attractor: None,
+        };
+        let mut rng = Marsaglia::seeded(seed);
+        let mut state = VariationState::new(&xform, &mut rng);
+        let mut p = Point {
+            x: input[0],
+            y: input[1],
+            z: input[2],
+            color: 0.5,
+            palette_color: None,
+            material: 0.0,
+            hidden: false,
+        };
+        p.apply(&xform, &mut rng, &mut state, preserve_z);
+        (p.x, p.y, p.z, rng.next())
+    };
+
+    // Hypertile3D2 (p=3, q=7 -> r > 0): consumes exactly 1 RNG draw and ignores preserve_z.
+    let mut r_ref = Marsaglia::seeded(741103597);
+    let draw0 = r_ref.next();
+    let after_1 = r_ref.next();
+    let pa = 2.0 * std::f64::consts::PI / 3.0;
+    let qa = 2.0 * std::f64::consts::PI / 7.0;
+    let r =
+        -(crate::fast_sin::cos(pa) - 1.0) / (crate::fast_sin::cos(pa) + crate::fast_sin::cos(qa));
+    let cx = 1.0 / crate::fast_sqrt::sqrt(1.0 + r);
+    let c2 = cx * cx;
+    let ht = VariationKind::Hypertile3D2 {
+        pa,
+        cx,
+        c2,
+        c2x: 2.0 * cx,
+        s2x: 1.0 + c2,
+        s2y: 1.0 - c2,
+        s2z: 1.0 - c2,
+    };
+    let (hx0, hy0, hz0, hnext0) = run(741103597, 0.8, ht, [0.4, -0.5, 0.7], false);
+    let (hx1, hy1, hz1, _) = run(741103597, 0.8, ht, [0.4, -0.5, 0.7], true);
+    assert_eq!(
+        (hx0.to_bits(), hy0.to_bits(), hz0.to_bits()),
+        (hx1.to_bits(), hy1.to_bits(), hz1.to_bits())
+    );
+    assert_eq!(hnext0.to_bits(), after_1.to_bits());
+    let rint = ((draw0 * f64::from(i32::MAX)) as i32).min(i32::MAX - 1);
+    let a = f64::from(rint) * pa;
+    let r2 = 0.4_f64 * 0.4 + (-0.5) * (-0.5) + 0.7 * 0.7;
+    let vr = 0.8 / (c2 * r2 + (2.0 * cx) * 0.4 + 1.0);
+    let lx = 0.4 * (1.0 + c2) - cx * (-r2 - 1.0);
+    let ly = -0.5 * (1.0 - c2);
+    assert_eq!(
+        hx0.to_bits(),
+        (vr * (lx * crate::fast_sin::cos(a) + ly * crate::fast_sin::sin(a))).to_bits()
+    );
+    assert_eq!(
+        hy0.to_bits(),
+        (vr * (ly * crate::fast_sin::cos(a) - lx * crate::fast_sin::sin(a))).to_bits()
+    );
+    assert_eq!(hz0.to_bits(), (vr * (0.7 * (1.0 - c2))).to_bits());
+
+    // Poincare3D: nonzero (r, a, b) with 0 RNG draws and preserve_z ignored.
+    let ah = 0.3 * std::f64::consts::FRAC_PI_2;
+    let bh = -0.4 * std::f64::consts::FRAC_PI_2;
+    let pcx = -0.25 * crate::fast_sin::cos(ah) * crate::fast_sin::cos(bh);
+    let pcy = 0.25 * crate::fast_sin::sin(ah) * crate::fast_sin::cos(bh);
+    let pcz = -0.25 * crate::fast_sin::sin(bh);
+    let pc2 = pcx * pcx + pcy * pcy + pcz * pcz;
+    let p3d = VariationKind::Poincare3D {
+        cx: pcx,
+        cy: pcy,
+        cz: pcz,
+        c2: pc2,
+        c2x: 2.0 * pcx,
+        c2y: 2.0 * pcy,
+        c2z: 2.0 * pcz,
+        s2x: pcx * pcx - pcy * pcy - pcz * pcz + 1.0,
+        s2y: pcy * pcy - pcx * pcx - pcz * pcz + 1.0,
+        s2z: pcz * pcz - pcy * pcy - pcx * pcx + 1.0,
+    };
+    let (px0, py0, pz0, pnext) = run(741103597, 0.6, p3d, [0.4, -0.5, 0.7], false);
+    let (px1, py1, pz1, _) = run(741103597, 0.6, p3d, [0.4, -0.5, 0.7], true);
+    assert_eq!(pnext.to_bits(), draw0.to_bits());
+    assert_eq!(
+        (px0.to_bits(), py0.to_bits(), pz0.to_bits()),
+        (px1.to_bits(), py1.to_bits(), pz1.to_bits())
+    );
+    let d = 0.6 / (pc2 * r2 - 2.0 * pcx * 0.4 - 2.0 * pcy * (-0.5) - 2.0 * pcz * 0.7 + 1.0);
+    assert_eq!(
+        pz0.to_bits(),
+        (d * (0.7 * (pcz * pcz - pcy * pcy - pcx * pcx + 1.0)
+            + pcz * (2.0 * pcy * (-0.5) + 2.0 * pcx * 0.4 - r2 - 1.0)))
+            .to_bits()
+    );
+
+    // Ovoid3D: SMALL_EPSILON (1e-300) keeps exact origin finite (0, 0, 0), and scales nonzero point.
+    let ov = VariationKind::Ovoid3D {
+        x: 0.5,
+        y: 1.25,
+        z: -0.75,
+    };
+    let (ox0, oy0, oz0, _) = run(741103597, 1.0, ov, [0.0, 0.0, 0.0], true);
+    assert_eq!(
+        (ox0.to_bits(), oy0.to_bits(), oz0.to_bits()),
+        (0.0_f64.to_bits(), 0.0_f64.to_bits(), 0.0_f64.to_bits())
+    );
+    let (ox, oy, oz, _) = run(741103597, -0.4, ov, [1.0, 2.0, 2.0], true);
+    let r_ov = -0.4_f64 / (9.0 + 1.0e-300);
+    assert_eq!(ox.to_bits(), (1.0 * r_ov * 0.5).to_bits());
+    assert_eq!(oy.to_bits(), (2.0 * r_ov * 1.25).to_bits());
+    assert_eq!(oz.to_bits(), (2.0 * r_ov * -0.75).to_bits());
+
+    // Taurus: z += amount * (sor * cy) + ((1.0 - sor) * ay) — amount does NOT multiply (1.0 - sor) * ay.
+    let tau = VariationKind::Taurus {
+        r: 3.0,
+        n: 5.0,
+        inv: 1.5,
+        sor: 0.4,
+    };
+    let (tx0, ty0, tz0, _) = run(741103597, 0.25, tau, [0.6, -0.8, 1.5], false);
+    let (tx1, ty1, tz1, _) = run(741103597, 0.25, tau, [0.6, -0.8, 1.5], true);
+    assert_eq!(
+        (tx0.to_bits(), ty0.to_bits(), tz0.to_bits()),
+        (tx1.to_bits(), ty1.to_bits(), tz1.to_bits())
+    );
+    let ir = (1.5 * 3.0) + ((1.0 - 1.5) * (3.0 * crate::fast_sin::cos(5.0 * 0.6)));
+    assert_eq!(
+        tx0.to_bits(),
+        (0.25 * (crate::fast_sin::cos(0.6) * (ir + crate::fast_sin::sin(-0.8)))).to_bits()
+    );
+    assert_eq!(
+        ty0.to_bits(),
+        (0.25 * (crate::fast_sin::sin(0.6) * (ir + crate::fast_sin::sin(-0.8)))).to_bits()
+    );
+    assert_eq!(
+        tz0.to_bits(),
+        (0.25 * (0.4 * crate::fast_sin::cos(-0.8)) + ((1.0 - 0.4) * -0.8)).to_bits()
+    );
+}
+
 impl Point {
     fn circlize(
         [x, y]: [f64; 2],
@@ -2936,6 +3094,70 @@ impl Point {
                             color = color.clamp(0.0, 1.0);
                         }
                     }
+                }
+                VariationKind::Hypertile3D2 {
+                    pa,
+                    cx,
+                    c2,
+                    c2x,
+                    s2x,
+                    s2y,
+                    s2z,
+                } => {
+                    let r2 = ax * ax + ay * ay + az * az;
+                    let x2cx = c2x * ax;
+                    let lx = ax * s2x - cx * (-r2 - 1.0);
+                    let ly = ay * s2y;
+                    let vr = amount / (c2 * r2 + x2cx + 1.0);
+                    let rint = ((rng.next() * f64::from(i32::MAX)) as i32).min(i32::MAX - 1);
+                    let a = f64::from(rint) * pa;
+                    let sina = crate::fast_sin::sin(a);
+                    let cosa = crate::fast_sin::cos(a);
+                    x += vr * (lx * cosa + ly * sina);
+                    y += vr * (ly * cosa - lx * sina);
+                    z += vr * (az * s2z);
+                }
+                VariationKind::Poincare3D {
+                    cx,
+                    cy,
+                    cz,
+                    c2,
+                    c2x,
+                    c2y,
+                    c2z,
+                    s2x,
+                    s2y,
+                    s2z,
+                } => {
+                    let r2 = ax * ax + ay * ay + az * az;
+                    let x2cx = c2x * ax;
+                    let y2cy = c2y * ay;
+                    let z2cz = c2z * az;
+                    let d = amount / (c2 * r2 - x2cx - y2cy - z2cz + 1.0);
+                    x += d * (ax * s2x + cx * (y2cy + z2cz - r2 - 1.0));
+                    y += d * (ay * s2y + cy * (x2cx + z2cz - r2 - 1.0));
+                    z += d * (az * s2z + cz * (y2cy + x2cx - r2 - 1.0));
+                }
+                VariationKind::Ovoid3D {
+                    x: ox,
+                    y: oy,
+                    z: oz,
+                } => {
+                    let t = ax * ax + ay * ay + az * az + 1.0e-300;
+                    let r = amount / t;
+                    x += ax * r * ox;
+                    y += ay * r * oy;
+                    z += az * r * oz;
+                }
+                VariationKind::Taurus { r, n, inv, sor } => {
+                    let sx = crate::fast_sin::sin(ax);
+                    let cx = crate::fast_sin::cos(ax);
+                    let sy = crate::fast_sin::sin(ay);
+                    let cy = crate::fast_sin::cos(ay);
+                    let ir = (inv * r) + ((1.0 - inv) * (r * crate::fast_sin::cos(n * ax)));
+                    x += amount * (cx * (ir + sy));
+                    y += amount * (sx * (ir + sy));
+                    z += amount * (sor * cy) + ((1.0 - sor) * ay);
                 }
             }
             if preserve_z && variation.kind.has_conditional_z() {

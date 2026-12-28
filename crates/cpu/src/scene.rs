@@ -517,6 +517,38 @@ pub enum VariationKind {
         corner_rotation: f64,
     },
     EscapeFract(EscapeFract),
+    Hypertile3D2 {
+        pa: f64,
+        cx: f64,
+        c2: f64,
+        c2x: f64,
+        s2x: f64,
+        s2y: f64,
+        s2z: f64,
+    },
+    Poincare3D {
+        cx: f64,
+        cy: f64,
+        cz: f64,
+        c2: f64,
+        c2x: f64,
+        c2y: f64,
+        c2z: f64,
+        s2x: f64,
+        s2y: f64,
+        s2z: f64,
+    },
+    Ovoid3D {
+        x: f64,
+        y: f64,
+        z: f64,
+    },
+    Taurus {
+        r: f64,
+        n: f64,
+        inv: f64,
+        sor: f64,
+    },
     Separation {
         x: f64,
         xinside: f64,
@@ -668,6 +700,10 @@ impl VariationKind {
             | Self::Extrude { .. }
             | Self::FlowerDb { .. }
             | Self::EscapeFract(_)
+            | Self::Hypertile3D2 { .. }
+            | Self::Poincare3D { .. }
+            | Self::Ovoid3D { .. }
+            | Self::Taurus { .. }
             | Self::MobiusDragon { .. }
             | Self::Spherical3D
             | Self::Bubble
@@ -762,6 +798,10 @@ impl VariationKind {
                 EscapeFractKind::Dragon { .. } => "fract_dragon_wf",
                 EscapeFractKind::Pearls { .. } => "fract_pearls_wf",
             },
+            Self::Hypertile3D2 { .. } => "hypertile3D2",
+            Self::Poincare3D { .. } => "poincare3D",
+            Self::Ovoid3D { .. } => "ovoid3d",
+            Self::Taurus { .. } => "taurus",
             Self::Separation { .. } => "separation",
             Self::Fan2 { .. } => "fan2",
             Self::Diamond => "diamond",
@@ -1949,6 +1989,8 @@ fn read_layer(
     density: f64,
     allow_solid_focus: bool,
 ) -> Result<Layer, String> {
+    let canonical_solid = std::cell::OnceCell::new();
+    let is_canonical_solid = || *canonical_solid.get_or_init(|| canonical_solid_xml(n));
     let mut transforms = Vec::new();
     let mut final_transforms = Vec::new();
     let mut finals = Vec::new();
@@ -2356,7 +2398,7 @@ fn read_layer(
                             "post_point_symmetry_wf requires a shadow-free solid xform".into()
                         );
                     }
-                    if !canonical_solid_xml(n) {
+                    if !is_canonical_solid() {
                         return Err(
                             "post_point_symmetry_wf requires canonical double-quoted attributes"
                                 .into(),
@@ -2378,7 +2420,7 @@ fn read_layer(
                     {
                         return Err("extrude requires a shadow-free solid xform".into());
                     }
-                    if !canonical_solid_xml(n) {
+                    if !is_canonical_solid() {
                         return Err("extrude requires canonical double-quoted attributes".into());
                     }
                     if c.attribute("wfield_type").is_some() {
@@ -2406,7 +2448,7 @@ fn read_layer(
                     {
                         return Err("flower_db requires a shadow-free solid xform".into());
                     }
-                    if !canonical_solid_xml(n) {
+                    if !is_canonical_solid() {
                         return Err("flower_db requires canonical double-quoted attributes".into());
                     }
                     if c.attribute("wfield_type").is_some() {
@@ -2433,7 +2475,7 @@ fn read_layer(
                     {
                         return Err("glynnSim2 requires a shadow-free solid xform".into());
                     }
-                    if !canonical_solid_xml(n) {
+                    if !is_canonical_solid() {
                         return Err("glynnSim2 requires canonical double-quoted attributes".into());
                     }
                     if c.attribute("wfield_type").is_some() {
@@ -2458,7 +2500,7 @@ fn read_layer(
                     {
                         return Err("lazyjess requires a shadow-free solid xform".into());
                     }
-                    if !canonical_solid_xml(n) {
+                    if !is_canonical_solid() {
                         return Err("lazyjess requires canonical double-quoted attributes".into());
                     }
                     if c.attribute("wfield_type").is_some() {
@@ -2503,7 +2545,7 @@ fn read_layer(
                     {
                         return Err("fract_julia_wf requires a shadow-free solid xform".into());
                     }
-                    if !canonical_solid_xml(n) {
+                    if !is_canonical_solid() {
                         return Err(
                             "fract_julia_wf requires canonical double-quoted attributes".into()
                         );
@@ -2549,7 +2591,7 @@ fn read_layer(
                     {
                         return Err("fract_dragon_wf requires a shadow-free solid xform".into());
                     }
-                    if !canonical_solid_xml(n) {
+                    if !is_canonical_solid() {
                         return Err(
                             "fract_dragon_wf requires canonical double-quoted attributes".into(),
                         );
@@ -2595,13 +2637,109 @@ fn read_layer(
                     {
                         return Err("fract_pearls_wf requires a shadow-free solid xform".into());
                     }
-                    if !canonical_solid_xml(n) {
+                    if !is_canonical_solid() {
                         return Err(
                             "fract_pearls_wf requires canonical double-quoted attributes".into(),
                         );
                     }
                     if c.attribute("wfield_type").is_some() {
                         return Err("fract_pearls_wf does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "hypertile3D2"
+                        | "hypertile3D2_fx_priority"
+                        | "hypertile3D2_p"
+                        | "hypertile3D2_q"
+                ) {
+                    if c.attribute("hypertile3D2").is_none() {
+                        return Err(
+                            "hypertile3D2 parameters require a hypertile3D2 variation".into()
+                        );
+                    }
+                    if !allow_solid_focus
+                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                    {
+                        return Err("hypertile3D2 requires a shadow-free solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err(
+                            "hypertile3D2 requires canonical double-quoted attributes".into()
+                        );
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("hypertile3D2 does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "poincare3D"
+                        | "poincare3D_fx_priority"
+                        | "poincare3D_r"
+                        | "poincare3D_a"
+                        | "poincare3D_b"
+                ) {
+                    if c.attribute("poincare3D").is_none() {
+                        return Err("poincare3D parameters require a poincare3D variation".into());
+                    }
+                    if !allow_solid_focus
+                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                    {
+                        return Err("poincare3D requires a shadow-free solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err("poincare3D requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("poincare3D does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "ovoid3d" | "ovoid3d_fx_priority" | "ovoid3d_x" | "ovoid3d_y" | "ovoid3d_z"
+                ) {
+                    if c.attribute("ovoid3d").is_none() {
+                        return Err("ovoid3d parameters require an ovoid3d variation".into());
+                    }
+                    if !allow_solid_focus
+                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                    {
+                        return Err("ovoid3d requires a shadow-free solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err("ovoid3d requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("ovoid3d does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "taurus"
+                        | "taurus_fx_priority"
+                        | "taurus_r"
+                        | "taurus_n"
+                        | "taurus_inv"
+                        | "taurus_sor"
+                ) {
+                    if c.attribute("taurus").is_none() {
+                        return Err("taurus parameters require a taurus variation".into());
+                    }
+                    if !allow_solid_focus
+                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                    {
+                        return Err("taurus requires a shadow-free solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err("taurus requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("taurus does not support weighting fields".into());
                     }
                     return Ok(true);
                 }
@@ -3624,6 +3762,75 @@ fn read_layer(
                         color_only: ftoi(param("color_only", 0.0)?).clamp(0, 1),
                     })
                 }
+                "hypertile3D2" => {
+                    let ftoi = |val: f64| -> i32 {
+                        if val > 0.0 {
+                            (val + 0.5) as i32
+                        } else if val < 0.0 {
+                            (0.0 - (val.abs() + 0.5)) as i32
+                        } else {
+                            0
+                        }
+                    };
+                    let p = ftoi(number(c, "hypertile3D2_p", 3.0)?).max(3);
+                    let q = ftoi(number(c, "hypertile3D2_q", 7.0)?).max(3);
+                    let pa = 2.0 * std::f64::consts::PI / f64::from(p);
+                    let qa = 2.0 * std::f64::consts::PI / f64::from(q);
+                    let cos_pa = crate::fast_sin::cos(pa);
+                    let cos_qa = crate::fast_sin::cos(qa);
+                    let r = -(cos_pa - 1.0) / (cos_pa + cos_qa);
+                    let cx = if r > 0.0 {
+                        1.0 / crate::fast_sqrt::sqrt(1.0 + r)
+                    } else {
+                        1.0
+                    };
+                    let c2 = cx * cx;
+                    VariationKind::Hypertile3D2 {
+                        pa,
+                        cx,
+                        c2,
+                        c2x: 2.0 * cx,
+                        s2x: 1.0 + c2,
+                        s2y: 1.0 - c2,
+                        s2z: 1.0 - c2,
+                    }
+                }
+                "poincare3D" => {
+                    let r = number(c, "poincare3D_r", 0.0)?;
+                    let a = number(c, "poincare3D_a", 0.0)?;
+                    let b = number(c, "poincare3D_b", 0.0)?;
+                    let a_half = a * std::f64::consts::FRAC_PI_2;
+                    let b_half = b * std::f64::consts::FRAC_PI_2;
+                    let cx = -r * crate::fast_sin::cos(a_half) * crate::fast_sin::cos(b_half);
+                    let cy = r * crate::fast_sin::sin(a_half) * crate::fast_sin::cos(b_half);
+                    let cz = -r * crate::fast_sin::sin(b_half);
+                    let cx2 = cx * cx;
+                    let cy2 = cy * cy;
+                    let cz2 = cz * cz;
+                    VariationKind::Poincare3D {
+                        cx,
+                        cy,
+                        cz,
+                        c2: cx2 + cy2 + cz2,
+                        c2x: 2.0 * cx,
+                        c2y: 2.0 * cy,
+                        c2z: 2.0 * cz,
+                        s2x: cx2 - cy2 - cz2 + 1.0,
+                        s2y: cy2 - cx2 - cz2 + 1.0,
+                        s2z: cz2 - cy2 - cx2 + 1.0,
+                    }
+                }
+                "ovoid3d" => VariationKind::Ovoid3D {
+                    x: number(c, "ovoid3d_x", 0.92)?,
+                    y: number(c, "ovoid3d_y", 0.92)?,
+                    z: number(c, "ovoid3d_z", 0.92)?,
+                },
+                "taurus" => VariationKind::Taurus {
+                    r: number(c, "taurus_r", 3.0)?,
+                    n: number(c, "taurus_n", 5.0)?,
+                    inv: number(c, "taurus_inv", 1.5)?,
+                    sor: number(c, "taurus_sor", 1.0)?,
+                },
                 "inversion" => {
                     let param = |name, default| number(c, &format!("inversion_{name}"), default);
                     let shape_id = match param("shape", 0.0)? {
@@ -3975,7 +4182,7 @@ fn read_layer(
                         {
                             return Err("post curl3D requires a shadow-free solid xform".into());
                         }
-                        if !canonical_solid_xml(n) {
+                        if !is_canonical_solid() {
                             return Err(
                                 "post curl3D requires canonical double-quoted attributes".into()
                             );
@@ -4059,7 +4266,7 @@ fn read_layer(
                     && !raw.contains("  ")
                     && raw.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
             });
-            canonical_solid_xml(n) && canonical_chaos
+            is_canonical_solid() && canonical_chaos
         };
         let zero_weight_blur3d = !is_final
             && allow_solid_focus

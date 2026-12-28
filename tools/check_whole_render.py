@@ -1943,6 +1943,185 @@ def check_solid(jdk, runtime_cp, work, export):
     print("solid fract_pearls_wf + post curl3D: Rust matches Java across 8 positive controls "
           "(default, explicit OFF, corpus+post-curl3D, post vs ordinary curl3D, logscale off, color_only, final); "
           "23 invalid/non-canonical controls rejected", flush=True)
+    # hypertile3D2, poincare3D, ovoid3d, taurus (native priority 0, pure 3D) in shadow-free solids.
+    ht_default_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.5" hypertile3D2="0.6"',
+        1,
+    )
+    ht_explicit_off = explicit_off_text.replace(
+        'linear3D="1"',
+        'linear3D="0.5" hypertile3D2="0.6" hypertile3D2_fx_priority="0"',
+        1,
+    )
+    ht_p3_q3_clamp = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.5" hypertile3D2="0.6" hypertile3D2_p="1" hypertile3D2_q="2"',
+        1,
+    )
+    ht_p3_q3_exact = ht_p3_q3_clamp.replace('hypertile3D2_p="1" hypertile3D2_q="2"',
+                                            'hypertile3D2_p="3" hypertile3D2_q="3"', 1)
+    ht_pq_frac = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.5" hypertile3D2="0.6" hypertile3D2_p="4.6" hypertile3D2_q="3.4"',
+        1,
+    )
+    ht_pq_round = ht_pq_frac.replace('hypertile3D2_p="4.6" hypertile3D2_q="3.4"',
+                                     'hypertile3D2_p="5" hypertile3D2_q="3"', 1)
+    ht_poincare_default = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.4" hypertile3D2="0.4" poincare3D="0.35"',
+        1,
+    )
+    ht_poincare_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.4" hypertile3D2="0.4" hypertile3D2_fx_priority="0" hypertile3D2_p="4" hypertile3D2_q="5" '
+        'poincare3D="0.35" poincare3D_fx_priority="0" poincare3D_r="0.25" poincare3D_a="0.3" poincare3D_b="-0.2"',
+        1,
+    )
+    ht_ovoid_default = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.6" ovoid3d="0.25"',
+        1,
+    )
+    ht_ovoid_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.6" ovoid3d="0.25" ovoid3d_fx_priority="0" ovoid3d_x="0.8" ovoid3d_y="1.1" ovoid3d_z="0.7"',
+        1,
+    )
+    ht_taurus_default = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.4" hypertile3D2="0.4" taurus="0.06"',
+        1,
+    )
+    ht_taurus_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.4" hypertile3D2="0.4" hypertile3D2_fx_priority="0" '
+        'taurus="0.06" taurus_fx_priority="0" taurus_r="3.0" taurus_n="5.0" taurus_inv="1.5" taurus_sor="1.0"',
+        1,
+    )
+    ht_taurus_sor = ht_taurus_text.replace('taurus_sor="1.0"', 'taurus_sor="0.4"', 1)
+    ht_taurus_zero = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.5" taurus="0" taurus_sor="0.4"',
+        1,
+    )
+    ht_final_text = unscaled_text.replace(
+        "</flame>",
+        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.8" linear3D_fx_priority="0" '
+        'poincare3D="0.2" poincare3D_fx_priority="0" poincare3D_r="0.15" poincare3D_a="0.2" poincare3D_b="0.1" '
+        'ovoid3d="-0.14" ovoid3d_fx_priority="0" coefs="1 0 0 1 0 0" />\n</flame>',
+        1,
+    )
+    if (ht_default_text == unscaled_text or ht_explicit_off == explicit_off_text
+            or ht_p3_q3_clamp == unscaled_text or ht_p3_q3_exact == ht_p3_q3_clamp
+            or ht_pq_frac == unscaled_text or ht_pq_round == ht_pq_frac
+            or ht_poincare_default == unscaled_text or ht_poincare_text == unscaled_text
+            or ht_ovoid_default == unscaled_text or ht_ovoid_text == unscaled_text
+            or ht_taurus_default == unscaled_text or ht_taurus_text == unscaled_text
+            or ht_taurus_sor == ht_taurus_text or ht_taurus_zero == unscaled_text
+            or ht_final_text == unscaled_text):
+        raise oracle.OracleError("missing synthetic hypertile3D2/poincare3D/ovoid3d/taurus fixture anchor")
+    ht_captures = {}
+    for ht_tag, ht_xml in (
+        ("ht-default", ht_default_text),
+        ("ht-explicit-off", ht_explicit_off),
+        ("ht-p3-q3-clamp", ht_p3_q3_clamp),
+        ("ht-p3-q3-exact", ht_p3_q3_exact),
+        ("ht-pq-frac", ht_pq_frac),
+        ("ht-pq-round", ht_pq_round),
+        ("ht-poincare-default", ht_poincare_default),
+        ("ht-poincare", ht_poincare_text),
+        ("ht-ovoid-default", ht_ovoid_default),
+        ("ht-ovoid", ht_ovoid_text),
+        ("ht-taurus-default", ht_taurus_default),
+        ("ht-taurus", ht_taurus_text),
+        ("ht-taurus-sor", ht_taurus_sor),
+        ("ht-taurus-zero", ht_taurus_zero),
+        ("ht-final", ht_final_text),
+    ):
+        src = work / f"solid-{ht_tag}.flame"
+        src.write_text(ht_xml, encoding="utf-8")
+        exp = run(f"{ht_tag}-a", src)
+        if exp != run(f"{ht_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+            raise oracle.OracleError(f"{ht_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+        prefix = work / f"solid-{ht_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{ht_tag}: Rust solid raster or RGB differs from pinned Java")
+        ht_captures[ht_tag] = exp
+    if ht_captures["ht-default"] != ht_captures["ht-explicit-off"]:
+        raise oracle.OracleError("hypertile3D2 omitted vs explicit OFF must match identically")
+    if ht_captures["ht-p3-q3-clamp"] != ht_captures["ht-p3-q3-exact"]:
+        raise oracle.OracleError("hypertile3D2 p,q < 3 must clamp to 3")
+    if ht_captures["ht-pq-frac"] != ht_captures["ht-pq-round"]:
+        raise oracle.OracleError("hypertile3D2 fractional p,q must match Java Tools.FTOI rounding")
+    if ht_captures["ht-taurus-default"] != ht_captures["ht-taurus"]:
+        raise oracle.OracleError("taurus omitted defaults must match explicit defaults")
+    for left, right, reason in (
+        ("ht-default", "ht-p3-q3-exact", "p=3,q=3 (r<=0) vs default p=3,q=7"),
+        ("ht-default", "ht-pq-round", "p=5,q=3 vs default p=3,q=7"),
+        ("ht-poincare-default", "ht-poincare", "poincare3D defaults vs explicit params"),
+        ("ht-ovoid-default", "ht-ovoid", "ovoid3d defaults vs explicit params"),
+        ("ht-default", "ht-poincare", "hypertile3D2+poincare3D vs hypertile3D2 alone"),
+        ("ht-default", "ht-ovoid", "ovoid3d vs hypertile3D2"),
+        ("ht-default", "ht-taurus", "hypertile3D2+taurus vs hypertile3D2 alone"),
+        ("ht-taurus", "ht-taurus-sor", "taurus sor=0.4 vs sor=1.0"),
+    ):
+        if any(a == b for a, b in zip(ht_captures[left], ht_captures[right])):
+            raise oracle.OracleError(f"hypertile3D2 cluster {reason} must change raster and RGB")
+    for tag, invalid, diagnostic in (
+        ("ht-prio", ht_explicit_off.replace('hypertile3D2_fx_priority="0"', 'hypertile3D2_fx_priority="1"', 1),
+         b"unsupported hypertile3D2 priority override"),
+        ("ht-fast", ht_default_text.replace('sld_render_enabled="1"',
+                                            'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"hypertile3D2 requires a shadow-free solid xform"),
+        ("ht-weighted", ht_default_text.replace('hypertile3D2="0.6"', 'wfield_type="VALUE_NOISE" hypertile3D2="0.6"', 1),
+         b"hypertile3D2 does not support weighting fields"),
+        ("ht-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" hypertile3D2_p="4"', 1),
+         b"hypertile3D2 parameters require a hypertile3D2 variation"),
+        ("ht-unknown-param", ht_default_text.replace('hypertile3D2="0.6"', 'hypertile3D2="0.6" hypertile3D2_bogus="1"', 1),
+         b"unsupported xform attribute: hypertile3D2_bogus"),
+        ("ht-non-finite", ht_default_text.replace('hypertile3D2="0.6"', 'hypertile3D2="0.6" hypertile3D2_q="NaN"', 1),
+         b"invalid hypertile3D2_q"),
+        ("ht-single-quoted", ht_default_text.replace('hypertile3D2="0.6"', "hypertile3D2='0.6'", 1),
+         b"hypertile3D2 requires canonical double-quoted attributes"),
+        ("ht-non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'linear3D="0.75" hypertile3D2="0.6"', 1),
+         b"hypertile3D2 requires a shadow-free solid xform"),
+        ("pc-prio", ht_poincare_text.replace('poincare3D_fx_priority="0"', 'poincare3D_fx_priority="-1"', 1),
+         b"unsupported poincare3D priority override"),
+        ("pc-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" poincare3D_r="0.1"', 1),
+         b"poincare3D parameters require a poincare3D variation"),
+        ("pc-fast", ht_poincare_text.replace('sld_render_enabled="1"',
+                                             'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"requires a shadow-free solid xform"),
+        ("ov-prio", ht_ovoid_text.replace('ovoid3d_fx_priority="0"', 'ovoid3d_fx_priority="1"', 1),
+         b"unsupported ovoid3d priority override"),
+        ("ov-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" ovoid3d_x="0.92"', 1),
+         b"ovoid3d parameters require an ovoid3d variation"),
+        ("ov-non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'linear3D="0.75" ovoid3d="0.2"', 1),
+         b"ovoid3d requires a shadow-free solid xform"),
+        ("ta-prio", ht_taurus_text.replace('taurus_fx_priority="0"', 'taurus_fx_priority="1"', 1),
+         b"unsupported taurus priority override"),
+        ("ta-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" taurus_r="3.0"', 1),
+         b"taurus parameters require a taurus variation"),
+        ("ta-sole-zero", unscaled_text.replace('linear3D="1"', 'taurus="0" taurus_sor="0.4"', 1),
+         b"invalid xform weight, color or variation amounts"),
+        ("ta-non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'linear3D="0.75" taurus="0.05"', 1),
+         b"taurus requires a shadow-free solid xform"),
+    ):
+        source = work / f"solid-ht-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-ht-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"hypertile3D2 cluster must reject unsupported {tag} before writing output")
+    print("solid hypertile3D2/poincare3D/ovoid3d/taurus: Rust matches Java across 15 positive controls "
+          "(default, explicit OFF, p/q<3 clamp, p/q fractional rounding, poincare3D, ovoid3d, taurus defaults/sor/zero-amount, final); "
+          "18 invalid/non-canonical controls rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):
