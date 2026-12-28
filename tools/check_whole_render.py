@@ -2739,6 +2739,103 @@ def check_solid(jdk, runtime_cp, work, export):
     print("solid parplot2d_wf: Rust matches Java across 4 positive controls "
           "(preset 12+legacy override, explicit OFF, custom formula+param_a+pow, solid=0 breather+final preset 35); "
           "14 invalid/non-canonical controls rejected", flush=True)
+    # polarplot3d_wf (10 presets, spherical + cylindrical) and yplot3d_wf (7 presets) in shadow-free solids.
+    polar_sph_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.35" polarplot3d_wf="0.65" polarplot3d_wf_preset_id="9" polarplot3d_wf_color_mode="4"',
+        1,
+    )
+    polar_cyl_off = explicit_off_text.replace(
+        'linear3D="1"',
+        'linear3D="0.35" polarplot3d_wf="0.65" polarplot3d_wf_fx_priority="0" '
+        'polarplot3d_wf_preset_id="6" polarplot3d_wf_cylindrical="1" polarplot3d_wf_color_mode="3" '
+        'polarplot3d_wf_rmin="-2.0" polarplot3d_wf_rmax="2.0" '
+        'polarplot3d_wf_colormap_filename="" polarplot3d_wf_displ_map_filename=""',
+        1,
+    )
+    yplot_preset_off = explicit_off_text.replace(
+        'linear3D="1"',
+        'linear3D="0.35" yplot3d_wf="0.65" yplot3d_wf_fx_priority="0" '
+        'yplot3d_wf_preset_id="3" yplot3d_wf_color_mode="4" yplot3d_wf_preset_id_reference="FF" '
+        'yplot3d_wf_colormap_filename="" yplot3d_wf_displ_map_filename=""',
+        1,
+    )
+    yplot_custom_final = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.35" yplot3d_wf="0.65" yplot3d_wf_xmin="-3.0" yplot3d_wf_xmax="2.0" '
+        'yplot3d_wf_ymin="-4.0" yplot3d_wf_ymax="4.0" yplot3d_wf_zmin="-2.0" yplot3d_wf_zmax="2.0" '
+        f'yplot3d_wf_direct_color="1" yplot3d_wf_color_mode="2" yplot3d_wf_formula="{hex_str("sin(z+7)*sin(x*5)")}"',
+        1,
+    ).replace(
+        "</flame>",
+        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.6" linear3D_fx_priority="0" '
+        'polarplot3d_wf="0.25" polarplot3d_wf_preset_id="7" polarplot3d_wf_param_a="1.4" '
+        'coefs="1 0 0 1 0 0" />\n</flame>',
+        1,
+    )
+    if (polar_sph_text == unscaled_text or polar_cyl_off == explicit_off_text
+            or yplot_preset_off == explicit_off_text or yplot_custom_final == unscaled_text):
+        raise oracle.OracleError("missing synthetic polarplot3d_wf/yplot3d_wf fixture anchor")
+    py_captures = {}
+    for py_tag, py_xml in (
+        ("polar-sph", polar_sph_text),
+        ("polar-cyl-off", polar_cyl_off),
+        ("yplot-preset-off", yplot_preset_off),
+        ("yplot-custom-final", yplot_custom_final),
+    ):
+        src = work / f"solid-{py_tag}.flame"
+        src.write_text(py_xml, encoding="utf-8")
+        exp = run(f"{py_tag}-a", src)
+        if exp != run(f"{py_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+            raise oracle.OracleError(f"{py_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+        prefix = work / f"solid-{py_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{py_tag}: Rust solid raster or RGB differs from pinned Java")
+        py_captures[py_tag] = exp
+    for left, right, reason in (
+        ("polar-sph", "polar-cyl-off", "polar spherical vs cylindrical"),
+        ("yplot-preset-off", "yplot-custom-final", "yplot preset 3 vs custom + final polar"),
+    ):
+        if any(a == b for a, b in zip(py_captures[left], py_captures[right])):
+            raise oracle.OracleError(f"polarplot3d_wf/yplot3d_wf {reason} must change raster and RGB")
+    for tag, invalid, diagnostic in (
+        ("polar-missing-cyl", unscaled_text.replace(
+            'linear3D="1"',
+            f'linear3D="0.35" polarplot3d_wf="0.65" polarplot3d_wf_tmin="-1" polarplot3d_wf_tmax="1" '
+            f'polarplot3d_wf_umin="-1" polarplot3d_wf_umax="1" polarplot3d_wf_formula="{hex_str("t+u")}"', 1),
+         b"polarplot3d_wf without preset_id requires explicit bounds and cylindrical"),
+        ("polar-cmap", polar_sph_text.replace('polarplot3d_wf="0.65"', 'polarplot3d_wf="0.65" polarplot3d_wf_colormap_filename="612E706E67"', 1),
+         b"unsupported non-empty polarplot3d_wf_colormap_filename"),
+        ("polar-prio", polar_cyl_off.replace('polarplot3d_wf_fx_priority="0"', 'polarplot3d_wf_fx_priority="1"', 1),
+         b"unsupported polarplot3d_wf priority override"),
+        ("polar-fast", polar_sph_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"polarplot3d_wf requires a shadow-free solid xform"),
+        ("polar-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" polarplot3d_wf_preset_id="6"', 1),
+         b"polarplot3d_wf parameters require a polarplot3d_wf variation"),
+        ("yplot-missing-bounds", unscaled_text.replace(
+            'linear3D="1"',
+            f'linear3D="0.35" yplot3d_wf="0.65" yplot3d_wf_formula="{hex_str("x+z")}"', 1),
+         b"yplot3d_wf without preset_id requires explicit x/y bounds"),
+        ("yplot-dmap", yplot_preset_off.replace('yplot3d_wf_displ_map_filename=""', 'yplot3d_wf_displ_map_filename="612E706E67"', 1),
+         b"unsupported non-empty yplot3d_wf_displ_map_filename"),
+        ("yplot-prio", yplot_preset_off.replace('yplot3d_wf_fx_priority="0"', 'yplot3d_wf_fx_priority="1"', 1),
+         b"unsupported yplot3d_wf priority override"),
+        ("yplot-weighted", yplot_preset_off.replace('yplot3d_wf="0.65"', 'wfield_type="VALUE_NOISE" yplot3d_wf="0.65"', 1),
+         b"yplot3d_wf does not support weighting fields"),
+        ("yplot-non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'linear3D="0.75" yplot3d_wf="0.65" yplot3d_wf_preset_id="3"', 1),
+         b"yplot3d_wf requires a shadow-free solid xform"),
+    ):
+        source = work / f"solid-py-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-py-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"polarplot3d_wf/yplot3d_wf must reject unsupported {tag} before writing output")
+    print("solid polarplot3d_wf/yplot3d_wf: Rust matches Java across 4 positive controls "
+          "(polar spherical, polar cylindrical OFF, yplot preset OFF, yplot custom+final polar); "
+          "10 invalid/non-canonical controls rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):
