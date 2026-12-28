@@ -549,6 +549,20 @@ pub enum VariationKind {
         inv: f64,
         sor: f64,
     },
+    BubbleT3D {
+        number_of_stripes: i32,
+        ratio_of_stripes: f64,
+        angle_of_hole: f64,
+        exponent_z: f64,
+        symmetry_z: i32,
+        modus_blur: i32,
+        ang_hole_comp: f64,
+        ang_strip1: f64,
+        ang_strip2: f64,
+        inv_hole: bool,
+        s: f64,
+        c: f64,
+    },
     Separation {
         x: f64,
         xinside: f64,
@@ -704,6 +718,7 @@ impl VariationKind {
             | Self::Poincare3D { .. }
             | Self::Ovoid3D { .. }
             | Self::Taurus { .. }
+            | Self::BubbleT3D { .. }
             | Self::MobiusDragon { .. }
             | Self::Spherical3D
             | Self::Bubble
@@ -802,6 +817,7 @@ impl VariationKind {
             Self::Poincare3D { .. } => "poincare3D",
             Self::Ovoid3D { .. } => "ovoid3d",
             Self::Taurus { .. } => "taurus",
+            Self::BubbleT3D { .. } => "bubbleT3D",
             Self::Separation { .. } => "separation",
             Self::Fan2 { .. } => "fan2",
             Self::Diamond => "diamond",
@@ -2745,6 +2761,33 @@ fn read_layer(
                 }
                 if matches!(
                     key,
+                    "bubbleT3D"
+                        | "bubbleT3D_fx_priority"
+                        | "bubbleT3D_number_of_stripes"
+                        | "bubbleT3D_ratio_of_stripes"
+                        | "bubbleT3D_angle_of_hole"
+                        | "bubbleT3D_exponent_z"
+                        | "bubbleT3D_symmetry_z"
+                        | "bubbleT3D_modus_blur"
+                ) {
+                    if c.attribute("bubbleT3D").is_none() {
+                        return Err("bubbleT3D parameters require a bubbleT3D variation".into());
+                    }
+                    if !allow_solid_focus
+                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                    {
+                        return Err("bubbleT3D requires a shadow-free solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err("bubbleT3D requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("bubbleT3D does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
                     "blob3D" | "blob3D_fx_priority" | "blob3D_low" | "blob3D_high" | "blob3D_waves"
                 ) {
                     if c.attribute("blob3D").is_none() {
@@ -3831,6 +3874,66 @@ fn read_layer(
                     inv: number(c, "taurus_inv", 1.5)?,
                     sor: number(c, "taurus_sor", 1.0)?,
                 },
+                "bubbleT3D" => {
+                    let ftoi = |raw: f64| (raw.abs() + 0.5).copysign(raw) as i32;
+                    let mut number_of_stripes =
+                        ftoi(number(c, "bubbleT3D_number_of_stripes", 0.0)?);
+                    if number_of_stripes < 0 {
+                        number_of_stripes = 0;
+                    }
+                    if number_of_stripes > 256 {
+                        return Err("unsupported bubbleT3D_number_of_stripes".into());
+                    }
+                    let mut ratio_of_stripes =
+                        number(c, "bubbleT3D_ratio_of_stripes", 1.0)?.clamp(0.0, 2.0);
+                    let mut angle_of_hole = number(c, "bubbleT3D_angle_of_hole", 0.0)?;
+                    let exponent_z = number(c, "bubbleT3D_exponent_z", 1.0)?;
+                    let symmetry_z = ftoi(number(c, "bubbleT3D_symmetry_z", 0.0)?);
+                    let modus_blur = ftoi(number(c, "bubbleT3D_modus_blur", 0.0)?);
+                    let (ang_strip1, ang_strip2, s, c_val) = if number_of_stripes != 0 {
+                        let ang_strip = std::f64::consts::PI / f64::from(number_of_stripes);
+                        let ang_strip2 = 2.0 * ang_strip;
+                        let s = crate::fast_sin::sin(ang_strip);
+                        let c_val = crate::fast_sin::cos(ang_strip);
+                        ratio_of_stripes = ratio_of_stripes.clamp(0.01, 1.99);
+                        (ratio_of_stripes * ang_strip, ang_strip2, s, c_val)
+                    } else {
+                        (0.0, 0.0, 0.0, 0.0)
+                    };
+                    if symmetry_z == 1 {
+                        if angle_of_hole < 0.0 {
+                            angle_of_hole = angle_of_hole.abs();
+                        }
+                        if angle_of_hole > 179.9 {
+                            angle_of_hole = 179.9;
+                        }
+                    }
+                    let (inv_hole, angle_of_hole) = if angle_of_hole < 0.0 {
+                        let a = angle_of_hole.abs();
+                        (true, (a / 360.0 * std::f64::consts::TAU) / 2.0)
+                    } else {
+                        (
+                            false,
+                            std::f64::consts::PI
+                                - (angle_of_hole / 360.0 * std::f64::consts::TAU) / 2.0,
+                        )
+                    };
+                    let ang_hole_comp = std::f64::consts::PI - angle_of_hole;
+                    VariationKind::BubbleT3D {
+                        number_of_stripes,
+                        ratio_of_stripes,
+                        angle_of_hole,
+                        exponent_z,
+                        symmetry_z,
+                        modus_blur,
+                        ang_hole_comp,
+                        ang_strip1,
+                        ang_strip2,
+                        inv_hole,
+                        s,
+                        c: c_val,
+                    }
+                }
                 "inversion" => {
                     let param = |name, default| number(c, &format!("inversion_{name}"), default);
                     let shape_id = match param("shape", 0.0)? {
