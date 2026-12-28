@@ -1686,6 +1686,158 @@ fn hypertile3d2_poincare3d_ovoid3d_taurus_pin_formulas_rng_and_preserve_z() {
     );
 }
 
+#[test]
+fn bubble_t3d_pins_stripes_holes_blur_exponent_and_preserve_z() {
+    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let run = |amount, kind, input: [f64; 3], preserve_z| {
+        let xform = Transform {
+            draw_mode: DrawMode::Normal,
+            diffuse_color: false,
+            weight: 1.0,
+            chaos: None,
+            color: 0.0,
+            symmetry: 0.0,
+            affine: identity,
+            affine_yz_zx: [identity, identity],
+            post: [identity, identity, identity],
+            variations: vec![crate::scene::Variation { kind, amount }],
+            affine_weight: None,
+            simplex_amount: None,
+            cellular_color: None,
+            cubic_color: None,
+            attractor: None,
+        };
+        let mut rng = Marsaglia::seeded(741103597);
+        let mut state = VariationState::new(&xform, &mut rng);
+        let mut point = Point {
+            hidden: false,
+            palette_color: None,
+            x: input[0],
+            y: input[1],
+            z: input[2],
+            color: 0.5,
+            material: 0.0,
+        };
+        point.apply(&xform, &mut rng, &mut state, preserve_z);
+        (point.x, point.y, point.z, rng.next())
+    };
+    let mut reference_rng = Marsaglia::seeded(741103597);
+    let expected_rng_next = reference_rng.next();
+
+    // Case 1: plain bubbleT3D (no stripes, no hole, exponent_z=1.0), pure 3D (preserve_z ignored), 0 RNG draws.
+    let plain = VariationKind::BubbleT3D {
+        number_of_stripes: 0,
+        ratio_of_stripes: 1.0,
+        angle_of_hole: std::f64::consts::PI,
+        exponent_z: 1.0,
+        symmetry_z: 0,
+        modus_blur: 0,
+        ang_hole_comp: 0.0,
+        ang_strip1: 0.0,
+        ang_strip2: 0.0,
+        inv_hole: false,
+        s: 0.0,
+        c: 0.0,
+    };
+    let (px0, py0, pz0, prng) = run(0.75, plain, [0.8, -0.6, 2.5], false);
+    let (px1, py1, pz1, _) = run(0.75, plain, [0.8, -0.6, 2.5], true);
+    assert_eq!(prng.to_bits(), expected_rng_next.to_bits());
+    assert_eq!(
+        (px0.to_bits(), py0.to_bits(), pz0.to_bits()),
+        (px1.to_bits(), py1.to_bits(), pz1.to_bits())
+    );
+    let rad: f64 = (0.8_f64 * 0.8 + (-0.6_f64) * (-0.6)) / 4.0 + 1.0; // 1.25
+    assert_eq!(px0.to_bits(), (0.75_f64 * (0.8 / rad)).to_bits());
+    assert_eq!(py0.to_bits(), (0.75_f64 * (-0.6 / rad)).to_bits());
+    assert_eq!(pz0.to_bits(), (0.75_f64 * (2.0 / rad - 1.0)).to_bits());
+
+    // Case 2: exponent_z > 2.0 takes the atan2(sqr(x^2 + y^2), z) branch with inv_hole=true.
+    let angle = (30.0_f64 / 360.0 * std::f64::consts::TAU) / 2.0;
+    let exp3 = VariationKind::BubbleT3D {
+        number_of_stripes: 0,
+        ratio_of_stripes: 1.0,
+        angle_of_hole: angle,
+        exponent_z: 3.0,
+        symmetry_z: 0,
+        modus_blur: 0,
+        ang_hole_comp: std::f64::consts::PI - angle,
+        ang_strip1: 0.0,
+        ang_strip2: 0.0,
+        inv_hole: true,
+        s: 0.0,
+        c: 0.0,
+    };
+    let (ex, ey, ez, _) = run(1.0, exp3, [0.8, -0.6, 0.0], false);
+    assert_eq!(ex.to_bits(), (0.8_f64 / rad).to_bits());
+    assert_eq!(ey.to_bits(), (-0.6_f64 / rad).to_bits());
+    assert_eq!(
+        ez.to_bits(),
+        (2.0_f64 / crate::fast_pow::pow(rad, 3.0) - 1.0).to_bits()
+    );
+
+    // Case 3: stripes with modus_blur=0 zeros out masked stripe points.
+    let ang_strip = std::f64::consts::PI / 4.0;
+    let masked = VariationKind::BubbleT3D {
+        number_of_stripes: 4,
+        ratio_of_stripes: 0.5,
+        angle_of_hole: std::f64::consts::PI,
+        exponent_z: 1.0,
+        symmetry_z: 0,
+        modus_blur: 0,
+        ang_hole_comp: 0.0,
+        ang_strip1: 0.5 * ang_strip,
+        ang_strip2: 2.0 * ang_strip,
+        inv_hole: false,
+        s: crate::fast_sin::sin(ang_strip),
+        c: crate::fast_sin::cos(ang_strip),
+    };
+    // atan2(1.0, 0.1) ~= 1.471 rad; modulo 2*pi/4 = pi/2 ~= 1.5708 -> 1.471 > 0.5*pi/4 -> zeroed.
+    let (mx, my, mz, _) = run(1.0, masked, [1.0, 0.1, 0.5], false);
+    assert_eq!((mx, my, mz), (0.0, 0.0, 0.0));
+
+    // Case 4: exponent_z=2 uses exact FastMath.pow(rad, 2) == rad * rad, keeping the point unmasked
+    // right on the hole boundary (independent Java 9.20 reference vector).
+    let hole_rad =
+        std::f64::consts::PI - (93.8570124176146_f64 / 360.0 * std::f64::consts::TAU) / 2.0;
+    let exp2_boundary = VariationKind::BubbleT3D {
+        number_of_stripes: 0,
+        ratio_of_stripes: 1.0,
+        angle_of_hole: hole_rad,
+        exponent_z: 2.0,
+        symmetry_z: 0,
+        modus_blur: 0,
+        ang_hole_comp: std::f64::consts::PI - hole_rad,
+        ang_strip1: 0.0,
+        ang_strip2: 0.0,
+        inv_hole: false,
+        s: 0.0,
+        c: 0.0,
+    };
+    let (bx, by, bz, _) = run(1.0, exp2_boundary, [0.0, 0.8, 0.0], false);
+    assert_eq!(bx.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(by.to_bits(), 0.689655172413793_f64.to_bits());
+    assert_eq!(bz.to_bits(), 0.48632580261593295_f64.to_bits());
+
+    // Case 5: inv_hole with modus_blur=1 at (0, 20) enters inverse-hole blur on a nonzero point.
+    let inv_angle = (25.0_f64 / 360.0 * std::f64::consts::TAU) / 2.0;
+    let inv_blur = VariationKind::BubbleT3D {
+        number_of_stripes: 0,
+        ratio_of_stripes: 1.0,
+        angle_of_hole: inv_angle,
+        exponent_z: 1.0,
+        symmetry_z: 0,
+        modus_blur: 1,
+        ang_hole_comp: std::f64::consts::PI - inv_angle,
+        ang_strip1: 0.0,
+        ang_strip2: 0.0,
+        inv_hole: true,
+        s: 0.0,
+        c: 0.0,
+    };
+    let (ix, iy, iz, _) = run(1.0, inv_blur, [0.0, 20.0, 0.0], false);
+    assert!(ix == 0.0 && iy.is_finite() && iy != 0.0 && iz.is_finite() && iz != 0.0);
+}
+
 impl Point {
     fn circlize(
         [x, y]: [f64; 2],
@@ -3158,6 +3310,135 @@ impl Point {
                     x += amount * (cx * (ir + sy));
                     y += amount * (sx * (ir + sy));
                     z += amount * (sor * cy) + ((1.0 - sor) * ay);
+                }
+                VariationKind::BubbleT3D {
+                    number_of_stripes,
+                    ratio_of_stripes,
+                    angle_of_hole,
+                    exponent_z,
+                    symmetry_z,
+                    modus_blur,
+                    ang_hole_comp,
+                    ang_strip1,
+                    ang_strip2,
+                    inv_hole,
+                    s,
+                    c,
+                } => {
+                    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+                    let mut bx = ax;
+                    let mut by = ay;
+                    let mut bz;
+                    let rad = (bx * bx + by * by) / 4.0 + 1.0;
+
+                    let mut ang_xy = crate::fast_atan::atan2(bx, by);
+                    if ang_xy < 0.0 {
+                        ang_xy += TAU;
+                    }
+                    if number_of_stripes != 0 && ang_strip2 > 0.0 {
+                        while ang_xy > ang_strip2 {
+                            ang_xy -= ang_strip2;
+                        }
+                        if ang_xy > ang_strip1 {
+                            if modus_blur == 0 {
+                                bx = 0.0;
+                                by = 0.0;
+                            } else if ratio_of_stripes == 1.0 {
+                                let x_tmp = c * bx - s * by;
+                                let y_tmp = s * bx + c * by;
+                                bx = x_tmp;
+                                by = y_tmp;
+                            } else {
+                                let ang_rot = (ang_xy - ang_strip1) / (ang_strip2 - ang_strip1);
+                                let ang_rot = ang_xy - ang_rot * ang_strip1;
+                                let s_rot = crate::fast_sin::sin(ang_rot);
+                                let c_rot = crate::fast_sin::cos(ang_rot);
+                                let x_tmp = c_rot * bx - s_rot * by;
+                                let y_tmp = s_rot * bx + c_rot * by;
+                                bx = x_tmp;
+                                by = y_tmp;
+                            }
+                        }
+                    }
+
+                    bx /= rad;
+                    by /= rad;
+                    let mut ang_z;
+                    if bx != 0.0 || by != 0.0 {
+                        bz = 2.0 / pow_signed(rad, exponent_z) - 1.0;
+                        if exponent_z <= 2.0 {
+                            ang_z =
+                                PI - crate::fast_ejulia::acos(bz / (bx * bx + by * by + bz * bz));
+                        } else {
+                            let r2 = bx * bx + by * by;
+                            ang_z = PI - crate::fast_atan::atan2(r2 * r2, bz);
+                        }
+                    } else {
+                        bz = 0.0;
+                        ang_z = 0.0;
+                    }
+
+                    if symmetry_z == 0 {
+                        if !inv_hole {
+                            if ang_z > angle_of_hole {
+                                if modus_blur == 0 || exponent_z != 1.0 {
+                                    bx = 0.0;
+                                    by = 0.0;
+                                    bz = 0.0;
+                                } else {
+                                    let ang_tmp =
+                                        (PI - ang_z) / ang_hole_comp * angle_of_hole - FRAC_PI_2;
+                                    ang_z -= FRAC_PI_2;
+                                    let fac =
+                                        crate::fast_sin::cos(ang_tmp) / crate::fast_sin::cos(ang_z);
+                                    bx *= fac;
+                                    by *= fac;
+                                    bz *=
+                                        crate::fast_sin::sin(ang_tmp) / crate::fast_sin::sin(ang_z);
+                                }
+                            }
+                        } else if ang_z < angle_of_hole {
+                            if modus_blur == 0 || exponent_z != 1.0 {
+                                bx = 0.0;
+                                by = 0.0;
+                                bz = 0.0;
+                            } else {
+                                let ang_tmp =
+                                    PI - ang_z / ang_hole_comp * angle_of_hole - FRAC_PI_2;
+                                ang_z -= FRAC_PI_2;
+                                let fac =
+                                    crate::fast_sin::cos(ang_tmp) / crate::fast_sin::cos(ang_z);
+                                bx *= fac;
+                                by *= fac;
+                                bz *= crate::fast_sin::sin(ang_tmp) / crate::fast_sin::sin(ang_z);
+                            }
+                        }
+                    } else if ang_z > angle_of_hole || ang_z < (PI - angle_of_hole) {
+                        if modus_blur == 0 || exponent_z != 1.0 {
+                            bx = 0.0;
+                            by = 0.0;
+                            bz = 0.0;
+                        } else {
+                            let ang_tmp = if ang_z > angle_of_hole {
+                                (PI - ang_z) / ang_hole_comp * (PI - 2.0 * ang_hole_comp)
+                                    + ang_hole_comp
+                                    - FRAC_PI_2
+                            } else {
+                                FRAC_PI_2
+                                    - (ang_z / ang_hole_comp * (PI - 2.0 * ang_hole_comp)
+                                        + ang_hole_comp)
+                            };
+                            ang_z -= FRAC_PI_2;
+                            let fac = crate::fast_sin::cos(ang_tmp) / crate::fast_sin::cos(ang_z);
+                            bx *= fac;
+                            by *= fac;
+                            bz *= crate::fast_sin::sin(ang_tmp) / crate::fast_sin::sin(ang_z);
+                        }
+                    }
+
+                    x += amount * bx;
+                    y += amount * by;
+                    z += amount * bz;
                 }
             }
             if preserve_z && variation.kind.has_conditional_z() {

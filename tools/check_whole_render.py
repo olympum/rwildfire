@@ -2122,6 +2122,143 @@ def check_solid(jdk, runtime_cp, work, export):
     print("solid hypertile3D2/poincare3D/ovoid3d/taurus: Rust matches Java across 15 positive controls "
           "(default, explicit OFF, p/q<3 clamp, p/q fractional rounding, poincare3D, ovoid3d, taurus defaults/sor/zero-amount, final); "
           "18 invalid/non-canonical controls rejected", flush=True)
+    # bubbleT3D (native priority 0, pure 3D) in shadow-free solids.
+    bt_default_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.5" bubbleT3D="0.7"',
+        1,
+    )
+    bt_explicit_off = explicit_off_text.replace(
+        'linear3D="1"',
+        'linear3D="0.5" bubbleT3D="0.7" bubbleT3D_fx_priority="0"',
+        1,
+    )
+    bt_stripes_sym = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.5" bubbleT3D="-0.512" bubbleT3D_fx_priority="0" bubbleT3D_number_of_stripes="4" '
+        'bubbleT3D_ratio_of_stripes="2.0" bubbleT3D_angle_of_hole="-5.08" bubbleT3D_exponent_z="-3.62" '
+        'bubbleT3D_symmetry_z="1" bubbleT3D_modus_blur="0"',
+        1,
+    )
+    bt_blur_ratio1 = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.5" bubbleT3D="0.7" bubbleT3D_number_of_stripes="6" bubbleT3D_ratio_of_stripes="1.0" '
+        'bubbleT3D_angle_of_hole="110.0" bubbleT3D_exponent_z="1.0" bubbleT3D_symmetry_z="0" bubbleT3D_modus_blur="1"',
+        1,
+    )
+    bt_blur_ratio_non1 = bt_blur_ratio1.replace('bubbleT3D_ratio_of_stripes="1.0"',
+                                                'bubbleT3D_ratio_of_stripes="0.6"', 1)
+    bt_blur_sym_hole = bt_blur_ratio_non1.replace('bubbleT3D_symmetry_z="0"',
+                                                  'bubbleT3D_symmetry_z="1"', 1)
+    bt_inv_hole_blur = bt_blur_ratio1.replace('bubbleT3D_angle_of_hole="110.0"',
+                                              'bubbleT3D_angle_of_hole="-110.0"', 1)
+    bt_inv_hole_mask = bt_inv_hole_blur.replace('bubbleT3D_modus_blur="1"',
+                                                'bubbleT3D_modus_blur="0"', 1)
+    bt_exp_gt2 = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.5" bubbleT3D="0.7" bubbleT3D_exponent_z="3.0" bubbleT3D_angle_of_hole="110.0"',
+        1,
+    )
+    bt_exp_eq2 = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.5" bubbleT3D="0.7" bubbleT3D_exponent_z="2.0" bubbleT3D_angle_of_hole="93.8570124176146"',
+        1,
+    )
+    bt_neg_stripes = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.5" bubbleT3D="0.7" bubbleT3D_number_of_stripes="-3"',
+        1,
+    )
+    bt_final_text = unscaled_text.replace(
+        "</flame>",
+        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.7" linear3D_fx_priority="0" '
+        'bubbleT3D="0.35" bubbleT3D_number_of_stripes="3" bubbleT3D_ratio_of_stripes="1.4" '
+        'bubbleT3D_angle_of_hole="110.0" bubbleT3D_exponent_z="1.0" bubbleT3D_symmetry_z="1" '
+        'bubbleT3D_modus_blur="1" coefs="1 0 0 1 0 0" />\n</flame>',
+        1,
+    )
+    if (bt_default_text == unscaled_text or bt_explicit_off == explicit_off_text
+            or bt_stripes_sym == unscaled_text or bt_blur_ratio1 == unscaled_text
+            or bt_blur_ratio_non1 == bt_blur_ratio1 or bt_blur_sym_hole == bt_blur_ratio_non1
+            or bt_inv_hole_blur == bt_blur_ratio1 or bt_inv_hole_mask == bt_inv_hole_blur
+            or bt_exp_gt2 == unscaled_text or bt_exp_eq2 == unscaled_text
+            or bt_neg_stripes == unscaled_text or bt_final_text == unscaled_text):
+        raise oracle.OracleError("missing synthetic bubbleT3D fixture anchor")
+    bt_captures = {}
+    for bt_tag, bt_xml in (
+        ("bt-default", bt_default_text),
+        ("bt-explicit-off", bt_explicit_off),
+        ("bt-stripes-sym", bt_stripes_sym),
+        ("bt-blur-ratio1", bt_blur_ratio1),
+        ("bt-blur-ratio-non1", bt_blur_ratio_non1),
+        ("bt-blur-sym-hole", bt_blur_sym_hole),
+        ("bt-inv-hole-blur", bt_inv_hole_blur),
+        ("bt-inv-hole-mask", bt_inv_hole_mask),
+        ("bt-exp-gt2", bt_exp_gt2),
+        ("bt-exp-eq2", bt_exp_eq2),
+        ("bt-neg-stripes", bt_neg_stripes),
+        ("bt-final", bt_final_text),
+    ):
+        src = work / f"solid-{bt_tag}.flame"
+        src.write_text(bt_xml, encoding="utf-8")
+        exp = run(f"{bt_tag}-a", src)
+        if exp != run(f"{bt_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+            raise oracle.OracleError(f"{bt_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+        prefix = work / f"solid-{bt_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{bt_tag}: Rust solid raster or RGB differs from pinned Java")
+        bt_captures[bt_tag] = exp
+    if bt_captures["bt-default"] != bt_captures["bt-explicit-off"]:
+        raise oracle.OracleError("bubbleT3D omitted vs explicit OFF must match identically")
+    if bt_captures["bt-default"] != bt_captures["bt-neg-stripes"]:
+        raise oracle.OracleError("bubbleT3D negative number_of_stripes must clamp to 0")
+    for left, right, reason in (
+        ("bt-default", "bt-stripes-sym", "stripes+sym+neg-exp vs default"),
+        ("bt-blur-ratio1", "bt-blur-ratio-non1", "modus_blur ratio=1 vs ratio=0.6"),
+        ("bt-blur-ratio-non1", "bt-blur-sym-hole", "symmetry_z=0 vs symmetry_z=1"),
+        ("bt-blur-ratio1", "bt-inv-hole-blur", "positive vs negative angle_of_hole"),
+        ("bt-inv-hole-blur", "bt-inv-hole-mask", "inv_hole modus_blur=1 vs modus_blur=0"),
+        ("bt-default", "bt-exp-gt2", "exponent_z=3.0 vs default"),
+        ("bt-default", "bt-exp-eq2", "exponent_z=2.0 vs default"),
+    ):
+        if any(a == b for a, b in zip(bt_captures[left], bt_captures[right])):
+            raise oracle.OracleError(f"bubbleT3D {reason} must change raster and RGB")
+    for tag, invalid, diagnostic in (
+        ("prio", bt_explicit_off.replace('bubbleT3D_fx_priority="0"', 'bubbleT3D_fx_priority="1"', 1),
+         b"unsupported bubbleT3D priority override"),
+        ("fast", bt_default_text.replace('sld_render_enabled="1"',
+                                         'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"bubbleT3D requires a shadow-free solid xform"),
+        ("weighted", bt_default_text.replace('bubbleT3D="0.7"', 'wfield_type="VALUE_NOISE" bubbleT3D="0.7"', 1),
+         b"bubbleT3D does not support weighting fields"),
+        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" bubbleT3D_exponent_z="2.0"', 1),
+         b"bubbleT3D parameters require a bubbleT3D variation"),
+        ("alt-exponentZ", bt_default_text.replace('bubbleT3D="0.7"', 'bubbleT3D="0.7" exponentZ="2.0"', 1),
+         b"unsupported xform attribute: exponentZ"),
+        ("alt-symmetryZ", bt_default_text.replace('bubbleT3D="0.7"', 'bubbleT3D="0.7" _symmetryZ="1"', 1),
+         b"unsupported xform attribute: _symmetryZ"),
+        ("alt-modusBlur", bt_default_text.replace('bubbleT3D="0.7"', 'bubbleT3D="0.7" _modusBlur="1"', 1),
+         b"unsupported xform attribute: _modusBlur"),
+        ("stripes-cap", bt_default_text.replace('bubbleT3D="0.7"', 'bubbleT3D="0.7" bubbleT3D_number_of_stripes="257"', 1),
+         b"unsupported bubbleT3D_number_of_stripes"),
+        ("non-finite", bt_default_text.replace('bubbleT3D="0.7"', 'bubbleT3D="0.7" bubbleT3D_exponent_z="NaN"', 1),
+         b"invalid bubbleT3D_exponent_z"),
+        ("single-quoted", bt_default_text.replace('bubbleT3D="0.7"', "bubbleT3D='0.7'", 1),
+         b"bubbleT3D requires canonical double-quoted attributes"),
+        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'linear3D="0.75" bubbleT3D="0.7"', 1),
+         b"bubbleT3D requires a shadow-free solid xform"),
+    ):
+        source = work / f"solid-bt-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-bt-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"bubbleT3D must reject unsupported {tag} before writing output")
+    print("solid bubbleT3D: Rust matches Java across 12 positive controls "
+          "(default, explicit OFF, stripes+sym, blur ratio=1/non-1/sym/inv-hole/inv-mask, exp=2/3, neg-stripes clamp, final); "
+          "11 invalid/non-canonical controls rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):
