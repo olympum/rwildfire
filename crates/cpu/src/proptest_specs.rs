@@ -6,6 +6,13 @@
 
 use proptest::prelude::*;
 
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
+use crate::java_half_power::half_power;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use crate::java_log;
 use crate::{
     antialias::Antialias,
     fast_atan::atan2,
@@ -16,7 +23,12 @@ use crate::{
     marsaglia::Marsaglia,
     pixel_xml,
     saturation::saturate,
+    solid_ao::{self, AoSettings},
+    solid_camera::{Camera, View},
+    solid_plot::{PlotPoint, Plotter},
+    solid_raster::{CameraHit, SolidRaster},
     solid_shading::{Light, LightDiffFuncPreset, Lighting, Material, Surface},
+    solid_shadow::{FastShadowMap, LightProjection},
 };
 #[cfg(all(
     any(target_os = "linux", target_os = "windows"),
@@ -62,12 +74,18 @@ proptest! {
     fn marsaglia_is_deterministic_nonconstant_and_bounded(seed in any::<i64>()) {
         let mut a = Marsaglia::seeded(seed);
         let mut b = Marsaglia::seeded(seed);
+        let u = (seed << 16) as i32;
+        let (mut w, mut z) = (u, u >> 16);
         let mut first = 0.0;
         let mut saw_distinct = false;
         for step in 0..32 {
+            z = 36969i32.wrapping_mul(z & 65535).wrapping_add(z >> 16);
+            w = 18000i32.wrapping_mul(w & 65535).wrapping_add(w >> 16);
+            let expected = (f64::from((z << 16).wrapping_add(w)) * (1.0 / 2147483647.0)).abs();
             let va = a.next();
             let vb = b.next();
             prop_assert_eq!(va.to_bits(), vb.to_bits());
+            prop_assert_eq!(va.to_bits(), expected.to_bits());
             prop_assert!(va.is_finite() && (0.0..=1.000001).contains(&va));
             if step == 0 {
                 first = va;
@@ -81,6 +99,15 @@ proptest! {
         }
         let mut other = Marsaglia::seeded(seed.wrapping_add(1));
         prop_assert_ne!(Marsaglia::seeded(seed).next().to_bits(), other.next().to_bits());
+
+        let mut unseeded = Marsaglia::unseeded();
+        let (mut uw, mut uz) = (12_244_355_i32, 34_384_i32);
+        for _ in 0..4 {
+            uz = 36969i32.wrapping_mul(uz & 65535).wrapping_add(uz >> 16);
+            uw = 18000i32.wrapping_mul(uw & 65535).wrapping_add(uw >> 16);
+            let expected = (f64::from((uz << 16).wrapping_add(uw)) * (1.0 / 2147483647.0)).abs();
+            prop_assert_eq!(unseeded.next().to_bits(), expected.to_bits());
+        }
     }
 
     #[test]
@@ -245,8 +272,10 @@ proptest! {
 
     #[test]
     fn antialias_threshold_leaves_rng_untouched_when_inactive_and_jitters_above_threshold(
-        seed in any::<i64>(),
+        seed in any::<i64>().prop_filter("nonzero low 16 bits", |s| (*s << 16) as i32 != 0),
         tiny in prop_oneof![Just(0.0), Just(1.0e-8), -1.0_f64..=1.0e-8_f64],
+        amount in 0.05_f64..=0.95_f64,
+        radius in 0.05_f64..=1.0_f64,
     ) {
         let mut rng_a = Marsaglia::seeded(seed);
         let mut rng_ref = Marsaglia::seeded(seed);
@@ -255,11 +284,327 @@ proptest! {
         // Inactive jitter must not advance the RNG stream.
         prop_assert_eq!(rng_a.next().to_bits(), rng_ref.next().to_bits());
 
-        // Active with amount=1.0 and radius > 1e-8 always jitters when next() > 0.
-        let mut rng_active = Marsaglia::seeded(seed);
-        let j = Antialias { amount: 1.0, radius: 0.5 }.jitter(&mut rng_active);
-        prop_assert!(j[0].is_finite() && j[1].is_finite());
-        prop_assert_ne!(j, [0.0, 0.0]);
+        // Active jitter consumes 1 draw on rejection and 3 draws on acceptance,
+        // mapping the third draw across the full [0, 2*pi) angle range.
+        let mut rng_prob = Marsaglia::seeded(seed);
+        let mut rng_expected = Marsaglia::seeded(seed);
+        let u_accept = rng_expected.next();
+        let actual = Antialias { amount, radius }.jitter(&mut rng_prob);
+        if u_accept > 1.0 - amount {
+            let u_r = rng_expected.next();
+            let u_a = rng_expected.next();
+            let dr = exp(radius * sqrt(-crate::java_log::log(u_r))) - 1.0;
+            let da = u_a * 2.0 * std::f64::consts::PI;
+            prop_assert_eq!(actual[0].to_bits(), (dr * cos(da)).to_bits());
+            prop_assert_eq!(actual[1].to_bits(), (dr * sin(da)).to_bits());
+        } else {
+            prop_assert_eq!(actual, [0.0, 0.0]);
+        }
+        prop_assert_eq!(rng_prob.next().to_bits(), rng_expected.next().to_bits());
+
+        // Exact acceptance boundary (rng.next() == 1.0 - amount) must reject and consume 1 draw.
+        if (1.0 - u_accept) > 1.0e-8 {
+            let mut rng_eq = Marsaglia::seeded(seed);
+            let mut rng_eq_ref = Marsaglia::seeded(seed);
+            let _ = rng_eq_ref.next();
+            let boundary_amt = 1.0 - u_accept;
+            if 1.0 - boundary_amt == u_accept {
+                let eq_res = Antialias {
+                    amount: boundary_amt,
+                    radius,
+                }
+                .jitter(&mut rng_eq);
+                prop_assert_eq!(eq_res, [0.0, 0.0]);
+                prop_assert_eq!(rng_eq.next().to_bits(), rng_eq_ref.next().to_bits());
+            }
+        }
+
+        // Full-probability jitter covers all four quadrants over consecutive draws.
+        let mut rng_quads = Marsaglia::seeded(741_103_597);
+        let mut seen = [false; 4];
+        for _ in 0..32 {
+            let [jx, jy] = Antialias { amount: 1.0, radius: 0.5 }.jitter(&mut rng_quads);
+            prop_assert!(jx.is_finite() && jy.is_finite());
+            prop_assert_ne!([jx, jy], [0.0, 0.0]);
+            let q = usize::from(jx < 0.0) | (usize::from(jy < 0.0) << 1);
+            seen[q] = true;
+        }
+        prop_assert!(seen.into_iter().all(|hit| hit));
+    }
+
+    #[test]
+    fn solid_plotter_routes_visibility_lights_and_rounds_pixel_centers(
+        x in 1.0_f64..8.0_f64,
+        y in 1.0_f64..8.0_f64,
+        z in -4.0_f64..4.0_f64,
+        seed in any::<i64>().prop_filter("nonzero low 16 bits", |s| (*s << 16) as i32 != 0),
+    ) {
+        let view = View::new(
+            Camera {
+                orientation: [0.0; 4],
+                perspective: 0.0,
+                position: [0.0; 3],
+                #[cfg(all(
+                    any(target_os = "linux", target_os = "windows"),
+                    target_arch = "x86_64"
+                ))]
+                focus: None,
+            },
+            [10, 10],
+            [10, 10],
+            0,
+            1.0,
+            [5.0, 5.0],
+        );
+        let light0 = LightProjection::new(15.0, 25.0);
+        let light2 = LightProjection::new(-20.0, 40.0);
+        let lights = [Some(light0), None, Some(light2)];
+        let plotter = Plotter {
+            view: &view,
+            raster: [10, 10],
+            lights: &lights,
+            antialias: Antialias::default(),
+        };
+
+        // Hidden points neither emit light samples nor consume RNG.
+        let mut rng_hidden = Marsaglia::seeded(seed);
+        let mut rng_ref = Marsaglia::seeded(seed);
+        let mut emitted = Vec::new();
+        let hidden = plotter.route(
+            PlotPoint {
+                world: [x, y, z],
+                hidden: true,
+                receive_only_shadows: false,
+            },
+            &mut rng_hidden,
+            |idx, pt| emitted.push((idx, pt)),
+        );
+        prop_assert!(hidden.is_none());
+        prop_assert!(emitted.is_empty());
+        prop_assert_eq!(rng_hidden.next().to_bits(), rng_ref.next().to_bits());
+
+        // Visible receive-only points skip light emission and round with +0.5 on both axes.
+        let mut rng_recv = Marsaglia::seeded(seed);
+        let recv = plotter.route(
+            PlotPoint {
+                world: [x, y, z],
+                hidden: false,
+                receive_only_shadows: true,
+            },
+            &mut rng_recv,
+            |idx, pt| emitted.push((idx, pt)),
+        );
+        prop_assert!(emitted.is_empty());
+        let sample = recv.unwrap();
+        prop_assert_eq!(sample.pixel, [(x + 0.5) as usize, (y + 0.5) as usize]);
+        prop_assert_eq!(sample.depth.to_bits(), z.to_bits());
+        prop_assert_eq!(sample.focus_distance.to_bits(), 0.0_f64.to_bits());
+
+        // Shadow casters emit to every active light even when outside the camera frustum.
+        let outside = [15.0, 15.0, z];
+        let mut rng_out = Marsaglia::seeded(seed);
+        let mut rng_out_ref = Marsaglia::seeded(seed);
+        let out_res = plotter.route(
+            PlotPoint {
+                world: outside,
+                hidden: false,
+                receive_only_shadows: false,
+            },
+            &mut rng_out,
+            |idx, pt| emitted.push((idx, pt)),
+        );
+        prop_assert!(out_res.is_none());
+        prop_assert_eq!(emitted.len(), 2);
+        prop_assert_eq!(emitted[0].0, 0);
+        prop_assert_eq!(emitted[0].1.map(f64::to_bits), lights[0].as_ref().unwrap().project(outside).map(f64::to_bits));
+        prop_assert_eq!(emitted[1].0, 2);
+        prop_assert_eq!(emitted[1].1.map(f64::to_bits), lights[2].as_ref().unwrap().project(outside).map(f64::to_bits));
+        prop_assert_eq!(rng_out.next().to_bits(), rng_out_ref.next().to_bits());
+
+        // Upper pixel bounds reject coordinates whose rounded pixel equals raster width/height.
+        let mut rng_edge = Marsaglia::seeded(seed);
+        let edge_x = plotter.route(
+            PlotPoint {
+                world: [9.6, 5.0, 0.0],
+                hidden: false,
+                receive_only_shadows: true,
+            },
+            &mut rng_edge,
+            |_, _| {},
+        );
+        prop_assert!(edge_x.is_none());
+        let edge_y = plotter.route(
+            PlotPoint {
+                world: [5.0, 9.6, 0.0],
+                hidden: false,
+                receive_only_shadows: true,
+            },
+            &mut rng_edge,
+            |_, _| {},
+        );
+        prop_assert!(edge_y.is_none());
+
+        // Active jitter shifts the routed pixel using the RNG stream.
+        let jitter_plotter = Plotter {
+            view: &view,
+            raster: [10, 10],
+            lights: &[],
+            antialias: Antialias {
+                amount: 1.0,
+                radius: 0.25,
+            },
+        };
+        let mut rng_j = Marsaglia::seeded(seed);
+        let mut rng_j_ref = Marsaglia::seeded(seed);
+        let [dx, dy] = Antialias {
+            amount: 1.0,
+            radius: 0.25,
+        }
+        .jitter(&mut rng_j_ref);
+        let got_j = jitter_plotter.route(
+            PlotPoint {
+                world: [x, y, z],
+                hidden: false,
+                receive_only_shadows: true,
+            },
+            &mut rng_j,
+            |_, _| {},
+        );
+        let expected_x = usize::try_from((x + dx + 0.5) as i32).ok().filter(|&v| v < 10);
+        let expected_y = usize::try_from((y + dy + 0.5) as i32).ok().filter(|&v| v < 10);
+        match (expected_x, expected_y) {
+            (Some(ex), Some(ey)) => prop_assert_eq!(got_j.unwrap().pixel, [ex, ey]),
+            _ => prop_assert!(got_j.is_none()),
+        }
+    }
+
+    #[test]
+    fn solid_raster_resolves_nonsquare_geometry_dof_and_cancellation(
+        w in 3usize..=4,
+        extra_h in 1usize..=3,
+        dof in 0.1_f64..=2.0_f64,
+        oversample in 1usize..=4,
+        distance in 0.5_f64..=5.0_f64,
+    ) {
+        let h = w + extra_h;
+        let build_raster = |with_light: bool| {
+            let lights = if with_light {
+                vec![
+                    None,
+                    Some((
+                        LightProjection::new(0.0, 0.0),
+                        FastShadowMap::new(64, 1.0, 0.01, 0.5),
+                    )),
+                ]
+            } else {
+                vec![]
+            };
+            let mut raster = SolidRaster::new([w, h], lights);
+            if with_light {
+                raster.light(1, [0.0, 0.0, 1.0]);
+            }
+            for y in 0..h {
+                for x in 0..w {
+                    if x == w - 1 && y == h - 1 {
+                        continue;
+                    }
+                    let z = 0.25 * x as f64 + 0.5 * y as f64;
+                    raster.camera(CameraHit {
+                        pixel: [x, y],
+                        depth: z,
+                        origin: [x as f64, y as f64, z],
+                        rgb: [x as f64, y as f64, 1.0],
+                        material: 1.0,
+                        distance,
+                        receive_only: false,
+                    });
+                }
+            }
+            // Equal depth must keep the first sample; strictly greater depth replaces it.
+            raster.camera(CameraHit {
+                pixel: [1, 1],
+                depth: 0.75,
+                origin: [1.0, 1.0, 0.75],
+                rgb: [99.0, 99.0, 99.0],
+                material: 9.0,
+                distance: 99.0,
+                receive_only: false,
+            });
+            raster.camera(CameraHit {
+                pixel: [0, 0],
+                depth: 2.0,
+                origin: [0.0, 0.0, 2.0],
+                rgb: [-1.0, 5.0, 5.0],
+                material: 2.0,
+                distance,
+                receive_only: true,
+            });
+            raster
+        };
+
+        let resolved = build_raster(true).finish_cancellable(None, dof, oversample, &|| false).unwrap();
+        prop_assert!(resolved.has_shadows);
+        prop_assert_eq!(resolved.bins.len(), w * h);
+        prop_assert_eq!(resolved.visibility.len(), w * h * 2);
+        // Empty light slot returns 1.0; warming shadow slot returns 1.0 (not shadowed).
+        prop_assert!(resolved.visibility.iter().all(|&v| v == 1.0));
+
+        // Pixel (0,0) won the deeper negative-RGB receive-only hit.
+        prop_assert_eq!(resolved.bins[0].rgb, [0.0; 3]);
+        prop_assert_eq!(resolved.bins[0].material, -1.0);
+        // Pixel (1,1) retained its first hit on equal depth.
+        let tie = &resolved.bins[w + 1];
+        prop_assert_eq!(tie.rgb, [1.0, 1.0, 1.0]);
+        prop_assert_eq!(tie.material, 1.0);
+        prop_assert!(tie.present);
+        let expected_dist = (f64::from(distance as f32) * (dof * sqrt((w * w + h * h) as f64) / (1000.0 * oversample as f64))).abs();
+        prop_assert!((tie.distance - expected_dist).abs() < 1e-12);
+        // Verify non-square indexing for normal_at / depth_at on bottom-left (0, h - 1)
+        // of plane z = 0.25*x + 0.5*y (all in-bounds neighbor pairs produce [-(-0.25), -(-0.5), -1] normalized).
+        let bl = &resolved.bins[(h - 1) * w];
+        prop_assert!(bl.present);
+        prop_assert!((bl.depth - (0.5 * (h - 1) as f64) as f32).abs() < 1e-6);
+        let inv_norm = 1.0 / sqrt(0.25 * 0.25 + 0.5 * 0.5 + 1.0);
+        prop_assert!((f64::from(bl.normal[0]) - 0.25 * inv_norm).abs() < 1e-5);
+        prop_assert!((f64::from(bl.normal[1]) - 0.5 * inv_norm).abs() < 1e-5);
+        prop_assert!((f64::from(bl.normal[2]) - (-inv_norm)).abs() < 1e-5);
+        // Corner (w - 1, h - 1) had no hit, so it is absent and zeroed.
+        let empty = &resolved.bins[w * h - 1];
+        prop_assert!(!empty.present);
+        prop_assert_eq!(empty.rgb, [0.0; 3]);
+        prop_assert_eq!(empty.normal, [0.0; 3]);
+        prop_assert_eq!(empty.depth, 0.0);
+
+        let no_dof = build_raster(false).finish_cancellable(None, 1.0e-8, oversample, &|| false).unwrap();
+        prop_assert!(!no_dof.has_shadows);
+        prop_assert!(no_dof.bins.iter().all(|b| b.distance == 0.0));
+
+        let ao = AoSettings {
+            search_radius: 120.0,
+            blur_radius: 0.25,
+            falloff: 1.0,
+            radial_samples: 4,
+            azimuth_samples: 8,
+        };
+        prop_assert!(build_raster(false).finish_cancellable(Some(&ao), 0.0, 1, &|| true).is_err());
+        let with_ao = build_raster(false).finish_cancellable(Some(&ao), 0.0, 1, &|| false).unwrap();
+        let ref_depth: Vec<f32> = with_ao
+            .bins
+            .iter()
+            .map(|b| if b.present { b.depth } else { -f32::MAX })
+            .collect();
+        let ref_normals: Vec<[f32; 3]> = with_ao
+            .bins
+            .iter()
+            .map(|b| if b.present { b.normal } else { [-f32::MAX; 3] })
+            .collect();
+        let expected_ao =
+            solid_ao::calculate_cancellable(w, h, &ref_depth, &ref_normals, &ao, &|| false)
+                .unwrap();
+        for (bin, exp_ao) in with_ao.bins.iter().zip(expected_ao) {
+            prop_assert_eq!(bin.ao.to_bits(), exp_ao.to_bits());
+        }
+        prop_assert_eq!(with_ao.bins[w * h - 1].ao, 0.0);
     }
 
     #[test]
@@ -288,12 +633,80 @@ proptest! {
     }
 }
 
+#[test]
+fn solid_raster_routes_light_samples_into_shadow_map() {
+    let mut raster = SolidRaster::new(
+        [2, 2],
+        vec![
+            None,
+            Some((
+                LightProjection::new(0.0, 0.0),
+                FastShadowMap::new(64, 1.0, 0.01, 0.5),
+            )),
+        ],
+    );
+    raster.camera(CameraHit {
+        pixel: [0, 0],
+        depth: 2.0,
+        origin: [0.0, 0.0, 2.0],
+        rgb: [1.0, 1.0, 1.0],
+        material: 0.0,
+        distance: 0.0,
+        receive_only: false,
+    });
+    // Exhaust FastShadowMap warmup (40_960 samples) and cover (0, 0) at z = 10.0.
+    for _ in 0..40_961 {
+        raster.light(1, [0.0, 0.0, 10.0]);
+    }
+    let resolved = raster.finish_cancellable(None, 0.0, 1, &|| false).unwrap();
+    assert_eq!(resolved.visibility[0], 1.0);
+    assert_eq!(resolved.visibility[1], 0.5);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+proptest! {
+    #![proptest_config(config())]
+
+    #[test]
+    fn java_log_matches_special_and_positive_contracts(
+        pos in 1.0e-12_f64..1.0e12_f64,
+        neg in -1.0e12_f64..-1.0e-12_f64,
+    ) {
+        prop_assert_eq!(java_log::log(0.0), f64::NEG_INFINITY);
+        prop_assert_eq!(java_log::log(-0.0), f64::NEG_INFINITY);
+        prop_assert_eq!(java_log::log(f64::INFINITY), f64::INFINITY);
+        prop_assert_eq!(java_log::log(f64::NAN).to_bits(), f64::NAN.to_bits());
+        prop_assert_eq!(java_log::log(neg).to_bits(), f64::NAN.to_bits());
+
+        let got = java_log::log(pos);
+        let expected = pos.ln();
+        prop_assert!(got.is_finite());
+        prop_assert!((got - expected).abs() <= 1e-13 * (1.0 + expected.abs()));
+    }
+}
+
 #[cfg(all(
     any(target_os = "linux", target_os = "windows"),
     target_arch = "x86_64"
 ))]
 proptest! {
     #![proptest_config(config())]
+
+    #[test]
+    fn java_half_power_matches_special_and_positive_contracts(
+        pos in 1.0e-12_f64..1.0e12_f64,
+        neg in -1.0e12_f64..-1.0e-12_f64,
+    ) {
+        prop_assert_eq!(half_power(0.0).to_bits(), 0.0_f64.to_bits());
+        prop_assert_eq!(half_power(-0.0).to_bits(), 0.0_f64.to_bits());
+        prop_assert_eq!(half_power(f64::INFINITY), f64::INFINITY);
+        prop_assert!(half_power(f64::NAN).is_nan());
+        prop_assert!(half_power(neg).is_nan());
+
+        let root = half_power(pos);
+        prop_assert!(root.is_finite() && root > 0.0);
+        prop_assert!(((root * root - pos) / pos).abs() < 1e-13);
+    }
 
     #[test]
     fn solid_extrude_accepts_shadow_free_and_rejects_fast_or_bad_priority(
