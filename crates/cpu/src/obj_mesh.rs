@@ -6,6 +6,111 @@
 use crate::marsaglia::Marsaglia;
 use std::collections::HashMap;
 
+pub(crate) const MAX_SUBDIV_FACES: usize = 400_000;
+pub(crate) const MAX_SCENE_SUBDIV_FACES: usize = 500_000;
+pub(crate) const MAX_SCENE_SMOOTH_FACE_PASSES: usize = 6_000_000;
+pub(crate) const MANDELBULB_PRIMITIVE: i32 = 24;
+const PRIMITIVE_COUNT: usize = 26;
+const TABLE_HEADER_BYTES: usize = 8 + PRIMITIVE_COUNT * 12;
+
+// Little-endian binary table of the 25 non-mandelbulb JWildfire 9.20
+// OBJMeshPrimitiveWFFunc primitives (indices 0..=23 and 25).
+// Reproducible and verifiable via `oracle/ObjMeshPrimitiveTable.java --verify`.
+const PRIMITIVE_TABLE: &[u8] = include_bytes!("obj_mesh_primitives.bin");
+
+#[inline]
+fn read_u32_le(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+    ])
+}
+
+#[inline]
+fn read_u16_le(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
+}
+
+fn parse_primitive_entry(
+    table: &[u8],
+    primitive: i32,
+) -> Result<Option<(usize, usize, usize)>, String> {
+    if primitive == MANDELBULB_PRIMITIVE {
+        return Err("unsupported obj_mesh_primitive_wf_primitive: mandelbulb".into());
+    }
+    if !(0..PRIMITIVE_COUNT as i32).contains(&primitive) {
+        return Ok(None);
+    }
+    if table.len() < TABLE_HEADER_BYTES
+        || &table[0..4] != b"OBJM"
+        || read_u32_le(table, 4) as usize != PRIMITIVE_COUNT
+    {
+        return Err("corrupt obj mesh primitive table header".into());
+    }
+    let dir = 8 + primitive as usize * 12;
+    let v_count = read_u32_le(table, dir) as usize;
+    let f_count = read_u32_le(table, dir + 4) as usize;
+    let offset = read_u32_le(table, dir + 8) as usize;
+    let v_bytes = v_count
+        .checked_mul(12)
+        .ok_or_else(|| String::from("corrupt obj mesh primitive table entry"))?;
+    let f_bytes = f_count
+        .checked_mul(6)
+        .ok_or_else(|| String::from("corrupt obj mesh primitive table entry"))?;
+    let end = offset
+        .checked_add(v_bytes)
+        .and_then(|n| n.checked_add(f_bytes))
+        .ok_or_else(|| String::from("corrupt obj mesh primitive table entry"))?;
+    if offset < TABLE_HEADER_BYTES || end > table.len() {
+        return Err("corrupt obj mesh primitive table bounds".into());
+    }
+    Ok(Some((v_count, f_count, offset)))
+}
+
+fn primitive_entry(primitive: i32) -> Result<Option<(usize, usize, usize)>, String> {
+    parse_primitive_entry(PRIMITIVE_TABLE, primitive)
+}
+
+pub(crate) fn primitive_raw_face_count(primitive: i32) -> Result<Option<usize>, String> {
+    Ok(primitive_entry(primitive)?.map(|(_, f_count, _)| f_count))
+}
+
+pub(crate) fn primitive_smooth_face_passes(
+    primitive: i32,
+    subdiv_level: i32,
+    smooth_passes: i32,
+) -> Result<usize, String> {
+    let level = subdiv_level.clamp(0, 6) as u32;
+    let passes = smooth_passes.clamp(0, 24) as usize;
+    if level == 0 || passes == 0 {
+        return Ok(0);
+    }
+    let Some(raw_faces) = primitive_raw_face_count(primitive)? else {
+        return Ok(0);
+    };
+    let mut total = 0_usize;
+    for l in 1..=level {
+        let factor = 1_usize << (2 * l);
+        let level_work = raw_faces
+            .checked_mul(factor)
+            .and_then(|n| n.checked_mul(passes))
+            .unwrap_or(usize::MAX);
+        total = total.saturating_add(level_work);
+    }
+    Ok(total)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SubdivParams {
+    pub(crate) level: i32,
+    pub(crate) smooth_passes: i32,
+    pub(crate) lambda: f64,
+    pub(crate) mu: f64,
+    pub(crate) max_faces: usize,
+}
+
 pub(crate) struct ObjMesh {
     vertices: Vec<[f32; 3]>,
     faces: Vec<[u32; 3]>,
@@ -61,18 +166,15 @@ impl ObjMesh {
     /// Construct a mesh from raw triangle indices, validating indices and
     /// projected subdivided face budget before running JWildfire's mutually
     /// exclusive `OBJMeshUtil.loadAndSmoothMeshFromFile` pipeline:
-    /// `subdiv_level > 0` runs `interpolate` + `taubin_smooth`; `subdiv_level == 0`
-    /// runs `distribute_faces`.
-    #[allow(dead_code)]
-    pub(crate) fn from_raw_and_smooth(
+    /// `subdiv.level > 0` runs `interpolate` + `taubin_smooth`; `subdiv.level == 0`
+    /// runs `distribute_faces`. Checks cancellation during setup loops.
+    pub(crate) fn from_raw_and_smooth_cancellable(
         vertices: Vec<[f32; 3]>,
         faces: Vec<[u32; 3]>,
-        subdiv_level: i32,
-        smooth_passes: i32,
-        lambda: f64,
-        mu: f64,
-        max_subdiv_faces: usize,
+        subdiv: SubdivParams,
+        cancelled: &impl Fn() -> bool,
     ) -> Result<Self, String> {
+        crate::render::check_cancelled(cancelled)?;
         let vertex_count = vertices.len();
         for &[a, b, c] in &faces {
             if a as usize >= vertex_count
@@ -82,12 +184,12 @@ impl ObjMesh {
                 return Err("obj mesh face index out of bounds".into());
             }
         }
-        let subdiv_level = subdiv_level.clamp(0, 6);
-        let smooth_passes = smooth_passes.clamp(0, 24);
+        let subdiv_level = subdiv.level.clamp(0, 6);
+        let smooth_passes = subdiv.smooth_passes.clamp(0, 24);
         if subdiv_level > 0 {
             let factor = 1_usize << (2 * subdiv_level as u32);
             let projected = faces.len().checked_mul(factor);
-            if projected.is_none_or(|n| n > max_subdiv_faces) {
+            if projected.is_none_or(|n| n > subdiv.max_faces) {
                 return Err("unsupported obj mesh subdivided face budget".into());
             }
             let mut mesh = Self {
@@ -96,8 +198,8 @@ impl ObjMesh {
                 prefix_counts: None,
             };
             for _ in 0..subdiv_level {
-                mesh = mesh.interpolate();
-                mesh.taubin_smooth(smooth_passes, lambda, mu);
+                mesh = mesh.interpolate_cancellable(cancelled)?;
+                mesh.taubin_smooth_cancellable(smooth_passes, subdiv.lambda, subdiv.mu, cancelled)?;
             }
             Ok(mesh)
         } else {
@@ -106,9 +208,84 @@ impl ObjMesh {
                 faces,
                 prefix_counts: None,
             };
-            mesh.distribute_faces();
+            mesh.distribute_faces_cancellable(cancelled)?;
             Ok(mesh)
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_raw_and_smooth(
+        vertices: Vec<[f32; 3]>,
+        faces: Vec<[u32; 3]>,
+        subdiv_level: i32,
+        smooth_passes: i32,
+        lambda: f64,
+        mu: f64,
+        max_subdiv_faces: usize,
+    ) -> Result<Self, String> {
+        Self::from_raw_and_smooth_cancellable(
+            vertices,
+            faces,
+            SubdivParams {
+                level: subdiv_level,
+                smooth_passes,
+                lambda,
+                mu,
+                max_faces: max_subdiv_faces,
+            },
+            &|| false,
+        )
+    }
+
+    pub(crate) fn from_primitive_cancellable(
+        primitive: i32,
+        subdiv: SubdivParams,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Self, String> {
+        crate::render::check_cancelled(cancelled)?;
+        let Some((v_count, f_count, offset)) = primitive_entry(primitive)? else {
+            return Ok(Self::create_default());
+        };
+        let mut vertices = Vec::with_capacity(v_count);
+        let mut cursor = offset;
+        for _ in 0..v_count {
+            let x = f32::from_bits(read_u32_le(PRIMITIVE_TABLE, cursor));
+            let y = f32::from_bits(read_u32_le(PRIMITIVE_TABLE, cursor + 4));
+            let z = f32::from_bits(read_u32_le(PRIMITIVE_TABLE, cursor + 8));
+            vertices.push([x, y, z]);
+            cursor += 12;
+        }
+        let mut faces = Vec::with_capacity(f_count);
+        for _ in 0..f_count {
+            let a = u32::from(read_u16_le(PRIMITIVE_TABLE, cursor));
+            let b = u32::from(read_u16_le(PRIMITIVE_TABLE, cursor + 2));
+            let c = u32::from(read_u16_le(PRIMITIVE_TABLE, cursor + 4));
+            faces.push([a, b, c]);
+            cursor += 6;
+        }
+        Self::from_raw_and_smooth_cancellable(vertices, faces, subdiv, cancelled)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_primitive(
+        primitive: i32,
+        subdiv_level: i32,
+        smooth_passes: i32,
+        lambda: f64,
+        mu: f64,
+        max_subdiv_faces: usize,
+    ) -> Result<Self, String> {
+        Self::from_primitive_cancellable(
+            primitive,
+            SubdivParams {
+                level: subdiv_level,
+                smooth_passes,
+                lambda,
+                mu,
+                max_faces: max_subdiv_faces,
+            },
+            &|| false,
+        )
     }
 
     pub(crate) fn face_count(&self) -> usize {
@@ -131,12 +308,17 @@ impl ObjMesh {
 
     /// Exact port of `SimpleMesh.distributeFaces()` using a compact O(log N)
     /// prefix-sum index table instead of materializing duplicated face entries.
-    #[allow(dead_code)]
-    fn distribute_faces(&mut self) {
+    fn distribute_faces_cancellable(
+        &mut self,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<(), String> {
         let mut areas = Vec::with_capacity(self.faces.len());
         let mut area_min = f64::MAX;
         let mut area_max = 0.0_f64;
-        for &[i1, i2, i3] in &self.faces {
+        for (idx, &[i1, i2, i3]) in self.faces.iter().enumerate() {
+            if idx % 4096 == 0 {
+                crate::render::check_cancelled(cancelled)?;
+            }
             let p1 = self.vertices[i1 as usize];
             let p2 = self.vertices[i2 as usize];
             let p3 = self.vertices[i3 as usize];
@@ -169,11 +351,11 @@ impl ObjMesh {
             }
             self.prefix_counts = Some(prefix);
         }
+        Ok(())
     }
 
     /// Exact port of `SimpleMesh.interpolate()`.
-    #[allow(dead_code)]
-    fn interpolate(&self) -> Self {
+    fn interpolate_cancellable(&self, cancelled: &impl Fn() -> bool) -> Result<Self, String> {
         let mut vertices: Vec<[f32; 3]> = Vec::with_capacity(self.vertices.len() * 4);
         let mut map: HashMap<(i32, i32, i32), u32> =
             HashMap::with_capacity(self.vertices.len() * 4);
@@ -198,7 +380,10 @@ impl ObjMesh {
             ]
         };
 
-        for &[i1, i2, i3] in &self.faces {
+        for (idx, &[i1, i2, i3]) in self.faces.iter().enumerate() {
+            if idx % 4096 == 0 {
+                crate::render::check_cancelled(cancelled)?;
+            }
             let v1 = self.vertices[i1 as usize];
             let v2 = self.vertices[i2 as usize];
             let v3 = self.vertices[i3 as usize];
@@ -217,18 +402,23 @@ impl ObjMesh {
             faces.push([nv4, nv5, nv6]);
         }
 
-        Self {
+        Ok(Self {
             vertices,
             faces,
             prefix_counts: None,
-        }
+        })
     }
 
     /// Exact port of `SimpleMesh.taubinSmooth()` and `NeightboursList`.
-    #[allow(dead_code)]
-    fn taubin_smooth(&mut self, passes: i32, lambda: f64, mu: f64) {
+    fn taubin_smooth_cancellable(
+        &mut self,
+        passes: i32,
+        lambda: f64,
+        mu: f64,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<(), String> {
         if passes <= 0 {
-            return;
+            return Ok(());
         }
         let mut neighbours: Vec<Vec<u32>> = vec![Vec::new(); self.vertices.len()];
         let mut add = |from: u32, to: u32| {
@@ -237,7 +427,10 @@ impl ObjMesh {
                 list.push(to);
             }
         };
-        for &[v1, v2, v3] in &self.faces {
+        for (idx, &[v1, v2, v3]) in self.faces.iter().enumerate() {
+            if idx % 4096 == 0 {
+                crate::render::check_cancelled(cancelled)?;
+            }
             add(v1, v2);
             add(v1, v3);
             add(v2, v1);
@@ -246,15 +439,23 @@ impl ObjMesh {
             add(v3, v2);
         }
         for _ in 0..passes {
-            self.laplace_smooth(&neighbours, lambda);
-            self.laplace_smooth(&neighbours, mu);
+            self.laplace_smooth_cancellable(&neighbours, lambda, cancelled)?;
+            self.laplace_smooth_cancellable(&neighbours, mu, cancelled)?;
         }
+        Ok(())
     }
 
-    #[allow(dead_code)]
-    fn laplace_smooth(&mut self, neighbours: &[Vec<u32>], strength: f64) {
+    fn laplace_smooth_cancellable(
+        &mut self,
+        neighbours: &[Vec<u32>],
+        strength: f64,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<(), String> {
         let mut displacements = vec![[0.0_f32; 3]; self.vertices.len()];
         for (i, n_list) in neighbours.iter().enumerate() {
+            if i % 4096 == 0 {
+                crate::render::check_cancelled(cancelled)?;
+            }
             if n_list.len() > 1 {
                 let weight = 1.0 / n_list.len() as f64;
                 let v = self.vertices[i];
@@ -273,6 +474,7 @@ impl ObjMesh {
             v[1] = (f64::from(v[1]) + f64::from(d[1]) * strength) as f32;
             v[2] = (f64::from(v[2]) + f64::from(d[2]) * strength) as f32;
         }
+        Ok(())
     }
 
     /// Exact port of `AbstractOBJMeshWFFunc.transform()` (untextured path).
@@ -451,5 +653,78 @@ mod tests {
             100, // 12 * 64 = 768 > 100
         )
         .is_err());
+    }
+
+    #[test]
+    fn primitive_table_loads_all_25_non_mandelbulb_primitives_and_rejects_mandelbulb() {
+        assert!(ObjMesh::from_primitive(24, 0, 12, 0.42, -0.45, MAX_SUBDIV_FACES).is_err());
+        // Out-of-range primitive falls back to default 12-triangle cube.
+        let fallback =
+            ObjMesh::from_primitive(99, 2, 12, 0.42, -0.45, MAX_SUBDIV_FACES).expect("fallback");
+        assert_eq!(fallback.face_count(), 12);
+        // Spot-check exact distributed face counts against pinned JWildfire 9.20.
+        for (prim, expected_dist_faces) in [
+            (0, 1280),       // ball
+            (4, 4416),       // torus
+            (5, 12),         // box
+            (6, 68_626),     // gear15
+            (11, 384),       // wedge
+            (23, 4_639_734), // gears24s
+            (25, 377_328),   // drop
+        ] {
+            let mesh = ObjMesh::from_primitive(prim, 0, 12, 0.42, -0.45, MAX_SUBDIV_FACES)
+                .expect("primitive");
+            assert_eq!(mesh.face_count(), expected_dist_faces, "primitive {prim}");
+        }
+        // All 25 non-mandelbulb entries decode cleanly with valid face indices.
+        for prim in (0..24).chain(std::iter::once(25)) {
+            let mesh = ObjMesh::from_primitive(prim, 0, 12, 0.42, -0.45, MAX_SUBDIV_FACES)
+                .expect("decode primitive");
+            assert!(mesh.face_count() > 0, "primitive {prim} must have faces");
+        }
+        // Corrupt table headers or out-of-range offsets fail cleanly without panicking.
+        assert!(parse_primitive_entry(b"BAD!", 0).is_err());
+        let mut truncated = PRIMITIVE_TABLE[..TABLE_HEADER_BYTES].to_vec();
+        assert!(parse_primitive_entry(&truncated, 0).is_err());
+        truncated[0..4].copy_from_slice(b"OBJM");
+        assert!(parse_primitive_entry(&truncated, 0).is_err());
+        // Cumulative smoothing work matches exact sum_{l=1..=level} (raw_faces * 4^l) * passes.
+        assert_eq!(primitive_smooth_face_passes(0, 4, 12).unwrap(), 5_222_400);
+        assert_eq!(primitive_smooth_face_passes(0, 0, 12).unwrap(), 0);
+        assert_eq!(primitive_smooth_face_passes(0, 4, 0).unwrap(), 0);
+        assert_eq!(primitive_smooth_face_passes(99, 4, 12).unwrap(), 0);
+        // Cancellation aborts mesh construction immediately for both paths.
+        assert_eq!(
+            ObjMesh::from_primitive_cancellable(
+                0,
+                SubdivParams {
+                    level: 0,
+                    smooth_passes: 12,
+                    lambda: 0.42,
+                    mu: -0.45,
+                    max_faces: MAX_SUBDIV_FACES,
+                },
+                &|| true,
+            )
+            .err()
+            .as_deref(),
+            Some("render cancelled")
+        );
+        assert_eq!(
+            ObjMesh::from_primitive_cancellable(
+                11,
+                SubdivParams {
+                    level: 2,
+                    smooth_passes: 12,
+                    lambda: 0.42,
+                    mu: -0.45,
+                    max_faces: MAX_SUBDIV_FACES,
+                },
+                &|| true,
+            )
+            .err()
+            .as_deref(),
+            Some("render cancelled")
+        );
     }
 }

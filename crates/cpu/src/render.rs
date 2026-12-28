@@ -272,7 +272,16 @@ struct VariationState {
 }
 
 impl VariationState {
+    #[cfg(test)]
     fn new(transform: &Transform, rng: &mut Marsaglia) -> Self {
+        Self::try_new(transform, rng, &|| false).expect("valid variation state")
+    }
+
+    fn try_new(
+        transform: &Transform,
+        rng: &mut Marsaglia,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Self, String> {
         let mut state = Self {
             affine: AffinePath::new([
                 &transform.affine,
@@ -326,10 +335,31 @@ impl VariationState {
                         .obj_meshes
                         .push((index, crate::obj_mesh::ObjMesh::create_default()));
                 }
+                VariationKind::ObjMeshPrimitiveWf {
+                    primitive,
+                    subdiv_level,
+                    subdiv_smooth_passes,
+                    subdiv_smooth_lambda,
+                    subdiv_smooth_mu,
+                    ..
+                } => {
+                    let mesh = crate::obj_mesh::ObjMesh::from_primitive_cancellable(
+                        primitive,
+                        crate::obj_mesh::SubdivParams {
+                            level: subdiv_level,
+                            smooth_passes: subdiv_smooth_passes,
+                            lambda: subdiv_smooth_lambda,
+                            mu: subdiv_smooth_mu,
+                            max_faces: crate::obj_mesh::MAX_SUBDIV_FACES,
+                        },
+                        cancelled,
+                    )?;
+                    state.obj_meshes.push((index, mesh));
+                }
                 _ => {}
             }
         }
-        state
+        Ok(state)
     }
 }
 
@@ -2201,6 +2231,110 @@ fn obj_mesh_wf_default_cube_pins_scale_offset_rng_and_ignores_preserve_z() {
     assert_eq!(rng0.to_bits(), ref_rng.next().to_bits());
 }
 
+#[test]
+fn obj_mesh_primitive_wf_propagates_errors_cancellation_and_selector_bounds() {
+    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let make_xform = |primitive, subdiv_level, subdiv_smooth_passes| Transform {
+        draw_mode: DrawMode::Normal,
+        diffuse_color: false,
+        weight: 1.0,
+        chaos: None,
+        color: 0.0,
+        symmetry: 0.0,
+        affine: identity,
+        affine_yz_zx: [identity, identity],
+        post: [identity, identity, identity],
+        variations: vec![crate::scene::Variation {
+            amount: 1.0,
+            kind: VariationKind::ObjMeshPrimitiveWf {
+                primitive,
+                scale: [1.0; 3],
+                offset: [0.0; 3],
+                subdiv_level,
+                subdiv_smooth_passes,
+                subdiv_smooth_lambda: 0.42,
+                subdiv_smooth_mu: -0.45,
+            },
+        }],
+        affine_weight: None,
+        simplex_amount: None,
+        cellular_color: None,
+        cubic_color: None,
+        attractor: None,
+    };
+    let mut rng = Marsaglia::seeded(741103597);
+    // Direct Rust scene initialization propagates mandelbulb and budget errors instead of cube fallback.
+    assert!(VariationState::try_new(&make_xform(24, 0, 12), &mut rng, &|| false).is_err());
+    assert!(VariationState::try_new(&make_xform(25, 3, 12), &mut rng, &|| false).is_err());
+    // Cancellation aborts mesh construction cleanly.
+    assert_eq!(
+        VariationState::try_new(&make_xform(11, 2, 12), &mut rng, &|| true)
+            .err()
+            .as_deref(),
+        Some("render cancelled")
+    );
+    // XML selector FTOI boundaries, primitive_reference hex validation, mixed ordinary+final budget,
+    // and smoothing work budget.
+    let base = include_str!("../../../fixtures/solid-waves22.flame")
+        .replace(" sld_render_shadow_type=\"FAST\"", "");
+    let with_prim = |attrs: &str| {
+        base.replace(
+            "linear3D=\"1\"",
+            &format!("linear3D=\"0.35\" obj_mesh_primitive_wf=\"0.65\" {attrs}"),
+        )
+    };
+    let parse_solid =
+        |xml: &str| crate::solid_still::prepare(xml, crate::scene::StillContract::LINUX_CORPUS);
+    assert!(parse_solid(&with_prim("obj_mesh_primitive_wf_primitive=\"23.5\"")).is_err());
+    let drop_xml = with_prim("obj_mesh_primitive_wf_primitive=\"24.5\"");
+    assert!(parse_solid(&drop_xml).is_ok());
+    let drop_doc = roxmltree::Document::parse(&drop_xml).expect("valid xml");
+    let drop_scene = crate::scene::parse_still_root(
+        drop_doc.root_element(),
+        crate::scene::StillContract::LINUX_CORPUS,
+        true,
+        |_, _| true,
+    )
+    .expect("drop");
+    assert_eq!(
+        drop_scene.layers[0]
+            .transforms
+            .iter()
+            .flat_map(|t| &t.variations)
+            .find_map(|v| match v.kind {
+                VariationKind::ObjMeshPrimitiveWf { primitive, .. } => Some(primitive),
+                _ => None,
+            }),
+        Some(25)
+    );
+    assert!(parse_solid(&with_prim("obj_mesh_primitive_wf_primitive=\"1e20\"")).is_ok());
+    assert!(parse_solid(&with_prim("obj_mesh_primitive_wf_primitive=\"-1e20\"")).is_ok());
+    assert!(parse_solid(&with_prim(
+        "obj_mesh_primitive_wf_primitive_reference=\"F\""
+    ))
+    .is_err());
+    assert!(parse_solid(&with_prim(
+        "obj_mesh_primitive_wf_primitive_reference=\"GG\""
+    ))
+    .is_err());
+    assert!(parse_solid(&with_prim(
+        "obj_mesh_primitive_wf_primitive_reference=\"0aFF\""
+    ))
+    .is_ok());
+    assert!(parse_solid(&with_prim(
+        "obj_mesh_primitive_wf_primitive=\"0\" obj_mesh_primitive_wf_subdiv_level=\"4\" obj_mesh_primitive_wf_subdiv_smooth_passes=\"24\""
+    ))
+    .is_err());
+    let mixed_budget = with_prim(
+        "obj_mesh_primitive_wf_primitive=\"0\" obj_mesh_primitive_wf_subdiv_level=\"4\" obj_mesh_primitive_wf_subdiv_smooth_passes=\"0\"",
+    )
+    .replace(
+        "</flame>",
+        "  <finalxform weight=\"0.0\" color=\"0.0\" symmetry=\"0.0\" obj_mesh_primitive_wf=\"1\" obj_mesh_primitive_wf_primitive=\"25\" obj_mesh_primitive_wf_subdiv_level=\"2\" obj_mesh_primitive_wf_subdiv_smooth_passes=\"0\" coefs=\"1 0 0 1 0 0\" />\n</flame>",
+    );
+    assert!(parse_solid(&mixed_budget).is_err());
+}
+
 impl Point {
     fn circlize(
         [x, y]: [f64; 2],
@@ -3855,12 +3989,13 @@ impl Point {
                     x += amount * ox;
                     y += amount * oy;
                 }
-                VariationKind::ObjMeshWf { scale, offset } => {
+                VariationKind::ObjMeshWf { scale, offset }
+                | VariationKind::ObjMeshPrimitiveWf { scale, offset, .. } => {
                     let mesh = &variation_state
                         .obj_meshes
                         .iter()
                         .find(|(idx, _)| *idx == var_index)
-                        .expect("validated obj_mesh_wf state")
+                        .expect("validated obj_mesh state")
                         .1;
                     if let Some([mx, my, mz]) = mesh.sample(rng, scale, offset) {
                         x += amount * mx;
@@ -4090,7 +4225,8 @@ impl<'a> Sampler<'a> {
     /// Trace the first layer by itself. Use a render request for multilayer scheduling.
     pub fn new(scene: &'a Scene, width: usize, height: usize) -> Self {
         let mut rng = Marsaglia::seeded(PREVIEW_SEED);
-        let mut orbit = Orbit::new(&scene.layers[0], &mut rng, scene.preserve_z);
+        let mut orbit = Orbit::new(&scene.layers[0], &mut rng, scene.preserve_z, &|| false)
+            .expect("valid sampler orbit");
         orbit.warm_up(&mut rng);
         Self {
             orbit,
@@ -4131,21 +4267,26 @@ struct Orbit<'a> {
 }
 
 impl<'a> Orbit<'a> {
-    fn new(layer: &'a Layer, rng: &mut Marsaglia, preserve_z: bool) -> Self {
-        let mut initialize = |transforms: &[Transform]| {
+    fn new(
+        layer: &'a Layer,
+        rng: &mut Marsaglia,
+        preserve_z: bool,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Self, String> {
+        let mut initialize = |transforms: &[Transform]| -> Result<Vec<VariationState>, String> {
             transforms
                 .iter()
-                .map(|t| VariationState::new(t, rng))
+                .map(|t| VariationState::try_new(t, rng, cancelled))
                 .collect()
         };
-        let variations = initialize(&layer.transforms);
-        let final_variations = initialize(&layer.final_transforms);
+        let variations = initialize(&layer.transforms)?;
+        let final_variations = initialize(&layer.final_transforms)?;
         let tables = layer
             .transforms
             .iter()
             .map(|from| table(&layer.transforms, from.chaos.as_deref()))
             .collect();
-        Self {
+        Ok(Self {
             layer,
             preserve_z,
             state: Point {
@@ -4162,7 +4303,7 @@ impl<'a> Orbit<'a> {
             tables,
             previous: 0,
             null_transitions: 0,
-        }
+        })
     }
 
     fn warm_up(&mut self, rng: &mut Marsaglia) {
@@ -4619,8 +4760,8 @@ impl ResolvedStill<'_> {
             .iter()
             .cycle()
             .take(self.scene.layers.len() * packet_views.len())
-            .map(|layer| Orbit::new(layer, &mut rng, self.scene.preserve_z))
-            .collect();
+            .map(|layer| Orbit::new(layer, &mut rng, self.scene.preserve_z, &cancelled))
+            .collect::<Result<Vec<_>, _>>()?;
         for orbit in &mut orbits {
             orbit.warm_up(&mut rng);
         }
@@ -5245,7 +5386,7 @@ pub(crate) fn sample_solid(
     let [layer] = scene.layers.as_slice() else {
         return Err("expected one layer".into());
     };
-    let mut orbit = Orbit::new(layer, &mut rng, scene.preserve_z);
+    let mut orbit = Orbit::new(layer, &mut rng, scene.preserve_z, &cancelled)?;
     orbit.warm_up(&mut rng);
     let mut camera = Vec::new();
     let mut light = Vec::new();
