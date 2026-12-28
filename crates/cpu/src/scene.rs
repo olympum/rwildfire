@@ -563,6 +563,15 @@ pub enum VariationKind {
         s: f64,
         c: f64,
     },
+    BrownianJs {
+        level: i32,
+        variation: f64,
+        seed: i32,
+        line_thickness: f64,
+        point_thickness: f64,
+        line_threshold: f64,
+        point_threshold: f64,
+    },
     Separation {
         x: f64,
         xinside: f64,
@@ -690,7 +699,8 @@ impl VariationKind {
             | Self::LazySusan { .. }
             | Self::JuliaN { .. }
             | Self::GlynnSim2 { .. }
-            | Self::LazyJess { .. } => true,
+            | Self::LazyJess { .. }
+            | Self::BrownianJs { .. } => true,
             Self::Linear3D
             | Self::Affine3D(_)
             | Self::StrangeAttractor
@@ -818,6 +828,7 @@ impl VariationKind {
             Self::Ovoid3D { .. } => "ovoid3d",
             Self::Taurus { .. } => "taurus",
             Self::BubbleT3D { .. } => "bubbleT3D",
+            Self::BrownianJs { .. } => "brownian_js",
             Self::Separation { .. } => "separation",
             Self::Fan2 { .. } => "fan2",
             Self::Diamond => "diamond",
@@ -2788,6 +2799,36 @@ fn read_layer(
                 }
                 if matches!(
                     key,
+                    "brownian_js"
+                        | "brownian_js_fx_priority"
+                        | "brownian_js_level"
+                        | "brownian_js_variation"
+                        | "brownian_js_seed"
+                        | "brownian_js_line_thickness"
+                        | "brownian_js_show_lines"
+                        | "brownian_js_show_points"
+                        | "brownian_js_point_thickness"
+                ) {
+                    if c.attribute("brownian_js").is_none() {
+                        return Err("brownian_js parameters require a brownian_js variation".into());
+                    }
+                    if !allow_solid_focus
+                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                    {
+                        return Err("brownian_js requires a shadow-free solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err(
+                            "brownian_js requires canonical double-quoted attributes".into()
+                        );
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("brownian_js does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
                     "blob3D" | "blob3D_fx_priority" | "blob3D_low" | "blob3D_high" | "blob3D_waves"
                 ) {
                     if c.attribute("blob3D").is_none() {
@@ -3934,6 +3975,38 @@ fn read_layer(
                         c: c_val,
                     }
                 }
+                "brownian_js" => {
+                    if c.attribute("brownian_js_seed").is_none() {
+                        return Err(
+                            "brownian_js requires an explicit nonzero brownian_js_seed".into()
+                        );
+                    }
+                    let seed = number(c, "brownian_js_seed", 0.0)? as i32;
+                    if seed == 0 {
+                        return Err(
+                            "brownian_js requires an explicit nonzero brownian_js_seed".into()
+                        );
+                    }
+                    let raw_level = number(c, "brownian_js_level", 10.0)?;
+                    let level = ((raw_level.abs() + 0.5).copysign(raw_level) as i32).clamp(1, 15);
+                    let variation = number(c, "brownian_js_variation", 3.0)?;
+                    let line_thickness = number(c, "brownian_js_line_thickness", 0.5)? / 100.0;
+                    let show_lines = number(c, "brownian_js_show_lines", 1.0)?;
+                    let show_points = number(c, "brownian_js_show_points", 0.0)?;
+                    let point_thickness = number(c, "brownian_js_point_thickness", 3.0)? / 100.0;
+                    let show_sum = show_lines + show_points;
+                    let line_fraction = show_lines / show_sum;
+                    let point_fraction = show_points / show_sum;
+                    VariationKind::BrownianJs {
+                        level,
+                        variation,
+                        seed,
+                        line_thickness,
+                        point_thickness,
+                        line_threshold: line_fraction,
+                        point_threshold: line_fraction + point_fraction,
+                    }
+                }
                 "inversion" => {
                     let param = |name, default| number(c, &format!("inversion_{name}"), default);
                     let shape_id = match param("shape", 0.0)? {
@@ -4641,6 +4714,19 @@ fn read_layer(
         .fold(0i64, i64::saturating_add);
     if worst_ordinary_escape.saturating_add(total_final_escape) > 100_000 {
         return Err("unsupported scene escape fractal iteration budget".into());
+    }
+    let brownian_segments = transforms
+        .iter()
+        .chain(final_transforms.iter())
+        .flat_map(|t| t.variations.iter())
+        .fold(0usize, |acc, v| match v.kind {
+            VariationKind::BrownianJs { level, .. } => {
+                acc.saturating_add(1usize << level.clamp(1, 15))
+            }
+            _ => acc,
+        });
+    if brownian_segments > 65_536 {
+        return Err("unsupported scene brownian_js segment budget".into());
     }
     for (index, transform) in transforms.iter().enumerate() {
         if let Some(row) = &transform.chaos {
