@@ -356,6 +356,17 @@ impl VariationState {
                     )?;
                     state.obj_meshes.push((index, mesh));
                 }
+                VariationKind::ParPlot2dWf {
+                    x_formula,
+                    y_formula,
+                    z_formula,
+                    ..
+                } => {
+                    let count = transform.plot_formulas.len();
+                    if x_formula >= count || y_formula >= count || z_formula >= count {
+                        return Err("invalid parplot2d_wf formula index".into());
+                    }
+                }
                 _ => {}
             }
         }
@@ -756,6 +767,7 @@ fn extrude_pins_strict_root_face_boundary_signed_zero_and_preserve_z() {
         cellular_color: None,
         cubic_color: None,
         attractor: None,
+        plot_formulas: Vec::new(),
     };
     let extrude_draw = |rng: &mut Marsaglia| {
         let r1 = ((rng.next() * 0x0fff_ffff_u32 as f64) as u32).min(0x0fff_ffff - 1);
@@ -846,6 +858,7 @@ fn flower_db_pins_fold_radius_stem_clamp_and_preserve_z() {
         cellular_color: None,
         cubic_color: None,
         attractor: None,
+        plot_formulas: Vec::new(),
     };
     let run = |variations, input: [f64; 3], preserve_z| {
         let mut rng = Marsaglia::seeded(741103597);
@@ -1062,6 +1075,7 @@ fn glynn_sim2_pins_radius_threshold_rng_draws_and_preserve_z() {
         cellular_color: None,
         cubic_color: None,
         attractor: None,
+        plot_formulas: Vec::new(),
     };
     let run = |seed, amount, kind, input: [f64; 3], preserve_z| {
         let mut rng = Marsaglia::seeded(seed);
@@ -1192,6 +1206,7 @@ fn lazy_jess_pins_n2_polygon_corner_flip_and_preserve_z() {
             cellular_color: None,
             cubic_color: None,
             attractor: None,
+            plot_formulas: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -1321,6 +1336,7 @@ fn fract_julia_pins_iterate_clip_z_fill_direct_color_and_powers() {
             cellular_color: None,
             cubic_color: None,
             attractor: None,
+            plot_formulas: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(seed);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -1475,6 +1491,7 @@ fn fract_dragon_pins_iterate_z_logscale_clip_and_direct_color() {
             cellular_color: None,
             cubic_color: None,
             attractor: None,
+            plot_formulas: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(seed);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -1558,6 +1575,7 @@ fn fract_pearls_and_post_curl3d_pin_iterate_singular_origin_and_additive_post() 
             cellular_color: None,
             cubic_color: None,
             attractor: None,
+            plot_formulas: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -1695,6 +1713,7 @@ fn hypertile3d2_poincare3d_ovoid3d_taurus_pin_formulas_rng_and_preserve_z() {
             cellular_color: None,
             cubic_color: None,
             attractor: None,
+            plot_formulas: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(seed);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -1852,6 +1871,7 @@ fn bubble_t3d_pins_stripes_holes_blur_exponent_and_preserve_z() {
             cellular_color: None,
             cubic_color: None,
             attractor: None,
+            plot_formulas: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -2003,6 +2023,7 @@ fn brownian_js_pins_canvas_cycling_line_dot_rng_and_preserve_z() {
         cellular_color: None,
         cubic_color: None,
         attractor: None,
+        plot_formulas: Vec::new(),
     };
 
     // Level 1 produces 2 segments; canvas cycles 0 -> 1 -> 0 across successive calls.
@@ -2187,6 +2208,7 @@ fn obj_mesh_wf_default_cube_pins_scale_offset_rng_and_ignores_preserve_z() {
             cellular_color: None,
             cubic_color: None,
             attractor: None,
+            plot_formulas: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -2261,6 +2283,7 @@ fn obj_mesh_primitive_wf_propagates_errors_cancellation_and_selector_bounds() {
         cellular_color: None,
         cubic_color: None,
         attractor: None,
+        plot_formulas: Vec::new(),
     };
     let mut rng = Marsaglia::seeded(741103597);
     // Direct Rust scene initialization propagates mandelbulb and budget errors instead of cube fallback.
@@ -2333,6 +2356,147 @@ fn obj_mesh_primitive_wf_propagates_errors_cancellation_and_selector_bounds() {
         "  <finalxform weight=\"0.0\" color=\"0.0\" symmetry=\"0.0\" obj_mesh_primitive_wf=\"1\" obj_mesh_primitive_wf_primitive=\"25\" obj_mesh_primitive_wf_subdiv_level=\"2\" obj_mesh_primitive_wf_subdiv_smooth_passes=\"0\" coefs=\"1 0 0 1 0 0\" />\n</flame>",
     );
     assert!(parse_solid(&mixed_budget).is_err());
+}
+
+#[test]
+fn parplot2d_wf_pins_solid_modes_color_modes_preserve_z_and_error_bounds() {
+    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let preset = crate::formula::parplot2d_preset(35);
+    let formulas = vec![
+        crate::formula::CompiledFormula::compile(preset.xformula, "u", "v").unwrap(),
+        crate::formula::CompiledFormula::compile(preset.yformula, "u", "v").unwrap(),
+        crate::formula::CompiledFormula::compile(preset.zformula, "u", "v").unwrap(),
+    ];
+    let make_xform = |solid, direct_color, color_mode, bad_idx| Transform {
+        draw_mode: DrawMode::Normal,
+        diffuse_color: false,
+        weight: 1.0,
+        chaos: None,
+        color: 0.0,
+        symmetry: 0.0,
+        affine: identity,
+        affine_yz_zx: [identity, identity],
+        post: [identity, identity, identity],
+        variations: vec![crate::scene::Variation {
+            amount: 0.75,
+            kind: VariationKind::ParPlot2dWf {
+                x_formula: if bad_idx { 9 } else { 0 },
+                y_formula: 1,
+                z_formula: 2,
+                umin: preset.umin,
+                du: preset.umax - preset.umin,
+                vmin: preset.vmin,
+                dv: preset.vmax - preset.vmin,
+                params: preset.params,
+                direct_color,
+                color_mode,
+                solid,
+            },
+        }],
+        affine_weight: None,
+        simplex_amount: None,
+        cellular_color: None,
+        cubic_color: None,
+        attractor: None,
+        plot_formulas: formulas.clone(),
+    };
+    let mut rng = Marsaglia::seeded(741103597);
+    assert!(VariationState::try_new(&make_xform(1, 1, 3, true), &mut rng, &|| false).is_err());
+
+    // solid=1 consumes 2 RNG draws and ignores preserve_z.
+    let run_case = |solid, direct_color, color_mode, preserve_z| {
+        let xf = make_xform(solid, direct_color, color_mode, false);
+        let mut r = Marsaglia::seeded(741103597);
+        let mut st = VariationState::new(&xf, &mut r);
+        let mut pt = Point {
+            x: 0.4,
+            y: 0.6,
+            z: 3.0,
+            color: 0.25,
+            palette_color: None,
+            material: 0.0,
+            hidden: false,
+        };
+        pt.apply(&xf, &mut r, &mut st, preserve_z);
+        (pt.x, pt.y, pt.z, pt.color, r.next())
+    };
+    let s1_a = run_case(1, 1, 3, false);
+    let s1_b = run_case(1, 1, 3, true);
+    assert_eq!(
+        (
+            s1_a.0.to_bits(),
+            s1_a.1.to_bits(),
+            s1_a.2.to_bits(),
+            s1_a.3.to_bits(),
+            s1_a.4.to_bits()
+        ),
+        (
+            s1_b.0.to_bits(),
+            s1_b.1.to_bits(),
+            s1_b.2.to_bits(),
+            s1_b.3.to_bits(),
+            s1_b.4.to_bits()
+        )
+    );
+    let mut ref_rng = Marsaglia::seeded(741103597);
+    let _ = ref_rng.next();
+    let _ = ref_rng.next();
+    assert_eq!(s1_a.4.to_bits(), ref_rng.next().to_bits());
+
+    // solid=0 consumes 0 RNG draws and uses affine (x, y) directly.
+    let s0_u = run_case(0, 1, 1, false);
+    let s0_v = run_case(0, 1, 2, false);
+    let s0_uv = run_case(0, 1, 3, false);
+    let s0_cm = run_case(0, 1, 0, false);
+    let mut ref_zero = Marsaglia::seeded(741103597);
+    assert_eq!(s0_u.4.to_bits(), ref_zero.next().to_bits());
+    assert!((s0_u.3 - 0.4).abs() < 1e-12);
+    assert!((s0_v.3 - 0.6).abs() < 1e-12);
+    assert!((s0_uv.3 - 0.24).abs() < 1e-12);
+    // CM_COLORMAP with inactive colormap preserves incoming color (clamped to [0, 1]).
+    assert_eq!(s0_cm.3.to_bits(), 0.25_f64.to_bits());
+    // direct_color <= 0 leaves incoming color untouched, negative solid still draws 2 RNGs.
+    let s_neg_nodc = run_case(-1, 0, 1, false);
+    assert_eq!(s_neg_nodc.3.to_bits(), 0.25_f64.to_bits());
+    assert_eq!(s_neg_nodc.4.to_bits(), s1_a.4.to_bits());
+    // Zero-width u/v bounds preserve NaN through color clamp.
+    let mut zero_xf = make_xform(0, 1, 1, false);
+    if let VariationKind::ParPlot2dWf { ref mut du, .. } = zero_xf.variations[0].kind {
+        *du = 0.0;
+    }
+    let mut r_nan = Marsaglia::seeded(741103597);
+    let mut st_nan = VariationState::new(&zero_xf, &mut r_nan);
+    let mut pt_nan = Point {
+        x: 0.4,
+        y: 0.6,
+        z: 0.0,
+        color: 0.25,
+        palette_color: None,
+        material: 0.0,
+        hidden: false,
+    };
+    pt_nan.apply(&zero_xf, &mut r_nan, &mut st_nan, false);
+    assert!(pt_nan.color.is_nan());
+    // Non-UTF-8 hex in discarded xformula/preset_id_reference succeeds when preset_id >= 0,
+    // reversed bounds swap cleanly, and aggregate scene plot op budget fails closed.
+    let base = include_str!("../../../fixtures/solid-waves22.flame")
+        .replace(" sld_render_shadow_type=\"FAST\"", "");
+    let parse_solid =
+        |xml: &str| crate::solid_still::prepare(xml, crate::scene::StillContract::LINUX_CORPUS);
+    let non_utf8_preset = base.replace(
+        "linear3D=\"1\"",
+        "linear3D=\"0.35\" parplot2d_wf=\"0.65\" parplot2d_wf_preset_id=\"35\" parplot2d_wf_xformula=\"FF\" parplot2d_wf_preset_id_reference=\"FF\" parplot2d_wf_umin=\"2.0\" parplot2d_wf_umax=\"-2.0\"",
+    );
+    assert!(parse_solid(&non_utf8_preset).is_ok());
+    let heavy_expr = std::iter::repeat_n("sin(u)", 120)
+        .collect::<Vec<_>>()
+        .join("+");
+    let heavy_hex: String = heavy_expr.bytes().map(|b| format!("{b:02X}")).collect();
+    let final_heavy = format!(
+        "  <finalxform weight=\"0.0\" color=\"0.0\" symmetry=\"0.0\" parplot2d_wf=\"1\" parplot2d_wf_umin=\"0\" parplot2d_wf_umax=\"1\" parplot2d_wf_vmin=\"0\" parplot2d_wf_vmax=\"1\" parplot2d_wf_xformula=\"{heavy_hex}\" parplot2d_wf_yformula=\"{heavy_hex}\" parplot2d_wf_zformula=\"{heavy_hex}\" coefs=\"1 0 0 1 0 0\" />\n"
+    );
+    let over_budget = base.replace("</flame>", &(final_heavy.repeat(3) + "</flame>"));
+    assert!(parse_solid(&over_budget).is_err());
 }
 
 impl Point {
@@ -4002,6 +4166,42 @@ impl Point {
                         y += amount * my;
                         z += amount * mz;
                     }
+                }
+                VariationKind::ParPlot2dWf {
+                    x_formula,
+                    y_formula,
+                    z_formula,
+                    umin,
+                    du,
+                    vmin,
+                    dv,
+                    params,
+                    direct_color,
+                    color_mode,
+                    solid,
+                } => {
+                    let (rand_u, rand_v) = if solid == 0 {
+                        (ax, ay)
+                    } else {
+                        (rng.next(), rng.next())
+                    };
+                    let u = umin + rand_u * du;
+                    let v = vmin + rand_v * dv;
+                    let px = t.plot_formulas[x_formula].eval(u, v, &params);
+                    let py = t.plot_formulas[y_formula].eval(u, v, &params);
+                    let pz = t.plot_formulas[z_formula].eval(u, v, &params);
+                    if direct_color > 0 {
+                        match color_mode {
+                            2 => color = (v - vmin) / dv,
+                            1 => color = (u - umin) / du,
+                            0 => {}
+                            _ => color = ((v - vmin) / dv * (u - umin)) / du,
+                        }
+                        color = color.clamp(0.0, 1.0);
+                    }
+                    x += amount * px;
+                    y += amount * py;
+                    z += amount * pz;
                 }
             }
             if preserve_z && variation.kind.has_conditional_z() {

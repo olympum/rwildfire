@@ -193,6 +193,7 @@ pub struct Transform {
     pub(crate) cellular_color: Option<CellularColor>,
     pub(crate) cubic_color: Option<CubicColor>,
     pub(crate) attractor: Option<crate::strange_attractor::Attractor>,
+    pub(crate) plot_formulas: Vec<crate::formula::CompiledFormula>,
 }
 pub(crate) struct AffineWeight {
     pub(crate) sample: fn([f64; 3], i32, f64) -> f64,
@@ -585,6 +586,19 @@ pub enum VariationKind {
         subdiv_smooth_lambda: f64,
         subdiv_smooth_mu: f64,
     },
+    ParPlot2dWf {
+        x_formula: usize,
+        y_formula: usize,
+        z_formula: usize,
+        umin: f64,
+        du: f64,
+        vmin: f64,
+        dv: f64,
+        params: [f64; 6],
+        direct_color: i32,
+        color_mode: i32,
+        solid: i32,
+    },
     Separation {
         x: f64,
         xinside: f64,
@@ -744,6 +758,7 @@ impl VariationKind {
             | Self::BubbleT3D { .. }
             | Self::ObjMeshWf { .. }
             | Self::ObjMeshPrimitiveWf { .. }
+            | Self::ParPlot2dWf { .. }
             | Self::MobiusDragon { .. }
             | Self::Spherical3D
             | Self::Bubble
@@ -846,6 +861,7 @@ impl VariationKind {
             Self::BrownianJs { .. } => "brownian_js",
             Self::ObjMeshWf { .. } => "obj_mesh_wf",
             Self::ObjMeshPrimitiveWf { .. } => "obj_mesh_primitive_wf",
+            Self::ParPlot2dWf { .. } => "parplot2d_wf",
             Self::Separation { .. } => "separation",
             Self::Fan2 { .. } => "fan2",
             Self::Diamond => "diamond",
@@ -2937,6 +2953,55 @@ fn read_layer(
                 }
                 if matches!(
                     key,
+                    "parplot2d_wf"
+                        | "parplot2d_wf_fx_priority"
+                        | "parplot2d_wf_preset_id"
+                        | "parplot2d_wf_use_preset"
+                        | "parplot2d_wf_umin"
+                        | "parplot2d_wf_umax"
+                        | "parplot2d_wf_vmin"
+                        | "parplot2d_wf_vmax"
+                        | "parplot2d_wf_direct_color"
+                        | "parplot2d_wf_color_mode"
+                        | "parplot2d_wf_blend_colormap"
+                        | "parplot2d_wf_displ_amount"
+                        | "parplot2d_wf_blend_displ_map"
+                        | "parplot2d_wf_solid"
+                        | "parplot2d_wf_param_a"
+                        | "parplot2d_wf_param_b"
+                        | "parplot2d_wf_param_c"
+                        | "parplot2d_wf_param_d"
+                        | "parplot2d_wf_param_e"
+                        | "parplot2d_wf_param_f"
+                        | "parplot2d_wf_xformula"
+                        | "parplot2d_wf_yformula"
+                        | "parplot2d_wf_zformula"
+                        | "parplot2d_wf_colormap_filename"
+                        | "parplot2d_wf_displ_map_filename"
+                        | "parplot2d_wf_preset_id_reference"
+                ) {
+                    if c.attribute("parplot2d_wf").is_none() {
+                        return Err(
+                            "parplot2d_wf parameters require a parplot2d_wf variation".into()
+                        );
+                    }
+                    if !allow_solid_focus
+                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                    {
+                        return Err("parplot2d_wf requires a shadow-free solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err(
+                            "parplot2d_wf requires canonical double-quoted attributes".into()
+                        );
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("parplot2d_wf does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
                     "blob3D" | "blob3D_fx_priority" | "blob3D_low" | "blob3D_high" | "blob3D_waves"
                 ) {
                     if c.attribute("blob3D").is_none() {
@@ -3543,6 +3608,7 @@ fn read_layer(
             })
             .collect();
         let mut variations = Vec::new();
+        let mut plot_formulas = Vec::new();
         for attr in c.attributes() {
             let mut kind = match attr.name() {
                 "sattractor3D" => VariationKind::StrangeAttractor,
@@ -4245,6 +4311,176 @@ fn read_layer(
                         subdiv_smooth_mu,
                     }
                 }
+                "parplot2d_wf" => {
+                    let validate_hex = |attr_name: &str| -> Result<Option<&str>, String> {
+                        let Some(raw) = c.attribute(attr_name) else {
+                            return Ok(None);
+                        };
+                        if raw.len() % 2 != 0 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            return Err(format!("invalid {attr_name} hex"));
+                        }
+                        Ok(Some(raw))
+                    };
+                    let decode_hex_formula =
+                        |raw: &str, attr_name: &str| -> Result<String, String> {
+                            if raw.len() / 2 > crate::formula::MAX_FORMULA_BYTES {
+                                return Err("plot formula exceeds maximum length".into());
+                            }
+                            let mut out = Vec::with_capacity(raw.len() / 2);
+                            for chunk in raw.as_bytes().as_chunks::<2>().0 {
+                                let hex_val = |b: u8| match b {
+                                    b'0'..=b'9' => b - b'0',
+                                    b'a'..=b'f' => b - b'a' + 10,
+                                    b'A'..=b'F' => b - b'A' + 10,
+                                    _ => unreachable!(),
+                                };
+                                out.push((hex_val(chunk[0]) << 4) | hex_val(chunk[1]));
+                            }
+                            String::from_utf8(out).map_err(|_| format!("non-UTF-8 {attr_name}"))
+                        };
+                    // AbstractFlameReader hex-decodes all resources before applying parameters,
+                    // without requiring UTF-8 for discarded or read-only resources.
+                    let xml_x_hex = validate_hex("parplot2d_wf_xformula")?;
+                    let xml_y_hex = validate_hex("parplot2d_wf_yformula")?;
+                    let xml_z_hex = validate_hex("parplot2d_wf_zformula")?;
+                    if let Some(cmap) = validate_hex("parplot2d_wf_colormap_filename")? {
+                        if !cmap.is_empty() {
+                            return Err(
+                                "unsupported non-empty parplot2d_wf_colormap_filename".into()
+                            );
+                        }
+                    }
+                    if let Some(dmap) = validate_hex("parplot2d_wf_displ_map_filename")? {
+                        if !dmap.is_empty() {
+                            return Err(
+                                "unsupported non-empty parplot2d_wf_displ_map_filename".into()
+                            );
+                        }
+                    }
+                    let _ = validate_hex("parplot2d_wf_preset_id_reference")?;
+                    if let Some(raw) = c.attribute("parplot2d_wf_use_preset") {
+                        let _ = finite(raw, "parplot2d_wf_use_preset")?;
+                    }
+                    let opt_number = |name: &str| -> Result<Option<f64>, String> {
+                        c.attribute(name).map(|raw| finite(raw, name)).transpose()
+                    };
+                    let ftoi = |raw: f64| (raw.abs() + 0.5).copysign(raw) as i32;
+                    let preset_id = opt_number("parplot2d_wf_preset_id")?.map(ftoi);
+                    let xml_umin = opt_number("parplot2d_wf_umin")?;
+                    let xml_umax = opt_number("parplot2d_wf_umax")?;
+                    let xml_vmin = opt_number("parplot2d_wf_vmin")?;
+                    let xml_vmax = opt_number("parplot2d_wf_vmax")?;
+                    let xml_params = [
+                        opt_number("parplot2d_wf_param_a")?,
+                        opt_number("parplot2d_wf_param_b")?,
+                        opt_number("parplot2d_wf_param_c")?,
+                        opt_number("parplot2d_wf_param_d")?,
+                        opt_number("parplot2d_wf_param_e")?,
+                        opt_number("parplot2d_wf_param_f")?,
+                    ];
+                    let compile_or_zero = |src: &str| {
+                        crate::formula::CompiledFormula::compile(
+                            if src.is_empty() { "0.0" } else { src },
+                            "u",
+                            "v",
+                        )
+                    };
+                    let (fx, fy, fz, mut umin, mut umax, mut vmin, mut vmax, params) = if let Some(
+                        pid,
+                    ) =
+                        preset_id.filter(|&id| id >= 0)
+                    {
+                        // setParameter("preset_id") runs after resources and resets formulas,
+                        // bounds, and params to the preset before later XML params override.
+                        let preset = crate::formula::parplot2d_preset(pid);
+                        let fx = compile_or_zero(preset.xformula)?;
+                        let fy = compile_or_zero(preset.yformula)?;
+                        let fz = compile_or_zero(preset.zformula)?;
+                        let mut params = preset.params;
+                        for (dst, src) in params.iter_mut().zip(xml_params) {
+                            if let Some(v) = src {
+                                *dst = v;
+                            }
+                        }
+                        (
+                            fx,
+                            fy,
+                            fz,
+                            xml_umin.unwrap_or(preset.umin),
+                            xml_umax.unwrap_or(preset.umax),
+                            xml_vmin.unwrap_or(preset.vmin),
+                            xml_vmax.unwrap_or(preset.vmax),
+                            params,
+                        )
+                    } else {
+                        // Without preset_id >= 0, JWildfire's constructor seeds a random preset;
+                        // require explicit formulas, bounds, and any referenced param_a..f.
+                        let (Some(hx), Some(hy), Some(hz)) = (xml_x_hex, xml_y_hex, xml_z_hex)
+                        else {
+                            return Err(
+                                "parplot2d_wf without preset_id requires explicit formulas".into(),
+                            );
+                        };
+                        let (Some(umin), Some(umax), Some(vmin), Some(vmax)) =
+                            (xml_umin, xml_umax, xml_vmin, xml_vmax)
+                        else {
+                            return Err(
+                                "parplot2d_wf without preset_id requires explicit u/v bounds"
+                                    .into(),
+                            );
+                        };
+                        let sx = decode_hex_formula(hx, "parplot2d_wf_xformula")?;
+                        let sy = decode_hex_formula(hy, "parplot2d_wf_yformula")?;
+                        let sz = decode_hex_formula(hz, "parplot2d_wf_zformula")?;
+                        let fx = compile_or_zero(&sx)?;
+                        let fy = compile_or_zero(&sy)?;
+                        let fz = compile_or_zero(&sz)?;
+                        let used = fx.used_params | fy.used_params | fz.used_params;
+                        let mut params = [0.0; 6];
+                        for (i, dst) in params.iter_mut().enumerate() {
+                            if let Some(v) = xml_params[i] {
+                                *dst = v;
+                            } else if (used & (1 << i)) != 0 {
+                                return Err(
+                                        "parplot2d_wf without preset_id requires explicit referenced params"
+                                            .into(),
+                                    );
+                            }
+                        }
+                        (fx, fy, fz, umin, umax, vmin, vmax, params)
+                    };
+                    if umin > umax {
+                        std::mem::swap(&mut umin, &mut umax);
+                    }
+                    if vmin > vmax {
+                        std::mem::swap(&mut vmin, &mut vmax);
+                    }
+                    let direct_color = ftoi(number(c, "parplot2d_wf_direct_color", 1.0)?);
+                    let color_mode = ftoi(number(c, "parplot2d_wf_color_mode", 3.0)?);
+                    let solid = ftoi(number(c, "parplot2d_wf_solid", 1.0)?);
+                    let _ = ftoi(number(c, "parplot2d_wf_blend_colormap", 0.0)?).clamp(0, 1);
+                    let _ = number(c, "parplot2d_wf_displ_amount", 0.0)?;
+                    let _ = ftoi(number(c, "parplot2d_wf_blend_displ_map", 0.0)?).clamp(0, 1);
+                    let x_formula = plot_formulas.len();
+                    plot_formulas.push(fx);
+                    let y_formula = plot_formulas.len();
+                    plot_formulas.push(fy);
+                    let z_formula = plot_formulas.len();
+                    plot_formulas.push(fz);
+                    VariationKind::ParPlot2dWf {
+                        x_formula,
+                        y_formula,
+                        z_formula,
+                        umin,
+                        du: umax - umin,
+                        vmin,
+                        dv: vmax - vmin,
+                        params,
+                        direct_color,
+                        color_mode,
+                        solid,
+                    }
+                }
                 "inversion" => {
                     let param = |name, default| number(c, &format!("inversion_{name}"), default);
                     let shape_id = match param("shape", 0.0)? {
@@ -4922,6 +5158,7 @@ fn read_layer(
                 .attribute("sattractor3D")
                 .map(|_| read_attractor(c))
                 .transpose()?,
+            plot_formulas,
         });
     }
     let total = transforms.iter().map(|t| t.weight).sum::<f64>();
@@ -5011,6 +5248,21 @@ fn read_layer(
         })?;
     if primitive_smooth_work > crate::obj_mesh::MAX_SCENE_SMOOTH_FACE_PASSES {
         return Err("unsupported scene obj_mesh_primitive_wf smoothing budget".into());
+    }
+    let plot_ops = |t: &Transform| -> usize {
+        t.plot_formulas
+            .iter()
+            .fold(0usize, |acc, f| acc.saturating_add(f.op_count()))
+    };
+    let worst_ordinary_plot_ops = transforms.iter().map(plot_ops).max().unwrap_or(0);
+    let total_final_plot_ops = final_transforms
+        .iter()
+        .map(plot_ops)
+        .fold(0usize, usize::saturating_add);
+    if worst_ordinary_plot_ops.saturating_add(total_final_plot_ops)
+        > crate::formula::MAX_SCENE_PLOT_OPS
+    {
+        return Err("unsupported scene plot formula operation budget".into());
     }
     for (index, transform) in transforms.iter().enumerate() {
         if let Some(row) = &transform.chaos {

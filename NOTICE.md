@@ -27,6 +27,8 @@ The [camera matrix](crates/cpu/src/camera_matrix.rs) and [solid camera projectio
 
 The [strange attractor mesh sampler](crates/cpu/src/strange_attractor.rs) and [OBJ mesh sampler](crates/cpu/src/obj_mesh.rs) adapt pinned JWildfire `Strange3DFunc`, `SimpleMesh`, `NeightboursList`, `OBJMeshUtil`, `OBJMeshWFFunc`, `OBJMeshPrimitiveWFFunc`, and `AbstractOBJMeshWFFunc`, including the 25 non-mandelbulb primitive geometry tables in [obj_mesh_primitives.bin](crates/cpu/src/obj_mesh_primitives.bin) (reproducible and verifiable with [ObjMeshPrimitiveTable.java](oracle/ObjMeshPrimitiveTable.java), LGPL-2.1-or-later, distributed here under GPL-3.0-or-later).
 
+The [parametric plot formula evaluator and preset table](crates/cpu/src/formula.rs) adapts pinned JWildfire `ParPlot2DWFFunc`, `ParPlot2DWFFuncPresets`, `parplot2d_wf_presets.txt` (including presets contributed by Andreas Maschke, Dimitri Augusto Rocha, Frank Baumann, Don Town, and Sarah Griffin), `MathLib`, and `odk.lang.FastMath.pow` (LGPL-2.1-or-later / Apache-2.0, distributed here under GPL-3.0-or-later).
+
 [Zero-amount direct Perlin color](crates/cpu/src/direct_perlin.rs) adapts `DCPerlinFunc` (which credits slobo777) and `NoiseTools` from pinned JWildfire, including the numeric permutation and gradient tables (LGPL-2.1-or-later, distributed here under GPL-3.0-or-later).
 
 [Solid plot routing](crates/cpu/src/solid_plot.rs) follows the sample routing in JWildfire 9.20 `DefaultRenderIterationState` (Andreas Maschke, LGPL-2.1-or-later).
