@@ -599,6 +599,31 @@ pub enum VariationKind {
         color_mode: i32,
         solid: i32,
     },
+    PolarPlot3dWf {
+        formula: Option<usize>,
+        tmin: f64,
+        dt: f64,
+        umin: f64,
+        du: f64,
+        rmin: f64,
+        dr: f64,
+        cylindrical: i32,
+        params: [f64; 6],
+        direct_color: i32,
+        color_mode: i32,
+    },
+    YPlot3dWf {
+        formula: Option<usize>,
+        xmin: f64,
+        dx: f64,
+        ymin: f64,
+        dy: f64,
+        zmin: f64,
+        dz: f64,
+        params: [f64; 6],
+        direct_color: i32,
+        color_mode: i32,
+    },
     Separation {
         x: f64,
         xinside: f64,
@@ -759,6 +784,8 @@ impl VariationKind {
             | Self::ObjMeshWf { .. }
             | Self::ObjMeshPrimitiveWf { .. }
             | Self::ParPlot2dWf { .. }
+            | Self::PolarPlot3dWf { .. }
+            | Self::YPlot3dWf { .. }
             | Self::MobiusDragon { .. }
             | Self::Spherical3D
             | Self::Bubble
@@ -862,6 +889,8 @@ impl VariationKind {
             Self::ObjMeshWf { .. } => "obj_mesh_wf",
             Self::ObjMeshPrimitiveWf { .. } => "obj_mesh_primitive_wf",
             Self::ParPlot2dWf { .. } => "parplot2d_wf",
+            Self::PolarPlot3dWf { .. } => "polarplot3d_wf",
+            Self::YPlot3dWf { .. } => "yplot3d_wf",
             Self::Separation { .. } => "separation",
             Self::Fan2 { .. } => "fan2",
             Self::Diamond => "diamond",
@@ -3002,6 +3031,96 @@ fn read_layer(
                 }
                 if matches!(
                     key,
+                    "polarplot3d_wf"
+                        | "polarplot3d_wf_fx_priority"
+                        | "polarplot3d_wf_preset_id"
+                        | "polarplot3d_wf_tmin"
+                        | "polarplot3d_wf_tmax"
+                        | "polarplot3d_wf_umin"
+                        | "polarplot3d_wf_umax"
+                        | "polarplot3d_wf_rmin"
+                        | "polarplot3d_wf_rmax"
+                        | "polarplot3d_wf_cylindrical"
+                        | "polarplot3d_wf_direct_color"
+                        | "polarplot3d_wf_color_mode"
+                        | "polarplot3d_wf_blend_colormap"
+                        | "polarplot3d_wf_displ_amount"
+                        | "polarplot3d_wf_blend_displ_map"
+                        | "polarplot3d_wf_param_a"
+                        | "polarplot3d_wf_param_b"
+                        | "polarplot3d_wf_param_c"
+                        | "polarplot3d_wf_param_d"
+                        | "polarplot3d_wf_param_e"
+                        | "polarplot3d_wf_param_f"
+                        | "polarplot3d_wf_formula"
+                        | "polarplot3d_wf_colormap_filename"
+                        | "polarplot3d_wf_displ_map_filename"
+                ) {
+                    if c.attribute("polarplot3d_wf").is_none() {
+                        return Err(
+                            "polarplot3d_wf parameters require a polarplot3d_wf variation".into(),
+                        );
+                    }
+                    if !allow_solid_focus
+                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                    {
+                        return Err("polarplot3d_wf requires a shadow-free solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err(
+                            "polarplot3d_wf requires canonical double-quoted attributes".into()
+                        );
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("polarplot3d_wf does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "yplot3d_wf"
+                        | "yplot3d_wf_fx_priority"
+                        | "yplot3d_wf_preset_id"
+                        | "yplot3d_wf_xmin"
+                        | "yplot3d_wf_xmax"
+                        | "yplot3d_wf_ymin"
+                        | "yplot3d_wf_ymax"
+                        | "yplot3d_wf_zmin"
+                        | "yplot3d_wf_zmax"
+                        | "yplot3d_wf_direct_color"
+                        | "yplot3d_wf_color_mode"
+                        | "yplot3d_wf_blend_colormap"
+                        | "yplot3d_wf_displ_amount"
+                        | "yplot3d_wf_blend_displ_map"
+                        | "yplot3d_wf_param_a"
+                        | "yplot3d_wf_param_b"
+                        | "yplot3d_wf_param_c"
+                        | "yplot3d_wf_param_d"
+                        | "yplot3d_wf_param_e"
+                        | "yplot3d_wf_param_f"
+                        | "yplot3d_wf_formula"
+                        | "yplot3d_wf_colormap_filename"
+                        | "yplot3d_wf_displ_map_filename"
+                        | "yplot3d_wf_preset_id_reference"
+                ) {
+                    if c.attribute("yplot3d_wf").is_none() {
+                        return Err("yplot3d_wf parameters require a yplot3d_wf variation".into());
+                    }
+                    if !allow_solid_focus
+                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                    {
+                        return Err("yplot3d_wf requires a shadow-free solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err("yplot3d_wf requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("yplot3d_wf does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
                     "blob3D" | "blob3D_fx_priority" | "blob3D_low" | "blob3D_high" | "blob3D_waves"
                 ) {
                     if c.attribute("blob3D").is_none() {
@@ -4479,6 +4598,317 @@ fn read_layer(
                         direct_color,
                         color_mode,
                         solid,
+                    }
+                }
+                "polarplot3d_wf" => {
+                    let validate_hex = |attr_name: &str| -> Result<Option<&str>, String> {
+                        let Some(raw) = c.attribute(attr_name) else {
+                            return Ok(None);
+                        };
+                        if raw.len() % 2 != 0 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            return Err(format!("invalid {attr_name} hex"));
+                        }
+                        Ok(Some(raw))
+                    };
+                    let decode_hex_formula =
+                        |raw: &str, attr_name: &str| -> Result<String, String> {
+                            if raw.len() / 2 > crate::formula::MAX_FORMULA_BYTES {
+                                return Err("plot formula exceeds maximum length".into());
+                            }
+                            let mut out = Vec::with_capacity(raw.len() / 2);
+                            for chunk in raw.as_bytes().as_chunks::<2>().0 {
+                                let hex_val = |b: u8| match b {
+                                    b'0'..=b'9' => b - b'0',
+                                    b'a'..=b'f' => b - b'a' + 10,
+                                    b'A'..=b'F' => b - b'A' + 10,
+                                    _ => unreachable!(),
+                                };
+                                out.push((hex_val(chunk[0]) << 4) | hex_val(chunk[1]));
+                            }
+                            String::from_utf8(out).map_err(|_| format!("non-UTF-8 {attr_name}"))
+                        };
+                    let xml_formula_hex = validate_hex("polarplot3d_wf_formula")?;
+                    if let Some(cmap) = validate_hex("polarplot3d_wf_colormap_filename")? {
+                        if !cmap.is_empty() {
+                            return Err(
+                                "unsupported non-empty polarplot3d_wf_colormap_filename".into()
+                            );
+                        }
+                    }
+                    if let Some(dmap) = validate_hex("polarplot3d_wf_displ_map_filename")? {
+                        if !dmap.is_empty() {
+                            return Err(
+                                "unsupported non-empty polarplot3d_wf_displ_map_filename".into()
+                            );
+                        }
+                    }
+                    let opt_number = |name: &str| -> Result<Option<f64>, String> {
+                        c.attribute(name).map(|raw| finite(raw, name)).transpose()
+                    };
+                    let ftoi = |raw: f64| (raw.abs() + 0.5).copysign(raw) as i32;
+                    let preset_id = opt_number("polarplot3d_wf_preset_id")?.map(ftoi);
+                    let xml_tmin = opt_number("polarplot3d_wf_tmin")?;
+                    let xml_tmax = opt_number("polarplot3d_wf_tmax")?;
+                    let xml_umin = opt_number("polarplot3d_wf_umin")?;
+                    let xml_umax = opt_number("polarplot3d_wf_umax")?;
+                    let xml_cyl = opt_number("polarplot3d_wf_cylindrical")?.map(ftoi);
+                    let xml_params = [
+                        opt_number("polarplot3d_wf_param_a")?,
+                        opt_number("polarplot3d_wf_param_b")?,
+                        opt_number("polarplot3d_wf_param_c")?,
+                        opt_number("polarplot3d_wf_param_d")?,
+                        opt_number("polarplot3d_wf_param_e")?,
+                        opt_number("polarplot3d_wf_param_f")?,
+                    ];
+                    let (compiled, mut tmin, mut tmax, mut umin, mut umax, cylindrical, params) =
+                        if let Some(pid) = preset_id.filter(|&id| id >= 0) {
+                            let preset = crate::formula::polarplot3d_preset(pid);
+                            let compiled = if preset.formula.is_empty() {
+                                None
+                            } else {
+                                Some(crate::formula::CompiledFormula::compile(
+                                    preset.formula,
+                                    "t",
+                                    "u",
+                                )?)
+                            };
+                            let mut params = preset.params;
+                            for (dst, src) in params.iter_mut().zip(xml_params) {
+                                if let Some(v) = src {
+                                    *dst = v;
+                                }
+                            }
+                            (
+                                compiled,
+                                xml_tmin.unwrap_or(preset.tmin),
+                                xml_tmax.unwrap_or(preset.tmax),
+                                xml_umin.unwrap_or(preset.umin),
+                                xml_umax.unwrap_or(preset.umax),
+                                xml_cyl.unwrap_or(preset.cylindrical),
+                                params,
+                            )
+                        } else {
+                            let Some(hf) = xml_formula_hex else {
+                                return Err(
+                                    "polarplot3d_wf without preset_id requires explicit formula"
+                                        .into(),
+                                );
+                            };
+                            let (Some(tmin), Some(tmax), Some(umin), Some(umax), Some(cyl)) =
+                                (xml_tmin, xml_tmax, xml_umin, xml_umax, xml_cyl)
+                            else {
+                                return Err(
+                                    "polarplot3d_wf without preset_id requires explicit bounds and cylindrical"
+                                        .into(),
+                                );
+                            };
+                            let src = decode_hex_formula(hf, "polarplot3d_wf_formula")?;
+                            let compiled = if src.is_empty() {
+                                None
+                            } else {
+                                Some(crate::formula::CompiledFormula::compile(&src, "t", "u")?)
+                            };
+                            let used = compiled.as_ref().map_or(0, |f| f.used_params);
+                            let mut params = [0.0; 6];
+                            for (i, dst) in params.iter_mut().enumerate() {
+                                if let Some(v) = xml_params[i] {
+                                    *dst = v;
+                                } else if (used & (1 << i)) != 0 {
+                                    return Err(
+                                        "polarplot3d_wf without preset_id requires explicit referenced params"
+                                            .into(),
+                                    );
+                                }
+                            }
+                            (compiled, tmin, tmax, umin, umax, cyl, params)
+                        };
+                    let mut rmin = number(c, "polarplot3d_wf_rmin", -2.0)?;
+                    let mut rmax = number(c, "polarplot3d_wf_rmax", 2.0)?;
+                    if tmin > tmax {
+                        std::mem::swap(&mut tmin, &mut tmax);
+                    }
+                    if umin > umax {
+                        std::mem::swap(&mut umin, &mut umax);
+                    }
+                    if rmin > rmax {
+                        std::mem::swap(&mut rmin, &mut rmax);
+                    }
+                    let direct_color = ftoi(number(c, "polarplot3d_wf_direct_color", 1.0)?);
+                    let color_mode = ftoi(number(c, "polarplot3d_wf_color_mode", 2.0)?);
+                    let _ = ftoi(number(c, "polarplot3d_wf_blend_colormap", 0.0)?).clamp(0, 1);
+                    let _ = number(c, "polarplot3d_wf_displ_amount", 0.0)?;
+                    let _ = ftoi(number(c, "polarplot3d_wf_blend_displ_map", 0.0)?).clamp(0, 1);
+                    let formula = compiled.map(|f| {
+                        let idx = plot_formulas.len();
+                        plot_formulas.push(f);
+                        idx
+                    });
+                    VariationKind::PolarPlot3dWf {
+                        formula,
+                        tmin,
+                        dt: tmax - tmin,
+                        umin,
+                        du: umax - umin,
+                        rmin,
+                        dr: rmax - rmin,
+                        cylindrical,
+                        params,
+                        direct_color,
+                        color_mode,
+                    }
+                }
+                "yplot3d_wf" => {
+                    let validate_hex = |attr_name: &str| -> Result<Option<&str>, String> {
+                        let Some(raw) = c.attribute(attr_name) else {
+                            return Ok(None);
+                        };
+                        if raw.len() % 2 != 0 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            return Err(format!("invalid {attr_name} hex"));
+                        }
+                        Ok(Some(raw))
+                    };
+                    let decode_hex_formula =
+                        |raw: &str, attr_name: &str| -> Result<String, String> {
+                            if raw.len() / 2 > crate::formula::MAX_FORMULA_BYTES {
+                                return Err("plot formula exceeds maximum length".into());
+                            }
+                            let mut out = Vec::with_capacity(raw.len() / 2);
+                            for chunk in raw.as_bytes().as_chunks::<2>().0 {
+                                let hex_val = |b: u8| match b {
+                                    b'0'..=b'9' => b - b'0',
+                                    b'a'..=b'f' => b - b'a' + 10,
+                                    b'A'..=b'F' => b - b'A' + 10,
+                                    _ => unreachable!(),
+                                };
+                                out.push((hex_val(chunk[0]) << 4) | hex_val(chunk[1]));
+                            }
+                            String::from_utf8(out).map_err(|_| format!("non-UTF-8 {attr_name}"))
+                        };
+                    let xml_formula_hex = validate_hex("yplot3d_wf_formula")?;
+                    if let Some(cmap) = validate_hex("yplot3d_wf_colormap_filename")? {
+                        if !cmap.is_empty() {
+                            return Err("unsupported non-empty yplot3d_wf_colormap_filename".into());
+                        }
+                    }
+                    if let Some(dmap) = validate_hex("yplot3d_wf_displ_map_filename")? {
+                        if !dmap.is_empty() {
+                            return Err(
+                                "unsupported non-empty yplot3d_wf_displ_map_filename".into()
+                            );
+                        }
+                    }
+                    let _ = validate_hex("yplot3d_wf_preset_id_reference")?;
+                    let opt_number = |name: &str| -> Result<Option<f64>, String> {
+                        c.attribute(name).map(|raw| finite(raw, name)).transpose()
+                    };
+                    let ftoi = |raw: f64| (raw.abs() + 0.5).copysign(raw) as i32;
+                    let preset_id = opt_number("yplot3d_wf_preset_id")?.map(ftoi);
+                    let xml_xmin = opt_number("yplot3d_wf_xmin")?;
+                    let xml_xmax = opt_number("yplot3d_wf_xmax")?;
+                    let xml_ymin = opt_number("yplot3d_wf_ymin")?;
+                    let xml_ymax = opt_number("yplot3d_wf_ymax")?;
+                    let xml_params = [
+                        opt_number("yplot3d_wf_param_a")?,
+                        opt_number("yplot3d_wf_param_b")?,
+                        opt_number("yplot3d_wf_param_c")?,
+                        opt_number("yplot3d_wf_param_d")?,
+                        opt_number("yplot3d_wf_param_e")?,
+                        opt_number("yplot3d_wf_param_f")?,
+                    ];
+                    let (compiled, mut xmin, mut xmax, mut ymin, mut ymax, params) = if let Some(
+                        pid,
+                    ) =
+                        preset_id.filter(|&id| id >= 0)
+                    {
+                        let preset = crate::formula::yplot3d_preset(pid);
+                        let compiled = if preset.formula.is_empty() {
+                            None
+                        } else {
+                            Some(crate::formula::CompiledFormula::compile(
+                                preset.formula,
+                                "x",
+                                "z",
+                            )?)
+                        };
+                        let mut params = preset.params;
+                        for (dst, src) in params.iter_mut().zip(xml_params) {
+                            if let Some(v) = src {
+                                *dst = v;
+                            }
+                        }
+                        (
+                            compiled,
+                            xml_xmin.unwrap_or(preset.xmin),
+                            xml_xmax.unwrap_or(preset.xmax),
+                            xml_ymin.unwrap_or(preset.ymin),
+                            xml_ymax.unwrap_or(preset.ymax),
+                            params,
+                        )
+                    } else {
+                        let Some(hf) = xml_formula_hex else {
+                            return Err(
+                                "yplot3d_wf without preset_id requires explicit formula".into()
+                            );
+                        };
+                        let (Some(xmin), Some(xmax), Some(ymin), Some(ymax)) =
+                            (xml_xmin, xml_xmax, xml_ymin, xml_ymax)
+                        else {
+                            return Err(
+                                "yplot3d_wf without preset_id requires explicit x/y bounds".into(),
+                            );
+                        };
+                        let src = decode_hex_formula(hf, "yplot3d_wf_formula")?;
+                        let compiled = if src.is_empty() {
+                            None
+                        } else {
+                            Some(crate::formula::CompiledFormula::compile(&src, "x", "z")?)
+                        };
+                        let used = compiled.as_ref().map_or(0, |f| f.used_params);
+                        let mut params = [0.0; 6];
+                        for (i, dst) in params.iter_mut().enumerate() {
+                            if let Some(v) = xml_params[i] {
+                                *dst = v;
+                            } else if (used & (1 << i)) != 0 {
+                                return Err(
+                                        "yplot3d_wf without preset_id requires explicit referenced params"
+                                            .into(),
+                                    );
+                            }
+                        }
+                        (compiled, xmin, xmax, ymin, ymax, params)
+                    };
+                    let mut zmin = number(c, "yplot3d_wf_zmin", -2.0)?;
+                    let mut zmax = number(c, "yplot3d_wf_zmax", 2.0)?;
+                    if xmin > xmax {
+                        std::mem::swap(&mut xmin, &mut xmax);
+                    }
+                    if ymin > ymax {
+                        std::mem::swap(&mut ymin, &mut ymax);
+                    }
+                    if zmin > zmax {
+                        std::mem::swap(&mut zmin, &mut zmax);
+                    }
+                    let direct_color = ftoi(number(c, "yplot3d_wf_direct_color", 1.0)?);
+                    let color_mode = ftoi(number(c, "yplot3d_wf_color_mode", 3.0)?);
+                    let _ = ftoi(number(c, "yplot3d_wf_blend_colormap", 0.0)?).clamp(0, 1);
+                    let _ = number(c, "yplot3d_wf_displ_amount", 0.0)?;
+                    let _ = ftoi(number(c, "yplot3d_wf_blend_displ_map", 0.0)?).clamp(0, 1);
+                    let formula = compiled.map(|f| {
+                        let idx = plot_formulas.len();
+                        plot_formulas.push(f);
+                        idx
+                    });
+                    VariationKind::YPlot3dWf {
+                        formula,
+                        xmin,
+                        dx: xmax - xmin,
+                        ymin,
+                        dy: ymax - ymin,
+                        zmin,
+                        dz: zmax - zmin,
+                        params,
+                        direct_color,
+                        color_mode,
                     }
                 }
                 "inversion" => {

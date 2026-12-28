@@ -1346,6 +1346,231 @@ pub(crate) fn parplot2d_preset(id: i32) -> &'static ParPlot2dPreset {
         .unwrap_or(&DEFAULT_PARPLOT2D_PRESET)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct PolarPlot3dPreset {
+    pub(crate) formula: &'static str,
+    pub(crate) tmin: f64,
+    pub(crate) tmax: f64,
+    pub(crate) umin: f64,
+    pub(crate) umax: f64,
+    pub(crate) cylindrical: i32,
+    pub(crate) params: [f64; 6],
+}
+
+const DEFAULT_POLARPLOT3D_PRESET: PolarPlot3dPreset = PolarPlot3dPreset {
+    formula: "1.0",
+    tmin: f64::from_bits(0xc00921f9f01b866e),
+    tmax: f64::from_bits(0x400921f9f01b866e),
+    umin: f64::from_bits(0x0000000000000000),
+    umax: f64::from_bits(0x400921f9f01b866e),
+    cylindrical: 0,
+    params: [0.0; 6],
+};
+
+// All 10 presets (0..=9) from JWildfire 9.20 `polarplot3d_wf_presets.txt`.
+const POLARPLOT3D_PRESETS: &[PolarPlot3dPreset] = &[
+    // 0
+    PolarPlot3dPreset {
+        formula: "sin(param_a*u) + param_b",
+        tmin: f64::from_bits(0xc00921fb54442d18),
+        tmax: f64::from_bits(0x400921fb54442d18),
+        umin: f64::from_bits(0xc00921fb54442d18),
+        umax: f64::from_bits(0x400921fb54442d18),
+        cylindrical: 0,
+        params: [5.0, 2.0, 0.0, 0.0, 0.0, 0.0],
+    },
+    // 1
+    PolarPlot3dPreset {
+        formula: "sin(param_a*u) + param_b",
+        tmin: f64::from_bits(0xc00921fb54442d18),
+        tmax: f64::from_bits(0x400921fb54442d18),
+        umin: f64::from_bits(0xc00921fb54442d18),
+        umax: f64::from_bits(0x400921fb54442d18),
+        cylindrical: 1,
+        params: [5.0, 2.0, 0.0, 0.0, 0.0, 0.0],
+    },
+    // 2
+    PolarPlot3dPreset {
+        formula: "u",
+        tmin: f64::from_bits(0xc00921fb54442d18),
+        tmax: f64::from_bits(0x400921fb54442d18),
+        umin: f64::from_bits(0x0000000000000000),
+        umax: f64::from_bits(0x4012cccccccccccd),
+        cylindrical: 0,
+        params: [0.0; 6],
+    },
+    // 3
+    PolarPlot3dPreset {
+        formula: "(sin(param_a*t) + cos(param_b*u)) + param_c",
+        tmin: f64::from_bits(0xc00921fb54442d18),
+        tmax: f64::from_bits(0x400921fb54442d18),
+        umin: f64::from_bits(0xbff921fafc8b007a),
+        umax: f64::from_bits(0x3ff921fafc8b007a),
+        cylindrical: 0,
+        params: [5.0, 6.0, 0.25, 0.0, 0.0, 0.0],
+    },
+    // 4
+    PolarPlot3dPreset {
+        formula: "(sin(param_a*t + param_b*u)) + param_c",
+        tmin: f64::from_bits(0xc00921fb54442d18),
+        tmax: f64::from_bits(0x400921fb54442d18),
+        umin: f64::from_bits(0xbff921fafc8b007a),
+        umax: f64::from_bits(0x3ff921fafc8b007a),
+        cylindrical: 0,
+        params: [5.0, 7.0, 0.0, 0.0, 0.0, 0.0],
+    },
+    // 5
+    PolarPlot3dPreset {
+        formula: "(sin(param_a*t + param_b*u)) + param_c",
+        tmin: f64::from_bits(0xc00921fb54442d18),
+        tmax: f64::from_bits(0x400921fb54442d18),
+        umin: f64::from_bits(0xc008000000000000),
+        umax: f64::from_bits(0x4008000000000000),
+        cylindrical: 1,
+        params: [4.0, 4.0, 1.0, 0.0, 0.0, 0.0],
+    },
+    // 6
+    PolarPlot3dPreset {
+        formula: "sin(param_a*t)+param_b*u",
+        tmin: f64::from_bits(0xc00921fb54442d18),
+        tmax: f64::from_bits(0x400921fb54442d18),
+        umin: f64::from_bits(0xc000000000000000),
+        umax: f64::from_bits(0x4000000000000000),
+        cylindrical: 1,
+        params: [4.0, 1.25, 0.0, 0.0, 0.0, 0.0],
+    },
+    // 7
+    PolarPlot3dPreset {
+        formula: "t / (param_a + u) + param_b",
+        tmin: f64::from_bits(0xc012d97c80841ede),
+        tmax: f64::from_bits(0x4012d97c80841ede),
+        umin: f64::from_bits(0x0000000000000000),
+        umax: f64::from_bits(0x4004000000000000),
+        cylindrical: 1,
+        params: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    },
+    // 8
+    PolarPlot3dPreset {
+        formula: "sqr(u) + param_a",
+        tmin: f64::from_bits(0xc00921fb54442d18),
+        tmax: f64::from_bits(0x400921fb54442d18),
+        umin: f64::from_bits(0xbff8000000000000),
+        umax: f64::from_bits(0x3ff8000000000000),
+        cylindrical: 1,
+        params: [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    },
+    // 9
+    PolarPlot3dPreset {
+        formula: "cos(param_a*t + sin(param_b*u)) + param_c",
+        tmin: f64::from_bits(0xc00921fb54442d18),
+        tmax: f64::from_bits(0x400921fb54442d18),
+        umin: f64::from_bits(0xc00921fb54442d18),
+        umax: f64::from_bits(0x400921fb54442d18),
+        cylindrical: 0,
+        params: [2.0, 3.0, 0.0, 0.0, 0.0, 0.0],
+    },
+];
+
+pub(crate) fn polarplot3d_preset(id: i32) -> &'static PolarPlot3dPreset {
+    usize::try_from(id)
+        .ok()
+        .and_then(|idx| POLARPLOT3D_PRESETS.get(idx))
+        .unwrap_or(&DEFAULT_POLARPLOT3D_PRESET)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct YPlot3dPreset {
+    pub(crate) formula: &'static str,
+    pub(crate) xmin: f64,
+    pub(crate) xmax: f64,
+    pub(crate) ymin: f64,
+    pub(crate) ymax: f64,
+    pub(crate) params: [f64; 6],
+}
+
+const DEFAULT_YPLOT3D_PRESET: YPlot3dPreset = YPlot3dPreset {
+    formula: "0.0",
+    xmin: f64::from_bits(0xbff0000000000000),
+    xmax: f64::from_bits(0x3ff0000000000000),
+    ymin: f64::from_bits(0xbff0000000000000),
+    ymax: f64::from_bits(0x3ff0000000000000),
+    params: [0.0; 6],
+};
+
+// All 7 presets (0..=6) from JWildfire 9.20 `yplot3d_wf_presets.txt`.
+const YPLOT3D_PRESETS: &[YPlot3dPreset] = &[
+    // 0
+    YPlot3dPreset {
+        formula: "sin(2*exp(-4*(x*x+z*z)))",
+        xmin: f64::from_bits(0xc008000000000000),
+        xmax: f64::from_bits(0x4000000000000000),
+        ymin: f64::from_bits(0xc000000000000000),
+        ymax: f64::from_bits(0x4000000000000000),
+        params: [0.0; 6],
+    },
+    // 1
+    YPlot3dPreset {
+        formula: "cos(x*z*12)/6",
+        xmin: f64::from_bits(0xc008000000000000),
+        xmax: f64::from_bits(0x4000000000000000),
+        ymin: f64::from_bits(0xc000000000000000),
+        ymax: f64::from_bits(0x4000000000000000),
+        params: [0.0; 6],
+    },
+    // 2
+    YPlot3dPreset {
+        formula: "cos(sqrt(x*x+z*z)*14)*exp(-2*(x*x+z*z))",
+        xmin: f64::from_bits(0xc008000000000000),
+        xmax: f64::from_bits(0x4000000000000000),
+        ymin: f64::from_bits(0xc000000000000000),
+        ymax: f64::from_bits(0x4000000000000000),
+        params: [0.0; 6],
+    },
+    // 3
+    YPlot3dPreset {
+        formula: "cos(atan(x/z)*8)/4*sin(sqrt(x*x+z*z)*3)",
+        xmin: f64::from_bits(0xc008000000000000),
+        xmax: f64::from_bits(0x4000000000000000),
+        ymin: f64::from_bits(0xc000000000000000),
+        ymax: f64::from_bits(0x4000000000000000),
+        params: [0.0; 6],
+    },
+    // 4
+    YPlot3dPreset {
+        formula: "(sin(x)*sin(x)+cos(z)*cos(z))/(5+x*x+z*z)",
+        xmin: f64::from_bits(0xc008000000000000),
+        xmax: f64::from_bits(0x4000000000000000),
+        ymin: f64::from_bits(0xc000000000000000),
+        ymax: f64::from_bits(0x4000000000000000),
+        params: [0.0; 6],
+    },
+    // 5
+    YPlot3dPreset {
+        formula: "cos(2*pi*(x+z))*(1-sqrt(x*x+z*z))",
+        xmin: f64::from_bits(0xc008000000000000),
+        xmax: f64::from_bits(0x4000000000000000),
+        ymin: f64::from_bits(0xc000000000000000),
+        ymax: f64::from_bits(0x4000000000000000),
+        params: [0.0; 6],
+    },
+    // 6
+    YPlot3dPreset {
+        formula: "sin(x*x+z*z)",
+        xmin: f64::from_bits(0xc008000000000000),
+        xmax: f64::from_bits(0x4000000000000000),
+        ymin: f64::from_bits(0xc000000000000000),
+        ymax: f64::from_bits(0x4000000000000000),
+        params: [0.0; 6],
+    },
+];
+
+pub(crate) fn yplot3d_preset(id: i32) -> &'static YPlot3dPreset {
+    usize::try_from(id)
+        .ok()
+        .and_then(|idx| YPLOT3D_PRESETS.get(idx))
+        .unwrap_or(&DEFAULT_YPLOT3D_PRESET)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1413,6 +1638,37 @@ mod tests {
             assert!(fx.eval(0.5, 0.7, &p.params).is_finite(), "preset {id} x");
             assert!(fy.eval(0.5, 0.7, &p.params).is_finite(), "preset {id} y");
             assert!(fz.eval(0.5, 0.7, &p.params).is_finite(), "preset {id} z");
+        }
+        // Independent Java 9.20 reference bits for PolarPlot3D and YPlot3D presets.
+        for (id, expected) in [
+            (0, 0x400791b6028a7f42),
+            (6, 0xc0008fed0e205bb8),
+            (7, 0x4023fffcd0a0f1b9),
+            (9, 0xbfd96b7b191014d3),
+        ] {
+            let p = polarplot3d_preset(id);
+            let f = CompiledFormula::compile(p.formula, "t", "u").expect("polar");
+            assert_eq!(f.eval(u, v, &p.params).to_bits(), expected, "polar {id}");
+        }
+        for id in -1..=9 {
+            let p = polarplot3d_preset(id);
+            let f = CompiledFormula::compile(p.formula, "t", "u").expect("polar");
+            assert!(f.eval(0.5, 0.7, &p.params).is_finite(), "polar {id}");
+        }
+        for (id, expected) in [
+            (0, 0x3f2b4b9b6f25b5eb),
+            (2, 0xbf7d4de34f69b313),
+            (3, 0xbfac5fc6c5d060cf),
+            (5, 0x3fd4a7fd4b6596d8),
+        ] {
+            let p = yplot3d_preset(id);
+            let f = CompiledFormula::compile(p.formula, "x", "z").expect("yplot");
+            assert_eq!(f.eval(u, v, &p.params).to_bits(), expected, "yplot {id}");
+        }
+        for id in -1..=6 {
+            let p = yplot3d_preset(id);
+            let f = CompiledFormula::compile(p.formula, "x", "z").expect("yplot");
+            assert!(f.eval(0.5, 0.7, &p.params).is_finite(), "yplot {id}");
         }
     }
 

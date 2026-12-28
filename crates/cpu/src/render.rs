@@ -367,6 +367,14 @@ impl VariationState {
                         return Err("invalid parplot2d_wf formula index".into());
                     }
                 }
+                VariationKind::PolarPlot3dWf {
+                    formula: Some(idx), ..
+                }
+                | VariationKind::YPlot3dWf {
+                    formula: Some(idx), ..
+                } if idx >= transform.plot_formulas.len() => {
+                    return Err("invalid plot formula index".into());
+                }
                 _ => {}
             }
         }
@@ -2499,6 +2507,227 @@ fn parplot2d_wf_pins_solid_modes_color_modes_preserve_z_and_error_bounds() {
     assert!(parse_solid(&over_budget).is_err());
 }
 
+#[test]
+fn polarplot3d_and_yplot3d_pin_empty_formula_modes_and_bounds() {
+    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let make_xform = |kind, formulas| Transform {
+        draw_mode: DrawMode::Normal,
+        diffuse_color: false,
+        weight: 1.0,
+        chaos: None,
+        color: 0.0,
+        symmetry: 0.0,
+        affine: identity,
+        affine_yz_zx: [identity, identity],
+        post: [identity, identity, identity],
+        variations: vec![crate::scene::Variation { amount: 0.8, kind }],
+        affine_weight: None,
+        simplex_amount: None,
+        cellular_color: None,
+        cubic_color: None,
+        attractor: None,
+        plot_formulas: formulas,
+    };
+    let mut rng = Marsaglia::seeded(741103597);
+    // Out-of-bounds formula indices propagate errors from VariationState::try_new.
+    assert!(VariationState::try_new(
+        &make_xform(
+            VariationKind::PolarPlot3dWf {
+                formula: Some(0),
+                tmin: -1.0,
+                dt: 2.0,
+                umin: -1.0,
+                du: 2.0,
+                rmin: -2.0,
+                dr: 4.0,
+                cylindrical: 0,
+                params: [0.0; 6],
+                direct_color: 1,
+                color_mode: 2,
+            },
+            Vec::new(),
+        ),
+        &mut rng,
+        &|| false,
+    )
+    .is_err());
+    assert!(VariationState::try_new(
+        &make_xform(
+            VariationKind::YPlot3dWf {
+                formula: Some(0),
+                xmin: -1.0,
+                dx: 2.0,
+                ymin: -1.0,
+                dy: 2.0,
+                zmin: -2.0,
+                dz: 4.0,
+                params: [0.0; 6],
+                direct_color: 1,
+                color_mode: 3,
+            },
+            Vec::new(),
+        ),
+        &mut rng,
+        &|| false,
+    )
+    .is_err());
+
+    // Empty formula (None) is a pure no-op consuming 0 RNG draws for both variations.
+    for kind in [
+        VariationKind::PolarPlot3dWf {
+            formula: None,
+            tmin: -1.0,
+            dt: 2.0,
+            umin: -1.0,
+            du: 2.0,
+            rmin: -2.0,
+            dr: 4.0,
+            cylindrical: 0,
+            params: [0.0; 6],
+            direct_color: 1,
+            color_mode: 2,
+        },
+        VariationKind::YPlot3dWf {
+            formula: None,
+            xmin: -1.0,
+            dx: 2.0,
+            ymin: -1.0,
+            dy: 2.0,
+            zmin: -2.0,
+            dz: 4.0,
+            params: [0.0; 6],
+            direct_color: 1,
+            color_mode: 3,
+        },
+    ] {
+        let xf = make_xform(kind, Vec::new());
+        let mut r = Marsaglia::seeded(741103597);
+        let mut st = VariationState::new(&xf, &mut r);
+        let mut pt = Point {
+            x: 0.4,
+            y: 0.6,
+            z: 1.2,
+            color: 0.25,
+            palette_color: None,
+            material: 0.0,
+            hidden: false,
+        };
+        pt.apply(&xf, &mut r, &mut st, true);
+        let mut ref_r = Marsaglia::seeded(741103597);
+        assert_eq!(r.next().to_bits(), ref_r.next().to_bits());
+        assert_eq!((pt.x, pt.y, pt.z, pt.color), (0.0, 0.0, 0.0, 0.25));
+    }
+
+    // PolarPlot3dWf default color_mode (e.g. 99) leaves color unchanged, whereas YPlot3dWf
+    // default color_mode falls back to CM_Z.
+    let f_polar = crate::formula::CompiledFormula::compile("1.0", "t", "u").unwrap();
+    let xf_polar = make_xform(
+        VariationKind::PolarPlot3dWf {
+            formula: Some(0),
+            tmin: 0.0,
+            dt: 2.0,
+            umin: 0.0,
+            du: 2.0,
+            rmin: -2.0,
+            dr: 4.0,
+            cylindrical: 1,
+            params: [0.0; 6],
+            direct_color: 1,
+            color_mode: 99,
+        },
+        vec![f_polar],
+    );
+    let mut r = Marsaglia::seeded(741103597);
+    let mut st = VariationState::new(&xf_polar, &mut r);
+    let mut pt = Point {
+        x: 0.0,
+        y: 0.0,
+        z: 3.0,
+        color: 0.3,
+        palette_color: None,
+        material: 0.0,
+        hidden: false,
+    };
+    pt.apply(&xf_polar, &mut r, &mut st, true);
+    assert_eq!(pt.color.to_bits(), 0.3_f64.to_bits());
+
+    // YPlot3dWf unknown color_mode (99) falls back to CM_Z (3).
+    let run_yplot_cm = |color_mode| {
+        let f = crate::formula::CompiledFormula::compile("x+z", "x", "z").unwrap();
+        let xf = make_xform(
+            VariationKind::YPlot3dWf {
+                formula: Some(0),
+                xmin: -1.0,
+                dx: 2.0,
+                ymin: -1.0,
+                dy: 2.0,
+                zmin: -2.0,
+                dz: 4.0,
+                params: [0.0; 6],
+                direct_color: 1,
+                color_mode,
+            },
+            vec![f],
+        );
+        let mut r = Marsaglia::seeded(741103597);
+        let mut st = VariationState::new(&xf, &mut r);
+        let mut p = Point {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            color: 0.3,
+            palette_color: None,
+            material: 0.0,
+            hidden: false,
+        };
+        p.apply(&xf, &mut r, &mut st, false);
+        p.color.to_bits()
+    };
+    assert_eq!(run_yplot_cm(99), run_yplot_cm(3));
+
+    // XML reader cases: empty vs whitespace-only formula, nonnegative preset overriding
+    // non-UTF-8 formula resource, and missing referenced PolarPlot param without preset.
+    let base = include_str!("../../../fixtures/solid-waves22.flame")
+        .replace(" sld_render_shadow_type=\"FAST\"", "");
+    let parse_solid =
+        |xml: &str| crate::solid_still::prepare(xml, crate::scene::StillContract::LINUX_CORPUS);
+    let polar_empty = base.replace(
+        "linear3D=\"1\"",
+        "linear3D=\"0.35\" polarplot3d_wf=\"0.65\" polarplot3d_wf_tmin=\"-1\" polarplot3d_wf_tmax=\"1\" polarplot3d_wf_umin=\"-1\" polarplot3d_wf_umax=\"1\" polarplot3d_wf_cylindrical=\"0\" polarplot3d_wf_formula=\"\"",
+    );
+    assert!(parse_solid(&polar_empty).is_ok());
+    assert!(parse_solid(&polar_empty.replace(
+        "polarplot3d_wf_formula=\"\"",
+        "polarplot3d_wf_formula=\"20\""
+    ))
+    .is_err());
+    let yplot_empty = base.replace(
+        "linear3D=\"1\"",
+        "linear3D=\"0.35\" yplot3d_wf=\"0.65\" yplot3d_wf_xmin=\"-1\" yplot3d_wf_xmax=\"1\" yplot3d_wf_ymin=\"-1\" yplot3d_wf_ymax=\"1\" yplot3d_wf_formula=\"\"",
+    );
+    assert!(parse_solid(&yplot_empty).is_ok());
+    assert!(parse_solid(
+        &yplot_empty.replace("yplot3d_wf_formula=\"\"", "yplot3d_wf_formula=\"20\"")
+    )
+    .is_err());
+    assert!(parse_solid(&base.replace(
+        "linear3D=\"1\"",
+        "linear3D=\"0.35\" polarplot3d_wf=\"0.65\" polarplot3d_wf_preset_id=\"6\" polarplot3d_wf_formula=\"FF\"",
+    ))
+    .is_ok());
+    assert!(parse_solid(&base.replace(
+        "linear3D=\"1\"",
+        "linear3D=\"0.35\" yplot3d_wf=\"0.65\" yplot3d_wf_preset_id=\"3\" yplot3d_wf_formula=\"FF\"",
+    ))
+    .is_ok());
+    // "param_a+t" in hex = 706172616D5F612B74; missing param_a fails closed without preset_id.
+    assert!(parse_solid(&base.replace(
+        "linear3D=\"1\"",
+        "linear3D=\"0.35\" polarplot3d_wf=\"0.65\" polarplot3d_wf_tmin=\"-1\" polarplot3d_wf_tmax=\"1\" polarplot3d_wf_umin=\"-1\" polarplot3d_wf_umax=\"1\" polarplot3d_wf_cylindrical=\"0\" polarplot3d_wf_formula=\"706172616D5F612B74\"",
+    ))
+    .is_err());
+}
+
 impl Point {
     fn circlize(
         [x, y]: [f64; 2],
@@ -4202,6 +4431,87 @@ impl Point {
                     x += amount * px;
                     y += amount * py;
                     z += amount * pz;
+                }
+                VariationKind::PolarPlot3dWf {
+                    formula,
+                    tmin,
+                    dt,
+                    umin,
+                    du,
+                    rmin,
+                    dr,
+                    cylindrical,
+                    params,
+                    direct_color,
+                    color_mode,
+                } => {
+                    if let Some(formula_idx) = formula {
+                        let rand_t = rng.next();
+                        let rand_u = rng.next();
+                        let t_val = tmin + rand_t * dt;
+                        let u_val = umin + rand_u * du;
+                        let r_val = t.plot_formulas[formula_idx].eval(t_val, u_val, &params);
+                        let (px, py, pz) = if cylindrical == 0 {
+                            let su = crate::fast_sin::sin(u_val);
+                            (
+                                r_val * su * crate::fast_sin::cos(t_val),
+                                r_val * su * crate::fast_sin::sin(t_val),
+                                r_val * crate::fast_sin::cos(u_val),
+                            )
+                        } else {
+                            (
+                                r_val * crate::fast_sin::cos(t_val),
+                                r_val * crate::fast_sin::sin(t_val),
+                                u_val,
+                            )
+                        };
+                        if direct_color > 0 {
+                            match color_mode {
+                                1 => color = (t_val - tmin) / dt,
+                                2 => color = (u_val - umin) / du,
+                                3 => color = (r_val - rmin) / dr,
+                                4 => color = ((t_val - tmin) / dt * (u_val - umin)) / du,
+                                _ => {}
+                            }
+                            color = color.clamp(0.0, 1.0);
+                        }
+                        x += amount * px;
+                        y += amount * py;
+                        z += amount * pz;
+                    }
+                }
+                VariationKind::YPlot3dWf {
+                    formula,
+                    xmin,
+                    dx,
+                    ymin,
+                    dy,
+                    zmin,
+                    dz,
+                    params,
+                    direct_color,
+                    color_mode,
+                } => {
+                    if let Some(formula_idx) = formula {
+                        let rand_u = rng.next();
+                        let rand_v = rng.next();
+                        let px = xmin + rand_u * dx;
+                        let pz = zmin + rand_v * dz;
+                        let py = t.plot_formulas[formula_idx].eval(px, pz, &params);
+                        if direct_color > 0 {
+                            match color_mode {
+                                1 => color = (px - xmin) / dx,
+                                2 => color = (py - ymin) / dy,
+                                0 => {}
+                                4 => color = ((px - xmin) / dx * (pz - zmin)) / dz,
+                                _ => color = (pz - zmin) / dz,
+                            }
+                            color = color.clamp(0.0, 1.0);
+                        }
+                        x += amount * px;
+                        y += amount * py;
+                        z += amount * pz;
+                    }
                 }
             }
             if preserve_z && variation.kind.has_conditional_z() {
