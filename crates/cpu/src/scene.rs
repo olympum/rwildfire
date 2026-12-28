@@ -576,6 +576,15 @@ pub enum VariationKind {
         scale: [f64; 3],
         offset: [f64; 3],
     },
+    ObjMeshPrimitiveWf {
+        primitive: i32,
+        scale: [f64; 3],
+        offset: [f64; 3],
+        subdiv_level: i32,
+        subdiv_smooth_passes: i32,
+        subdiv_smooth_lambda: f64,
+        subdiv_smooth_mu: f64,
+    },
     Separation {
         x: f64,
         xinside: f64,
@@ -734,6 +743,7 @@ impl VariationKind {
             | Self::Taurus { .. }
             | Self::BubbleT3D { .. }
             | Self::ObjMeshWf { .. }
+            | Self::ObjMeshPrimitiveWf { .. }
             | Self::MobiusDragon { .. }
             | Self::Spherical3D
             | Self::Bubble
@@ -835,6 +845,7 @@ impl VariationKind {
             Self::BubbleT3D { .. } => "bubbleT3D",
             Self::BrownianJs { .. } => "brownian_js",
             Self::ObjMeshWf { .. } => "obj_mesh_wf",
+            Self::ObjMeshPrimitiveWf { .. } => "obj_mesh_primitive_wf",
             Self::Separation { .. } => "separation",
             Self::Fan2 { .. } => "fan2",
             Self::Diamond => "diamond",
@@ -2877,6 +2888,55 @@ fn read_layer(
                 }
                 if matches!(
                     key,
+                    "obj_mesh_primitive_wf"
+                        | "obj_mesh_primitive_wf_fx_priority"
+                        | "obj_mesh_primitive_wf_primitive"
+                        | "obj_mesh_primitive_wf_scale_x"
+                        | "obj_mesh_primitive_wf_scale_y"
+                        | "obj_mesh_primitive_wf_scale_z"
+                        | "obj_mesh_primitive_wf_offset_x"
+                        | "obj_mesh_primitive_wf_offset_y"
+                        | "obj_mesh_primitive_wf_offset_z"
+                        | "obj_mesh_primitive_wf_subdiv_level"
+                        | "obj_mesh_primitive_wf_subdiv_smooth_passes"
+                        | "obj_mesh_primitive_wf_subdiv_smooth_lambda"
+                        | "obj_mesh_primitive_wf_subdiv_smooth_mu"
+                        | "obj_mesh_primitive_wf_blend_colormap"
+                        | "obj_mesh_primitive_wf_displ_amount"
+                        | "obj_mesh_primitive_wf_blend_displ_map"
+                        | "obj_mesh_primitive_wf_receive_only_shadows"
+                        | "obj_mesh_primitive_wf_colormap_filename"
+                        | "obj_mesh_primitive_wf_displ_map_filename"
+                        | "obj_mesh_primitive_wf_primitive_reference"
+                ) {
+                    if c.attribute("obj_mesh_primitive_wf").is_none() {
+                        return Err(
+                            "obj_mesh_primitive_wf parameters require an obj_mesh_primitive_wf variation"
+                                .into(),
+                        );
+                    }
+                    if !allow_solid_focus
+                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                    {
+                        return Err(
+                            "obj_mesh_primitive_wf requires a shadow-free solid xform".into()
+                        );
+                    }
+                    if !is_canonical_solid() {
+                        return Err(
+                            "obj_mesh_primitive_wf requires canonical double-quoted attributes"
+                                .into(),
+                        );
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err(
+                            "obj_mesh_primitive_wf does not support weighting fields".into()
+                        );
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
                     "blob3D" | "blob3D_fx_priority" | "blob3D_low" | "blob3D_high" | "blob3D_waves"
                 ) {
                     if c.attribute("blob3D").is_none() {
@@ -4101,6 +4161,90 @@ fn read_layer(
                         ],
                     }
                 }
+                "obj_mesh_primitive_wf" => {
+                    if let Some(raw) = c.attribute("obj_mesh_primitive_wf_colormap_filename") {
+                        if !raw.is_empty() {
+                            return Err(
+                                "unsupported non-empty obj_mesh_primitive_wf_colormap_filename"
+                                    .into(),
+                            );
+                        }
+                    }
+                    if let Some(raw) = c.attribute("obj_mesh_primitive_wf_displ_map_filename") {
+                        if !raw.is_empty() {
+                            return Err(
+                                "unsupported non-empty obj_mesh_primitive_wf_displ_map_filename"
+                                    .into(),
+                            );
+                        }
+                    }
+                    if let Some(raw) = c.attribute("obj_mesh_primitive_wf_primitive_reference") {
+                        if raw.len() % 2 != 0 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            return Err(
+                                "invalid obj_mesh_primitive_wf_primitive_reference hex".into()
+                            );
+                        }
+                    }
+                    let ftoi = |raw: f64| (raw.abs() + 0.5).copysign(raw) as i32;
+                    let receive_only = ftoi(number(
+                        c,
+                        "obj_mesh_primitive_wf_receive_only_shadows",
+                        0.0,
+                    )?)
+                    .clamp(0, 1);
+                    if receive_only != 0 {
+                        return Err("unsupported obj_mesh_primitive_wf_receive_only_shadows".into());
+                    }
+                    let primitive = ftoi(number(c, "obj_mesh_primitive_wf_primitive", 0.0)?);
+                    let subdiv_level =
+                        ftoi(number(c, "obj_mesh_primitive_wf_subdiv_level", 0.0)?).clamp(0, 6);
+                    let subdiv_smooth_passes = ftoi(number(
+                        c,
+                        "obj_mesh_primitive_wf_subdiv_smooth_passes",
+                        12.0,
+                    )?)
+                    .clamp(0, 24);
+                    let subdiv_smooth_lambda =
+                        number(c, "obj_mesh_primitive_wf_subdiv_smooth_lambda", 0.42)?;
+                    let subdiv_smooth_mu =
+                        number(c, "obj_mesh_primitive_wf_subdiv_smooth_mu", -0.45)?;
+                    let _ =
+                        ftoi(number(c, "obj_mesh_primitive_wf_blend_colormap", 0.0)?).clamp(0, 1);
+                    let _ = number(c, "obj_mesh_primitive_wf_displ_amount", 0.0)?;
+                    let _ =
+                        ftoi(number(c, "obj_mesh_primitive_wf_blend_displ_map", 0.0)?).clamp(0, 1);
+                    if let Some(raw_faces) = crate::obj_mesh::primitive_raw_face_count(primitive)? {
+                        if subdiv_level > 0 {
+                            let factor = 1_usize << (2 * subdiv_level as u32);
+                            if raw_faces
+                                .checked_mul(factor)
+                                .is_none_or(|n| n > crate::obj_mesh::MAX_SUBDIV_FACES)
+                            {
+                                return Err(
+                                    "unsupported obj_mesh_primitive_wf subdivided face budget"
+                                        .into(),
+                                );
+                            }
+                        }
+                    }
+                    VariationKind::ObjMeshPrimitiveWf {
+                        primitive,
+                        scale: [
+                            number(c, "obj_mesh_primitive_wf_scale_x", 1.0)?,
+                            number(c, "obj_mesh_primitive_wf_scale_y", 1.0)?,
+                            number(c, "obj_mesh_primitive_wf_scale_z", 1.0)?,
+                        ],
+                        offset: [
+                            number(c, "obj_mesh_primitive_wf_offset_x", 0.0)?,
+                            number(c, "obj_mesh_primitive_wf_offset_y", 0.0)?,
+                            number(c, "obj_mesh_primitive_wf_offset_z", 0.0)?,
+                        ],
+                        subdiv_level,
+                        subdiv_smooth_passes,
+                        subdiv_smooth_lambda,
+                        subdiv_smooth_mu,
+                    }
+                }
                 "inversion" => {
                     let param = |name, default| number(c, &format!("inversion_{name}"), default);
                     let shape_id = match param("shape", 0.0)? {
@@ -4821,6 +4965,52 @@ fn read_layer(
         });
     if brownian_segments > 65_536 {
         return Err("unsupported scene brownian_js segment budget".into());
+    }
+    let subdivided_primitive_faces = transforms
+        .iter()
+        .chain(final_transforms.iter())
+        .flat_map(|t| t.variations.iter())
+        .fold(0usize, |acc, v| match v.kind {
+            VariationKind::ObjMeshPrimitiveWf {
+                primitive,
+                subdiv_level,
+                ..
+            } if subdiv_level > 0 => {
+                let raw = crate::obj_mesh::primitive_raw_face_count(primitive)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(0);
+                let factor = 1_usize << (2 * subdiv_level.clamp(0, 6) as u32);
+                acc.saturating_add(raw.saturating_mul(factor))
+            }
+            _ => acc,
+        });
+    if subdivided_primitive_faces > crate::obj_mesh::MAX_SCENE_SUBDIV_FACES {
+        return Err("unsupported scene obj_mesh_primitive_wf subdivided face budget".into());
+    }
+    let primitive_smooth_work = transforms
+        .iter()
+        .chain(final_transforms.iter())
+        .flat_map(|t| t.variations.iter())
+        .try_fold(0usize, |acc, v| -> Result<usize, String> {
+            match v.kind {
+                VariationKind::ObjMeshPrimitiveWf {
+                    primitive,
+                    subdiv_level,
+                    subdiv_smooth_passes,
+                    ..
+                } => Ok(
+                    acc.saturating_add(crate::obj_mesh::primitive_smooth_face_passes(
+                        primitive,
+                        subdiv_level,
+                        subdiv_smooth_passes,
+                    )?),
+                ),
+                _ => Ok(acc),
+            }
+        })?;
+    if primitive_smooth_work > crate::obj_mesh::MAX_SCENE_SMOOTH_FACE_PASSES {
+        return Err("unsupported scene obj_mesh_primitive_wf smoothing budget".into());
     }
     for (index, transform) in transforms.iter().enumerate() {
         if let Some(row) = &transform.chaos {

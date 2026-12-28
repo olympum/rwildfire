@@ -2497,6 +2497,130 @@ def check_solid(jdk, runtime_cp, work, export):
     print("solid obj_mesh_wf: Rust matches Java across 4 positive controls "
           "(default cube, explicit OFF+empty filename+subdiv ignored, scale/offset, final); "
           "12 invalid/non-canonical controls rejected", flush=True)
+    # obj_mesh_primitive_wf (25 non-mandelbulb bundled primitives, distributeFaces, interpolate+taubinSmooth) in shadow-free solids.
+    omp_default_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.35" obj_mesh_primitive_wf="0.65"',
+        1,
+    )
+    omp_explicit_off = explicit_off_text.replace(
+        'linear3D="1"',
+        'linear3D="0.35" obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_fx_priority="0" '
+        'obj_mesh_primitive_wf_primitive="0" obj_mesh_primitive_wf_subdiv_level="0" '
+        'obj_mesh_primitive_wf_colormap_filename="" obj_mesh_primitive_wf_displ_map_filename="" '
+        'obj_mesh_primitive_wf_primitive_reference="3030" obj_mesh_primitive_wf_receive_only_shadows="0"',
+        1,
+    )
+    omp_distribute_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.35" obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive="6" '
+        'obj_mesh_primitive_wf_subdiv_level="0"',
+        1,
+    )
+    omp_subdiv_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.35" obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive="11" '
+        'obj_mesh_primitive_wf_subdiv_level="2" obj_mesh_primitive_wf_subdiv_smooth_passes="12" '
+        'obj_mesh_primitive_wf_subdiv_smooth_lambda="0.42" obj_mesh_primitive_wf_subdiv_smooth_mu="-0.45" '
+        'obj_mesh_primitive_wf_scale_x="1.2" obj_mesh_primitive_wf_scale_y="0.8" obj_mesh_primitive_wf_offset_z="0.1"',
+        1,
+    )
+    omp_fallback_final = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.35" obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive="1e20"',
+        1,
+    ).replace(
+        "</flame>",
+        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.6" linear3D_fx_priority="0" '
+        'obj_mesh_primitive_wf="0.35" obj_mesh_primitive_wf_primitive="5" coefs="1 0 0 1 0 0" />\n</flame>',
+        1,
+    )
+    if (omp_default_text == unscaled_text or omp_explicit_off == explicit_off_text
+            or omp_distribute_text == unscaled_text or omp_subdiv_text == unscaled_text
+            or omp_fallback_final == unscaled_text):
+        raise oracle.OracleError("missing synthetic obj_mesh_primitive_wf fixture anchor")
+    omp_captures = {}
+    for omp_tag, omp_xml in (
+        ("omp-default", omp_default_text),
+        ("omp-explicit-off", omp_explicit_off),
+        ("omp-distribute", omp_distribute_text),
+        ("omp-subdiv", omp_subdiv_text),
+        ("omp-fallback-final", omp_fallback_final),
+    ):
+        src = work / f"solid-{omp_tag}.flame"
+        src.write_text(omp_xml, encoding="utf-8")
+        exp = run(f"{omp_tag}-a", src)
+        if exp != run(f"{omp_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+            raise oracle.OracleError(f"{omp_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+        prefix = work / f"solid-{omp_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{omp_tag}: Rust solid raster or RGB differs from pinned Java")
+        omp_captures[omp_tag] = exp
+    if omp_captures["omp-default"] != omp_captures["omp-explicit-off"]:
+        raise oracle.OracleError("obj_mesh_primitive_wf omitted vs explicit OFF must match identically")
+    for left, right, reason in (
+        ("omp-default", "omp-distribute", "ball vs gear15 distributeFaces"),
+        ("omp-default", "omp-subdiv", "ball vs wedge subdiv=2+taubin"),
+        ("omp-default", "omp-fallback-final", "ball vs out-of-range fallback + final box"),
+    ):
+        if any(a == b for a, b in zip(omp_captures[left], omp_captures[right])):
+            raise oracle.OracleError(f"obj_mesh_primitive_wf {reason} must change raster and RGB")
+    omp_scene_budget_xml = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.35" obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive="0" '
+        'obj_mesh_primitive_wf_subdiv_level="4" obj_mesh_primitive_wf_subdiv_smooth_passes="0"',
+        1,
+    ).replace(
+        "</flame>",
+        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" obj_mesh_primitive_wf="1" '
+        'obj_mesh_primitive_wf_primitive="25" obj_mesh_primitive_wf_subdiv_level="2" '
+        'obj_mesh_primitive_wf_subdiv_smooth_passes="0" coefs="1 0 0 1 0 0" />\n</flame>',
+        1,
+    )
+    for tag, invalid, diagnostic in (
+        ("mandelbulb", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive="24"', 1),
+         b"unsupported obj_mesh_primitive_wf_primitive: mandelbulb"),
+        ("mandelbulb-round", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive="23.5"', 1),
+         b"unsupported obj_mesh_primitive_wf_primitive: mandelbulb"),
+        ("subdiv-budget", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive="25" obj_mesh_primitive_wf_subdiv_level="3"', 1),
+         b"unsupported obj_mesh_primitive_wf subdivided face budget"),
+        ("scene-budget", omp_scene_budget_xml,
+         b"unsupported scene obj_mesh_primitive_wf subdivided face budget"),
+        ("smooth-budget", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive="0" obj_mesh_primitive_wf_subdiv_level="4" obj_mesh_primitive_wf_subdiv_smooth_passes="24"', 1),
+         b"unsupported scene obj_mesh_primitive_wf smoothing budget"),
+        ("bad-ref", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive_reference="F"', 1),
+         b"invalid obj_mesh_primitive_wf_primitive_reference hex"),
+        ("nonempty-cmap", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_colormap_filename="612E706E67"', 1),
+         b"unsupported non-empty obj_mesh_primitive_wf_colormap_filename"),
+        ("nonempty-dmap", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_displ_map_filename="612E706E67"', 1),
+         b"unsupported non-empty obj_mesh_primitive_wf_displ_map_filename"),
+        ("recv-shadows", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_receive_only_shadows="1"', 1),
+         b"unsupported obj_mesh_primitive_wf_receive_only_shadows"),
+        ("prio", omp_explicit_off.replace('obj_mesh_primitive_wf_fx_priority="0"', 'obj_mesh_primitive_wf_fx_priority="1"', 1),
+         b"unsupported obj_mesh_primitive_wf priority override"),
+        ("fast", omp_default_text.replace('sld_render_enabled="1"',
+                                          'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"obj_mesh_primitive_wf requires a shadow-free solid xform"),
+        ("weighted", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'wfield_type="VALUE_NOISE" obj_mesh_primitive_wf="0.65"', 1),
+         b"obj_mesh_primitive_wf does not support weighting fields"),
+        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" obj_mesh_primitive_wf_primitive="5"', 1),
+         b"obj_mesh_primitive_wf parameters require an obj_mesh_primitive_wf variation"),
+        ("unknown-param", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_bogus="1"', 1),
+         b"unsupported xform attribute: obj_mesh_primitive_wf_bogus"),
+        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'linear3D="0.75" obj_mesh_primitive_wf="0.65"', 1),
+         b"obj_mesh_primitive_wf requires a shadow-free solid xform"),
+    ):
+        source = work / f"solid-omp-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-omp-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"obj_mesh_primitive_wf must reject unsupported {tag} before writing output")
+    print("solid obj_mesh_primitive_wf: Rust matches Java across 5 positive controls "
+          "(default ball, explicit OFF, gear15 distributeFaces, wedge subdiv=2+taubin, out-of-range fallback+final box); "
+          "15 invalid/non-canonical controls rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):

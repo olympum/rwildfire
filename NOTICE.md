@@ -25,7 +25,7 @@ The [simplex](crates/cpu/src/simplex_noise.rs) [cellular](crates/cpu/src/cellula
 
 The [camera matrix](crates/cpu/src/camera_matrix.rs) and [solid camera projection](crates/cpu/src/solid_camera.rs) adapt pinned JWildfire `FlameRendererView` (Andreas Maschke, LGPL-2.1-or-later) under the same GPL-3.0-or-later terms.
 
-The [strange attractor mesh sampler](crates/cpu/src/strange_attractor.rs) and [OBJ mesh sampler](crates/cpu/src/obj_mesh.rs) adapt pinned JWildfire `Strange3DFunc`, `SimpleMesh`, `NeightboursList`, `OBJMeshUtil`, `OBJMeshWFFunc`, and `AbstractOBJMeshWFFunc` (LGPL-2.1-or-later) under the same GPL-3.0-or-later terms.
+The [strange attractor mesh sampler](crates/cpu/src/strange_attractor.rs) and [OBJ mesh sampler](crates/cpu/src/obj_mesh.rs) adapt pinned JWildfire `Strange3DFunc`, `SimpleMesh`, `NeightboursList`, `OBJMeshUtil`, `OBJMeshWFFunc`, `OBJMeshPrimitiveWFFunc`, and `AbstractOBJMeshWFFunc`, including the 25 non-mandelbulb primitive geometry tables in [obj_mesh_primitives.bin](crates/cpu/src/obj_mesh_primitives.bin) (reproducible and verifiable with [ObjMeshPrimitiveTable.java](oracle/ObjMeshPrimitiveTable.java), LGPL-2.1-or-later, distributed here under GPL-3.0-or-later).
 
 [Zero-amount direct Perlin color](crates/cpu/src/direct_perlin.rs) adapts `DCPerlinFunc` (which credits slobo777) and `NoiseTools` from pinned JWildfire, including the numeric permutation and gradient tables (LGPL-2.1-or-later, distributed here under GPL-3.0-or-later).
 
