@@ -1563,6 +1563,11 @@ def check_solid(jdk, runtime_cp, work, export):
         'fract_julia_wf="0.5" fract_julia_wf_color_only="1" fract_julia_wf_clip_iter_min="0" fract_julia_wf_clip_iter_max="0"',
         1,
     )
+    fj_z_logscale = fj_default_text.replace(
+        'fract_julia_wf="0.5"',
+        'fract_julia_wf="0.5" fract_julia_wf_z_logscale="1"',
+        1,
+    )
     fj_final_text = unscaled_text.replace(
         "</flame>",
         '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
@@ -1573,7 +1578,7 @@ def check_solid(jdk, runtime_cp, work, export):
             or fj_corpus_params == unscaled_text or fj_p3_z_fill == fj_default_text
             or fj_power4 == fj_default_text or fj_power5 == fj_default_text
             or fj_power6 == fj_default_text or fj_color_only == fj_default_text
-            or fj_final_text == unscaled_text):
+            or fj_z_logscale == fj_default_text or fj_final_text == unscaled_text):
         raise oracle.OracleError("missing synthetic fract_julia_wf fixture anchor")
     fj_captures = {}
     for fj_tag, fj_xml in (
@@ -1585,6 +1590,7 @@ def check_solid(jdk, runtime_cp, work, export):
         ("fj-power5", fj_power5),
         ("fj-power6", fj_power6),
         ("fj-color-only", fj_color_only),
+        ("fj-z-logscale", fj_z_logscale),
         ("fj-final", fj_final_text),
     ):
         src = work / f"solid-{fj_tag}.flame"
@@ -1605,6 +1611,7 @@ def check_solid(jdk, runtime_cp, work, export):
         ("fj-default", "fj-power4", "power=4 + direct_color=0 vs defaults"),
         ("fj-power5", "fj-power6", "power=5 vs power=6"),
         ("fj-default", "fj-color-only", "color_only=1 vs default"),
+        ("fj-default", "fj-z-logscale", "z_logscale=1 vs z_logscale=0"),
     ):
         if any(a == b for a, b in zip(fj_captures[left], fj_captures[right])):
             raise oracle.OracleError(f"fract_julia_wf {reason} must change raster and RGB")
@@ -1622,8 +1629,6 @@ def check_solid(jdk, runtime_cp, work, export):
          b"fract_julia_wf parameters require a fract_julia_wf variation"),
         ("buddhabrot", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_buddhabrot_mode="1"', 1),
          b"unsupported fract_julia_wf buddhabrot_mode"),
-        ("z-logscale", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_z_logscale="1"', 1),
-         b"unsupported fract_julia_wf z_logscale"),
         ("zero-iter", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_max_iter="0.49"', 1),
          b"unsupported fract_julia_wf max_iter"),
         ("huge-power", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_power="17"', 1),
@@ -1652,9 +1657,139 @@ def check_solid(jdk, runtime_cp, work, export):
         refusal = rust_capture(source, rejected, capture_output=True)
         if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
             raise oracle.OracleError(f"fract_julia_wf must reject unsupported {tag} before writing output")
-    print("solid fract_julia_wf: Rust matches Java across 9 positive controls "
-          "(default, explicit OFF, corpus params, power=3+z_fill, power=4, power=5, power=6, color_only, final); "
-          "17 invalid/non-canonical controls rejected", flush=True)
+    print("solid fract_julia_wf: Rust matches Java across 10 positive controls "
+          "(default, explicit OFF, corpus params, power=3+z_fill, power=4, power=5, power=6, color_only, z_logscale, final); "
+          "16 invalid/non-canonical controls rejected", flush=True)
+    # fract_dragon_wf (native ordinary priority 0, escape-time Dragon fractal with x87 log10 z_logscale) in shadow-free solids.
+    fd_default_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="1" fract_dragon_wf="0.5" fract_dragon_wf_fx_priority="0"',
+        1,
+    )
+    fd_explicit_off = explicit_off_text.replace(
+        'linear3D="1"',
+        'linear3D="1" fract_dragon_wf="0.5" fract_dragon_wf_fx_priority="0"',
+        1,
+    )
+    fd_corpus_params = unscaled_text.replace(
+        'linear3D="1"',
+        'fract_dragon_wf="1.0" fract_dragon_wf_fx_priority="0" fract_dragon_wf_max_iter="131" '
+        'fract_dragon_wf_xmin="-2.0" fract_dragon_wf_xmax="2.0" fract_dragon_wf_ymin="-1.6" fract_dragon_wf_ymax="4.14" '
+        'fract_dragon_wf_buddhabrot_mode="0" fract_dragon_wf_xseed="0.31488556" fract_dragon_wf_yseed="1.3954215" '
+        'fract_dragon_wf_direct_color="1" fract_dragon_wf_scalez="34.7428727" fract_dragon_wf_clip_iter_min="4" '
+        'fract_dragon_wf_clip_iter_max="-5" fract_dragon_wf_max_clip_iter="3" fract_dragon_wf_buddhabrot_min_iter="7" '
+        'fract_dragon_wf_scale="2.0" fract_dragon_wf_offsetx="-0.5" fract_dragon_wf_offsety="0.0" '
+        'fract_dragon_wf_offsetz="0.0" fract_dragon_wf_z_fill="1.0" fract_dragon_wf_z_logscale="1"',
+        1,
+    )
+    fd_logscale_off = fd_corpus_params.replace('fract_dragon_wf_z_logscale="1"', 'fract_dragon_wf_z_logscale="0"', 1)
+    fd_z_fill_off = fd_corpus_params.replace('fract_dragon_wf_z_fill="1.0"', 'fract_dragon_wf_z_fill="0.0"', 1)
+    fd_color_only = fd_default_text.replace(
+        'fract_dragon_wf="0.5"',
+        'fract_dragon_wf="0.5" fract_dragon_wf_color_only="1" fract_dragon_wf_clip_iter_min="0" fract_dragon_wf_clip_iter_max="0"',
+        1,
+    )
+    fd_neg_amount = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="1" fract_dragon_wf="-0.5" fract_dragon_wf_fx_priority="0" fract_dragon_wf_z_logscale="1"',
+        1,
+    )
+    fd_final_text = unscaled_text.replace(
+        "</flame>",
+        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
+        'fract_dragon_wf="0.4" fract_dragon_wf_fx_priority="0" fract_dragon_wf_z_fill="0.5" '
+        'fract_dragon_wf_z_logscale="1" coefs="1 0 0 1 0 0" />\n</flame>',
+        1,
+    )
+    if (fd_default_text == unscaled_text or fd_explicit_off == explicit_off_text
+            or fd_corpus_params == unscaled_text or fd_logscale_off == fd_corpus_params
+            or fd_z_fill_off == fd_corpus_params or fd_color_only == fd_default_text
+            or fd_neg_amount == unscaled_text or fd_final_text == unscaled_text):
+        raise oracle.OracleError("missing synthetic fract_dragon_wf fixture anchor")
+    fd_captures = {}
+    for fd_tag, fd_xml in (
+        ("fd-default", fd_default_text),
+        ("fd-explicit-off", fd_explicit_off),
+        ("fd-corpus-params", fd_corpus_params),
+        ("fd-logscale-off", fd_logscale_off),
+        ("fd-z-fill-off", fd_z_fill_off),
+        ("fd-color-only", fd_color_only),
+        ("fd-neg-amount", fd_neg_amount),
+        ("fd-final", fd_final_text),
+    ):
+        src = work / f"solid-{fd_tag}.flame"
+        src.write_text(fd_xml, encoding="utf-8")
+        exp = run(f"{fd_tag}-a", src)
+        if exp != run(f"{fd_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+            raise oracle.OracleError(f"{fd_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+        prefix = work / f"solid-{fd_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{fd_tag}: Rust solid raster or RGB differs from pinned Java")
+        fd_captures[fd_tag] = exp
+    if fd_captures["fd-default"] != fd_captures["fd-explicit-off"]:
+        raise oracle.OracleError("fract_dragon_wf omitted vs explicit OFF must match identically")
+    for left, right, reason in (
+        ("fd-default", "fd-corpus-params", "corpus params vs defaults"),
+        ("fd-corpus-params", "fd-logscale-off", "z_logscale=1 vs z_logscale=0"),
+        ("fd-corpus-params", "fd-z-fill-off", "z_fill=1 vs z_fill=0 under z_logscale=1"),
+        ("fd-default", "fd-color-only", "color_only=1 vs default"),
+        ("fd-default", "fd-neg-amount", "negative vs positive amount"),
+    ):
+        if any(a == b for a, b in zip(fd_captures[left], fd_captures[right])):
+            raise oracle.OracleError(f"fract_dragon_wf {reason} must change raster and RGB")
+    for tag, invalid, diagnostic in (
+        ("priority-pre", fd_default_text.replace('fract_dragon_wf_fx_priority="0"', 'fract_dragon_wf_fx_priority="-1"', 1),
+         b"unsupported fract_dragon_wf priority override"),
+        ("priority-post", fd_default_text.replace('fract_dragon_wf_fx_priority="0"', 'fract_dragon_wf_fx_priority="1"', 1),
+         b"unsupported fract_dragon_wf priority override"),
+        ("fast", fd_default_text.replace('sld_render_enabled="1"',
+                                         'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"fract_dragon_wf requires a shadow-free solid xform"),
+        ("weighted", fd_default_text.replace('fract_dragon_wf="0.5"', 'wfield_type="VALUE_NOISE" fract_dragon_wf="0.5"', 1),
+         b"fract_dragon_wf does not support weighting fields"),
+        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" fract_dragon_wf_xseed="1.4"', 1),
+         b"fract_dragon_wf parameters require a fract_dragon_wf variation"),
+        ("unknown-power", fd_default_text.replace('fract_dragon_wf="0.5"', 'fract_dragon_wf="0.5" fract_dragon_wf_power="2"', 1),
+         b"unsupported xform attribute: fract_dragon_wf_power"),
+        ("buddhabrot", fd_default_text.replace('fract_dragon_wf="0.5"', 'fract_dragon_wf="0.5" fract_dragon_wf_buddhabrot_mode="1"', 1),
+         b"unsupported fract_dragon_wf buddhabrot_mode"),
+        ("zero-iter", fd_default_text.replace('fract_dragon_wf="0.5"', 'fract_dragon_wf="0.5" fract_dragon_wf_max_iter="0.49"', 1),
+         b"unsupported fract_dragon_wf max_iter"),
+        ("huge-iter", fd_default_text.replace('fract_dragon_wf="0.5"', 'fract_dragon_wf="0.5" fract_dragon_wf_max_iter="1001"', 1),
+         b"unsupported fract_dragon_wf max_iter"),
+        ("huge-clip", fd_default_text.replace('fract_dragon_wf="0.5"', 'fract_dragon_wf="0.5" fract_dragon_wf_max_clip_iter="65"', 1),
+         b"unsupported fract_dragon_wf max_clip_iter"),
+        ("scene-budget", unscaled_text.replace(
+            "</flame>",
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" fract_dragon_wf="0.5" fract_dragon_wf_fx_priority="0" '
+            'fract_dragon_wf_max_iter="1000" fract_dragon_wf_max_clip_iter="64" coefs="1 0 0 1 0 0" />\n'
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" fract_dragon_wf="0.5" fract_dragon_wf_fx_priority="0" '
+            'fract_dragon_wf_max_iter="1000" fract_dragon_wf_max_clip_iter="64" coefs="1 0 0 1 0 0" />\n</flame>',
+            1,
+        ),
+         b"unsupported scene escape fractal iteration budget"),
+        ("non-finite", fd_default_text.replace('fract_dragon_wf="0.5"', 'fract_dragon_wf="0.5" fract_dragon_wf_xseed="NaN"', 1),
+         b"invalid fract_dragon_wf_xseed"),
+        ("standalone-zero", unscaled_text.replace('linear3D="1"', 'fract_dragon_wf="0"', 1),
+         b"invalid xform weight, color or variation amounts"),
+        ("single-quoted", fd_default_text.replace('fract_dragon_wf="0.5"', "fract_dragon_wf='0.5'", 1),
+         b"fract_dragon_wf requires canonical double-quoted attributes"),
+        ("xml-comment", fd_default_text.replace('</flame>', '<!-- note --></flame>', 1),
+         b"fract_dragon_wf requires canonical double-quoted attributes"),
+        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'linear3D="0.75" fract_dragon_wf="0.5"', 1),
+         b"fract_dragon_wf requires a shadow-free solid xform"),
+    ):
+        source = work / f"solid-fd-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-fd-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"fract_dragon_wf must reject unsupported {tag} before writing output")
+    print("solid fract_dragon_wf: Rust matches Java across 8 positive controls "
+          "(default, explicit OFF, corpus params+z_logscale, logscale off, z_fill off, color_only, neg amount, final); "
+          "16 invalid/non-canonical controls rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):

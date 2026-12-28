@@ -241,10 +241,14 @@ pub struct Variation {
 }
 
 #[derive(Clone, Copy)]
-pub struct FractJulia {
-    pub power: i32,
-    pub xseed: f64,
-    pub yseed: f64,
+pub enum EscapeFractKind {
+    Julia { power: i32, xseed: f64, yseed: f64 },
+    Dragon { xseed: f64, yseed: f64 },
+}
+
+#[derive(Clone, Copy)]
+pub struct EscapeFract {
+    pub kind: EscapeFractKind,
     pub max_iter: i32,
     pub xmin: f64,
     pub xmax: f64,
@@ -260,6 +264,7 @@ pub struct FractJulia {
     pub offsety: f64,
     pub offsetz: f64,
     pub z_fill: f64,
+    pub z_logscale: i32,
     pub color_only: i32,
 }
 
@@ -505,7 +510,7 @@ pub enum VariationKind {
         half_slice: f64,
         corner_rotation: f64,
     },
-    FractJulia(FractJulia),
+    EscapeFract(EscapeFract),
     Separation {
         x: f64,
         xinside: f64,
@@ -654,7 +659,7 @@ impl VariationKind {
             | Self::Blob3D { .. }
             | Self::Extrude { .. }
             | Self::FlowerDb { .. }
-            | Self::FractJulia(_)
+            | Self::EscapeFract(_)
             | Self::MobiusDragon { .. }
             | Self::Spherical3D
             | Self::Bubble
@@ -743,7 +748,10 @@ impl VariationKind {
             Self::FlowerDb { .. } => "flower_db",
             Self::GlynnSim2 { .. } => "glynnSim2",
             Self::LazyJess { .. } => "lazyjess",
-            Self::FractJulia(_) => "fract_julia_wf",
+            Self::EscapeFract(f) => match f.kind {
+                EscapeFractKind::Julia { .. } => "fract_julia_wf",
+                EscapeFractKind::Dragon { .. } => "fract_dragon_wf",
+            },
             Self::Separation { .. } => "separation",
             Self::Fan2 { .. } => "fan2",
             Self::Diamond => "diamond",
@@ -2494,6 +2502,52 @@ fn read_layer(
                 }
                 if matches!(
                     key,
+                    "fract_dragon_wf"
+                        | "fract_dragon_wf_fx_priority"
+                        | "fract_dragon_wf_xseed"
+                        | "fract_dragon_wf_yseed"
+                        | "fract_dragon_wf_max_iter"
+                        | "fract_dragon_wf_xmin"
+                        | "fract_dragon_wf_xmax"
+                        | "fract_dragon_wf_ymin"
+                        | "fract_dragon_wf_ymax"
+                        | "fract_dragon_wf_buddhabrot_mode"
+                        | "fract_dragon_wf_buddhabrot_min_iter"
+                        | "fract_dragon_wf_direct_color"
+                        | "fract_dragon_wf_scalez"
+                        | "fract_dragon_wf_clip_iter_min"
+                        | "fract_dragon_wf_clip_iter_max"
+                        | "fract_dragon_wf_max_clip_iter"
+                        | "fract_dragon_wf_scale"
+                        | "fract_dragon_wf_offsetx"
+                        | "fract_dragon_wf_offsety"
+                        | "fract_dragon_wf_offsetz"
+                        | "fract_dragon_wf_z_fill"
+                        | "fract_dragon_wf_z_logscale"
+                        | "fract_dragon_wf_color_only"
+                ) {
+                    if c.attribute("fract_dragon_wf").is_none() {
+                        return Err(
+                            "fract_dragon_wf parameters require a fract_dragon_wf variation".into(),
+                        );
+                    }
+                    if !allow_solid_focus
+                        || !matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"))
+                    {
+                        return Err("fract_dragon_wf requires a shadow-free solid xform".into());
+                    }
+                    if !canonical_solid_xml(n) {
+                        return Err(
+                            "fract_dragon_wf requires canonical double-quoted attributes".into(),
+                        );
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("fract_dragon_wf does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
                     "blob3D" | "blob3D_fx_priority" | "blob3D_low" | "blob3D_high" | "blob3D_waves"
                 ) {
                     if c.attribute("blob3D").is_none() {
@@ -3426,7 +3480,7 @@ fn read_layer(
                         corner_rotation,
                     }
                 }
-                "fract_julia_wf" => {
+                name @ ("fract_julia_wf" | "fract_dragon_wf") => {
                     let ftoi = |val: f64| -> i32 {
                         if val > 0.0 {
                             (val + 0.5) as i32
@@ -3436,53 +3490,70 @@ fn read_layer(
                             0
                         }
                     };
-                    let buddhabrot_mode = ftoi(number(c, "fract_julia_wf_buddhabrot_mode", 0.0)?);
+                    let param = |suffix, default| number(c, &format!("{name}_{suffix}"), default);
+                    let buddhabrot_mode = ftoi(param("buddhabrot_mode", 0.0)?);
                     if buddhabrot_mode > 0 {
-                        return Err("unsupported fract_julia_wf buddhabrot_mode".into());
+                        return Err(format!("unsupported {name} buddhabrot_mode"));
                     }
-                    let _buddhabrot_min_iter =
-                        ftoi(number(c, "fract_julia_wf_buddhabrot_min_iter", 7.0)?);
-                    let power = ftoi(number(c, "fract_julia_wf_power", 2.0)?).max(2);
-                    if power > 16 {
-                        return Err("unsupported fract_julia_wf power".into());
-                    }
-                    let max_iter = ftoi(number(c, "fract_julia_wf_max_iter", 100.0)?);
+                    let _buddhabrot_min_iter = ftoi(param("buddhabrot_min_iter", 7.0)?);
+                    let (kind, work_factor, defs) = if name == "fract_julia_wf" {
+                        let power = ftoi(param("power", 2.0)?).max(2);
+                        if power > 16 {
+                            return Err("unsupported fract_julia_wf power".into());
+                        }
+                        (
+                            EscapeFractKind::Julia {
+                                power,
+                                xseed: param("xseed", 0.35)?,
+                                yseed: param("yseed", 0.09)?,
+                            },
+                            power,
+                            (-1.0, 1.0, -1.2, 1.2, 4.0, 3.8, 0.0),
+                        )
+                    } else {
+                        (
+                            EscapeFractKind::Dragon {
+                                xseed: param("xseed", 1.4)?,
+                                yseed: param("yseed", 0.85)?,
+                            },
+                            1,
+                            (-0.25, 1.2, -0.75, 0.75, 4.0, 5.0, -0.5),
+                        )
+                    };
+                    let max_iter = ftoi(param("max_iter", 100.0)?);
                     if !(1..=1_000).contains(&max_iter) {
-                        return Err("unsupported fract_julia_wf max_iter".into());
+                        return Err(format!("unsupported {name} max_iter"));
                     }
-                    let max_clip_iter = ftoi(number(c, "fract_julia_wf_max_clip_iter", 3.0)?);
+                    let max_clip_iter = ftoi(param("max_clip_iter", 3.0)?);
                     if !(0..=64).contains(&max_clip_iter) {
-                        return Err("unsupported fract_julia_wf max_clip_iter".into());
+                        return Err(format!("unsupported {name} max_clip_iter"));
                     }
-                    if i64::from(power) * i64::from(max_iter) * i64::from(max_clip_iter.max(1))
+                    if i64::from(work_factor)
+                        * i64::from(max_iter)
+                        * i64::from(max_clip_iter.max(1))
                         > 100_000
                     {
-                        return Err("unsupported fract_julia_wf iteration budget".into());
+                        return Err(format!("unsupported {name} iteration budget"));
                     }
-                    let z_logscale = ftoi(number(c, "fract_julia_wf_z_logscale", 0.0)?).clamp(0, 1);
-                    if z_logscale != 0 {
-                        return Err("unsupported fract_julia_wf z_logscale".into());
-                    }
-                    VariationKind::FractJulia(FractJulia {
-                        power,
-                        xseed: number(c, "fract_julia_wf_xseed", 0.35)?,
-                        yseed: number(c, "fract_julia_wf_yseed", 0.09)?,
+                    VariationKind::EscapeFract(EscapeFract {
+                        kind,
                         max_iter,
-                        xmin: number(c, "fract_julia_wf_xmin", -1.0)?,
-                        xmax: number(c, "fract_julia_wf_xmax", 1.0)?,
-                        ymin: number(c, "fract_julia_wf_ymin", -1.2)?,
-                        ymax: number(c, "fract_julia_wf_ymax", 1.2)?,
-                        direct_color: ftoi(number(c, "fract_julia_wf_direct_color", 1.0)?),
-                        scalez: number(c, "fract_julia_wf_scalez", 1.0)?,
-                        clip_iter_min: ftoi(number(c, "fract_julia_wf_clip_iter_min", 4.0)?),
-                        clip_iter_max: ftoi(number(c, "fract_julia_wf_clip_iter_max", -5.0)?),
+                        xmin: param("xmin", defs.0)?,
+                        xmax: param("xmax", defs.1)?,
+                        ymin: param("ymin", defs.2)?,
+                        ymax: param("ymax", defs.3)?,
+                        direct_color: ftoi(param("direct_color", 1.0)?),
+                        scalez: param("scalez", 1.0)?,
+                        clip_iter_min: ftoi(param("clip_iter_min", defs.4)?),
+                        clip_iter_max: ftoi(param("clip_iter_max", -5.0)?),
                         max_clip_iter,
-                        scale: number(c, "fract_julia_wf_scale", 3.8)?,
-                        offsetx: number(c, "fract_julia_wf_offsetx", 0.0)?,
-                        offsety: number(c, "fract_julia_wf_offsety", 0.0)?,
-                        offsetz: number(c, "fract_julia_wf_offsetz", 0.0)?,
-                        z_fill: number(c, "fract_julia_wf_z_fill", 0.0)?.clamp(0.0, 1.0),
-                        color_only: ftoi(number(c, "fract_julia_wf_color_only", 0.0)?).clamp(0, 1),
+                        scale: param("scale", defs.5)?,
+                        offsetx: param("offsetx", defs.6)?,
+                        offsety: param("offsety", 0.0)?,
+                        offsetz: param("offsetz", 0.0)?,
+                        z_fill: param("z_fill", 0.0)?.clamp(0.0, 1.0),
+                        z_logscale: ftoi(param("z_logscale", 0.0)?).clamp(0, 1),
+                        color_only: ftoi(param("color_only", 0.0)?).clamp(0, 1),
                     })
                 }
                 "inversion" => {
@@ -4149,6 +4220,31 @@ fn read_layer(
     let total = transforms.iter().map(|t| t.weight).sum::<f64>();
     if total <= 0. || !total.is_finite() {
         return Err("invalid total xform weight".into());
+    }
+    let escape_work = |t: &Transform| -> i64 {
+        t.variations
+            .iter()
+            .map(|v| match v.kind {
+                VariationKind::EscapeFract(ef) => {
+                    let factor = match ef.kind {
+                        EscapeFractKind::Julia { power, .. } => i64::from(power),
+                        EscapeFractKind::Dragon { .. } => 1,
+                    };
+                    factor
+                        .saturating_mul(i64::from(ef.max_iter))
+                        .saturating_mul(i64::from(ef.max_clip_iter.max(1)))
+                }
+                _ => 0,
+            })
+            .fold(0i64, i64::saturating_add)
+    };
+    let worst_ordinary_escape = transforms.iter().map(escape_work).max().unwrap_or(0);
+    let total_final_escape = final_transforms
+        .iter()
+        .map(escape_work)
+        .fold(0i64, i64::saturating_add);
+    if worst_ordinary_escape.saturating_add(total_final_escape) > 100_000 {
+        return Err("unsupported scene escape fractal iteration budget".into());
     }
     for (index, transform) in transforms.iter().enumerate() {
         if let Some(row) = &transform.chaos {
