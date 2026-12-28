@@ -157,6 +157,105 @@ impl NBlurGeometry {
     }
 }
 
+struct JavaRandom {
+    seed: u64,
+}
+
+impl JavaRandom {
+    const MULTIPLIER: u64 = 0x0005_DEEC_E66D;
+    const ADDEND: u64 = 0xB;
+    const MASK: u64 = (1_u64 << 48) - 1;
+
+    fn new(seed: i64) -> Self {
+        Self {
+            seed: ((seed as u64) ^ Self::MULTIPLIER) & Self::MASK,
+        }
+    }
+
+    fn next_bits(&mut self, bits: u32) -> i32 {
+        self.seed = (self
+            .seed
+            .wrapping_mul(Self::MULTIPLIER)
+            .wrapping_add(Self::ADDEND))
+            & Self::MASK;
+        (self.seed >> (48 - bits)) as i32
+    }
+
+    fn next_double(&mut self) -> f64 {
+        let hi = i64::from(self.next_bits(26)) << 27;
+        let lo = i64::from(self.next_bits(27));
+        (hi + lo) as f64 / ((1_u64 << 53) as f64)
+    }
+
+    fn uniform(&mut self, a: f64, b: f64) -> f64 {
+        a + self.next_double() * (b - a)
+    }
+
+    fn gaussian(&mut self) -> f64 {
+        loop {
+            let x = self.uniform(-1.0, 1.0);
+            let y = self.uniform(-1.0, 1.0);
+            let r = x * x + y * y;
+            if r < 1.0 && r != 0.0 {
+                return x * crate::fast_sqrt::sqrt(-2.0 * crate::java_log::log(r) / r);
+            }
+        }
+    }
+}
+
+struct BrownianCanvas {
+    segments: Vec<[f64; 4]>,
+    next_segment: usize,
+}
+
+impl BrownianCanvas {
+    fn new(level: i32, variation: f64, seed: i32) -> Self {
+        let level = level.clamp(1, 15);
+        let mut segments = Vec::with_capacity(1_usize << level);
+        let mut rng = JavaRandom::new(i64::from(seed));
+        fn midpoint(
+            rng: &mut JavaRandom,
+            segments: &mut Vec<[f64; 4]>,
+            [x0, y0]: [f64; 2],
+            [x1, y1]: [f64; 2],
+            var: f64,
+            n: i32,
+        ) {
+            if n == 0 {
+                segments.push([x0, y0, x1, y1]);
+                return;
+            }
+            let sigma = crate::fast_sqrt::sqrt(var);
+            let xmid = 0.5 * (x0 + x1) + (0.0 + sigma * rng.gaussian());
+            let sigma_y = crate::fast_sqrt::sqrt(var);
+            let ymid = 0.5 * (y0 + y1) + (0.0 + sigma_y * rng.gaussian());
+            midpoint(rng, segments, [x0, y0], [xmid, ymid], var / 2.7, n - 1);
+            midpoint(rng, segments, [xmid, ymid], [x1, y1], var / 2.7, n - 1);
+        }
+        midpoint(
+            &mut rng,
+            &mut segments,
+            [0.0, 0.0],
+            [0.0, 0.0],
+            variation / crate::fast_sqrt::sqrt(2.0),
+            level,
+        );
+        Self {
+            segments,
+            next_segment: 0,
+        }
+    }
+
+    fn next_line(&mut self) -> [f64; 4] {
+        let seg = self.segments[self.next_segment];
+        self.next_segment += 1;
+        if self.next_segment >= self.segments.len() {
+            self.next_segment = 0;
+        }
+        seg
+    }
+}
+
 #[derive(Default)]
 struct VariationState {
     affine: AffinePath,
@@ -167,6 +266,7 @@ struct VariationState {
     nblur: Option<NBlurGeometry>,
     pre_blur: Option<BlurState<6>>,
     post_point_symmetry: Vec<(usize, Vec<[f64; 2]>)>,
+    brownian_js: Vec<(usize, BrownianCanvas)>,
     point_crop_previous: [f64; 4],
 }
 
@@ -209,6 +309,16 @@ impl VariationState {
                         })
                         .collect();
                     state.post_point_symmetry.push((index, table));
+                }
+                VariationKind::BrownianJs {
+                    level,
+                    variation,
+                    seed,
+                    ..
+                } => {
+                    state
+                        .brownian_js
+                        .push((index, BrownianCanvas::new(level, variation, seed)));
                 }
                 _ => {}
             }
@@ -1838,6 +1948,186 @@ fn bubble_t3d_pins_stripes_holes_blur_exponent_and_preserve_z() {
     assert!(ix == 0.0 && iy.is_finite() && iy != 0.0 && iz.is_finite() && iz != 0.0);
 }
 
+#[test]
+fn brownian_js_pins_canvas_cycling_line_dot_rng_and_preserve_z() {
+    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let make_xform = |kind, amount| Transform {
+        draw_mode: DrawMode::Normal,
+        diffuse_color: false,
+        weight: 1.0,
+        chaos: None,
+        color: 0.0,
+        symmetry: 0.0,
+        affine: identity,
+        affine_yz_zx: [identity, identity],
+        post: [identity, identity, identity],
+        variations: vec![crate::scene::Variation { kind, amount }],
+        affine_weight: None,
+        simplex_amount: None,
+        cellular_color: None,
+        cubic_color: None,
+        attractor: None,
+    };
+
+    // Level 1 produces 2 segments; canvas cycles 0 -> 1 -> 0 across successive calls.
+    let canvas = BrownianCanvas::new(1, 3.0, 644);
+    assert_eq!(canvas.segments.len(), 2);
+    assert_eq!(canvas.segments[0][0], 0.0);
+    assert_eq!(canvas.segments[0][1], 0.0);
+    assert_eq!(canvas.segments[0][2], canvas.segments[1][0]);
+    assert_eq!(canvas.segments[0][3], canvas.segments[1][1]);
+    assert_eq!(canvas.segments[1][2], 0.0);
+    assert_eq!(canvas.segments[1][3], 0.0);
+
+    // Line-only mode with preserve_z toggle: preserve_z adds amount * az (VARTYPE_2D).
+    let line_kind = VariationKind::BrownianJs {
+        level: 1,
+        variation: 3.0,
+        seed: 644,
+        line_thickness: 0.005,
+        point_thickness: 0.03,
+        line_threshold: 1.0,
+        point_threshold: 1.0,
+    };
+    let xform = make_xform(line_kind, 0.75);
+    let mut rng0 = Marsaglia::seeded(741103597);
+    let mut state0 = VariationState::new(&xform, &mut rng0);
+    let mut p0 = Point {
+        x: 0.2,
+        y: -0.3,
+        z: 1.5,
+        color: 0.5,
+        palette_color: None,
+        material: 0.0,
+        hidden: false,
+    };
+    p0.apply(&xform, &mut rng0, &mut state0, false);
+
+    let mut rng1 = Marsaglia::seeded(741103597);
+    let mut state1 = VariationState::new(&xform, &mut rng1);
+    let mut p1 = Point {
+        x: 0.2,
+        y: -0.3,
+        z: 1.5,
+        color: 0.5,
+        palette_color: None,
+        material: 0.0,
+        hidden: false,
+    };
+    p1.apply(&xform, &mut rng1, &mut state1, true);
+    assert_eq!(p0.x.to_bits(), p1.x.to_bits());
+    assert_eq!(p0.y.to_bits(), p1.y.to_bits());
+    assert_eq!(p0.z.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(p1.z.to_bits(), (0.75_f64 * 1.5).to_bits());
+
+    // Line-only with thickness != 0 consumes 4 RNG draws (rnd + d + 2 thickness);
+    // Point-only with point_thickness == 0 consumes 1 RNG draw (rnd only).
+    let mut ref_rng = Marsaglia::seeded(741103597);
+    for _ in 0..4 {
+        let _ = ref_rng.next();
+    }
+    assert_eq!(rng0.next().to_bits(), ref_rng.next().to_bits());
+
+    let dot_zero = VariationKind::BrownianJs {
+        level: 1,
+        variation: 3.0,
+        seed: 644,
+        line_thickness: 0.005,
+        point_thickness: 0.0,
+        line_threshold: 0.0,
+        point_threshold: 1.0,
+    };
+    let xform_dot = make_xform(dot_zero, 1.0);
+    let mut rng_d = Marsaglia::seeded(741103597);
+    let mut state_d = VariationState::new(&xform_dot, &mut rng_d);
+    let mut pd = Point {
+        x: 0.2,
+        y: -0.3,
+        z: 0.0,
+        color: 0.5,
+        palette_color: None,
+        material: 0.0,
+        hidden: false,
+    };
+    pd.apply(&xform_dot, &mut rng_d, &mut state_d, false);
+    assert_eq!(pd.x.to_bits(), canvas.segments[0][0].to_bits());
+    assert_eq!(pd.y.to_bits(), canvas.segments[0][1].to_bits());
+    let mut ref_d = Marsaglia::seeded(741103597);
+    let _ = ref_d.next();
+    assert_eq!(rng_d.next().to_bits(), ref_d.next().to_bits());
+    // Second call advances to segment 1; third call wraps back to segment 0.
+    pd.apply(&xform_dot, &mut rng_d, &mut state_d, false);
+    assert_eq!(pd.x.to_bits(), canvas.segments[1][0].to_bits());
+    assert_eq!(pd.y.to_bits(), canvas.segments[1][1].to_bits());
+    pd.apply(&xform_dot, &mut rng_d, &mut state_d, false);
+    assert_eq!(pd.x.to_bits(), canvas.segments[0][0].to_bits());
+    assert_eq!(pd.y.to_bits(), canvas.segments[0][1].to_bits());
+
+    // Independent JWildfire 9.20 (Temurin 8u512-b09) reference bits for seed = i32::MIN,
+    // level = 1, variation = 3.0 across 3 calls (seg 0 -> seg 1 -> wraparound seg 0).
+    let min_seed_kind = VariationKind::BrownianJs {
+        level: 1,
+        variation: 3.0,
+        seed: i32::MIN,
+        line_thickness: 0.005,
+        point_thickness: 0.0,
+        line_threshold: 0.0,
+        point_threshold: 1.0,
+    };
+    let xform_min = make_xform(min_seed_kind, 1.0);
+    let mut rng_m = Marsaglia::seeded(741103597);
+    let mut state_m = VariationState::new(&xform_min, &mut rng_m);
+    let mut pm = Point {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        color: 0.5,
+        palette_color: None,
+        material: 0.0,
+        hidden: false,
+    };
+    pm.apply(&xform_min, &mut rng_m, &mut state_m, false);
+    assert_eq!((pm.x.to_bits(), pm.y.to_bits()), (0, 0));
+    pm.apply(&xform_min, &mut rng_m, &mut state_m, false);
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    assert_eq!(
+        (pm.x.to_bits(), pm.y.to_bits()),
+        (0xc003_c77d_6d03_ebc2, 0x3f78_4dec_5909_4abe)
+    );
+    assert!(pm.x != 0.0 && pm.y != 0.0);
+    pm.apply(&xform_min, &mut rng_m, &mut state_m, false);
+    assert_eq!((pm.x.to_bits(), pm.y.to_bits()), (0, 0));
+
+    // Zero show weights (show_lines = show_points = 0 -> NaN thresholds) output (0, 0)
+    // while advancing the canvas and consuming the single selection RNG draw.
+    let zero_show = VariationKind::BrownianJs {
+        level: 1,
+        variation: 3.0,
+        seed: 644,
+        line_thickness: 0.005,
+        point_thickness: 0.03,
+        line_threshold: f64::NAN,
+        point_threshold: f64::NAN,
+    };
+    let xform_z = make_xform(zero_show, 1.0);
+    let mut rng_z = Marsaglia::seeded(741103597);
+    let mut state_z = VariationState::new(&xform_z, &mut rng_z);
+    let mut pz = Point {
+        x: 0.5,
+        y: -0.5,
+        z: 0.0,
+        color: 0.5,
+        palette_color: None,
+        material: 0.0,
+        hidden: false,
+    };
+    pz.apply(&xform_z, &mut rng_z, &mut state_z, false);
+    assert_eq!((pz.x.to_bits(), pz.y.to_bits()), (0, 0));
+    let mut ref_z = Marsaglia::seeded(741103597);
+    let _ = ref_z.next();
+    assert_eq!(rng_z.next().to_bits(), ref_z.next().to_bits());
+}
+
 impl Point {
     fn circlize(
         [x, y]: [f64; 2],
@@ -1994,7 +2284,7 @@ impl Point {
         let mut x = 0.0;
         let mut y = 0.0;
         let mut z = 0.0;
-        for variation in &t.variations {
+        for (var_index, variation) in t.variations.iter().enumerate() {
             let mut amount = variation.amount;
             if let Some((field, value)) = affine_weight {
                 if field.amount.abs() > 1e-8 && value.abs() > 1e-8 {
@@ -3439,6 +3729,58 @@ impl Point {
                     x += amount * bx;
                     y += amount * by;
                     z += amount * bz;
+                }
+                VariationKind::BrownianJs {
+                    line_thickness,
+                    point_thickness,
+                    line_threshold,
+                    point_threshold,
+                    ..
+                } => {
+                    let canvas = &mut variation_state
+                        .brownian_js
+                        .iter_mut()
+                        .find(|(idx, _)| *idx == var_index)
+                        .expect("validated brownian_js state")
+                        .1;
+                    let [x1, y1, x2, y2] = canvas.next_line();
+                    let rnd = rng.next();
+                    let (ox, oy) = if rnd < line_threshold {
+                        let ydiff = y2 - y1;
+                        let xdiff = x2 - x1;
+                        let m = if xdiff == 0.0 { 10000.0 } else { ydiff / xdiff };
+                        let line_length = crate::fast_sqrt::sqrt(xdiff * xdiff + ydiff * ydiff);
+                        let d = rng.next() * line_length;
+                        let mut xoffset = d / crate::fast_sqrt::sqrt(1.0 + m * m);
+                        if x2 < x1 {
+                            xoffset = -xoffset;
+                        }
+                        let mut yoffset = (m * xoffset).abs();
+                        if y2 < y1 {
+                            yoffset = -yoffset;
+                        }
+                        if line_thickness != 0.0 {
+                            xoffset += (rng.next() - 0.5) * line_thickness;
+                            yoffset += (rng.next() - 0.5) * line_thickness;
+                        }
+                        (x1 + xoffset, y1 + yoffset)
+                    } else if rnd <= point_threshold {
+                        let (xoffset, yoffset) = if point_thickness != 0.0 {
+                            let roffset = rng.next() * point_thickness;
+                            let rangle = rng.next() * std::f64::consts::TAU;
+                            (
+                                roffset * crate::fast_sin::cos(rangle),
+                                roffset * crate::fast_sin::sin(rangle),
+                            )
+                        } else {
+                            (0.0, 0.0)
+                        };
+                        (x1 + xoffset, y1 + yoffset)
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    x += amount * ox;
+                    y += amount * oy;
                 }
             }
             if preserve_z && variation.kind.has_conditional_z() {

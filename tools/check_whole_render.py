@@ -2259,6 +2259,155 @@ def check_solid(jdk, runtime_cp, work, export):
     print("solid bubbleT3D: Rust matches Java across 12 positive controls "
           "(default, explicit OFF, stripes+sym, blur ratio=1/non-1/sym/inv-hole/inv-mask, exp=2/3, neg-stripes clamp, final); "
           "11 invalid/non-canonical controls rejected", flush=True)
+    # brownian_js (native priority 0, VARTYPE_2D simulation with deterministic explicit nonzero seed) in shadow-free solids.
+    br_default_text = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.4" brownian_js="0.6" brownian_js_seed="644"',
+        1,
+    )
+    br_explicit_off = explicit_off_text.replace(
+        'linear3D="1"',
+        'linear3D="0.4" brownian_js="0.6" brownian_js_fx_priority="0" brownian_js_seed="644"',
+        1,
+    )
+    br_corpus_params = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.4" brownian_js="0.6" brownian_js_fx_priority="0" brownian_js_level="5" '
+        'brownian_js_variation="15.192000000000004" brownian_js_seed="644" '
+        'brownian_js_line_thickness="0.5" brownian_js_show_lines="1.0" '
+        'brownian_js_show_points="0.0" brownian_js_point_thickness="3.0"',
+        1,
+    )
+    br_reordered = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.4" brownian_js="0.6" brownian_js_seed="644" brownian_js_point_thickness="3.0" '
+        'brownian_js_variation="15.192000000000004" brownian_js_level="5" '
+        'brownian_js_show_points="0.0" brownian_js_show_lines="1.0" brownian_js_line_thickness="0.5"',
+        1,
+    )
+    br_points_only = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.4" brownian_js="0.6" brownian_js_level="5" brownian_js_seed="644" '
+        'brownian_js_show_lines="0.0" brownian_js_show_points="1.0" brownian_js_point_thickness="4.0"',
+        1,
+    )
+    br_points_zero_thick = br_points_only.replace('brownian_js_point_thickness="4.0"',
+                                                  'brownian_js_point_thickness="0.0"', 1)
+    br_mixed_neg_seed = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.4" brownian_js="0.6" brownian_js_level="5" brownian_js_seed="-42" '
+        'brownian_js_line_thickness="0.0" brownian_js_show_lines="0.6" '
+        'brownian_js_show_points="0.4" brownian_js_point_thickness="2.5"',
+        1,
+    )
+    br_level_clamp0 = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.4" brownian_js="0.6" brownian_js_level="0" brownian_js_seed="644"',
+        1,
+    )
+    br_level_clamp1 = br_level_clamp0.replace('brownian_js_level="0"', 'brownian_js_level="1"', 1)
+    br_final_text = unscaled_text.replace(
+        "</flame>",
+        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.6" linear3D_fx_priority="0" '
+        'brownian_js="0.35" brownian_js_level="4" brownian_js_variation="4.5" brownian_js_seed="77" '
+        'coefs="1 0 0 1 0 0" />\n</flame>',
+        1,
+    )
+    if (br_default_text == unscaled_text or br_explicit_off == explicit_off_text
+            or br_corpus_params == unscaled_text or br_reordered == unscaled_text
+            or br_points_only == unscaled_text or br_points_zero_thick == br_points_only
+            or br_mixed_neg_seed == unscaled_text or br_level_clamp0 == unscaled_text
+            or br_level_clamp1 == br_level_clamp0 or br_final_text == unscaled_text):
+        raise oracle.OracleError("missing synthetic brownian_js fixture anchor")
+    br_captures = {}
+    for br_tag, br_xml in (
+        ("br-default", br_default_text),
+        ("br-explicit-off", br_explicit_off),
+        ("br-corpus-params", br_corpus_params),
+        ("br-reordered", br_reordered),
+        ("br-points-only", br_points_only),
+        ("br-points-zero-thick", br_points_zero_thick),
+        ("br-mixed-neg-seed", br_mixed_neg_seed),
+        ("br-level-clamp0", br_level_clamp0),
+        ("br-level-clamp1", br_level_clamp1),
+        ("br-final", br_final_text),
+    ):
+        src = work / f"solid-{br_tag}.flame"
+        src.write_text(br_xml, encoding="utf-8")
+        exp = run(f"{br_tag}-a", src)
+        if exp != run(f"{br_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+            raise oracle.OracleError(f"{br_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+        prefix = work / f"solid-{br_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{br_tag}: Rust solid raster or RGB differs from pinned Java")
+        br_captures[br_tag] = exp
+    if br_captures["br-default"] != br_captures["br-explicit-off"]:
+        raise oracle.OracleError("brownian_js omitted vs explicit OFF must match identically")
+    if br_captures["br-corpus-params"] != br_captures["br-reordered"]:
+        raise oracle.OracleError("brownian_js XML attribute order must match makeCopy paramNames replay")
+    if br_captures["br-level-clamp0"] != br_captures["br-level-clamp1"]:
+        raise oracle.OracleError("brownian_js level < 1 must clamp to 1")
+    for left, right, reason in (
+        ("br-default", "br-corpus-params", "level=5 variation=15.192 vs defaults"),
+        ("br-corpus-params", "br-points-only", "points-only vs lines-only"),
+        ("br-points-only", "br-points-zero-thick", "point_thickness=0 vs 4"),
+        ("br-corpus-params", "br-mixed-neg-seed", "mixed line/dot + negative seed vs lines-only"),
+    ):
+        if any(a == b for a, b in zip(br_captures[left], br_captures[right])):
+            raise oracle.OracleError(f"brownian_js {reason} must change raster and RGB")
+    br_budget_xform = (
+        '  <xform weight="0.5" color="0" symmetry="0" brownian_js="0.5" '
+        'brownian_js_level="15" brownian_js_seed="644" coefs="1 0 0 1 0 0" />\n'
+    )
+    br_budget_xml = unscaled_text.replace("  <xform", br_budget_xform * 3 + "  <xform", 1)
+    br_budget_final_xml = unscaled_text.replace(
+        "  <xform", br_budget_xform * 2 + "  <xform", 1
+    ).replace(
+        "</flame>",
+        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" brownian_js="0.5" '
+        'brownian_js_level="1" brownian_js_seed="644" coefs="1 0 0 1 0 0" />\n</flame>',
+        1,
+    )
+    for tag, invalid, diagnostic in (
+        ("missing-seed", unscaled_text.replace('linear3D="1"', 'linear3D="0.4" brownian_js="0.6"', 1),
+         b"brownian_js requires an explicit nonzero brownian_js_seed"),
+        ("zero-seed", br_default_text.replace('brownian_js_seed="644"', 'brownian_js_seed="0"', 1),
+         b"brownian_js requires an explicit nonzero brownian_js_seed"),
+        ("trunc-zero-seed", br_default_text.replace('brownian_js_seed="644"', 'brownian_js_seed="0.9"', 1),
+         b"brownian_js requires an explicit nonzero brownian_js_seed"),
+        ("prio", br_explicit_off.replace('brownian_js_fx_priority="0"', 'brownian_js_fx_priority="1"', 1),
+         b"unsupported brownian_js priority override"),
+        ("fast", br_default_text.replace('sld_render_enabled="1"',
+                                         'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"brownian_js requires a shadow-free solid xform"),
+        ("weighted", br_default_text.replace('brownian_js="0.6"', 'wfield_type="VALUE_NOISE" brownian_js="0.6"', 1),
+         b"brownian_js does not support weighting fields"),
+        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" brownian_js_seed="644"', 1),
+         b"brownian_js parameters require a brownian_js variation"),
+        ("unknown-param", br_default_text.replace('brownian_js="0.6"', 'brownian_js="0.6" brownian_js_bogus="1"', 1),
+         b"unsupported xform attribute: brownian_js_bogus"),
+        ("non-finite", br_default_text.replace('brownian_js="0.6"', 'brownian_js="0.6" brownian_js_variation="NaN"', 1),
+         b"invalid brownian_js_variation"),
+        ("single-quoted", br_default_text.replace('brownian_js="0.6"', "brownian_js='0.6'", 1),
+         b"brownian_js requires canonical double-quoted attributes"),
+        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'linear3D="0.75" brownian_js="0.6" brownian_js_seed="644"', 1),
+         b"brownian_js requires a shadow-free solid xform"),
+        ("segment-budget", br_budget_xml,
+         b"unsupported scene brownian_js segment budget"),
+        ("segment-budget-final", br_budget_final_xml,
+         b"unsupported scene brownian_js segment budget"),
+    ):
+        source = work / f"solid-br-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-br-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"brownian_js must reject unsupported {tag} before writing output")
+    print("solid brownian_js: Rust matches Java across 10 positive controls "
+          "(default, explicit OFF, corpus params, reordered attrs, points-only, point-thickness=0, mixed+neg-seed, level<1 clamp, final); "
+          "13 invalid/non-canonical controls rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):
