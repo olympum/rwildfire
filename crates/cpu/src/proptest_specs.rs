@@ -19,13 +19,16 @@ use crate::{
     fast_pow::{exp, log},
     fast_sin::{cos, sin},
     fast_sqrt::sqrt,
+    fast_tan::tan,
     filter::PrimaryKernel,
     marsaglia::Marsaglia,
     pixel_xml,
     saturation::saturate,
     solid_ao::{self, AoSettings},
     solid_camera::{Camera, View},
+    solid_pixels::{SolidPixels, Tone},
     solid_plot::{PlotPoint, Plotter},
+    solid_post_dof::Bokeh,
     solid_raster::{CameraHit, SolidRaster},
     solid_shading::{Light, LightDiffFuncPreset, Lighting, Material, Surface},
     solid_shadow::{FastShadowMap, LightProjection},
@@ -822,4 +825,428 @@ proptest! {
             .and_then(|_| pixel_xml::resolve(&fast, true));
         prop_assert!(fast_admitted.is_err());
     }
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    #[test]
+    fn fast_tan_matches_std_tan_across_table_cotangent_fold_and_large_angles(
+        small in 0.0_f64..1.34,
+        cotan in 1.35_f64..1.56,
+        folded in 1.58_f64..3.13,
+        mid in 3.2_f64..1590.0,
+        large in 1600.0_f64..50_000.0,
+        sign in prop_oneof![Just(1.0_f64), Just(-1.0_f64)],
+    ) {
+        prop_assert_eq!(tan(0.0).to_bits(), 0.0_f64.to_bits());
+        // `fast_tan::tan` checks `angle < 0.0`, matching JWildfire's sign handling for -0.0.
+        prop_assert_eq!(tan(-0.0).to_bits(), 0.0_f64.to_bits());
+
+        for x in [small, cotan, folded, mid, large] {
+            let angle = sign * x;
+            let expected = angle.tan();
+            if angle.cos().abs() < 1.0e-3 || expected.abs() > 1.0e4 {
+                continue;
+            }
+            let got = tan(angle);
+            prop_assert!(got.is_finite(), "angle={angle} got={got}");
+            prop_assert!(
+                (got - expected).abs() <= 1.0e-12 * (1.0 + expected.abs()),
+                "angle={angle} got={got} expected={expected}"
+            );
+            prop_assert!((tan(-angle) + got).abs() <= 1.0e-12 * (1.0 + got.abs()));
+        }
+
+        // Pin exact folding boundary (index == 4096) and immediate neighbor (index == 4097),
+        // plus the exact cotangent-table switch boundary (index == 3505 == TABS_SIZE).
+        let step = std::f64::consts::FRAC_PI_2 / 4096.0;
+        let half_pi = std::f64::consts::FRAC_PI_2;
+        prop_assert!(tan(half_pi) > 0.0);
+        prop_assert!(tan(-half_pi) < 0.0);
+        for angle in [3505.0 * step, 4097.0 * step] {
+            let expected = angle.tan();
+            let got = tan(angle);
+            prop_assert!(
+                (got - expected).abs() <= 1.0e-12 * (1.0 + expected.abs()),
+                "angle={angle} got={got} expected={expected}"
+            );
+        }
+
+        // Pin large-angle reduction branches where remainder_two_pi falls below -pi/2 or above +pi/2.
+        let over_half_pi = 1600.0 - 1600.0_f64.rem_euclid(std::f64::consts::TAU) + 2.1;
+        let under_neg_half_pi = -over_half_pi;
+        for angle in [over_half_pi, under_neg_half_pi] {
+            let expected = angle.tan();
+            let got = tan(angle);
+            prop_assert!(
+                (got - expected).abs() <= 1.0e-12 * (1.0 + expected.abs()),
+                "angle={angle} got={got} expected={expected}"
+            );
+        }
+
+        // Pin near-boundary modulo threshold (just below and just above MAX_VALUE_FOR_INT_MODULO).
+        for angle in [1592.3_f64, 1592.5_f64, -1592.3_f64, -1592.5_f64] {
+            let expected = angle.tan();
+            let got = tan(angle);
+            prop_assert!(
+                (got - expected).abs() <= 1.0e-12 * (1.0 + expected.abs()),
+                "angle={angle} got={got} expected={expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn light_projection_matches_euler_rotation_and_is_orthonormal(
+        altitude in -180.0_f64..=180.0_f64,
+        azimuth in -360.0_f64..=360.0_f64,
+        px in -10.0_f64..=10.0_f64,
+        py in -10.0_f64..=10.0_f64,
+        pz in -10.0_f64..=10.0_f64,
+    ) {
+        let proj = LightProjection::new(altitude, azimuth);
+        let a = (-altitude).to_radians();
+        let b = (-azimuth).to_radians();
+        // Ry(b) * p, then Rx(a).
+        let rx = px * b.cos() + pz * b.sin();
+        let ry = py;
+        let rz = -px * b.sin() + pz * b.cos();
+        let expected = [
+            rx,
+            ry * a.cos() - rz * a.sin(),
+            ry * a.sin() + rz * a.cos(),
+        ];
+        let got = proj.project([px, py, pz]);
+        for i in 0..3 {
+            prop_assert!(
+                (got[i] - expected[i]).abs() <= 1.0e-11 * (1.0 + expected[i].abs()),
+                "alt={altitude} az={azimuth} axis={i} got={} expected={}",
+                got[i],
+                expected[i]
+            );
+        }
+        let norm_in = px * px + py * py + pz * pz;
+        let norm_out = got[0] * got[0] + got[1] * got[1] + got[2] * got[2];
+        prop_assert!((norm_out - norm_in).abs() <= 1.0e-10 * (1.0 + norm_in));
+    }
+
+    #[test]
+    fn tone_pixel_composites_gamma_opacity_coverage_background_and_saturation(
+        r in 0.0_f64..=250.0_f64,
+        g in 0.0_f64..=250.0_f64,
+        b in 0.0_f64..=250.0_f64,
+        bg_r in any::<u8>(),
+        bg_g in any::<u8>(),
+        bg_b in any::<u8>(),
+        gamma in prop_oneof![Just(0.0_f64), 0.5_f64..=4.0_f64],
+        opacity in 0.25_f64..=2.0_f64,
+        coverage in -0.25_f64..=1.0_f64,
+        saturation in 0.0_f64..=2.0_f64,
+    ) {
+        let tone = Tone {
+            gamma,
+            opacity,
+            saturation,
+            background: [bg_r, bg_g, bg_b],
+        };
+        let sat_adj = (saturation - 1.0).max(-1.0);
+        prop_assert_eq!(tone.pixel(None), saturate([bg_r, bg_g, bg_b], sat_adj));
+
+        let inv_gamma = if gamma == 0.0 { 0.0 } else { 1.0 / gamma };
+        let alpha_scale = 1.0 - (3.0 * (opacity - 1.0)).atan() / 1.25;
+        let alpha = (coverage.max(0.0).powf(1.0 + inv_gamma) * 255.0 * alpha_scale + 0.5) as u8;
+        let fg_rgb = [r, g, b];
+        let bg = [bg_r, bg_g, bg_b];
+        let expected_rgb: [u8; 3] = std::array::from_fn(|i| {
+            let fg = (fg_rgb[i] + 0.5) as i32;
+            let blended_bg = (i32::from(255 - alpha) * i32::from(bg[i])) >> 8;
+            fg.wrapping_add(blended_bg).clamp(0, 255) as u8
+        });
+        let expected = saturate(expected_rgb, sat_adj);
+        let got = tone.pixel(Some((fg_rgb, coverage)));
+        for i in 0..3 {
+            prop_assert!(
+                got[i].abs_diff(expected[i]) <= 1,
+                "i={i} got={got:?} expected={expected:?} alpha={alpha} gamma={gamma} opacity={opacity} cov={coverage}"
+            );
+        }
+    }
+}
+
+#[test]
+fn fast_shadow_map_enforces_warmup_margin_rounding_stride_bias_and_clamping() {
+    let identity = LightProjection::new(0.0, 0.0);
+
+    // Negative map_size falls back to 64 bins; shadow_intensity clamps to [0, 1].
+    // Use an exact binary bias (0.25) so the equality boundary is representable in f32.
+    let mut map = FastShadowMap::new(-10, 1.0, 0.25, 0.6);
+    let corners = [
+        [0.0, 0.0, 1.0],
+        [100.0, 0.0, 1.0],
+        [0.0, 100.0, 1.0],
+        [100.0, 100.0, 1.0],
+    ];
+    for i in 0..40_960 {
+        map.plot(corners[i % corners.len()]);
+        if i == 0 || i == 40_959 {
+            // Warming shadow map must stay unshadowed.
+            assert_eq!(map.visibility(&identity, [0.0, 0.0, -50.0]), 1.0);
+        }
+    }
+    // The 40,961st plot triggers initialization without inserting itself.
+    map.plot([20.0, 60.0, 500.0]);
+    assert_eq!(map.visibility(&identity, [20.0, 60.0, 100.0]), 1.0);
+
+    // After initialization, plot an asymmetric occluder (x != y) to pin row stride y * size + x.
+    map.plot([20.0, 60.0, 50.0]);
+    assert!((map.visibility(&identity, [20.0, 60.0, 49.0]) - 0.4).abs() < 1e-12);
+    // Swapped coordinates must remain unshadowed.
+    assert_eq!(map.visibility(&identity, [60.0, 20.0, 49.0]), 1.0);
+    // Exact bias boundary (z - bias = 49.75) is lit; strictly behind it is shadowed.
+    assert_eq!(map.visibility(&identity, [20.0, 60.0, 49.75]), 1.0);
+    assert!((map.visibility(&identity, [20.0, 60.0, 49.5]) - 0.4).abs() < 1e-12);
+    // A smaller depth does not overwrite the maximum depth stored in the bin.
+    map.plot([20.0, 60.0, 10.0]);
+    assert!((map.visibility(&identity, [20.0, 60.0, 40.0]) - 0.4).abs() < 1e-12);
+    // EMPTY sentinel and out-of-bounds queries never shadow.
+    assert_eq!(map.visibility(&identity, [-f32::MAX, 60.0, -50.0]), 1.0);
+    assert_eq!(map.visibility(&identity, [20.0, -f32::MAX, -50.0]), 1.0);
+    assert_eq!(map.visibility(&identity, [-100.0, 60.0, -50.0]), 1.0);
+    assert_eq!(map.visibility(&identity, [200.0, 60.0, -50.0]), 1.0);
+
+    // Half-bin +0.5 rounding, row-0 indexing (y * size + x vs - x), and x == size upper bound
+    // with exact 3% margin on [0, 100] -> lo = -3, hi = 103, span = 106, size = 64.
+    let scale = 64.0 / 106.0;
+    let offset = 3.0 * scale;
+    let lo_x = -3.0;
+    let lo_y = -3.0;
+    let hi_x = 103.0;
+    // Bin 0 separation: 0.6/scale rounds to bin 1 with +0.5, while 0.4/scale rounds to bin 0.
+    // With -0.5, both truncate toward zero into bin 0 and falsely collide.
+    map.plot([lo_x + 0.6 / scale, lo_y, 80.0]);
+    assert_eq!(
+        map.visibility(&identity, [(lo_x + 0.4 / scale) as f32, lo_y as f32, 0.0]),
+        1.0
+    );
+    // Row 0 with positive x pins y * size + x (subtraction underflows usize on iy == 0, ix > 0).
+    let bin_center_x = (20.0 - offset) / scale;
+    let bin_center_y = (40.0 - offset) / scale;
+    map.plot([bin_center_x, lo_y, 90.0]);
+    assert!(
+        (map.visibility(&identity, [bin_center_x as f32, lo_y as f32, 0.0]) - 0.4).abs() < 1e-12
+    );
+    // Upper bound x == size (hi_x) must be rejected instead of wrapping onto (0, iy + 1).
+    let next_row_y = (1.0 - offset) / scale;
+    map.plot([hi_x, lo_y, 120.0]);
+    assert_eq!(
+        map.visibility(&identity, [lo_x as f32, next_row_y as f32, 0.0]),
+        1.0
+    );
+    // Standard interior rounding check at (20, 40).
+    map.plot([bin_center_x, bin_center_y, 80.0]);
+    assert!(
+        (map.visibility(
+            &identity,
+            [
+                (bin_center_x - 0.4 / scale) as f32,
+                bin_center_y as f32,
+                0.0
+            ]
+        ) - 0.4)
+            .abs()
+            < 1e-12
+    );
+    assert_eq!(
+        map.visibility(
+            &identity,
+            [
+                (bin_center_x + 0.6 / scale) as f32,
+                bin_center_y as f32,
+                0.0
+            ]
+        ),
+        1.0
+    );
+    assert_eq!(
+        map.visibility(
+            &identity,
+            [
+                bin_center_x as f32,
+                (bin_center_y + 0.6 / scale) as f32,
+                0.0
+            ]
+        ),
+        1.0
+    );
+
+    // Degenerate zero-span input falls back to the 0.001 span floor.
+    let mut flat = FastShadowMap::new(100, 1.0, 0.0, 2.0);
+    for _ in 0..40_961 {
+        flat.plot([5.0, 5.0, 1.0]);
+    }
+    // Shadow intensity > 1.0 clamps residual light to 0.0.
+    assert_eq!(flat.visibility(&identity, [5.0, 5.0, 0.0]), 0.0);
+    // Just outside the 0.001 span floor must miss the map and stay lit.
+    assert_eq!(flat.visibility(&identity, [5.002, 5.0, 0.0]), 1.0);
+    // Non-identity projection rotates the queried origin before lookup.
+    let rotated = LightProjection::new(90.0, 0.0);
+    assert_eq!(flat.visibility(&rotated, [5.0, 5.0, 0.0]), 1.0);
+    // Negative shadow_intensity clamps residual light to 1.0.
+    let mut bright = FastShadowMap::new(64, 1.0, 0.0, -0.5);
+    for _ in 0..40_961 {
+        bright.plot([0.0, 0.0, 10.0]);
+    }
+    assert_eq!(bright.visibility(&identity, [0.0, 0.0, 0.0]), 1.0);
+}
+
+#[test]
+fn solid_pixels_shade_and_render_apply_oversampling_weights_distances_and_bokeh() {
+    // Use oversample = 3 so os * os (9) != os + os (6).
+    let os = 3;
+    let kernel = PrimaryKernel::Gaussian.build(1.0, os);
+    assert!(kernel.size > 1);
+    let border = kernel.border(os);
+    assert!(border > 0);
+
+    let lighting = Lighting {
+        balance: [1.0; 3],
+        ao: None,
+        lights: vec![Light {
+            direction: [0.0, 0.0, 1.0],
+            cast: false,
+            intensity: 1.0,
+            rgb: [0.5, 0.25, 0.75],
+        }],
+        materials: vec![Material {
+            ambient: 0.4,
+            diffuse: 0.6,
+            phong: 0.0,
+            exponent: 1.0,
+            phong_rgb: [0.0; 3],
+            reflection_intensity: 0.0,
+            light_diff_func: LightDiffFuncPreset::Cosa,
+        }],
+    };
+    let stride = 8;
+    let height = 8;
+    let mut raster: Vec<Option<Surface<'_>>> = Vec::with_capacity(stride * height);
+    let mut distances = Vec::with_capacity(stride * height);
+    for y in 0..height {
+        for x in 0..stride {
+            let idx = y * stride + x;
+            distances.push(1.0 + idx as f64 * 0.25);
+            if x == 3 && y == 3 {
+                // Present bin without a normal must be skipped.
+                raster.push(Some(Surface {
+                    normal: None,
+                    rgb: [255.0; 3],
+                    background: [0.0; 3],
+                    material: 0.0,
+                    occlusion: 0.0,
+                    visibility: None,
+                }));
+            } else if (2..=5).contains(&x) && (2..=5).contains(&y) {
+                raster.push(Some(Surface {
+                    normal: Some([0.0, 0.0, 1.0]),
+                    rgb: [20.0 * x as f64, 30.0 * y as f64, 100.0],
+                    background: [0.0; 3],
+                    material: 0.0,
+                    occlusion: 0.0,
+                    visibility: None,
+                }));
+            } else {
+                raster.push(None);
+            }
+        }
+    }
+    let pixels = SolidPixels {
+        raster: &raster,
+        distances: &distances,
+        stride,
+        lighting: &lighting,
+        filter: &kernel,
+        oversample: os,
+    };
+
+    // Query (1, 1) covers populated bins including (3, 3) with None normal.
+    let (solid, dist) = pixels.shade(1, 1);
+    let (got_rgb, got_cov) = solid.expect("expected lit solid pixel");
+    let mut exp_rgb = [0.0; 3];
+    let mut exp_cov = 0.0;
+    let mut exp_dist = 0.0;
+    let inv_os2 = 1.0 / (os * os) as f64;
+    for (sx, sy, weight) in kernel.taps(os, os, border) {
+        if sx >= stride {
+            continue;
+        }
+        if let Some(Some(bin)) = raster.get(sy * stride + sx) {
+            let w = weight * inv_os2;
+            if let Some(c) = lighting.shade(bin, w) {
+                for i in 0..3 {
+                    exp_rgb[i] += c[i];
+                }
+                exp_cov += w;
+                exp_dist += w * distances[sy * stride + sx];
+            }
+        }
+    }
+    for i in 0..3 {
+        assert_eq!(got_rgb[i].to_bits(), exp_rgb[i].to_bits());
+    }
+    assert_eq!(got_cov.to_bits(), exp_cov.to_bits());
+    assert_eq!(dist.to_bits(), exp_dist.to_bits());
+
+    // Empty out-of-range pixel returns (None, 0.0).
+    let (empty_solid, empty_dist) = pixels.shade(20, 20);
+    assert!(empty_solid.is_none());
+    assert_eq!(empty_dist, 0.0);
+
+    // Right-edge query exercises the x >= stride guard and never wraps onto the next row.
+    // On a 6x4 raster with only (0, 1) (index 6) populated, shade(2, 0) with os = 3 visits
+    // sx in 6..=16 at sy = 0, so index 0 * 6 + 6 == 6 would falsely hit (0, 1) without the guard.
+    let mut wrap_raster: Vec<Option<Surface<'_>>> = (0..24).map(|_| None).collect();
+    wrap_raster[6] = Some(Surface {
+        normal: Some([0.0, 0.0, 1.0]),
+        rgb: [255.0; 3],
+        background: [0.0; 3],
+        material: 0.0,
+        occlusion: 0.0,
+        visibility: None,
+    });
+    let wrap_distances = vec![2.0; 24];
+    let wrap_pixels = SolidPixels {
+        raster: &wrap_raster,
+        distances: &wrap_distances,
+        stride: 6,
+        lighting: &lighting,
+        filter: &kernel,
+        oversample: os,
+    };
+    let (edge_solid, edge_dist) = wrap_pixels.shade(2, 0);
+    assert!(edge_solid.is_none());
+    assert_eq!(edge_dist, 0.0);
+
+    // Tone clipping + gamma == 0.0 + saturation + render with and without bokeh.
+    let tone = Tone {
+        gamma: 0.0,
+        opacity: 1.5,
+        saturation: 1.0,
+        background: [20, 40, 60],
+    };
+    assert_eq!(tone.pixel(Some(([-50.0, 300.0, 128.0], 1.0)))[0], 0);
+    assert_eq!(tone.pixel(Some(([-50.0, 300.0, 128.0], 1.0)))[1], 255);
+    let plain = pixels.render([3, 3], &tone, None);
+    assert_eq!(plain.len(), 9);
+    let with_bokeh = pixels.render(
+        [3, 3],
+        &tone,
+        Some(&Bokeh {
+            intensity: 0.5,
+            brightness: 2.0,
+            size: 1.5,
+            activation: 0.1,
+        }),
+    );
+    assert_eq!(with_bokeh.len(), 9);
+    assert_ne!(plain, with_bokeh);
 }
