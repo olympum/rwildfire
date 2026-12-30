@@ -59,7 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 any(target_os = "linux", target_os = "windows"),
                 target_arch = "x86_64"
             ))]
-            focus: (area >= 0.0).then_some(solid_camera::Focus {
+            focus: (area >= 0.0).then_some(solid_camera::Focus::New {
                 center: center_of_focus,
                 area,
             }),

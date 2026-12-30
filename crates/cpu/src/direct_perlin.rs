@@ -2,7 +2,7 @@
 // Adapted from JWildfire 9.20 DCPerlinFunc and NoiseTools; see NOTICE.md.
 include!("direct_perlin_tables.in");
 
-fn simplex(v: [f64; 3]) -> f64 {
+pub(crate) fn simplex(v: [f64; 3]) -> f64 {
     const G: f64 = 1.0 / 6.0;
     let skew = (v[0] + v[1] + v[2]) * (1.0 / 3.0);
     let lattice = v.map(|a| (a + skew).floor() as i32);

@@ -149,30 +149,43 @@ fn raster_settings(
         ];
     }
     let dof = real("cam_dof", 0.0)?;
-    if shadow_mode == ShadowMode::Off && dof != 0.0 {
-        return Err("active camera depth of field is unsupported with OFF shadows".into());
-    }
-    if dof != 0.0
-        && (!(1e-8..=1.0).contains(&dof)
-            || root.attribute("new_dof") != Some("1")
-            || real("cam_dof_exponent", 2.0)? != 2.0)
-    {
-        return Err("active camera depth of field requires new exponent-two focus".into());
-    }
+    let new_dof = match root.attribute("new_dof") {
+        Some("1") => true,
+        None | Some("0") => false,
+        Some(_) => return Err("unsupported new_dof value".into()),
+    };
     let area = real("cam_dof_area", 0.5)?;
     let center = [
         real("cam_xfocus", 0.0)?,
         real("cam_yfocus", 0.0)?,
         real("cam_zfocus", 0.0)?,
     ];
-    if dof != 0.0 && !(0.0..=1.0).contains(&area) {
-        return Err("unsupported focus area".into());
+    let cam_z = real("cam_zpos", 0.0)?;
+    if dof != 0.0 {
+        if !(dof > 1e-8 && dof <= 1.0) {
+            return Err("active camera depth of field requires cam_dof in (1e-8, 1.0]".into());
+        }
+        if shadow_mode == ShadowMode::Fast {
+            if !new_dof || real("cam_dof_exponent", 2.0)? != 2.0 {
+                return Err("active camera depth of field requires new exponent-two focus".into());
+            }
+            if !(0.0..=1.0).contains(&area) {
+                return Err("unsupported focus area".into());
+            }
+        } else if new_dof {
+            if real("cam_dof_exponent", 2.0)? != 2.0 {
+                return Err("active camera depth of field requires new exponent-two focus".into());
+            }
+            if !(0.0..=1.0).contains(&area) {
+                return Err("unsupported focus area".into());
+            }
+        }
     }
     #[cfg(not(all(
         any(target_os = "linux", target_os = "windows"),
         target_arch = "x86_64"
     )))]
-    let _ = center;
+    let _ = (center, cam_z);
     // The 9.20 reader still stores these two fields for an OFF flame, but
     // no shadow calculator is allocated, so the render path never reads
     // them. Accept their legacy values without applying the FAST bounds.
@@ -197,7 +210,11 @@ fn raster_settings(
             any(target_os = "linux", target_os = "windows"),
             target_arch = "x86_64"
         ))]
-        focus: (dof != 0.0).then_some(crate::solid_camera::Focus { center, area }),
+        focus: (dof != 0.0).then_some(if new_dof {
+            crate::solid_camera::Focus::New { center, area }
+        } else {
+            crate::solid_camera::Focus::Legacy { cam_z }
+        }),
         ao_enabled,
         ao,
         lights,
@@ -432,7 +449,7 @@ fn render_solid(
     let pixels = pixel_xml::resolve(xml, true)?;
     let doc = roxmltree::Document::parse(xml)?;
     let root = doc.root_element();
-    let bokeh = if config.dof != 0.0 {
+    let bokeh = if config.dof > 1e-8 {
         if !matches!(
             root.attribute("post_bokeh_filter_kernel"),
             None | Some("SINEPOW15")

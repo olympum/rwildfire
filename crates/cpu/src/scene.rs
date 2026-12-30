@@ -720,6 +720,14 @@ pub enum VariationKind {
         colorscale_z: f64,
         direct_color: bool,
     },
+    Linear,
+    Crackle {
+        cellsize: f64,
+        power: f64,
+        distort: f64,
+        scale: f64,
+        z: f64,
+    },
     Separation {
         x: f64,
         xinside: f64,
@@ -812,6 +820,7 @@ impl VariationKind {
     pub(crate) fn has_conditional_z(self) -> bool {
         match self {
             Self::Spherical
+            | Self::Linear
             | Self::Cylinder
             | Self::NBlur { .. }
             | Self::Scry
@@ -904,6 +913,7 @@ impl VariationKind {
             | Self::PolarPlot3dWf { .. }
             | Self::YPlot3dWf { .. }
             | Self::SubFlameWf { .. }
+            | Self::Crackle { .. }
             | Self::MobiusDragon { .. }
             | Self::Spherical3D
             | Self::Bubble
@@ -931,6 +941,8 @@ impl VariationKind {
     pub fn name(self) -> &'static str {
         match self {
             Self::Linear3D => "linear3D",
+            Self::Linear => "linear",
+            Self::Crackle { .. } => "crackle",
             Self::Affine3D(_) => "affine3D",
             Self::Spherical3D => "spherical3D",
             Self::Spherical => "spherical",
@@ -1653,6 +1665,7 @@ pub(crate) fn parse_still_root(
             "cam_dof_scale",
             "cam_dof_rotate",
             "cam_dof_fade",
+            "cam_dof_param1",
             "cam_persp",
             "cam_perspective",
             "cam_pos_x",
@@ -1776,11 +1789,39 @@ pub(crate) fn parse_still_root(
     };
     let [width, height] = vector::<usize, 2>(n, "size")?;
     let center = vector::<f64, 2>(n, "center")?;
-    if number(n, "cam_dof", 0.0)? != 0.0 && !allow_solid_focus {
+    let root_shadow_free_solid =
+        allow_solid_focus && matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"));
+    let root_dof = number(n, "cam_dof", 0.0)?;
+    if root_dof != 0.0 && !allow_solid_focus {
         return Err("active camera depth of field is unsupported".into());
     }
-    if n.attribute("cam_dof_shape").is_some_and(|v| v != "BUBBLE") {
+    let dof_shape = n.attribute("cam_dof_shape").unwrap_or("BUBBLE");
+    let valid_dof_shape = if root_shadow_free_solid {
+        matches!(dof_shape, "BUBBLE" | "RECT" | "CLOVERLEAF" | "SINEBLUR")
+    } else {
+        dof_shape == "BUBBLE"
+    };
+    if !valid_dof_shape {
         return Err("unsupported cam_dof_shape".into());
+    }
+    if n.attribute("cam_dof_param1").is_some() {
+        if !root_shadow_free_solid || !matches!(dof_shape, "RECT" | "SINEBLUR") {
+            return Err("unsupported flame attribute: cam_dof_param1".into());
+        }
+        number(n, "cam_dof_param1", 0.0)?;
+    }
+    if root_shadow_free_solid
+        && (root_dof != 0.0
+            || dof_shape != "BUBBLE"
+            || n.attribute("cam_dof").is_some()
+            || n.attribute("cam_dof_shape").is_some()
+            || n.attribute("cam_dof_param1").is_some()
+            || n.attribute("new_dof").is_some())
+        && !canonical_solid_xml(n)
+    {
+        return Err(
+            "shadow-free solid DOF settings require canonical double-quoted attributes".into(),
+        );
     }
     if n.attribute("new_dof")
         .is_some_and(|v| !matches!(v, "0" | "1"))
@@ -3462,6 +3503,45 @@ fn read_layer_inner(
                     }
                     if c.attribute("wfield_type").is_some() {
                         return Err("subflame_wf does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(key, "linear" | "linear_fx_priority") {
+                    if c.attribute("linear").is_none() {
+                        return Err("linear parameters require a linear variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("linear requires a shadow-free solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err("linear requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("linear does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "crackle"
+                        | "crackle_fx_priority"
+                        | "crackle_cellsize"
+                        | "crackle_power"
+                        | "crackle_distort"
+                        | "crackle_scale"
+                        | "crackle_z"
+                ) {
+                    if c.attribute("crackle").is_none() {
+                        return Err("crackle parameters require a crackle variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("crackle requires a shadow-free solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err("crackle requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("crackle does not support weighting fields".into());
                     }
                     return Ok(true);
                 }
@@ -5541,6 +5621,14 @@ fn read_layer_inner(
                         direct_color,
                     }
                 }
+                "linear" => VariationKind::Linear,
+                "crackle" => VariationKind::Crackle {
+                    cellsize: number(c, "crackle_cellsize", 1.0)?,
+                    power: number(c, "crackle_power", 0.2)?,
+                    distort: number(c, "crackle_distort", 0.0)?,
+                    scale: number(c, "crackle_scale", 1.0)?,
+                    z: number(c, "crackle_z", 0.0)?,
+                },
                 "waves2b" => {
                     if c.attribute("waves2b_description").is_some_and(|raw| {
                         raw.len() % 2 != 0 || !raw.bytes().all(|b| b.is_ascii_hexdigit())

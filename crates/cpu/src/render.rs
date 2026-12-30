@@ -269,6 +269,7 @@ struct VariationState {
     post_point_symmetry: Vec<(usize, Vec<[f64; 2]>)>,
     brownian_js: Vec<(usize, BrownianCanvas)>,
     obj_meshes: Vec<(usize, crate::obj_mesh::ObjMesh)>,
+    crackle: Vec<(usize, Box<crate::crackle::CrackleCache>)>,
     subflames: Vec<(usize, SubFlameState)>,
     point_crop_previous: [f64; 4],
 }
@@ -559,6 +560,17 @@ impl VariationState {
                     formula: Some(idx), ..
                 } if idx >= transform.plot_formulas.len() => {
                     return Err("invalid plot formula index".into());
+                }
+                VariationKind::Crackle {
+                    cellsize,
+                    distort,
+                    z,
+                    ..
+                } => {
+                    state.crackle.push((
+                        index,
+                        Box::new(crate::crackle::CrackleCache::new(cellsize, distort, z)),
+                    ));
                 }
                 VariationKind::SubFlameWf { plan, .. } => {
                     let Some(sub_plan) = transform.subflames.get(plan) else {
@@ -4078,6 +4090,221 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
     .is_err());
 }
 
+#[test]
+fn off_dof_crackle_and_linear_pin_java_bits_and_guards() {
+    let run_var = |kind: VariationKind, amount: f64, preserve_z: bool| -> ([u64; 3], u64) {
+        let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let xf = Transform {
+            draw_mode: crate::scene::DrawMode::Normal,
+            diffuse_color: false,
+            weight: 1.0,
+            chaos: None,
+            color: 0.0,
+            symmetry: 0.0,
+            affine: identity,
+            affine_yz_zx: [identity, identity],
+            post: [identity, identity, identity],
+            variations: vec![crate::scene::Variation { kind, amount }],
+            affine_weight: None,
+            simplex_amount: None,
+            cellular_color: None,
+            cubic_color: None,
+            attractor: None,
+            plot_formulas: Vec::new(),
+            subflames: Vec::new(),
+        };
+        let mut rng = Marsaglia::seeded(741103597);
+        let mut st = VariationState::new(&xf, &mut rng);
+        let mut pt = Point {
+            x: 0.4,
+            y: -0.6,
+            z: 0.8,
+            color: 0.25,
+            palette_color: None,
+            material: 0.0,
+            hidden: false,
+        };
+        pt.apply(&xf, &mut rng, &mut st, preserve_z);
+        (
+            [pt.x.to_bits(), pt.y.to_bits(), pt.z.to_bits()],
+            rng.next().to_bits(),
+        )
+    };
+
+    // 1. Pin CrackleFunc (cached cell, uncached |XCv|>10 cell, zero-cellsize early return,
+    //    and CPU ignoring preserve_z) + LinearFunc (preserve_z on/off) against Java 9.20 bits.
+    assert_eq!(
+        run_var(
+            VariationKind::Crackle {
+                cellsize: 0.35,
+                power: 0.25,
+                distort: 0.75,
+                scale: 0.9,
+                z: 0.4,
+            },
+            0.8,
+            true,
+        ),
+        (
+            [0xbfc9a34849e6bb4d, 0xbfe571c089837eb0, 0x0000000000000000],
+            0x3feb0239a9f60473,
+        )
+    );
+    assert_eq!(
+        run_var(
+            VariationKind::Crackle {
+                cellsize: 0.03,
+                power: 0.3,
+                distort: 1.1,
+                scale: 1.2,
+                z: -0.5,
+            },
+            0.65,
+            true,
+        ),
+        (
+            [0xbfc622cbedd19b3b, 0xbfe19146eea8e7f2, 0x0000000000000000],
+            0x3feb0239a9f60473,
+        )
+    );
+    // Zero cellsize returns early with 0 RNG draws.
+    assert_eq!(
+        run_var(
+            VariationKind::Crackle {
+                cellsize: 0.0,
+                power: 0.2,
+                distort: 0.0,
+                scale: 1.0,
+                z: 0.0,
+            },
+            0.8,
+            true,
+        ),
+        (
+            [0x0000000000000000, 0x0000000000000000, 0x0000000000000000],
+            0x3fe80d55fb701aac,
+        )
+    );
+    // LinearFunc respects preserve_z and draws 0 RNGs.
+    assert_eq!(
+        run_var(VariationKind::Linear, 0.75, true),
+        (
+            [0x3fd3333333333334, 0xbfdccccccccccccc, 0x3fe3333333333334],
+            0x3fe80d55fb701aac,
+        )
+    );
+    assert_eq!(
+        run_var(VariationKind::Linear, 0.75, false),
+        (
+            [0x3fd3333333333334, 0xbfdccccccccccccc, 0x0000000000000000],
+            0x3fe80d55fb701aac,
+        )
+    );
+
+    // 2. Parser & fail-closed guards for OFF-shadow DOF shapes/param1, legacy/new DOF, crackle, and linear.
+    let base = include_str!("../../../fixtures/solid-waves22.flame")
+        .replace(" sld_render_shadow_type=\"FAST\"", "");
+    let parse_solid = |xml: &str| {
+        let doc = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
+        crate::scene::parse_still_root(
+            doc.root_element(),
+            crate::scene::StillContract::LINUX_CORPUS,
+            true,
+            |k, _| k.starts_with("sld_") || k.starts_with("post_bokeh_"),
+        )
+    };
+    let ordinary = include_str!("../../../fixtures/translation-only.flame");
+    let parse_ordinary = |xml: &str| {
+        let doc = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
+        crate::scene::parse_still_root(
+            doc.root_element(),
+            crate::scene::StillContract::LINUX_CORPUS,
+            false,
+            |_, _| false,
+        )
+    };
+
+    // Valid OFF-shadow DOF shapes + crackle + linear.
+    let rect_xml = base.replace(
+        "sld_render_enabled=\"1\"",
+        "sld_render_enabled=\"1\" cam_dof=\"0.2\" new_dof=\"1\" cam_dof_shape=\"RECT\" cam_dof_param1=\"0.6\"",
+    );
+    assert!(parse_solid(&rect_xml).is_ok());
+    let clover_xml = base.replace(
+        "sld_render_enabled=\"1\"",
+        "sld_render_enabled=\"1\" cam_dof=\"0.2\" new_dof=\"1\" cam_dof_shape=\"CLOVERLEAF\"",
+    );
+    assert!(parse_solid(&clover_xml).is_ok());
+    let sine_xml = base.replace(
+        "sld_render_enabled=\"1\"",
+        "sld_render_enabled=\"1\" cam_dof=\"0.2\" new_dof=\"1\" cam_dof_shape=\"SINEBLUR\" cam_dof_param1=\"1.8\"",
+    );
+    assert!(parse_solid(&sine_xml).is_ok());
+    let crackle_xml = base.replace(
+        "linear3D=\"1\"",
+        "crackle=\"0.8\" crackle_cellsize=\"0.4\" crackle_power=\"0.2\" crackle_distort=\"0.5\" crackle_scale=\"1.0\" crackle_z=\"0.1\" linear=\"0.2\"",
+    );
+    assert!(parse_solid(&crackle_xml).is_ok());
+
+    // Fail-closed rejections: unsupported DOF shape, cam_dof_param1 on BUBBLE/CLOVERLEAF/FAST,
+    // non-canonical DOF attrs, crackle/linear on FAST/ordinary/weighted/non-canonical/bad priority/orphan param.
+    for bad in [
+        base.replace(
+            "sld_render_enabled=\"1\"",
+            "sld_render_enabled=\"1\" cam_dof_shape=\"STARBLUR\"",
+        ),
+        base.replace(
+            "sld_render_enabled=\"1\"",
+            "sld_render_enabled=\"1\" cam_dof_shape=\"BUBBLE\" cam_dof_param1=\"0.5\"",
+        ),
+        base.replace(
+            "sld_render_enabled=\"1\"",
+            "sld_render_enabled=\"1\" cam_dof_shape=\"CLOVERLEAF\" cam_dof_param1=\"0.5\"",
+        ),
+        rect_xml.replace(
+            "sld_render_enabled=\"1\"",
+            "sld_render_enabled=\"1\" sld_render_shadow_type=\"FAST\"",
+        ),
+        rect_xml.replace("cam_dof_shape=\"RECT\"", "cam_dof_shape='RECT'"),
+        base.replace(
+            "sld_render_enabled=\"1\"",
+            "sld_render_enabled=\"1\" cam_dof='-0.0'",
+        ),
+        base.replace(
+            "sld_render_enabled=\"1\"",
+            "sld_render_enabled=\"1\" cam_dof_shape='BUBBLE'",
+        ),
+        crackle_xml.replace(
+            "sld_render_enabled=\"1\"",
+            "sld_render_enabled=\"1\" sld_render_shadow_type=\"FAST\"",
+        ),
+        crackle_xml.replace(
+            "crackle=\"0.8\"",
+            "wfield_type=\"VALUE_NOISE\" crackle=\"0.8\"",
+        ),
+        crackle_xml.replace("crackle=\"0.8\"", "crackle='0.8'"),
+        crackle_xml.replace(
+            "crackle=\"0.8\"",
+            "crackle=\"0.8\" crackle_fx_priority=\"1\"",
+        ),
+        crackle_xml.replace("linear=\"0.2\"", "linear=\"0.2\" linear_fx_priority=\"1\""),
+        base.replace("linear3D=\"1\"", "linear3D=\"1\" crackle_cellsize=\"0.5\""),
+    ] {
+        assert!(parse_solid(&bad).is_err(), "expected err for: {bad}");
+    }
+    assert!(parse_ordinary(
+        &ordinary.replace("linear3D=\"0.75\"", "crackle=\"0.5\" linear3D=\"0.75\"")
+    )
+    .is_err());
+    assert!(parse_ordinary(
+        &ordinary.replace("linear3D=\"0.75\"", "linear=\"0.5\" linear3D=\"0.75\"")
+    )
+    .is_err());
+    assert!(
+        parse_ordinary(&ordinary.replace("size=\"", "cam_dof_shape=\"RECT\" size=\"")).is_err()
+    );
+}
+
 impl Point {
     fn circlize(
         [x, y]: [f64; 2],
@@ -4400,6 +4627,29 @@ impl Point {
                     x += amount * ax;
                     y += amount * ay;
                     z += amount * az;
+                }
+                VariationKind::Linear => {
+                    x += amount * ax;
+                    y += amount * ay;
+                }
+                VariationKind::Crackle {
+                    cellsize,
+                    power,
+                    distort,
+                    scale,
+                    z: crackle_z,
+                } => {
+                    let (_, cache) = variation_state
+                        .crackle
+                        .iter()
+                        .find(|(i, _)| *i == var_index)
+                        .expect("initialized crackle cache");
+                    if let Some([dx, dy]) = cache.evaluate(
+                        cellsize, power, distort, scale, crackle_z, ax, ay, amount, rng,
+                    ) {
+                        x += dx;
+                        y += dy;
+                    }
                 }
                 VariationKind::Affine3D(ref affine) => {
                     let [u, v, w] = affine3d([ax, ay, az], affine, amount);
