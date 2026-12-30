@@ -165,6 +165,23 @@ pub struct Waves3Wf {
     pub(crate) damping_y: f64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BWRands {
+    pub(crate) cellsize: f64,
+    pub(crate) inner_twist: f64,
+    pub(crate) outer_twist: f64,
+    pub(crate) seed: i32,
+    pub(crate) rrot: f64,
+    pub(crate) rmin: f64,
+    pub(crate) loonie_chance: f64,
+    pub(crate) petals_chance: f64,
+    pub(crate) g2: f64,
+    pub(crate) r2: f64,
+    pub(crate) rfactor: f64,
+    pub(crate) petx: i32,
+    pub(crate) pety: i32,
+}
+
 const WAVES22_PARAMS: &[&str] = &[
     "waves22_scalex",
     "waves22_scaley",
@@ -728,6 +745,70 @@ pub enum VariationKind {
         scale: f64,
         z: f64,
     },
+    BWRands(BWRands),
+    PostBWRands(BWRands),
+    JuliaScope {
+        power: i32,
+        abs_power: i32,
+        c_power: f64,
+    },
+    Voron {
+        k: f64,
+        step: f64,
+        num: i32,
+        xseed: i32,
+        yseed: i32,
+    },
+    PostVoron {
+        k: f64,
+        step: f64,
+        num: i32,
+        xseed: i32,
+        yseed: i32,
+    },
+    DcCube {
+        colors: [f64; 6],
+        scale: [f64; 3],
+    },
+    Split {
+        xsize: f64,
+        ysize: f64,
+    },
+    Hypertile3D1 {
+        pa: f64,
+        r: f64,
+        c2: f64,
+        s2z: f64,
+    },
+    Bubble2 {
+        x: f64,
+        y: f64,
+        z: f64,
+    },
+    PreWave3DWf {
+        axis: u8,
+        wavelen: f64,
+        phase: f64,
+        damping: f64,
+        centre: [f64; 3],
+    },
+    PostNoopPreWave3DWf,
+    CurlSp {
+        power: f64,
+        power_inv: f64,
+        c1: f64,
+        c2: f64,
+        c2_x2: f64,
+        sx: f64,
+        sy: f64,
+        dc_adjust: f64,
+    },
+    ZScaleWf {
+        ztranslate: f64,
+    },
+    PostZScaleWf {
+        ztranslate: f64,
+    },
     Separation {
         x: f64,
         xinside: f64,
@@ -791,6 +872,7 @@ impl VariationKind {
                 | Self::PreWaves22(_)
                 | Self::PreBlur
                 | Self::PreBlur3D
+                | Self::PreWave3DWf { .. }
                 | Self::PreCurl { .. }
                 | Self::PreSpherical
                 | Self::PreZScale
@@ -812,6 +894,10 @@ impl VariationKind {
                 | Self::PostBlob3D { .. }
                 | Self::PostHypertile3D2 { .. }
                 | Self::PostSplits { .. }
+                | Self::PostBWRands(_)
+                | Self::PostVoron { .. }
+                | Self::PostNoopPreWave3DWf
+                | Self::PostZScaleWf { .. }
                 | Self::PostSpherical
                 | Self::PostPointSymmetry { .. }
         )
@@ -821,6 +907,9 @@ impl VariationKind {
         match self {
             Self::Spherical
             | Self::Linear
+            | Self::JuliaScope { .. }
+            | Self::Voron { .. }
+            | Self::Split { .. }
             | Self::Cylinder
             | Self::NBlur { .. }
             | Self::Scry
@@ -896,6 +985,10 @@ impl VariationKind {
             | Self::PostBlob3D { .. }
             | Self::PostHypertile3D2 { .. }
             | Self::PostSplits { .. }
+            | Self::PostBWRands(_)
+            | Self::PostVoron { .. }
+            | Self::PostNoopPreWave3DWf
+            | Self::PostZScaleWf { .. }
             | Self::PostSpherical
             | Self::PostPointSymmetry { .. }
             | Self::Blob3D { .. }
@@ -914,6 +1007,13 @@ impl VariationKind {
             | Self::YPlot3dWf { .. }
             | Self::SubFlameWf { .. }
             | Self::Crackle { .. }
+            | Self::BWRands(_)
+            | Self::DcCube { .. }
+            | Self::Hypertile3D1 { .. }
+            | Self::Bubble2 { .. }
+            | Self::PreWave3DWf { .. }
+            | Self::CurlSp { .. }
+            | Self::ZScaleWf { .. }
             | Self::MobiusDragon { .. }
             | Self::Spherical3D
             | Self::Bubble
@@ -943,6 +1043,16 @@ impl VariationKind {
             Self::Linear3D => "linear3D",
             Self::Linear => "linear",
             Self::Crackle { .. } => "crackle",
+            Self::BWRands(_) | Self::PostBWRands(_) => "bwrands",
+            Self::JuliaScope { .. } => "juliascope",
+            Self::Voron { .. } | Self::PostVoron { .. } => "voron",
+            Self::DcCube { .. } => "dc_cube",
+            Self::Split { .. } => "split",
+            Self::Hypertile3D1 { .. } => "hypertile3D1",
+            Self::Bubble2 { .. } => "bubble2",
+            Self::PreWave3DWf { .. } | Self::PostNoopPreWave3DWf => "pre_wave3D_wf",
+            Self::CurlSp { .. } => "curl_sp",
+            Self::ZScaleWf { .. } | Self::PostZScaleWf { .. } => "post_zscale_wf",
             Self::Affine3D(_) => "affine3D",
             Self::Spherical3D => "spherical3D",
             Self::Spherical => "spherical",
@@ -3547,6 +3657,248 @@ fn read_layer_inner(
                 }
                 if matches!(
                     key,
+                    "bwrands"
+                        | "bwrands_fx_priority"
+                        | "bwrands_cellsize"
+                        | "bwrands_space"
+                        | "bwrands_gain"
+                        | "bwrands_inner_twist"
+                        | "bwrands_outer_twist"
+                        | "bwrands_seed"
+                        | "bwrands_rrot"
+                        | "bwrands_rmin"
+                        | "bwrands_loonie_chance"
+                        | "bwrands_petals_chance"
+                        | "bwrands_minpetals"
+                        | "bwrands_maxpetals"
+                ) {
+                    if c.attribute("bwrands").is_none() {
+                        return Err("bwrands parameters require a bwrands variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("bwrands requires a shadow-free solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err("bwrands requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("bwrands does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "juliascope"
+                        | "juliascope_fx_priority"
+                        | "juliascope_power"
+                        | "juliascope_dist"
+                ) {
+                    if c.attribute("juliascope").is_none() {
+                        return Err("juliascope parameters require a juliascope variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("juliascope requires a shadow-free solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err("juliascope requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("juliascope does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "voron"
+                        | "voron_fx_priority"
+                        | "voron_k"
+                        | "voron_step"
+                        | "voron_num"
+                        | "voron_xseed"
+                        | "voron_yseed"
+                ) {
+                    if c.attribute("voron").is_none() {
+                        return Err("voron parameters require a voron variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("voron requires a shadow-free solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err("voron requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("voron does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "dc_cube"
+                        | "dc_cube_fx_priority"
+                        | "dc_cube_c1"
+                        | "dc_cube_c2"
+                        | "dc_cube_c3"
+                        | "dc_cube_c4"
+                        | "dc_cube_c5"
+                        | "dc_cube_c6"
+                        | "dc_cube_x"
+                        | "dc_cube_y"
+                        | "dc_cube_z"
+                ) {
+                    if c.attribute("dc_cube").is_none() {
+                        return Err("dc_cube parameters require a dc_cube variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("dc_cube requires a shadow-free solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err("dc_cube requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("dc_cube does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "split" | "split_fx_priority" | "split_xsize" | "split_ysize"
+                ) {
+                    if c.attribute("split").is_none() {
+                        return Err("split parameters require a split variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("split requires a shadow-free solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err("split requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("split does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "hypertile3D1"
+                        | "hypertile3D1_fx_priority"
+                        | "hypertile3D1_p"
+                        | "hypertile3D1_q"
+                ) {
+                    if c.attribute("hypertile3D1").is_none() {
+                        return Err(
+                            "hypertile3D1 parameters require a hypertile3D1 variation".into()
+                        );
+                    }
+                    if !shadow_free_solid {
+                        return Err("hypertile3D1 requires a shadow-free solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err(
+                            "hypertile3D1 requires canonical double-quoted attributes".into()
+                        );
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("hypertile3D1 does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "bubble2" | "bubble2_fx_priority" | "bubble2_x" | "bubble2_y" | "bubble2_z"
+                ) {
+                    if c.attribute("bubble2").is_none() {
+                        return Err("bubble2 parameters require a bubble2 variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("bubble2 requires a shadow-free solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err("bubble2 requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("bubble2 does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "pre_wave3D_wf"
+                        | "pre_wave3D_wf_fx_priority"
+                        | "pre_wave3D_wf_axis"
+                        | "pre_wave3D_wf_wavelen"
+                        | "pre_wave3D_wf_phase"
+                        | "pre_wave3D_wf_damping"
+                        | "pre_wave3D_wf_centre_x"
+                        | "pre_wave3D_wf_centre_y"
+                        | "pre_wave3D_wf_centre_z"
+                ) {
+                    if c.attribute("pre_wave3D_wf").is_none() {
+                        return Err(
+                            "pre_wave3D_wf parameters require a pre_wave3D_wf variation".into()
+                        );
+                    }
+                    if !shadow_free_solid {
+                        return Err("pre_wave3D_wf requires a shadow-free solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err(
+                            "pre_wave3D_wf requires canonical double-quoted attributes".into()
+                        );
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("pre_wave3D_wf does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "curl_sp"
+                        | "curl_sp_fx_priority"
+                        | "curl_sp_pow"
+                        | "curl_sp_c1"
+                        | "curl_sp_c2"
+                        | "curl_sp_sx"
+                        | "curl_sp_sy"
+                        | "curl_sp_dc"
+                ) {
+                    if c.attribute("curl_sp").is_none() {
+                        return Err("curl_sp parameters require a curl_sp variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("curl_sp requires a shadow-free solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err("curl_sp requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("curl_sp does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "post_zscale_wf" | "post_zscale_wf_fx_priority" | "post_zscale_wf_ztranslate"
+                ) {
+                    if c.attribute("post_zscale_wf").is_none() {
+                        return Err(
+                            "post_zscale_wf parameters require a post_zscale_wf variation".into(),
+                        );
+                    }
+                    if !shadow_free_solid {
+                        return Err("post_zscale_wf requires a shadow-free solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err(
+                            "post_zscale_wf requires canonical double-quoted attributes".into()
+                        );
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("post_zscale_wf does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
                     "blob3D" | "blob3D_fx_priority" | "blob3D_low" | "blob3D_high" | "blob3D_waves"
                 ) {
                     if c.attribute("blob3D").is_none() {
@@ -5629,6 +5981,158 @@ fn read_layer_inner(
                     scale: number(c, "crackle_scale", 1.0)?,
                     z: number(c, "crackle_z", 0.0)?,
                 },
+                "bwrands" => {
+                    let ftoi = |raw: f64| (raw.abs() + 0.5).copysign(raw) as i32;
+                    let cellsize = number(c, "bwrands_cellsize", 1.0)?;
+                    let space = number(c, "bwrands_space", 0.0)?;
+                    let gain = number(c, "bwrands_gain", 1.25)?;
+                    let inner_twist = number(c, "bwrands_inner_twist", 0.0)?;
+                    let outer_twist = number(c, "bwrands_outer_twist", 0.0)?;
+                    let seed = ftoi(number(c, "bwrands_seed", 3210.0)?);
+                    let rrot = number(c, "bwrands_rrot", 1.0)?.clamp(0.0, 1.0);
+                    let rmin = number(c, "bwrands_rmin", 0.25)?.clamp(0.0, 1.0);
+                    let loonie_chance = number(c, "bwrands_loonie_chance", 0.5)?.clamp(0.0, 1.0);
+                    let petals_chance = number(c, "bwrands_petals_chance", 0.5)?.clamp(0.0, 1.0);
+                    let minpetals = ftoi(number(c, "bwrands_minpetals", 3.0)?).clamp(1, 1000);
+                    let maxpetals = ftoi(number(c, "bwrands_maxpetals", 20.0)?).clamp(1, 1000);
+                    let radius = 0.5 * (cellsize / (1.0 + space * space));
+                    let g2 = gain * gain / radius + 1.0e-6;
+                    let mut max_bubble = g2 * radius;
+                    if max_bubble > 2.0 {
+                        max_bubble = 1.0;
+                    } else {
+                        max_bubble *= 1.0 / ((max_bubble * max_bubble) / 4.0 + 1.0);
+                    }
+                    let r2 = radius * radius;
+                    let rfactor = radius / max_bubble;
+                    let petx = minpetals.min(maxpetals);
+                    let pety = (maxpetals - minpetals).abs();
+                    VariationKind::BWRands(BWRands {
+                        cellsize,
+                        inner_twist,
+                        outer_twist,
+                        seed,
+                        rrot,
+                        rmin,
+                        loonie_chance,
+                        petals_chance,
+                        g2,
+                        r2,
+                        rfactor,
+                        petx,
+                        pety,
+                    })
+                }
+                "juliascope" => {
+                    let raw = finite(&required(c, "juliascope_power")?, "juliascope_power")?;
+                    if raw.abs() >= 2_147_483_647.5 {
+                        return Err("juliascope_power out of i32 range".into());
+                    }
+                    let power = (raw + 0.5).floor() as i32;
+                    if power == 0 || power == i32::MIN {
+                        return Err(
+                            "juliascope_power must round to a nonzero power with representable absolute value"
+                                .into(),
+                        );
+                    }
+                    let dist = number(c, "juliascope_dist", 1.0)?;
+                    VariationKind::JuliaScope {
+                        power,
+                        abs_power: power.abs(),
+                        c_power: dist / f64::from(power) * 0.5,
+                    }
+                }
+                "voron" => {
+                    let ftoi = |raw: f64| (raw.abs() + 0.5).copysign(raw) as i32;
+                    VariationKind::Voron {
+                        k: number(c, "voron_k", 0.99)?,
+                        step: number(c, "voron_step", 0.25)?,
+                        num: ftoi(number(c, "voron_num", 1.0)?).clamp(1, 25),
+                        xseed: ftoi(number(c, "voron_xseed", 3.0)?).max(1),
+                        yseed: ftoi(number(c, "voron_yseed", 7.0)?).max(1),
+                    }
+                }
+                "dc_cube" => VariationKind::DcCube {
+                    colors: [
+                        number(c, "dc_cube_c1", 0.1)?.clamp(0.0, 1.0),
+                        number(c, "dc_cube_c2", 0.2)?.clamp(0.0, 1.0),
+                        number(c, "dc_cube_c3", 0.3)?.clamp(0.0, 1.0),
+                        number(c, "dc_cube_c4", 0.4)?.clamp(0.0, 1.0),
+                        number(c, "dc_cube_c5", 0.5)?.clamp(0.0, 1.0),
+                        number(c, "dc_cube_c6", 0.6)?.clamp(0.0, 1.0),
+                    ],
+                    scale: [
+                        number(c, "dc_cube_x", 1.0)?,
+                        number(c, "dc_cube_y", 1.0)?,
+                        number(c, "dc_cube_z", 1.0)?,
+                    ],
+                },
+                "split" => VariationKind::Split {
+                    xsize: number(c, "split_xsize", 0.40)?,
+                    ysize: number(c, "split_ysize", 0.60)?,
+                },
+                "hypertile3D1" => {
+                    let ftoi = |raw: f64| (raw.abs() + 0.5).copysign(raw) as i32;
+                    let p = ftoi(number(c, "hypertile3D1_p", 3.0)?).clamp(3, i32::MAX);
+                    let q = ftoi(number(c, "hypertile3D1_q", 7.0)?).clamp(3, i32::MAX);
+                    let pa = 2.0 * std::f64::consts::PI / f64::from(p);
+                    let qa = 2.0 * std::f64::consts::PI / f64::from(q);
+                    let r0 = -(crate::fast_sin::cos(pa) - 1.0)
+                        / (crate::fast_sin::cos(pa) + crate::fast_sin::cos(qa));
+                    let r = if r0 > 0.0 {
+                        1.0 / crate::fast_sqrt::sqrt(1.0 + r0)
+                    } else {
+                        1.0
+                    };
+                    let c2 = r * r;
+                    VariationKind::Hypertile3D1 {
+                        pa,
+                        r,
+                        c2,
+                        s2z: 1.0 - c2,
+                    }
+                }
+                "bubble2" => VariationKind::Bubble2 {
+                    x: number(c, "bubble2_x", 1.0)?,
+                    y: number(c, "bubble2_y", 1.0)?,
+                    z: number(c, "bubble2_z", 0.0)?,
+                },
+                "pre_wave3D_wf" => {
+                    let ftoi = |raw: f64| (raw.abs() + 0.5).copysign(raw) as i32;
+                    VariationKind::PreWave3DWf {
+                        axis: ftoi(number(c, "pre_wave3D_wf_axis", 2.0)?).clamp(0, 3) as u8,
+                        wavelen: number(c, "pre_wave3D_wf_wavelen", 0.5)?,
+                        phase: number(c, "pre_wave3D_wf_phase", 0.0)?,
+                        damping: number(c, "pre_wave3D_wf_damping", 0.01)?,
+                        centre: [
+                            number(c, "pre_wave3D_wf_centre_x", 0.0)?,
+                            number(c, "pre_wave3D_wf_centre_y", 0.0)?,
+                            number(c, "pre_wave3D_wf_centre_z", 0.0)?,
+                        ],
+                    }
+                }
+                "curl_sp" => {
+                    let pow_raw = number(c, "curl_sp_pow", 1.0)?;
+                    let c1 = number(c, "curl_sp_c1", -0.01)?;
+                    let c2 = number(c, "curl_sp_c2", 0.03)?;
+                    let sx = number(c, "curl_sp_sx", 0.0)?;
+                    let sy = number(c, "curl_sp_sy", 0.0)?;
+                    let dc = number(c, "curl_sp_dc", 0.0)?;
+                    let power = if pow_raw == 0.0 { 1.0e-300 } else { pow_raw };
+                    VariationKind::CurlSp {
+                        power,
+                        power_inv: 1.0 / power,
+                        c1,
+                        c2,
+                        c2_x2: 2.0 * c2,
+                        sx,
+                        sy,
+                        dc_adjust: 0.1 * dc,
+                    }
+                }
+                "post_zscale_wf" => VariationKind::ZScaleWf {
+                    ztranslate: number(c, "post_zscale_wf_ztranslate", 0.0)?,
+                },
                 "waves2b" => {
                     if c.attribute("waves2b_description").is_some_and(|raw| {
                         raw.len() % 2 != 0 || !raw.bytes().all(|b| b.is_ascii_hexdigit())
@@ -5797,6 +6301,7 @@ fn read_layer_inner(
                     }
                     VariationKind::PreBlur
                     | VariationKind::PreBlur3D
+                    | VariationKind::PreWave3DWf { .. }
                     | VariationKind::PreCurl { .. }
                     | VariationKind::PreSpherical
                     | VariationKind::PreZScale
@@ -5823,6 +6328,33 @@ fn read_layer_inner(
                     }
                     (VariationKind::Waves23D { freq, scale }, Some(1)) => {
                         kind = VariationKind::PostWaves23D { freq, scale };
+                    }
+                    (VariationKind::BWRands(bw), Some(1)) => {
+                        kind = VariationKind::PostBWRands(bw);
+                    }
+                    (
+                        VariationKind::Voron {
+                            k,
+                            step,
+                            num,
+                            xseed,
+                            yseed,
+                        },
+                        Some(1),
+                    ) => {
+                        kind = VariationKind::PostVoron {
+                            k,
+                            step,
+                            num,
+                            xseed,
+                            yseed,
+                        };
+                    }
+                    (VariationKind::PreWave3DWf { .. }, Some(1)) => {
+                        kind = VariationKind::PostNoopPreWave3DWf;
+                    }
+                    (VariationKind::ZScaleWf { ztranslate }, Some(1)) => {
+                        kind = VariationKind::PostZScaleWf { ztranslate };
                     }
                     (
                         VariationKind::Curl3D { .. }
