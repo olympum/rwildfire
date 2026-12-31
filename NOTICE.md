@@ -17,7 +17,7 @@ The [simplex](crates/cpu/src/simplex_noise.rs) [cellular](crates/cpu/src/cellula
 
 [Background Spacefold](crates/cpu/src/render.rs) adapts the pinned JWildfire `DC_SpacefoldFunc` and the nearest-palette lookup from `DC_BaseFunc`. The upstream palette formula credits Inigo Quilez.
 
-[Solid bin lighting](crates/cpu/src/solid_shading.rs) adapts the pinned JWildfire `LogDensityFilter`, `SolidRenderSettings`, and `LightViewCalculator` (Andreas Maschke, LGPL-2.1-or-later) under the same GPL-3.0-or-later terms. The signed specular-power cases follow the bundled ODK/Jafama implementation; see the Apache-2.0 attribution above.
+[Solid bin lighting](crates/cpu/src/solid_shading.rs) and [solid shadow mapping](crates/cpu/src/solid_shadow.rs) adapt the pinned JWildfire `LogDensityFilter`, `SolidRenderSettings`, `LightViewCalculator`, `ShadowCalculator` (`FAST` and `SMOOTH`), and `GaussianFilterKernel` (Andreas Maschke, LGPL-2.1-or-later) under the same GPL-3.0-or-later terms. The signed specular-power cases follow the bundled ODK/Jafama implementation; see the Apache-2.0 attribution above.
 
 [Solid pixel filtering and compositing](crates/cpu/src/solid_pixels.rs) and [HSL saturation](crates/cpu/src/saturation.rs) adapt the pinned JWildfire `LogDensityFilter`, `GammaCorrectionFilter`, and its `HSLRGBConverter` (Andreas Maschke, LGPL-2.1-or-later) under the same GPL-3.0-or-later terms.
 

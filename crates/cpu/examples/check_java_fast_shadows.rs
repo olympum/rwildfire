@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #[path = "../src/angle_reduce.rs"]
 mod angle_reduce;
+#[allow(dead_code)] // Only exp is needed by SmoothShadowKernel.
+#[path = "../src/fast_pow.rs"]
+mod fast_pow;
 #[path = "../src/fast_sin.rs"]
 mod fast_sin;
+#[allow(dead_code)] // Only sqrt is needed by SmoothShadowKernel.
+#[path = "../src/fast_sqrt.rs"]
+mod fast_sqrt;
+#[allow(dead_code)] // Standalone FAST shadow oracle does not call SMOOTH helpers.
 #[path = "../src/solid_shadow.rs"]
 mod solid_shadow;
 

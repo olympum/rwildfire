@@ -176,6 +176,11 @@ public final class WholeRenderProbe {
     if (raw.contains("<!--") || first < 0 || first != raw.lastIndexOf("<flame")) {
       throw new IllegalArgumentException("expected single uncommented flame element");
     }
+    int tagEnd = raw.indexOf('>', first);
+    if (tagEnd < 0) {
+      throw new IllegalArgumentException("unterminated flame element");
+    }
+    String openTag = raw.substring(first, tagEnd + 1);
     DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
     factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
     factory.setExpandEntityReferences(false);
@@ -185,10 +190,29 @@ public final class WholeRenderProbe {
     if (!"flame".equals(root.getTagName()) || !"1".equals(root.getAttribute("sld_render_enabled"))) {
       throw new IllegalArgumentException("expected enabled solid rendering");
     }
+    String shadowType = root.hasAttribute("sld_render_shadow_type")
+        ? root.getAttribute("sld_render_shadow_type") : "OFF";
     if (root.hasAttribute("sld_render_shadow_type")) {
-      String shadowType = root.getAttribute("sld_render_shadow_type");
-      if (!"FAST".equals(shadowType) && !"OFF".equals(shadowType)) {
+      if (!openTag.contains("sld_render_shadow_type=\"" + shadowType + "\"")) {
+        throw new IllegalArgumentException("non-canonical sld_render_shadow_type");
+      }
+      if (!"FAST".equals(shadowType) && !"OFF".equals(shadowType) && !"SMOOTH".equals(shadowType)) {
         throw new IllegalArgumentException("unsupported solid shadow type: " + shadowType);
+      }
+    }
+    if (root.hasAttribute("sld_render_shadow_smooth_radius")) {
+      String rawRadius = root.getAttribute("sld_render_shadow_smooth_radius");
+      if (!openTag.contains("sld_render_shadow_smooth_radius=\"" + rawRadius + "\"")) {
+        throw new IllegalArgumentException("non-canonical sld_render_shadow_smooth_radius");
+      }
+      double parsed;
+      try {
+        parsed = Double.parseDouble(rawRadius);
+      } catch (NumberFormatException ex) {
+        throw new IllegalArgumentException("invalid sld_render_shadow_smooth_radius");
+      }
+      if (!Double.isFinite(parsed) || ("SMOOTH".equals(shadowType) && parsed < 0.0)) {
+        throw new IllegalArgumentException("unsupported sld_render_shadow_smooth_radius: " + rawRadius);
       }
     }
     if (root.hasAttribute("ai_post_denoiser")) {

@@ -2476,7 +2476,7 @@ fn is_supported_solid_root(n: Element<'_, '_>, allow_solid_focus: bool) -> bool 
     allow_solid_focus
         && matches!(
             n.attribute("sld_render_shadow_type"),
-            None | Some("OFF" | "FAST")
+            None | Some("OFF" | "FAST" | "SMOOTH")
         )
 }
 

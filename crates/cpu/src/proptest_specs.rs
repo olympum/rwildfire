@@ -608,7 +608,7 @@ proptest! {
     }
 
     #[test]
-    fn pixel_xml_accepts_oversample_and_non_cosa_under_off_and_fast_and_rejects_smooth(
+    fn pixel_xml_accepts_oversample_and_non_cosa_under_off_fast_smooth_and_rejects_bogus(
         os in prop_oneof![Just(3usize), Just(6usize), 3usize..=6usize],
         preset in prop_oneof![Just("COSA_SQUARE"), Just("COSA_HALVE"), Just("COSA_HALVE_SQUARE")],
     ) {
@@ -621,7 +621,11 @@ proptest! {
         prop_assert_eq!(resolved.oversample, os);
 
         let smooth_os = fast_os.replacen("sld_render_shadow_type=\"FAST\"", "sld_render_shadow_type=\"SMOOTH\"", 1);
-        prop_assert!(pixel_xml::resolve(&smooth_os, false).is_err());
+        let resolved_smooth = pixel_xml::resolve(&smooth_os, false).unwrap();
+        prop_assert_eq!(resolved_smooth.oversample, os);
+
+        let bogus_os = fast_os.replacen("sld_render_shadow_type=\"FAST\"", "sld_render_shadow_type=\"BOGUS\"", 1);
+        prop_assert!(pixel_xml::resolve(&bogus_os, false).is_err());
 
         let fast_diff = SOLID_BASE.replacen(
             "sld_render_enabled=\"1\"",
@@ -629,6 +633,9 @@ proptest! {
             1,
         );
         prop_assert!(pixel_xml::resolve(&fast_diff, false).is_ok());
+
+        let smooth_diff = fast_diff.replacen("sld_render_shadow_type=\"FAST\"", "sld_render_shadow_type=\"SMOOTH\"", 1);
+        prop_assert!(pixel_xml::resolve(&smooth_diff, false).is_ok());
 
         let off_diff = fast_diff.replacen(" sld_render_shadow_type=\"FAST\"", "", 1);
         prop_assert!(pixel_xml::resolve(&off_diff, false).is_ok());
@@ -744,8 +751,15 @@ proptest! {
             "sld_render_enabled=\"1\" sld_render_shadow_type=\"SMOOTH\"",
             1,
         );
-        let smooth_err = solid_still::prepare(&smooth, StillContract::LINUX_CORPUS).err().unwrap().to_string();
-        prop_assert!(smooth_err.contains("unsupported solid shadow type"), "{smooth_err}");
+        prop_assert!(solid_still::prepare(&smooth, StillContract::LINUX_CORPUS).is_ok());
+
+        let bogus = valid.replacen(
+            "sld_render_enabled=\"1\"",
+            "sld_render_enabled=\"1\" sld_render_shadow_type=\"BOGUS\"",
+            1,
+        );
+        let bogus_err = solid_still::prepare(&bogus, StillContract::LINUX_CORPUS).err().unwrap().to_string();
+        prop_assert!(bogus_err.contains("unsupported solid shadow type"), "{bogus_err}");
 
         let non_solid = ORDINARY_BASE.replacen(
             "linear3D=\"0.75\"",

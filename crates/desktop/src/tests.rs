@@ -355,7 +355,14 @@ fn windows_solid_preview_renders_bounded_no_denoising_frame() {
         r#"sld_render_shadow_type="SMOOTH""#,
         1,
     );
-    assert!(run_windows_preview(&smooth).1.is_err());
+    assert!(run_windows_preview(&smooth).1.is_ok());
+
+    let bogus = SOLID.replacen(
+        r#"sld_render_shadow_type="FAST""#,
+        r#"sld_render_shadow_type="BOGUS""#,
+        1,
+    );
+    assert!(run_windows_preview(&bogus).1.is_err());
 }
 
 mod proptest_specs {

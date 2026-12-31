@@ -35,8 +35,8 @@ experimental solid preview. That job uses the `CPU_NO_DENOISING` contract,
 which accepts the same inputs plus known `ai_post_denoiser="OPTIX"` metadata
 with a valid CPU-only flag and finite blend. The ignored request never changes
 the document bytes. `OIDN`, unknown selectors, malformed companions, companion
-settings without a selector, external backdrops on Windows, SMOOTH shadows, and
-every other active unsupported feature still fail closed. Linux desktop
+settings without a selector, external backdrops on Windows, unknown shadow types,
+negative smooth shadow radii, and every other active unsupported feature still fail closed. Linux desktop
 previews keep the corpus contract unless that per-job choice is selected.
 
 Transform `opacity` controls whether an orbit step is plotted, not whether it

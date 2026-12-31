@@ -76,7 +76,7 @@ captures two fresh JVMs. A Waves22 mode control changes solid occupancy and
 decoded RGB. Disabling AO or FAST shadows must change the corresponding
 raster fields and decoded RGB without changing other raster fields. Two
 explicit OFF captures and an omitted-mode capture agree. Rust matches their
-padded raster and RGB, rejects SMOOTH, and limits batch capture to FAST.
+padded raster and RGB, supports FAST and SMOOTH shadows, rejects unknown shadow types, and limits batch capture to FAST.
 A shadow-free derivative applies `pre_zscale` to nonzero affine Z. It must
 change both raster and decoded RGB, repeat across two Java captures, and
 match Rust exactly. This slice admits native priority −1 on ordinary
@@ -91,9 +91,9 @@ parameters. Both variants must change raster and RGB, differ from each
 other, and match two fresh Java captures. Non-zero priority, FAST, final
 or non-solid placement, weighting, and orphan parameters are refused.
 The explicit `--solid-no-denoising` witness runs on both Linux and Windows
-x86-64 via `--cpu-only`, verifying FAST shadows with OPTIX metadata, plain
+x86-64 via `--cpu-only`, verifying FAST shadows with OPTIX metadata, SMOOTH shadows, plain
 OFF shadows, shadow-free `blob3D`, and active SinePow15 DOF against two fresh
-pinned Java captures while rejecting SMOOTH shadows and OIDN.
+pinned Java captures while rejecting negative smooth radii, unsupported shadow types, and OIDN.
 
 An isolated build adds read-only hooks to the native raster calls. Its two
 batch traces must agree, and both instrumented captures must match the

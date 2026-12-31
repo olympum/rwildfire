@@ -81,12 +81,12 @@ and `windows_solid_preview_renders_bounded_no_denoising_frame`, which render
 and check the bounded frame, determinism, raw-XML preservation, default
 rejection of active denoising, acceptance of known OPTIX metadata under the
 explicit per-job choice, and rejection of OIDN, unknown denoisers, external
-backdrops, gradient maps, and SMOOTH shadows. Hosted Windows CI also runs
+backdrops, gradient maps, and unsupported shadow types. Hosted Windows CI also runs
 `tools/check_whole_render.py --cpu-only` against pinned Java for ordinary and
-solid (`FAST+OPTIX`, `OFF`, shadow-free `blob3D`, active SinePow15 DOF)
+solid (`FAST+OPTIX`, `SMOOTH`, `OFF`, shadow-free `blob3D`, active SinePow15 DOF)
 captures. No job uses secrets or private assets; hosted Windows CI does not
 open a GUI window or publish a release.
 
 The Xvfb check needs `xauth`, `xdotool`, `ffmpeg` and Python 3. It uses actual mouse and keyboard events to open, edit, save and undo both demo flames. It checks the rendered pixels and the saved copies, and leaves before/after/undo screenshots under the printed `artifacts/desktop-demo.*` directory. Pass Java-authored versions of the same two demo scenes to check that workflow as well: `./scripts/check` exports them via the pinned Java writer as `*-java.flame` in its printed `whole-render.*` directory. Pinned Java's `DocumentInteropProbe verify ORIGINAL EDITED UNDONE X Y` can reopen the smoke outputs using the coordinates in the output directory.
 
-The prototype does not implement full transform editing, animation, GPU fractal rendering, comprehensive solid support, or UI parity. Windows runtime gaps remain: no SMOOTH solid shadows, no Windows external backdrops, and no signed installer or release.
+The prototype does not implement full transform editing, animation, GPU fractal rendering, comprehensive solid support, or UI parity. Windows runtime gaps remain: no Windows external backdrops and no signed installer or release.

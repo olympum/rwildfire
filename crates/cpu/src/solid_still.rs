@@ -52,6 +52,7 @@ pub(crate) fn render_resolved(
 enum ShadowMode {
     Off,
     Fast,
+    Smooth,
 }
 
 #[derive(Clone, Copy)]
@@ -76,6 +77,7 @@ struct RasterSettings {
     ppu_scale: f64,
     size: i32,
     bias: f64,
+    smooth_radius: f64,
 }
 
 impl RasterSettings {
@@ -260,6 +262,10 @@ fn raster_settings(
     }
     let size = raw_size;
     let bias = real("sld_render_shadowmap_bias", 0.01)?;
+    let smooth_radius = real("sld_render_shadow_smooth_radius", 1.0)?;
+    if shadow_mode == ShadowMode::Smooth && smooth_radius < 0.0 {
+        return Err("unsupported negative sld_render_shadow_smooth_radius".into());
+    }
     Ok(RasterSettings {
         shadow_mode,
         dof,
@@ -278,6 +284,7 @@ fn raster_settings(
         ppu_scale,
         size,
         bias,
+        smooth_radius,
     })
 }
 
@@ -298,7 +305,7 @@ pub(crate) fn prepare(xml: &str, contract: scene::StillContract) -> Result<Prepa
     let root = doc.root_element();
     for attr in root.attributes() {
         if attr.name().starts_with("sld_render_") && doc.input_text()[attr.range()].contains('&') {
-            return Err(format!("non-canonical entity in {}", attr.name()).into());
+            return Err(format!("non-canonical entity or quoting in {}", attr.name()).into());
         }
     }
     if root.attribute("sld_render_enabled") != Some("1") {
@@ -316,9 +323,10 @@ pub(crate) fn prepare(xml: &str, contract: scene::StillContract) -> Result<Prepa
         .into());
     }
     // SolidRenderSettings starts at OFF, and the reader only replaces that
-    // default when sld_render_shadow_type is present. SMOOTH is added in PR 2.
+    // default when sld_render_shadow_type is present.
     let shadow_mode = match root.attribute("sld_render_shadow_type") {
         Some("FAST") => ShadowMode::Fast,
+        Some("SMOOTH") => ShadowMode::Smooth,
         None | Some("OFF") => ShadowMode::Off,
         Some(other) => return Err(format!("unsupported solid shadow type: {other}").into()),
     };
@@ -392,6 +400,15 @@ pub(crate) fn prepare(xml: &str, contract: scene::StillContract) -> Result<Prepa
                 && INDEXED.contains(&stem)
         }
     })?;
+    for attr in root.attributes() {
+        if attr.name().starts_with("sld_render_") {
+            let raw = &doc.input_text()[attr.range()];
+            let canonical = format!("{}=\"{}\"", attr.name(), attr.value());
+            if raw != canonical {
+                return Err(format!("non-canonical entity or quoting in {}", attr.name()).into());
+            }
+        }
+    }
     let [width, height] = SOLID_PREVIEW_SIZE;
     let settings = render::RenderRequest::new(width, height, 20, 741103597)
         .resolve(&scene)?
@@ -558,10 +575,11 @@ fn render_solid(
         &cancelled,
     )?;
     render::check_cancelled(&cancelled)?;
-    let raster = raster.into_inner().finish_cancellable(
+    let raster = raster.into_inner().finish_cancellable_with_shadows(
         config.ao_enabled.then_some(&config.ao),
         config.dof,
         settings.oversample,
+        (config.shadow_mode == ShadowMode::Smooth).then_some(config.smooth_radius),
         &cancelled,
     )?;
     render::check_cancelled(&cancelled)?;
@@ -796,7 +814,9 @@ mod tests {
         );
         assert!(prepare(&fast_legacy_dof, StillContract::LINUX_CORPUS).is_ok());
 
-        // 4. End-to-end FAST render proves a second caster, 1-light, 0-caster, and 0-light each change RGB.
+        // 4. End-to-end FAST and SMOOTH renders prove a second caster, 1-light, 0-caster, 0-light,
+        //    and SMOOTH softening (default and custom radius) each change RGB, while smooth_radius=0
+        //    falls back to exact FAST parity and cancellation aborts cleanly.
         let rgb_base = render_solid_preview(base_fast, || false).unwrap();
         let rgb_both = render_solid_preview(&both_cast, || false).unwrap();
         let rgb_zero_cast = render_solid_preview(&zero_cast, || false).unwrap();
@@ -807,18 +827,86 @@ mod tests {
         assert_ne!(rgb_base, rgb_one, "one light must change RGB");
         assert_ne!(rgb_base, rgb_zero_lights, "zero lights must change RGB");
 
-        // 5. Fail-closed rejections: SMOOTH, BOGUS, light_count > 16, material_count == 0 or > 16,
-        //    leading-zero indexed attrs, entity-encoded solid attrs, orphan light attr,
-        //    omitted light_count with light attr, effective shadowmap > 2048, shadowmap <= 0,
-        //    invalid cast flag, cam_dof > 1.0.
+        let base_off = base_fast.replace(
+            r#"sld_render_shadow_type="FAST""#,
+            r#"sld_render_shadow_type="OFF""#,
+        );
+        let smooth_zero = base_fast.replace(
+            r#"sld_render_shadow_type="FAST""#,
+            r#"sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="0""#,
+        );
+        let smooth_r2 = base_fast.replace(
+            r#"sld_render_shadow_type="FAST""#,
+            r#"sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="2.0""#,
+        );
+        let smooth_r4 = base_fast.replace(
+            r#"sld_render_shadow_type="FAST""#,
+            r#"sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="4.0""#,
+        );
+        let rgb_off = render_solid_preview(&base_off, || false).unwrap();
+        let rgb_smooth_zero = render_solid_preview(&smooth_zero, || false).unwrap();
+        let rgb_smooth_r2 = render_solid_preview(&smooth_r2, || false).unwrap();
+        let rgb_smooth_r4 = render_solid_preview(&smooth_r4, || false).unwrap();
+        assert_ne!(rgb_smooth_r2, rgb_off, "SMOOTH r=2 must differ from OFF");
+        assert_ne!(rgb_smooth_r2, rgb_base, "SMOOTH r=2 must differ from FAST");
+        assert_ne!(
+            rgb_smooth_r2, rgb_smooth_r4,
+            "smooth_radius=4.0 must differ from 2.0"
+        );
+        assert_eq!(rgb_smooth_zero, rgb_base, "smooth_radius=0 must match FAST");
+        // Cancel specifically inside the SMOOTH raster resolution pass (after sampling completes).
+        let mut raster = solid_raster::SolidRaster::new(
+            [8, 8],
+            vec![Some((
+                solid_shadow::LightProjection::new(34.0, 110.0),
+                solid_shadow::FastShadowMap::new(64, 1.0, 0.01, 0.8),
+            ))],
+        );
+        raster.camera(solid_raster::CameraHit {
+            pixel: [4, 4],
+            depth: 1.0,
+            origin: [0.0, 0.0, 1.0],
+            rgb: [1.0, 1.0, 1.0],
+            material: 0.0,
+            distance: 0.0,
+            receive_only: false,
+        });
+        let polls = std::cell::Cell::new(0usize);
+        let cancel_err = raster
+            .finish_cancellable_with_shadows(None, 0.0, 1, Some(100.0), &|| {
+                let n = polls.get() + 1;
+                polls.set(n);
+                n >= 3
+            })
+            .err()
+            .expect("SMOOTH pass must honor mid-scan cancellation");
+        assert!(cancel_err.contains("cancelled"), "{cancel_err}");
+        assert!(polls.get() >= 3);
+
+        // 5. Fail-closed rejections: BOGUS, negative/non-finite/non-canonical smooth_radius, light_count > 16,
+        //    material_count == 0 or > 16, leading-zero indexed attrs, entity-encoded solid attrs,
+        //    orphan light attr, omitted light_count with light attr, effective shadowmap > 2048,
+        //    shadowmap <= 0, invalid cast flag, cam_dof > 1.0.
         for bad in [
             base_fast.replace(
                 r#"sld_render_shadow_type="FAST""#,
-                r#"sld_render_shadow_type="SMOOTH""#,
+                r#"sld_render_shadow_type="BOGUS""#,
             ),
             base_fast.replace(
                 r#"sld_render_shadow_type="FAST""#,
-                r#"sld_render_shadow_type="BOGUS""#,
+                r#"sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="-0.1""#,
+            ),
+            base_fast.replace(
+                r#"sld_render_shadow_type="FAST""#,
+                r#"sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="NaN""#,
+            ),
+            base_fast.replace(
+                r#"sld_render_shadow_type="FAST""#,
+                r#"sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius='2.0'"#,
+            ),
+            base_fast.replace(
+                r#"sld_render_shadow_type="FAST""#,
+                r#"sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius = "2.0""#,
             ),
             base_fast.replace(
                 r#"sld_render_ligtht_count="2""#,

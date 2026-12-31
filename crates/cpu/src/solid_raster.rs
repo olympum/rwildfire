@@ -3,7 +3,7 @@ use crate::{
     fast_sqrt,
     solid_ao::{self, AoSettings},
     solid_geometry::SolidGeometry,
-    solid_shadow::{FastShadowMap, LightProjection},
+    solid_shadow::{FastShadowMap, LightProjection, SmoothShadowKernel},
 };
 
 #[derive(Clone, Copy)]
@@ -107,15 +107,27 @@ impl SolidRaster {
         dof: f64,
         oversample: usize,
     ) -> ResolvedRaster {
-        self.finish_cancellable(ao, dof, oversample, &|| false)
+        self.finish_cancellable_with_shadows(ao, dof, oversample, None, &|| false)
             .expect("infallible solid raster finish")
     }
 
+    #[allow(dead_code)]
     pub(crate) fn finish_cancellable(
         self,
         ao: Option<&AoSettings>,
         dof: f64,
         oversample: usize,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<ResolvedRaster, String> {
+        self.finish_cancellable_with_shadows(ao, dof, oversample, None, cancelled)
+    }
+
+    pub(crate) fn finish_cancellable_with_shadows(
+        self,
+        ao: Option<&AoSettings>,
+        dof: f64,
+        oversample: usize,
+        smooth_radius: Option<f64>,
         cancelled: &impl Fn() -> bool,
     ) -> Result<ResolvedRaster, String> {
         let [w, h] = self.dims;
@@ -137,16 +149,47 @@ impl SolidRaster {
             }
         };
         let (wf, hf) = (w as f64, h as f64);
+        let img_size = fast_sqrt::sqrt(wf * wf + hf * hf);
         let amount = if dof > 1e-8 {
-            dof * fast_sqrt::sqrt(wf * wf + hf * hf) / (1000.0 * oversample as f64)
+            dof * img_size / (1000.0 * oversample as f64)
         } else {
             0.0
         };
         let light_count = self.lights.len();
         let has_shadows = self.lights.iter().any(Option::is_some);
+        let smooth_kernel = if has_shadows {
+            smooth_radius.and_then(|r| SmoothShadowKernel::new(r, img_size))
+        } else {
+            None
+        };
+        let acc_maps: Vec<Option<Vec<f32>>> = if smooth_kernel.is_some() {
+            let mut maps = Vec::with_capacity(light_count);
+            for light in &self.lights {
+                let acc = match light {
+                    Some((projection, map)) => {
+                        let mut buf = Vec::with_capacity(n);
+                        for (idx, surface) in self.surfaces.iter().enumerate() {
+                            if idx % w == 0 && cancelled() {
+                                return Err("render cancelled".into());
+                            }
+                            buf.push(map.accelerated_visibility(projection, surface.origin));
+                        }
+                        Some(buf)
+                    }
+                    None => None,
+                };
+                maps.push(acc);
+            }
+            maps
+        } else {
+            Vec::new()
+        };
         let mut bins = Vec::with_capacity(n);
         let mut visibility = Vec::with_capacity(n * light_count);
         for (i, surface) in self.surfaces.into_iter().enumerate() {
+            if i % w == 0 && cancelled() {
+                return Err("render cancelled".into());
+            }
             let present = normals[i][0] != -f32::MAX;
             let (rgb, normal, z) = if present {
                 (surface.rgb, normals[i], depth[i])
@@ -162,11 +205,24 @@ impl SolidRaster {
                 material: surface.material,
                 distance: (f64::from(surface.dof) * amount).abs(),
             });
-            visibility.extend(self.lights.iter().map(|light| {
-                light.as_ref().map_or(1.0, |(projection, map)| {
-                    map.visibility(projection, surface.origin)
-                })
-            }));
+            if let Some(kernel) = &smooth_kernel {
+                let (px, py) = (i % w, i / w);
+                for (l_idx, light) in self.lights.iter().enumerate() {
+                    let vis = match (light, &acc_maps[l_idx]) {
+                        (Some((_, map)), Some(acc)) => {
+                            kernel.evaluate(acc, w, h, px, py, map.residual_light())
+                        }
+                        _ => 1.0,
+                    };
+                    visibility.push(vis);
+                }
+            } else {
+                visibility.extend(self.lights.iter().map(|light| {
+                    light.as_ref().map_or(1.0, |(projection, map)| {
+                        map.visibility(projection, surface.origin)
+                    })
+                }));
+            }
         }
         Ok(ResolvedRaster {
             bins,
