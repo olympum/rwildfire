@@ -219,9 +219,16 @@ def check_solid(jdk, runtime_cp, work, export):
     if any(row[4] or row[15] or row[16] for row in bindings.iter_unpack(native_off[0][12:])):
         raise oracle.OracleError("unexpected shadow data for OFF")
 
+    subprocess.run(["cargo", "build", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu",
+                    "--example", "capture_whole_render"], cwd=oracle.ROOT, check=True, timeout=300)
+    capture_bin = (
+        Path(os.environ.get("CARGO_TARGET_DIR") or (oracle.ROOT / "target"))
+        / "release" / "examples"
+        / ("capture_whole_render.exe" if platform.system() == "Windows" else "capture_whole_render")
+    )
+
     def rust_capture(source, prefix, **kwargs):
-        return subprocess.run(["cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu", "--example",
-                               "capture_whole_render", "--", str(source), str(prefix),
+        return subprocess.run([str(capture_bin), str(source), str(prefix),
                                *map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS)), "--corpus"],
                               cwd=oracle.ROOT, timeout=120, **kwargs)
 
@@ -3398,7 +3405,7 @@ def check_solid(jdk, runtime_cp, work, export):
          b"juliascope_power must round to a nonzero power"),
         ("prewave-prio0", unscaled_text.replace('linear3D="1"', 'linear3D="0.5" pre_wave3D_wf="0.5" pre_wave3D_wf_fx_priority="0"', 1),
          b"unsupported pre_wave3D_wf priority override"),
-        ("bwrands-fast", lt_bwrands_julia_voron.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+        ("bwrands-fast", unscaled_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1).replace('linear3D="1"', 'bwrands="0.65"', 1),
          b"bwrands requires a shadow-free solid xform"),
         ("voron-weighted", lt_bwrands_julia_voron.replace('voron="0.2"', 'wfield_type="VALUE_NOISE" voron="0.2"', 1),
          b"does not support weighting fields"),
