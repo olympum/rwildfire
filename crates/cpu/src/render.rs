@@ -4224,7 +4224,7 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
             &format!("spherical3D=\"1\" {extra}"),
         );
         assert!(parse_solid(&ok_xml).is_ok(), "expected ok for post {var}");
-        // FAST shadows are admitted; SMOOTH shadows, weighted xform, non-canonical quotes, priority -1 / 2, and ordinary scenes must reject.
+        // FAST and SMOOTH shadows are admitted; BOGUS shadow type, weighted xform, non-canonical quotes, priority -1 / 2, and ordinary scenes must reject.
         assert!(parse_solid(&ok_xml.replace(
             "sld_render_enabled=\"1\"",
             "sld_render_enabled=\"1\" sld_render_shadow_type=\"FAST\""
@@ -4233,6 +4233,11 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
         assert!(parse_solid(&ok_xml.replace(
             "sld_render_enabled=\"1\"",
             "sld_render_enabled=\"1\" sld_render_shadow_type=\"SMOOTH\""
+        ))
+        .is_ok());
+        assert!(parse_solid(&ok_xml.replace(
+            "sld_render_enabled=\"1\"",
+            "sld_render_enabled=\"1\" sld_render_shadow_type=\"BOGUS\""
         ))
         .is_err());
         assert!(parse_solid(&ok_xml.replace(
@@ -4253,7 +4258,7 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
         };
         assert!(parse_ordinary(&ord_xml).is_err());
     }
-    // Non-zero mod_gamma succeeds on FAST and fails on SMOOTH, non-canonical (including signed zero), non-finite, and ordinary scenes.
+    // Non-zero mod_gamma succeeds on FAST and SMOOTH and fails on BOGUS, non-canonical (including signed zero), non-finite, and ordinary scenes.
     assert!(parse_solid(&valid_mod.replace(
         "sld_render_enabled=\"1\"",
         "sld_render_enabled=\"1\" sld_render_shadow_type=\"FAST\""
@@ -4262,6 +4267,11 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
     assert!(parse_solid(&valid_mod.replace(
         "sld_render_enabled=\"1\"",
         "sld_render_enabled=\"1\" sld_render_shadow_type=\"SMOOTH\""
+    ))
+    .is_ok());
+    assert!(parse_solid(&valid_mod.replace(
+        "sld_render_enabled=\"1\"",
+        "sld_render_enabled=\"1\" sld_render_shadow_type=\"BOGUS\""
     ))
     .is_err());
     assert!(parse_solid(&valid_mod.replace("mod_gamma=\"0.5\"", "mod_gamma='0.5'")).is_err());
@@ -4448,7 +4458,7 @@ fn off_dof_crackle_and_linear_pin_java_bits_and_guards() {
         ),
         rect_xml.replace(
             "sld_render_enabled=\"1\"",
-            "sld_render_enabled=\"1\" sld_render_shadow_type=\"SMOOTH\"",
+            "sld_render_enabled=\"1\" sld_render_shadow_type=\"BOGUS\"",
         ),
         rect_xml.replace("cam_dof_shape=\"RECT\"", "cam_dof_shape='RECT'"),
         base.replace(
@@ -4461,7 +4471,7 @@ fn off_dof_crackle_and_linear_pin_java_bits_and_guards() {
         ),
         crackle_xml.replace(
             "sld_render_enabled=\"1\"",
-            "sld_render_enabled=\"1\" sld_render_shadow_type=\"SMOOTH\"",
+            "sld_render_enabled=\"1\" sld_render_shadow_type=\"BOGUS\"",
         ),
         crackle_xml.replace(
             "crackle=\"0.8\"",
@@ -4820,7 +4830,7 @@ fn longtail_solid_batch_pins_java_bits_and_guards() {
         ),
         base.replace(
             "sld_render_enabled=\"1\"",
-            "sld_render_enabled=\"1\" sld_render_shadow_type=\"SMOOTH\"",
+            "sld_render_enabled=\"1\" sld_render_shadow_type=\"BOGUS\"",
         )
         .replacen("linear3D=\"1\"", "bwrands=\"0.5\"", 1),
         base.replacen(

@@ -22,8 +22,12 @@ pub(super) fn resolve(
     let doc = roxmltree::Document::parse(xml)?;
     let n = doc.root_element();
     for a in n.attributes() {
-        if a.name().starts_with("sld_render_") && doc.input_text()[a.range()].contains('&') {
-            return Err(format!("non-canonical entity in {}", a.name()).into());
+        if a.name().starts_with("sld_render_") {
+            let raw = &doc.input_text()[a.range()];
+            let canonical = format!("{}=\"{}\"", a.name(), a.value());
+            if raw != canonical {
+                return Err(format!("non-canonical entity or quoting in {}", a.name()).into());
+            }
         }
     }
     let attr = |key: &str| n.attribute(key);
@@ -37,9 +41,9 @@ pub(super) fn resolve(
         Ok(v)
     };
     // A missing shadow type means the reader left SolidRenderSettings at its
-    // OFF default. SMOOTH remains outside this PR.
+    // OFF default.
     let shadow_type_enabled = match attr("sld_render_shadow_type") {
-        Some("FAST") => true,
+        Some("FAST" | "SMOOTH") => true,
         None | Some("OFF") => false,
         _ => return Err("unsupported solid shadow type".into()),
     };

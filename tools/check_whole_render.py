@@ -241,13 +241,13 @@ def check_solid(jdk, runtime_cp, work, export):
         captured = tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb"))
         if captured != native_off:
             raise oracle.OracleError(f"{source.stem}: Rust solid raster or RGB differs from pinned Java")
-    smooth = work / "solid-unsupported-smooth.flame"
-    smooth.write_text(text.replace('sld_render_shadow_type="FAST"', 'sld_render_shadow_type="SMOOTH"', 1),
-                      encoding="utf-8")
-    rejected = work / "solid-unsupported-smooth-rust"
-    refusal = rust_capture(smooth, rejected, capture_output=True)
+    bogus = work / "solid-unsupported-bogus.flame"
+    bogus.write_text(text.replace('sld_render_shadow_type="FAST"', 'sld_render_shadow_type="BOGUS"', 1),
+                     encoding="utf-8")
+    rejected = work / "solid-unsupported-bogus-rust"
+    refusal = rust_capture(bogus, rejected, capture_output=True)
     if refusal.returncode != 21 or list(work.glob(rejected.name + ".*")):
-        raise oracle.OracleError("unsupported SMOOTH shadows must reject before writing output")
+        raise oracle.OracleError("unsupported BOGUS shadows must reject before writing output")
     print("solid-waves22 OFF and omitted: Rust matches Java raster and RGB", flush=True)
     scaled = work / "solid-pre-zscale.flame"
     unscaled_text = omitted.read_text(encoding="utf-8")
@@ -3498,8 +3498,8 @@ def check_solid(jdk, runtime_cp, work, export):
         if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
             raise oracle.OracleError(f"{fg_tag}: Rust solid raster or RGB differs from pinned Java")
     for tag, invalid, diagnostic in (
-        ("smooth", text.replace('sld_render_shadow_type="FAST"', 'sld_render_shadow_type="SMOOTH"', 1),
-         b"unsupported solid shadow type: SMOOTH"),
+        ("bogus", text.replace('sld_render_shadow_type="FAST"', 'sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type: BOGUS"),
         ("light-count-cap", text.replace('sld_render_ligtht_count="2"', 'sld_render_ligtht_count="17"', 1),
          b"unsupported sld_render_ligtht_count"),
         ("mat-count-zero", text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_material_count="0"', 1),
@@ -3531,6 +3531,87 @@ def check_solid(jdk, runtime_cp, work, export):
             raise oracle.OracleError(f"FAST generalization must reject unsupported {tag} before writing output")
     print("solid FAST generalization (multi-light, scaled shadowmap, oversample=3 MITCHELL, non-COSA, FAST DOF, #222 variations): "
           "Rust matches Java across 4 positive controls; 12 invalid controls rejected", flush=True)
+    smooth_r2 = text.replace(
+        'sld_render_shadow_type="FAST"',
+        'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="2.0"',
+        1,
+    )
+    smooth_os2 = text.replace(
+        'sld_render_shadow_type="FAST"',
+        'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="1.5"',
+        1,
+    ).replace(
+        'oversample="1" filter="1.0"',
+        'oversample="2" filter="1.0" filter_kernel="MITCHELL"',
+        1,
+    )
+    smooth_zero = text.replace(
+        'sld_render_shadow_type="FAST"',
+        'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="0"',
+        1,
+    )
+    smooth_two_casters = text.replace(
+        'sld_render_shadow_type="FAST"',
+        'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="8.0"',
+        1,
+    ).replace('sld_render_light_shadows1="0"', 'sld_render_light_shadows1="1"', 1)
+    smooth_zero_caster = smooth_r2.replace('sld_render_light_shadows0="1"', 'sld_render_light_shadows0="0"', 1)
+    if (smooth_r2 == text or smooth_os2 == text or smooth_zero == text
+            or smooth_two_casters == text or smooth_zero_caster == smooth_r2):
+        raise oracle.OracleError("missing synthetic SMOOTH shadow fixture anchor")
+    smooth_captured = {}
+    for sm_tag, sm_xml, sm_dims in (
+        ("smooth-r2", smooth_r2, (164, 124)),
+        ("smooth-os2-mitchell", smooth_os2, (326, 246)),
+        ("smooth-zero", smooth_zero, (164, 124)),
+        ("smooth-two-casters-strided", smooth_two_casters, (164, 124)),
+        ("smooth-zero-caster", smooth_zero_caster, (164, 124)),
+    ):
+        src = work / f"solid-{sm_tag}.flame"
+        src.write_text(sm_xml, encoding="utf-8")
+        exp = run(f"{sm_tag}-a", src, expected_dims=sm_dims, expected_lights=2)
+        if exp != run(f"{sm_tag}-b", src, expected_dims=sm_dims, expected_lights=2):
+            raise oracle.OracleError(f"{sm_tag}: did not repeat across JVMs")
+        prefix = work / f"solid-{sm_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{sm_tag}: Rust solid raster or RGB differs from pinned Java")
+        smooth_captured[sm_tag] = exp
+    if any(a == b for a, b in zip(smooth_captured["smooth-r2"], (raster, rgb))):
+        raise oracle.OracleError("smooth-r2 must differ from FAST baseline in both raster and RGB")
+    if any(a == b for a, b in zip(smooth_captured["smooth-r2"], native_off)):
+        raise oracle.OracleError("smooth-r2 must differ from OFF baseline in both raster and RGB")
+    if any(a == b for a, b in zip(smooth_captured["smooth-two-casters-strided"], smooth_captured["smooth-r2"])):
+        raise oracle.OracleError("smooth-two-casters-strided must differ from single-caster smooth-r2 in both raster and RGB")
+    if smooth_captured["smooth-zero"] != (raster, rgb):
+        raise oracle.OracleError("smooth-zero must match FAST baseline in both raster and RGB")
+    if smooth_captured["smooth-zero-caster"] != native_off:
+        raise oracle.OracleError("smooth-zero-caster must match OFF baseline in both raster and RGB")
+    for tag, invalid, diagnostic in (
+        ("neg-radius", text.replace('sld_render_shadow_type="FAST"',
+                                    'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="-0.1"', 1),
+         b"unsupported negative sld_render_shadow_smooth_radius"),
+        ("nan-radius", text.replace('sld_render_shadow_type="FAST"',
+                                    'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="NaN"', 1),
+         b"missing or nonfinite sld_render_shadow_smooth_radius"),
+        ("entity-radius", text.replace('sld_render_shadow_type="FAST"',
+                                       'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="&#49;"', 1),
+         b"non-canonical entity"),
+        ("single-quote-radius", text.replace('sld_render_shadow_type="FAST"',
+                                             "sld_render_shadow_type=\"SMOOTH\" sld_render_shadow_smooth_radius='2.0'", 1),
+         b"non-canonical entity"),
+        ("spaced-radius", text.replace('sld_render_shadow_type="FAST"',
+                                       'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius = "2.0"', 1),
+         b"non-canonical entity"),
+    ):
+        source = work / f"solid-sm-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-sm-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"SMOOTH shadows must reject unsupported {tag} before writing output")
+    print("solid SMOOTH shadows (r=2.0, oversample=2 MITCHELL, r=0 FAST fallback, 2-caster strided, 0-caster OFF): "
+          "Rust matches Java across 5 positive controls; 5 invalid controls rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):
@@ -3787,9 +3868,15 @@ def check_cpu_no_denoising(jdk, runtime_cp, work):
                 or solid_off_diff == solid_off or solid_off_os3_mitchell == solid_off
                 or solid_dof == solid_base):
             raise oracle.OracleError("missing solid-no-denoising fixture anchor")
+        solid_smooth = solid_base.replace(
+            'sld_render_shadow_type="FAST"',
+            'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="2.0"',
+            1,
+        )
         captured = {}
         for name, content in (
             ("solid-fast-optix", solid_fast_optix),
+            ("solid-smooth", solid_smooth),
             ("solid-off", solid_off),
             ("solid-off-blob3d", solid_blob3d),
             ("solid-off-diff", solid_off_diff),
@@ -3819,6 +3906,8 @@ def check_cpu_no_denoising(jdk, runtime_cp, work):
             captured[name] = java_runs[0]
         for left, right in (
             ("solid-off", "solid-fast-optix"),
+            ("solid-smooth", "solid-off"),
+            ("solid-smooth", "solid-fast-optix"),
             ("solid-off-blob3d", "solid-off"),
             ("solid-off-blob3d", "solid-fast-optix"),
             ("solid-off-os3-mitchell", "solid-off"),
@@ -3829,8 +3918,9 @@ def check_cpu_no_denoising(jdk, runtime_cp, work):
         if captured["solid-off-diff"][0] != captured["solid-off"][0] or captured["solid-off-diff"][1] == captured["solid-off"][1]:
             raise oracle.OracleError("explicit solid CPU solid-off-diff must preserve raster and change RGB vs solid-off")
         for tag, invalid, diagnostic in (
-            ("smooth", solid_base.replace('sld_render_shadow_type="FAST"', 'sld_render_shadow_type="SMOOTH"', 1),
-             b"unsupported solid shadow type: SMOOTH"),
+            ("smooth-neg", solid_base.replace('sld_render_shadow_type="FAST"',
+                                              'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="-0.1"', 1),
+             b"unsupported negative sld_render_shadow_smooth_radius"),
             ("oidn", solid_base.replace("<flame ", '<flame ai_post_denoiser="OIDN" ', 1),
              b"unsupported ai_post_denoiser"),
             ("bad-shadow-non-cosa", solid_off_diff.replace('sld_render_enabled="1"',
@@ -3850,8 +3940,8 @@ def check_cpu_no_denoising(jdk, runtime_cp, work):
             if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
                 raise oracle.OracleError(f"explicit solid CPU must reject {tag} before writing output")
         print(f"explicit solid CPU capture ({platform.system()} {platform.machine()}): "
-              "FAST+OPTIX, OFF, shadow-free blob3D, COSA_HALVE_SQUARE, and active SinePow15 DOF matched pinned Java; "
-              "SMOOTH, OIDN, and FAST non-COSA rejected", flush=True)
+              "FAST+OPTIX, SMOOTH, OFF, shadow-free blob3D, COSA_HALVE_SQUARE, and active SinePow15 DOF matched pinned Java; "
+              "negative smooth radius, OIDN, and invalid shadow/oversample/light configs rejected", flush=True)
     return {"status": "exact", "fixture": "translation-only", "metadata": "OPTIX"}
 
 
