@@ -447,6 +447,24 @@ pub struct EscapeFract {
 }
 
 #[derive(Clone, Copy)]
+pub struct PostSmartCrop {
+    pub(crate) mode: bool,
+    pub(crate) radial: bool,
+    pub(crate) workradius: f64,
+    pub(crate) workpower: f64,
+    pub(crate) alpha: f64,
+    pub(crate) roundcoeff: f64,
+    pub(crate) roundstr: f64,
+    pub(crate) roundwidth: f64,
+    pub(crate) distortion: f64,
+    pub(crate) edge: f64,
+    pub(crate) scatter: f64,
+    pub(crate) offset: f64,
+    pub(crate) cropmode: i32,
+    pub(crate) static_mode: i32,
+}
+
+#[derive(Clone, Copy)]
 pub enum VariationKind {
     StrangeAttractor,
     ZeroDcPerlin,
@@ -624,6 +642,9 @@ pub enum VariationKind {
     },
     PreSpherical,
     PreZScale,
+    PreZTranslate,
+    ZCone,
+    ZScale,
     Flatten,
     Inversion {
         shape_id: u8,
@@ -632,10 +653,7 @@ pub enum VariationKind {
         shape: [f64; 6],
         pnorm_shape: f64,
     },
-    PostSmartCrop {
-        radius: f64,
-        crop_outside: bool,
-    },
+    PostSmartCrop(PostSmartCrop),
     PostPointCrop {
         offset: [f64; 3],
         width: [f64; 3],
@@ -1027,10 +1045,11 @@ impl VariationKind {
                 | Self::PreCurl { .. }
                 | Self::PreSpherical
                 | Self::PreZScale
+                | Self::PreZTranslate
                 | Self::PreAuger { .. }
                 | Self::Crop { .. }
                 | Self::Flatten
-                | Self::PostSmartCrop { .. }
+                | Self::PostSmartCrop(_)
                 | Self::PostPointCrop { .. }
                 | Self::PostCircleCrop { .. }
                 | Self::PostMirror { .. }
@@ -1126,7 +1145,7 @@ impl VariationKind {
             | Self::Flatten
             | Self::PrePostCirclize { .. }
             | Self::PrePostMobius { .. }
-            | Self::PostSmartCrop { .. }
+            | Self::PostSmartCrop(_)
             | Self::PostPointCrop { .. }
             | Self::PostCircleCrop { .. }
             | Self::PostMirror { .. }
@@ -1188,6 +1207,9 @@ impl VariationKind {
             | Self::PreCurl { .. }
             | Self::PreSpherical
             | Self::PreZScale
+            | Self::PreZTranslate
+            | Self::ZCone
+            | Self::ZScale
             | Self::PreAuger { .. }
             | Self::Waves23D { .. }
             | Self::Spherical3DWf { .. }
@@ -1271,12 +1293,15 @@ impl VariationKind {
             Self::W { .. } => "w",
             Self::PreSpherical => "pre_spherical",
             Self::PreZScale => "pre_zscale",
+            Self::PreZTranslate => "pre_ztranslate",
+            Self::ZCone => "zcone",
+            Self::ZScale => "zscale",
             Self::PlusRecip { .. } => "plusrecip",
             Self::PrePostCirclize { .. } => "prepost_circlize",
             Self::Modulus { .. } => "modulus",
             Self::PrePostMobius { .. } => "prepost_mobius",
             Self::Inversion { .. } => "inversion",
-            Self::PostSmartCrop { .. } => "post_smartcrop",
+            Self::PostSmartCrop(_) => "post_smartcrop",
             Self::PostPointCrop { .. } => "post_point_crop",
             Self::PostCircleCrop { .. } => "post_circlecrop",
             Self::PostMirror { .. } => "post_mirror_wf",
@@ -2113,6 +2138,7 @@ pub(crate) fn parse_still_root(
             "estimator_kernel",
             "post_noise_filter",
             "post_noise_filter_threshold",
+            "de_filter_radius",
             "meta_info_uuid",
             "meta_info_author",
             "meta_info_creation_time",
@@ -2176,6 +2202,10 @@ pub(crate) fn parse_still_root(
             return Err(format!("unsupported non-default {key}"));
         }
     }
+    if n.attribute("de_filter_radius").is_some() && !canonical_opening_tag(n) {
+        return Err("de_filter_radius requires canonical double-quoted attributes".into());
+    }
+    number(n, "de_filter_radius", 0.0)?;
     if number(n, "de_radius", 0.0)? != 0.0 && !contract.density_radius_zero {
         return Err("active density estimation is unsupported".into());
     }
@@ -2557,6 +2587,8 @@ pub(crate) fn parse_still_root(
     {
         return Err("invalid size, camera or tone settings".into());
     }
+    let mut antialias_amount = number(n, "antialias_amount", 0.25)?;
+    let mut antialias_radius = number(n, "antialias_radius", 0.5)?;
     let layers = if layered {
         if n.attribute("smooth_gradient").is_some_and(|v| v != "0") {
             return Err("smooth_gradient belongs on individual layers of a jwf-flame".into());
@@ -2590,11 +2622,25 @@ pub(crate) fn parse_still_root(
                 if !(0.0..=1.0).contains(&weight) || !(0.0..=1.0).contains(&density) {
                     return Err("layer weight and density must be in 0..=1".into());
                 }
-                read_layer(node, weight, density, false)
+                read_layer(
+                    node,
+                    weight,
+                    density,
+                    false,
+                    &mut antialias_amount,
+                    &mut antialias_radius,
+                )
             })
             .collect::<Result<Vec<_>, String>>()?
     } else {
-        vec![read_layer(n, 1.0, 1.0, allow_solid_focus)?]
+        vec![read_layer(
+            n,
+            1.0,
+            1.0,
+            allow_solid_focus,
+            &mut antialias_amount,
+            &mut antialias_radius,
+        )?]
     };
     if layers
         .iter()
@@ -2655,8 +2701,8 @@ pub(crate) fn parse_still_root(
         yaw_degrees,
         perspective,
         antialias: crate::Antialias {
-            amount: number(n, "antialias_amount", 0.25)?,
-            radius: number(n, "antialias_radius", 0.5)?,
+            amount: antialias_amount,
+            radius: antialias_radius,
         },
         camera_position: [
             number(n, "cam_pos_x", 0.0)?,
@@ -2716,6 +2762,52 @@ fn affine_plane(n: Element<'_, '_>, key: &str, required: bool) -> Result<[f64; 6
         return Err(format!("{key} coefficients must be finite"));
     }
     Ok(plane)
+}
+
+fn canonical_opening_tag(elem: Element<'_, '_>) -> bool {
+    if elem.namespaces().next().is_some() {
+        return false;
+    }
+    let text = elem.document().input_text();
+    let range = elem.range();
+    let raw = &text[range.clone()];
+    let tag = elem.tag_name().name();
+    let Some(after_tag) = raw.strip_prefix('<').and_then(|s| s.strip_prefix(tag)) else {
+        return false;
+    };
+    if !after_tag.starts_with(' ') {
+        return false;
+    }
+    let mut cursor = range.start + 1 + tag.len();
+    for a in elem.attributes() {
+        let arange = a.range();
+        if arange.start < cursor || arange.end > range.end {
+            return false;
+        }
+        if !text[cursor..arange.start]
+            .bytes()
+            .all(|b| b.is_ascii_whitespace())
+        {
+            return false;
+        }
+        let ar = &text[arange.clone()];
+        let k = a.name();
+        if !ar.starts_with(k)
+            || ar.len() < k.len() + 3
+            || ar.as_bytes()[k.len()..k.len() + 2] != *b"=\""
+            || !ar.ends_with('"')
+        {
+            return false;
+        }
+        let inner = &ar[k.len() + 2..ar.len() - 1];
+        if k != "name" && !k.starts_with("meta_info_") && inner != a.value() {
+            return false;
+        }
+        cursor = arange.end;
+    }
+    let tail = &text[cursor..range.end];
+    let after_ws = tail.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    after_ws.starts_with('>') || after_ws.starts_with("/>")
 }
 
 fn canonical_attr_tokens(elem: Element<'_, '_>, keys: &[&str]) -> bool {
@@ -3131,7 +3223,17 @@ fn parse_subflame_xml(raw_hex: &str, budget: &mut SubFlameBudget) -> Result<SubF
         };
     }
     budget.depth += 1;
-    let parsed = read_layer_inner(root, 1.0, 1.0, true, budget);
+    let mut sub_aa_amount = 0.25;
+    let mut sub_aa_radius = 0.5;
+    let parsed = read_layer_inner(
+        root,
+        1.0,
+        1.0,
+        true,
+        budget,
+        &mut sub_aa_amount,
+        &mut sub_aa_radius,
+    );
     budget.depth -= 1;
     let layer = parsed?;
     Ok(SubFlamePlan {
@@ -3146,6 +3248,8 @@ fn read_layer(
     weight: f64,
     density: f64,
     allow_solid_focus: bool,
+    flame_aa_amount: &mut f64,
+    flame_aa_radius: &mut f64,
 ) -> Result<Layer, String> {
     read_layer_inner(
         n,
@@ -3153,6 +3257,8 @@ fn read_layer(
         density,
         allow_solid_focus,
         &mut SubFlameBudget::default(),
+        flame_aa_amount,
+        flame_aa_radius,
     )
 }
 
@@ -3170,6 +3276,8 @@ fn read_layer_inner(
     density: f64,
     allow_solid_focus: bool,
     budget: &mut SubFlameBudget,
+    flame_aa_amount: &mut f64,
+    flame_aa_radius: &mut f64,
 ) -> Result<Layer, String> {
     let in_subflame = budget.depth > 0;
     let is_solid_root = is_supported_solid_root(n, allow_solid_focus);
@@ -3202,6 +3310,45 @@ fn read_layer_inner(
         .map(|&c| (c, false))
         .chain(finals.into_iter().map(|c| (c, true)))
     {
+        // Enforce the per-transform variation cap before attribute validation to avoid
+        // quadratic work on adversarial multi-instance indexed inputs.
+        let mut indexed_var_count = 0usize;
+        for a in c.attributes() {
+            if let Some((prefix, _)) = strip_index(a.name()).1 {
+                if a.name() == prefix {
+                    indexed_var_count += 1;
+                    if indexed_var_count > 128 {
+                        return Err("transform exceeds maximum supported variation count".into());
+                    }
+                }
+            }
+        }
+        let canonical_tag = std::cell::OnceCell::new();
+        let is_canonical_tag = || *canonical_tag.get_or_init(|| canonical_opening_tag(c));
+        // Legacy JWildfire Flam3Reader/JWFFlameReader parse all ordinary xforms before
+        // final xforms and update flame antialias settings whenever value > 0.
+        if let Some(raw) = c.attribute("antialias_amount") {
+            if !is_canonical_tag() {
+                return Err(
+                    "xform antialias_amount requires canonical double-quoted attributes".into(),
+                );
+            }
+            let v = finite(raw, "antialias_amount")?;
+            if v > 0.0 {
+                *flame_aa_amount = v;
+            }
+        }
+        if let Some(raw) = c.attribute("antialias_radius") {
+            if !is_canonical_tag() {
+                return Err(
+                    "xform antialias_radius requires canonical double-quoted attributes".into(),
+                );
+            }
+            let v = finite(raw, "antialias_radius")?;
+            if v > 0.0 {
+                *flame_aa_radius = v;
+            }
+        }
         let canonical_xform = std::cell::OnceCell::new();
         let is_canonical_solid = || {
             if in_subflame {
@@ -3231,6 +3378,8 @@ fn read_layer_inner(
                 "mod_saturation_speed",
                 "mod_hue",
                 "mod_hue_speed",
+                "antialias_amount",
+                "antialias_radius",
                 "coefs",
                 "yzCoefs",
                 "zxCoefs",
@@ -3486,6 +3635,16 @@ fn read_layer_inner(
                 "post_smartcrop_offset",
                 "post_smartcrop_cropmode",
                 "post_smartcrop_static",
+                "post_scrop_power",
+                "post_scrop_radius",
+                "post_scrop_roundstr",
+                "post_scrop_roundwidth",
+                "post_scrop_distortion",
+                "post_scrop_edge",
+                "post_scrop_scatter",
+                "post_scrop_offset",
+                "post_scrop_cropmode",
+                "post_scrop_static",
                 "post_point_crop",
                 "post_point_crop_x_offset",
                 "post_point_crop_y_offset",
@@ -4891,6 +5050,55 @@ fn read_layer_inner(
                     }
                     return Ok(true);
                 }
+                if matches!(key, "zcone" | "zcone_fx_priority") {
+                    if c.attribute("zcone").is_none() {
+                        return Err("zcone parameters require a zcone variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("zcone requires a supported solid xform".into());
+                    }
+                    if !is_canonical_tag() {
+                        return Err("zcone requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("zcone does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(key, "zscale" | "zscale_fx_priority") {
+                    if c.attribute("zscale").is_none() {
+                        return Err("zscale parameters require a zscale variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("zscale requires a supported solid xform".into());
+                    }
+                    if !is_canonical_tag() {
+                        return Err("zscale requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("zscale does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(key, "pre_ztranslate" | "pre_ztranslate_fx_priority") {
+                    if c.attribute("pre_ztranslate").is_none() {
+                        return Err(
+                            "pre_ztranslate parameters require a pre_ztranslate variation".into(),
+                        );
+                    }
+                    if !shadow_free_solid {
+                        return Err("pre_ztranslate requires a supported solid xform".into());
+                    }
+                    if !is_canonical_tag() {
+                        return Err(
+                            "pre_ztranslate requires canonical double-quoted attributes".into()
+                        );
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("pre_ztranslate does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
                 if matches!(
                     key,
                     "blob3D" | "blob3D_fx_priority" | "blob3D_low" | "blob3D_high" | "blob3D_waves"
@@ -5495,6 +5703,27 @@ fn read_layer_inner(
                 }
             }
         }
+        let has_any_post_smartcrop = c
+            .attributes()
+            .any(|a| strip_index(a.name()).0 == "post_smartcrop");
+        if !has_any_post_smartcrop
+            && [
+                "post_scrop_power",
+                "post_scrop_radius",
+                "post_scrop_roundstr",
+                "post_scrop_roundwidth",
+                "post_scrop_distortion",
+                "post_scrop_edge",
+                "post_scrop_scatter",
+                "post_scrop_offset",
+                "post_scrop_cropmode",
+                "post_scrop_static",
+            ]
+            .iter()
+            .any(|key| c.attribute(*key).is_some())
+        {
+            return Err("post_smartcrop parameters require a post_smartcrop variation".into());
+        }
         let has_any_nblur = c.attributes().any(|a| strip_index(a.name()).0 == "nBlur");
         if !has_any_nblur
             && [
@@ -5712,6 +5941,9 @@ fn read_layer_inner(
                 "flatten" => VariationKind::Flatten,
                 "pre_spherical" => VariationKind::PreSpherical,
                 "pre_zscale" => VariationKind::PreZScale,
+                "pre_ztranslate" => VariationKind::PreZTranslate,
+                "zcone" => VariationKind::ZCone,
+                "zscale" => VariationKind::ZScale,
                 "w" => {
                     if c.attribute("w_angle").is_none() || c.attribute("w_hypergon").is_none() {
                         return Err(
@@ -6806,29 +7038,67 @@ fn read_layer_inner(
                     }
                 }
                 "post_smartcrop" => {
-                    let param =
-                        |name, default| number(c, &format!("post_smartcrop_{name}"), default);
-                    let power = param("power", 4.0)?;
-                    let radius = param("radius", 1.0)?;
-                    if power.abs() < 2.0
-                        || param("distortion", 1.0)? != 0.0
-                        || param("edge", 0.0)? != 0.0
-                        || param("scatter", 0.0)? != 0.0
-                        || param("offset", 0.0)? != 0.0
-                        || param("cropmode", 1.0)? != 1.0
-                        || param("static", 2.0)? != 2.0
-                    {
+                    if !is_canonical_tag() {
                         return Err(
-                            "unsupported post_smartcrop settings (expected circular static crop)"
-                                .into(),
+                            "post_smartcrop requires canonical double-quoted attributes".into()
                         );
                     }
-                    param("roundstr", 0.0)?;
-                    param("roundwidth", 1.0)?;
-                    VariationKind::PostSmartCrop {
-                        radius: radius.abs(),
-                        crop_outside: (power > 0.0) == (radius > 0.0),
+                    let sc_num = |param: &str, default: f64| -> Result<f64, String> {
+                        let primary = format!("post_smartcrop_{param}");
+                        if let Some(raw) = c.attribute(&primary) {
+                            return finite(raw, &primary);
+                        }
+                        let alt = format!("post_scrop_{param}");
+                        if let Some(raw) = elem.attribute(alt.as_str()) {
+                            return finite(raw, &alt);
+                        }
+                        Ok(default)
+                    };
+                    let power = sc_num("power", 4.0)?;
+                    let radius = sc_num("radius", 1.0)?;
+                    let roundstr = sc_num("roundstr", 0.0)?;
+                    let roundwidth = sc_num("roundwidth", 1.0)?;
+                    let distortion = sc_num("distortion", 1.0)?;
+                    let edge = sc_num("edge", 0.0)?;
+                    let scatter = sc_num("scatter", 0.0)?;
+                    let offset = sc_num("offset", 0.0)?;
+                    let cropmode = ftoi(sc_num("cropmode", 1.0)?).clamp(0, 2);
+                    let static_mode = ftoi(sc_num("static", 2.0)?).clamp(-1, 2);
+                    let mode = (power > 0.0) == (radius > 0.0);
+                    let workradius = radius.abs();
+                    let mut workpower = power.abs();
+                    let (radial, alpha, roundcoeff) = if workpower < 2.0 {
+                        workpower *= std::f64::consts::PI;
+                        (true, 0.0, 0.0)
+                    } else {
+                        let alpha = std::f64::consts::TAU / workpower;
+                        let roundcoeff =
+                            roundstr / crate::fast_sin::sin(alpha / 2.0) / workpower * 2.0;
+                        (false, alpha, roundcoeff)
+                    };
+                    if !workradius.is_finite()
+                        || !workpower.is_finite()
+                        || !alpha.is_finite()
+                        || !roundcoeff.is_finite()
+                    {
+                        return Err("post_smartcrop derived parameters must be finite".into());
                     }
+                    VariationKind::PostSmartCrop(PostSmartCrop {
+                        mode,
+                        radial,
+                        workradius,
+                        workpower,
+                        alpha,
+                        roundcoeff,
+                        roundstr,
+                        roundwidth,
+                        distortion,
+                        edge,
+                        scatter,
+                        offset,
+                        cropmode,
+                        static_mode,
+                    })
                 }
                 "post_point_crop" => VariationKind::PostPointCrop {
                     offset: [
@@ -7550,11 +7820,12 @@ fn read_layer_inner(
                     | VariationKind::PreCurl { .. }
                     | VariationKind::PreSpherical
                     | VariationKind::PreZScale
+                    | VariationKind::PreZTranslate
                     | VariationKind::PreAuger { .. }
                     | VariationKind::Crop { post: false, .. } => -1,
                     VariationKind::Crop { post: true, .. }
                     | VariationKind::Flatten
-                    | VariationKind::PostSmartCrop { .. }
+                    | VariationKind::PostSmartCrop(_)
                     | VariationKind::PostPointCrop { .. }
                     | VariationKind::PostCircleCrop { .. }
                     | VariationKind::PostMirror { .. }
@@ -7679,6 +7950,9 @@ fn read_layer_inner(
                     (_, Some(priority)) if priority == native => {}
                     _ => return Err(format!("unsupported {name} priority override")),
                 }
+            }
+            if variations.len() >= 128 {
+                return Err("transform exceeds maximum supported variation count".into());
             }
             variations.push(Variation {
                 kind,

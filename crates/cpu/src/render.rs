@@ -544,6 +544,7 @@ struct VariationState {
     truchet_ae: Vec<(usize, [f64; 4])>,
     subflames: Vec<(usize, SubFlameState)>,
     point_crop_previous: Vec<(usize, [f64; 4])>,
+    smart_crop_previous: Vec<(usize, [f64; 4])>,
     abort_error: Option<&'static str>,
 }
 
@@ -844,6 +845,9 @@ impl VariationState {
                 VariationKind::PostPointCrop { .. } => {
                     state.point_crop_previous.push((index, [0.0; 4]));
                 }
+                VariationKind::PostSmartCrop(_) => {
+                    state.smart_crop_previous.push((index, [0.0; 4]));
+                }
                 VariationKind::PreBlur3D => state.pre_blur3d.push((index, BlurState::new(rng))),
                 VariationKind::PostPointSymmetry { order, .. } => {
                     let order = order.max(1);
@@ -1009,6 +1013,11 @@ impl VariationState {
                 }
                 VariationKind::TruchetAE(_) if fresh_subflame => {
                     if let Some(st) = slot_get_mut(&mut self.truchet_ae, index) {
+                        *st = [0.0; 4];
+                    }
+                }
+                VariationKind::PostSmartCrop(_) => {
+                    if let Some(st) = slot_get_mut(&mut self.smart_crop_previous, index) {
                         *st = [0.0; 4];
                     }
                 }
@@ -6070,7 +6079,8 @@ fn ordinary_dof_and_ecollide_wedge_epispiral_pin_java_bits_and_guards() {
             "size=\"",
             "cam_dof=\"0.3\" cam_dof_shape=\"NBLUR\" cam_dof_param2=\"1025\" size=\"",
         ),
-        base_tr.replace("size=\"", "de_filter_radius=\"1.0\" size=\""),
+        base_tr.replace("size=\"", "de_filter_radius=\"NaN\" size=\""),
+        base_tr.replace("size=\"", "de_radius=\"1.0\" size=\""),
         base_tr.replace("linear3D=\"0.75\"", "linear3D=\"0.75\" eCollide_num=\"3\""),
         base_tr.replace("linear3D=\"0.75\"", "eCollide='0.5'"),
         base_tr.replace("linear3D=\"0.75\"", "eCollide=\"&#48;.5\""),
@@ -6104,6 +6114,220 @@ fn ordinary_dof_and_ecollide_wedge_epispiral_pin_java_bits_and_guards() {
         base_tr.replace(
             "linear3D=\"0.75\"",
             "wfield_type=\"VALUE_NOISE\" epispiral=\"0.5\"",
+        ),
+    ] {
+        assert!(crate::scene::parse(&bad).is_err(), "expected err: {bad}");
+    }
+}
+
+#[test]
+fn pr3_legacy_attrs_post_smartcrop_and_ztrio_pin_java_bits_and_guards() {
+    let make_pt = |x, y, z, color| Point {
+        x,
+        y,
+        z,
+        color,
+        palette_color: None,
+        material: 0.0,
+        color_mods: [0.0; 4],
+        hidden: false,
+    };
+
+    let base_tr = include_str!("../../../fixtures/translation-only.flame");
+    let parse_first_xf = |attrs: &str| {
+        let xml = base_tr.replacen("linear3D=\"0.75\" bubble=\"0.25\"", attrs, 1);
+        let mut sc = crate::scene::parse(&xml).unwrap_or_else(|e| panic!("parse {attrs}: {e}"));
+        let mut xf = sc.layers.remove(0).transforms.remove(0);
+        let id = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        xf.affine = id;
+        xf.affine_yz_zx = [id, id];
+        xf.post = [id, id, id];
+        xf.color = 0.0;
+        xf.symmetry = 1.0;
+        xf
+    };
+
+    // 1. Pinned Java 9.20 (Temurin 8u512-b09) reference bits for parsed pre_ztranslate, zcone, zscale.
+    {
+        let mut rng = Marsaglia::seeded(12345);
+        let xf = parse_first_xf("pre_ztranslate=\"-0.65\" zcone=\"0.85\" zscale=\"-1.3\"");
+        let mut st = VariationState::new(&xf, &mut rng);
+        let mut p = make_pt(-0.75, 1.25, 0.4, 0.3);
+        p.apply(&xf, &mut rng, &mut st, false);
+        assert_eq!(p.z.to_bits(), 0x3ff90675e53f17e3_u64);
+        assert_eq!(rng.next().to_bits(), 0x3fd44f67e3a89ed0_u64);
+    }
+
+    // 2. Pinned Java 9.20 bits for parsed post_smartcrop polygon mode (roundstr, roundwidth, distortion, edge, scatter, offset)
+    //    plus the java_log::log vs fast_pow::log distinguishing case ((2, 8, 0.4), power=5, distortion=1.3).
+    {
+        let mut rng = Marsaglia::seeded(54321);
+        let xf = parse_first_xf(
+            "linear3D=\"1\" post_smartcrop=\"0.9\" post_smartcrop_power=\"5\" \
+             post_smartcrop_radius=\"0.6\" post_smartcrop_roundstr=\"0.35\" \
+             post_smartcrop_roundwidth=\"1.4\" post_smartcrop_distortion=\"1.25\" \
+             post_smartcrop_edge=\"0.15\" post_smartcrop_scatter=\"0.25\" \
+             post_smartcrop_offset=\"0.08\" post_smartcrop_cropmode=\"1\" post_smartcrop_static=\"2\"",
+        );
+        let mut st = VariationState::new(&xf, &mut rng);
+        let mut p = make_pt(1.2, -0.8, 0.5, 0.7);
+        p.apply(&xf, &mut rng, &mut st, false);
+        assert_eq!(st.abort_error, None);
+        assert_eq!(p.x.to_bits(), 0x3fe6805ddd96b733_u64);
+        assert_eq!(p.y.to_bits(), 0xbfde007d27739eed_u64);
+        assert_eq!(p.z.to_bits(), 0x3fdccccccccccccd_u64);
+        assert_eq!(rng.next().to_bits(), 0x3fcecd83093d9b06_u64);
+
+        let mut rng_log = Marsaglia::seeded(1);
+        let xf_log = parse_first_xf(
+            "linear3D=\"1\" post_smartcrop=\"1\" post_smartcrop_power=\"5\" \
+             post_smartcrop_distortion=\"1.3\"",
+        );
+        let mut st_log = VariationState::new(&xf_log, &mut rng_log);
+        let mut p_log = make_pt(2.0, 8.0, 0.4, 0.0);
+        p_log.apply(&xf_log, &mut rng_log, &mut st_log, false);
+        assert_eq!(st_log.abort_error, None);
+        assert_eq!(p_log.x.to_bits(), 0x3fd33dbf6f1a2377_u64);
+    }
+
+    // 3. Pinned Java 9.20 bits for parsed post_smartcrop cropmode=2 stateful carry,
+    //    multi-instance #1# state isolation, shared alias fallback, reinit reset, and NaN geometry abort.
+    {
+        let mut rng = Marsaglia::seeded(11223);
+        let xf = parse_first_xf(
+            "linear3D=\"1\" post_smartcrop=\"0.75\" post_smartcrop_power=\"4\" \
+             post_smartcrop_radius=\"1\" post_smartcrop_cropmode=\"2\" post_smartcrop_static=\"-1\"",
+        );
+        let mut st = VariationState::new(&xf, &mut rng);
+        let mut p1 = make_pt(0.3, 0.4, -0.2, 0.85);
+        p1.apply(&xf, &mut rng, &mut st, false);
+        assert_eq!(p1.color.to_bits(), 0x3feb333333333333_u64);
+        let mut p2 = make_pt(2.0, 1.5, 0.4, 0.2);
+        p2.apply(&xf, &mut rng, &mut st, false);
+        assert_eq!(p2.x.to_bits(), 0x3fcccccccccccccc_u64);
+        assert_eq!(p2.y.to_bits(), 0x3fd3333333333334_u64);
+        assert_eq!(p2.z.to_bits(), 0xbfc3333333333334_u64);
+        assert_eq!(p2.color.to_bits(), 0x3feb333333333333_u64);
+        // Reinit resets carry state back to zero.
+        st.reinit(&xf, &mut rng, false, &|| false);
+        let mut p3 = make_pt(2.0, 1.5, 0.4, 0.2);
+        p3.apply(&xf, &mut rng, &mut st, false);
+        assert_eq!([p3.x, p3.y, p3.z, p3.color], [0.0, 0.0, 0.0, 0.0]);
+
+        // Indexed-only post_smartcrop#1#/#2#: #1# uses its own radius=2 (inside -> stores carry),
+        // #2# inherits shared post_scrop_radius=0.5 (outside -> recalls its own isolated zero carry, not #1#'s).
+        let xf_idx = parse_first_xf(
+            "linear3D=\"1\" post_smartcrop#1#=\"1\" post_smartcrop#1#_radius=\"2\" \
+             post_smartcrop#1#_power=\"4\" post_smartcrop#1#_cropmode=\"2\" post_smartcrop#1#_static=\"-1\" \
+             post_smartcrop#2#=\"1\" post_scrop_radius=\"0.5\" post_smartcrop#2#_power=\"4\" \
+             post_smartcrop#2#_cropmode=\"2\" post_smartcrop#2#_static=\"-1\"",
+        );
+        let mut st_idx = VariationState::new(&xf_idx, &mut rng);
+        let mut pi = make_pt(0.8, 0.0, 0.1, 0.6);
+        pi.apply(&xf_idx, &mut rng, &mut st_idx, false);
+        assert_eq!(st_idx.smart_crop_previous[0].1, [0.8, 0.0, 0.1, 0.6]);
+        assert_eq!(st_idx.smart_crop_previous[1].1, [0.0, 0.0, 0.0, 0.0]);
+        assert_eq!([pi.x, pi.y, pi.z, pi.color], [0.0, 0.0, 0.0, 0.0]);
+
+        // Finite parameters producing NaN geometry (roundstr=1, roundwidth=0 on +X axis) fail closed.
+        let xf_nan = parse_first_xf(
+            "linear3D=\"1\" post_smartcrop=\"1\" post_smartcrop_power=\"4\" \
+             post_smartcrop_roundstr=\"1\" post_smartcrop_roundwidth=\"0\"",
+        );
+        let mut st_nan = VariationState::new(&xf_nan, &mut rng);
+        let mut p_nan = make_pt(1.0, 0.0, 0.0, 0.0);
+        p_nan.apply(&xf_nan, &mut rng, &mut st_nan, false);
+        assert_eq!(
+            st_nan.abort_error,
+            Some("post_smartcrop produced non-finite crop geometry")
+        );
+    }
+
+    // 4. Legacy root de_filter_radius, ordinary-then-final xform antialias_amount/radius override semantics, and fail-closed guards.
+    let with_de = base_tr.replace("size=\"", "de_filter_radius=\"7\" size=\"");
+    assert!(crate::scene::parse(&with_de).is_ok());
+
+    let with_xform_aa = base_tr.replace(
+        "linear3D=\"0.75\"",
+        "antialias_amount=\"0.75\" antialias_radius=\"0.36\" linear3D=\"0.75\"",
+    );
+    let sc_aa = crate::scene::parse(&with_xform_aa).unwrap();
+    assert_eq!(sc_aa.antialias.amount, 0.75);
+    assert_eq!(sc_aa.antialias.radius, 0.36);
+    // Finalxform placed BEFORE ordinary xform still wins in Java ordinary-then-final order.
+    let interleaved_aa = base_tr
+        .replacen(
+            "<xform ",
+            "<finalxform antialias_amount=\"0.75\" antialias_radius=\"0.36\" color=\"0\" symmetry=\"1\" linear3D=\"1\" coefs=\"1 0 0 1 0 0\"/>\n  <xform ",
+            1,
+        )
+        .replacen(
+            "linear3D=\"0.75\"",
+            "antialias_amount=\"0.4\" antialias_radius=\"0.2\" linear3D=\"0.75\"",
+            1,
+        );
+    let sc_inter = crate::scene::parse(&interleaved_aa).unwrap();
+    assert_eq!(sc_inter.antialias.amount, 0.75);
+    assert_eq!(sc_inter.antialias.radius, 0.36);
+
+    let with_zero_aa = base_tr.replace(
+        "linear3D=\"0.75\"",
+        "antialias_amount=\"0\" antialias_radius=\"-0.5\" linear3D=\"0.75\"",
+    );
+    let sc_zero = crate::scene::parse(&with_zero_aa).unwrap();
+    assert_eq!(sc_zero.antialias.amount, 0.25);
+    assert_eq!(sc_zero.antialias.radius, 0.5);
+
+    for bad in [
+        base_tr.replace("size=\"", "de_filter_radius='7' size=\""),
+        base_tr.replace("size=\"", "de_filter_radius=\"NaN\" size=\""),
+        base_tr.replace("size=\"", "de_filter_radius=\"7\" size='160 120' name='x' ignore=\""),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "antialias_amount='0.75' linear3D=\"0.75\"",
+        ),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "antialias_radius=\"NaN\" linear3D=\"0.75\"",
+        ),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.75\" post_scrop_power=\"5\"",
+        ),
+        base_tr.replace("linear3D=\"0.75\"", "linear3D=\"0.5\" post_smartcrop='1'"),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "linear3D='0.75' zcone=\"0.5\" bubble=\"0.25\"",
+        ),
+        base_tr
+            .replacen("<xform ", "<xform\t", 1)
+            .replacen("linear3D=\"0.75\"", "zcone=\"0.5\"", 1),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.5\" post_smartcrop=\"1\" post_smartcrop_power=\"10\" post_smartcrop_roundstr=\"1e308\"",
+        ),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.5\" post_smartcrop=\"1\" post_smartcrop_fx_priority=\"0\"",
+        ),
+        base_tr.replace("linear3D=\"0.75\"", "zcone='0.5'"),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.5\" zcone=\"0.5\" zcone_fx_priority=\"1\"",
+        ),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "wfield_type=\"VALUE_NOISE\" zcone=\"0.5\"",
+        ),
+        base_tr.replace("linear3D=\"0.75\"", "zscale='0.5'"),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.5\" zscale=\"0.5\" zscale_fx_priority=\"1\"",
+        ),
+        base_tr.replace("linear3D=\"0.75\"", "pre_ztranslate='0.5'"),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.5\" pre_ztranslate=\"0.5\" pre_ztranslate_fx_priority=\"0\"",
         ),
     ] {
         assert!(crate::scene::parse(&bad).is_err(), "expected err: {bad}");
@@ -6973,6 +7197,7 @@ impl Point {
                     }
                 }
                 VariationKind::PreZScale => az *= v.amount,
+                VariationKind::PreZTranslate => az += v.amount,
                 VariationKind::PreAuger {
                     freq,
                     weight,
@@ -7120,12 +7345,13 @@ impl Point {
                 | VariationKind::PreCurl { .. }
                 | VariationKind::PreSpherical
                 | VariationKind::PreZScale
+                | VariationKind::PreZTranslate
                 | VariationKind::PreAuger { .. }
                 | VariationKind::Crop { .. }
                 | VariationKind::Flatten
                 | VariationKind::PrePostCirclize { .. }
                 | VariationKind::PrePostMobius { .. }
-                | VariationKind::PostSmartCrop { .. }
+                | VariationKind::PostSmartCrop(_)
                 | VariationKind::PostPointCrop { .. }
                 | VariationKind::PostCircleCrop { .. }
                 | VariationKind::PostMirror { .. }
@@ -7573,6 +7799,12 @@ impl Point {
                             z += amount * az;
                         }
                     }
+                }
+                VariationKind::ZCone => {
+                    z += amount * crate::fast_sqrt::sqrt(ax * ax + ay * ay);
+                }
+                VariationKind::ZScale => {
+                    z += amount * az;
                 }
                 VariationKind::Affine3D(ref affine) => {
                     let [u, v, w] = affine3d([ax, ay, az], affine, amount);
@@ -9187,22 +9419,151 @@ impl Point {
                         [x, y] = [scale * (ur * vr + ui * vi), scale * (ui * vr - ur * vi)];
                     }
                 }
-                VariationKind::PostSmartCrop {
-                    radius,
-                    crop_outside,
-                } => {
-                    let rad = crate::fast_sqrt::sqrt(x * x + y * y);
-                    if (rad > radius) == crop_outside {
-                        let angle = crate::fast_atan::atan2(y, x);
-                        // Java still draws when scatter is zero.
-                        rng.next();
-                        x = v.amount * radius * crate::fast_sin::cos(angle);
-                        y = v.amount * radius * crate::fast_sin::sin(angle);
+                VariationKind::PostSmartCrop(sc) => {
+                    let (xi, yi, zi) = if sc.static_mode == 2 {
+                        (x, y, z)
                     } else {
-                        x *= v.amount;
-                        y *= v.amount;
+                        (ax, ay, az)
+                    };
+                    let ang = crate::fast_atan::atan2(yi, xi);
+                    let rad = crate::fast_sqrt::sqrt(xi * xi + yi * yi);
+                    if sc.radial {
+                        let edge = sc.edge * (rng.next() - 0.5);
+                        let mut xang = ang / std::f64::consts::TAU + 1.0 + edge;
+                        xang = (xang - f64::from(xang as i32)) * std::f64::consts::TAU;
+                        if !rad.is_finite()
+                            || !ang.is_finite()
+                            || !edge.is_finite()
+                            || !xang.is_finite()
+                        {
+                            variation_state.abort_error =
+                                Some("post_smartcrop produced non-finite crop geometry");
+                            return;
+                        }
+                        if (xang > sc.workpower) == sc.mode {
+                            if sc.cropmode == 2 {
+                                let prev = *slot_get(&variation_state.smart_crop_previous, index)
+                                    .expect("initialized post_smartcrop state");
+                                if sc.static_mode == 2 || sc.static_mode == -1 {
+                                    [x, y, z, color] = prev;
+                                } else {
+                                    x += prev[0];
+                                    y += prev[1];
+                                    z += prev[2];
+                                    color = prev[3];
+                                }
+                            } else {
+                                let a = if ((rng.next() * 2.0) as i32) > 0 {
+                                    sc.workpower
+                                        + (rng.next() * sc.scatter + sc.offset + edge)
+                                            * std::f64::consts::PI
+                                } else {
+                                    -(rng.next() * sc.scatter + sc.offset + edge)
+                                        * std::f64::consts::PI
+                                };
+                                let s = crate::fast_sin::sin(a);
+                                let c = crate::fast_sin::cos(a);
+                                if sc.static_mode == 2 || sc.static_mode == -1 {
+                                    x = v.amount * rad * c;
+                                    y = v.amount * rad * s;
+                                    z = v.amount * zi;
+                                } else {
+                                    x += v.amount * rad * c;
+                                    y += v.amount * rad * s;
+                                    z += v.amount * zi;
+                                }
+                            }
+                        }
+                    } else {
+                        let coeff = if sc.distortion == 0.0 {
+                            1.0
+                        } else {
+                            let mut xang = (ang + std::f64::consts::PI) / sc.alpha;
+                            xang -= f64::from(xang as i32);
+                            if xang >= 0.5 {
+                                xang = 1.0 - xang;
+                            }
+                            let mut c_val = 1.0 / crate::fast_sin::cos(xang * sc.alpha);
+                            if sc.roundstr != 0.0 {
+                                let wwidth = (if sc.roundwidth != 1.0 {
+                                    crate::fast_pow::exp(
+                                        crate::java_log::log(xang * 2.0) * sc.roundwidth,
+                                    )
+                                } else {
+                                    xang * 2.0
+                                }) * sc.roundcoeff;
+                                c_val = ((1.0 - wwidth) * c_val + wwidth).abs();
+                            }
+                            if sc.distortion != 1.0 {
+                                c_val = crate::fast_pow::exp(
+                                    crate::java_log::log(c_val) * sc.distortion,
+                                );
+                            }
+                            c_val
+                        };
+                        let xr = coeff
+                            * if sc.edge != 0.0 {
+                                sc.workradius + sc.edge * (rng.next() - 0.5)
+                            } else {
+                                sc.workradius
+                            };
+                        if !rad.is_finite()
+                            || !ang.is_finite()
+                            || !coeff.is_finite()
+                            || !xr.is_finite()
+                        {
+                            variation_state.abort_error =
+                                Some("post_smartcrop produced non-finite crop geometry");
+                            return;
+                        }
+                        if (rad > xr) == sc.mode {
+                            if sc.cropmode == 2 {
+                                let prev = *slot_get(&variation_state.smart_crop_previous, index)
+                                    .expect("initialized post_smartcrop state");
+                                if sc.static_mode == 2 || sc.static_mode == -1 {
+                                    [x, y, z, color] = prev;
+                                } else {
+                                    x += prev[0];
+                                    y += prev[1];
+                                    z += prev[2];
+                                    color = prev[3];
+                                }
+                            } else {
+                                let rdc = if sc.cropmode > 0 { 1.0 } else { 0.0 } * xr
+                                    + coeff * (rng.next() * sc.scatter + sc.offset);
+                                let s = crate::fast_sin::sin(ang);
+                                let c = crate::fast_sin::cos(ang);
+                                if sc.static_mode == 2 || sc.static_mode == -1 {
+                                    x = v.amount * rdc * c;
+                                    y = v.amount * rdc * s;
+                                    z = v.amount * zi;
+                                } else {
+                                    x += v.amount * rdc * c;
+                                    y += v.amount * rdc * s;
+                                    z += v.amount * zi;
+                                }
+                            }
+                        } else {
+                            let prev =
+                                slot_get_mut(&mut variation_state.smart_crop_previous, index)
+                                    .expect("initialized post_smartcrop state");
+                            prev[0] = v.amount * xi;
+                            prev[1] = v.amount * yi;
+                            prev[2] = v.amount * zi;
+                            if sc.cropmode == 2 {
+                                prev[3] = color;
+                            }
+                            if sc.static_mode > 0 {
+                                x = prev[0];
+                                y = prev[1];
+                                z = prev[2];
+                            } else {
+                                x += prev[0];
+                                y += prev[1];
+                                z += prev[2];
+                            }
+                        }
                     }
-                    z *= v.amount;
                 }
                 VariationKind::PostInflateZ => {
                     let angle = crate::fast_atan::atan2(y, x);
