@@ -2,7 +2,10 @@
 
 // Temurin 8's x86-64 Math.log uses the x87 logarithm, not the ODK
 // implementation used by its variation power functions.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
 pub(crate) fn log(x: f64) -> f64 {
     if x == 0.0 {
         return f64::NEG_INFINITY;
@@ -39,7 +42,10 @@ pub(crate) fn log(x: f64) -> f64 {
 }
 
 // Keep the existing preview behavior outside the verified oracle platform.
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+)))]
 pub(crate) use crate::fast_pow::log;
 
 // Temurin 8's x86-64 Math.log10 uses x87 fldlg2 + fyl2x, which differs by 1 ULP
@@ -47,7 +53,10 @@ pub(crate) use crate::fast_pow::log;
 // Non-negative finite inputs match Temurin 8u512 bit-for-bit; NaN payloads
 // follow `java_log::log` (canonical quiet NaN).
 #[allow(dead_code)]
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
 pub(crate) fn log10(x: f64) -> f64 {
     if x == 0.0 {
         return f64::NEG_INFINITY;
@@ -84,14 +93,17 @@ pub(crate) fn log10(x: f64) -> f64 {
 }
 
 #[allow(dead_code)]
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+)))]
 pub(crate) fn log10(x: f64) -> f64 {
     x.log10()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::log10;
+    use super::{log, log10};
 
     #[test]
     fn log10_handles_special_values_and_matches_temurin_bits() {
@@ -103,8 +115,12 @@ mod tests {
         assert_eq!(log10(1.0).to_bits(), 0.0_f64.to_bits());
         assert_eq!(log10(10.0).to_bits(), 1.0_f64.to_bits());
 
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        #[cfg(all(
+            any(target_os = "linux", target_os = "windows"),
+            target_arch = "x86_64"
+        ))]
         {
+            assert_eq!(log(1.0625).to_bits(), 0x3faf_0a30_c011_62a6_u64);
             // Inputs where Temurin 8 Math.log10 (x87 fldlg2+fyl2x) differs by 1 ULP from StrictMath/libm.
             for (input_bits, temurin_bits) in [
                 (0x3ff1_1967_9290_9c56_u64, 0x3f9d_8c9f_0aa9_ad09_u64),

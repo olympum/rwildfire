@@ -716,10 +716,15 @@ fn inactive_dof_configuration_requires_valid_inactive_settings() {
         assert!(matches!(parse(&invalid), Err(message) if message.contains(expected)));
     }
     for strength in ["0.2", "-0.2"] {
-        let active = fixture.replace("cam_dof=\"0\"", &format!("cam_dof=\"{strength}\""));
+        let active_nondet = fixture.replace("cam_dof=\"0\"", &format!("cam_dof=\"{strength}\""));
         assert!(
-            matches!(parse(&active), Err(message) if message == "active camera depth of field is unsupported")
+            matches!(parse(&active_nondet), Err(message) if message == "unsupported non-deterministic cam_dof_fade")
         );
+        for fade in ["0", "1"] {
+            let active_det =
+                active_nondet.replace("cam_dof_fade=\"0.7\"", &format!("cam_dof_fade=\"{fade}\""));
+            assert!(parse(&active_det).is_ok(), "active DOF fade={fade}");
+        }
     }
 }
 
