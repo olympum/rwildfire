@@ -1,7 +1,9 @@
 """Check repeatability through the pinned production Java CPU renderer."""
 
 import argparse
+import collections
 import concurrent.futures
+import signal
 import threading
 import json
 import math
@@ -24,6 +26,93 @@ WIDTH, HEIGHT, QUALITY, SEED = 160, 120, 20, 741103597
 AA_AMOUNT, AA_RADIUS = 0.25, 0.5
 SCENES = ("TINA0010", "TINA0012")
 
+
+class _SubprocessTracker:
+    """Track active child processes so pool abort or Ctrl-C terminates and reaps them promptly."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._procs = set()
+        self._aborted = False
+
+    def run(self, args, *, cwd=None, check=False, timeout=None,
+            stdout=None, stderr=None, capture_output=False, text=False):
+        if capture_output:
+            stdout = subprocess.PIPE
+            stderr = subprocess.PIPE
+        kwargs = {"cwd": cwd, "stdout": stdout, "stderr": stderr, "text": text}
+        if os.name == "posix":
+            kwargs["start_new_session"] = True
+        with self._lock:
+            if self._aborted:
+                raise oracle.OracleError("execution aborted")
+            proc = subprocess.Popen(args, **kwargs)
+            self._procs.add(proc)
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self._kill_proc(proc)
+            proc.communicate()
+            raise
+        except BaseException:
+            self._kill_proc(proc)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            raise
+        finally:
+            with self._lock:
+                self._procs.discard(proc)
+        res = subprocess.CompletedProcess(args, proc.returncode, out, err)
+        if check and res.returncode != 0:
+            raise subprocess.CalledProcessError(res.returncode, args, output=out, stderr=err)
+        return res
+
+    @staticmethod
+    def _kill_proc(proc):
+        if proc.poll() is not None:
+            return
+        try:
+            if os.name == "posix":
+                os.killpg(proc.pid, signal.SIGTERM)
+            else:
+                proc.terminate()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=1.0)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            if os.name == "posix":
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except OSError:
+            pass
+
+    def abort_all(self):
+        with self._lock:
+            self._aborted = True
+            procs = list(self._procs)
+        for proc in procs:
+            self._kill_proc(proc)
+        for proc in procs:
+            try:
+                proc.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+
+_TRACKER = _SubprocessTracker()
+
+
+def _run_cmd(*args, **kwargs):
+    return _TRACKER.run(*args, **kwargs)
+
+
 def _worker_count():
     raw = os.environ.get("RWILDFIRE_PARITY_JOBS")
     if raw:
@@ -31,8 +120,8 @@ def _worker_count():
     return max(1, min(4, os.cpu_count() or 2))
 
 
-def _run_pool(tasks, workers):
-    """Execute callables concurrently, reporting the first failure promptly and cancelling queued work."""
+def _run_pool(tasks, workers, *, on_abort=None):
+    """Execute callables concurrently, terminating active children promptly on failure or interrupt."""
     results = {}
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
     try:
@@ -40,22 +129,281 @@ def _run_pool(tasks, workers):
         for fut in concurrent.futures.as_completed(fut_to_key):
             results[fut_to_key[fut]] = fut.result()
     except BaseException:
+        _TRACKER.abort_all()
+        if on_abort is not None:
+            on_abort()
         pool.shutdown(wait=True, cancel_futures=True)
         raise
     pool.shutdown(wait=True)
     return results
 
 
-def _build_rust_examples(work, *, include_replay=True):
+class _JavaProbeWorker:
+    """Persistent WholeRenderProbe --server JVM with its own isolated user.home and stderr log."""
+
+    def __init__(self, java, runtime_cp, home_dir, log_path):
+        self.home_dir = home_dir
+        self.log_path = log_path
+        self.alive = True
+        self._log_file = log_path.open("wb")
+        popen_kwargs = {
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": self._log_file,
+            "cwd": oracle.ROOT,
+            "text": True,
+            "encoding": "utf-8",
+            "bufsize": 1,
+        }
+        if os.name == "posix":
+            popen_kwargs["start_new_session"] = True
+        try:
+            self._proc = subprocess.Popen(
+                [java, "-Djava.awt.headless=true", f"-Duser.home={home_dir}",
+                 "-cp", runtime_cp, "WholeRenderProbe", "--server"],
+                **popen_kwargs,
+            )
+        except BaseException:
+            self._log_file.close()
+            raise
+
+    def _kill_proc(self):
+        try:
+            if os.name == "posix":
+                os.killpg(self._proc.pid, signal.SIGKILL)
+            else:
+                self._proc.kill()
+        except OSError:
+            pass
+
+    def _log_tail(self):
+        try:
+            self._log_file.flush()
+            lines = self.log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            return " | ".join(lines[-8:])
+        except OSError:
+            return ""
+
+    def run(self, args, *, timeout=120):
+        payload = "\t".join(args) + "\n"
+        done_lock = threading.Lock()
+        done = False
+        timed_out = False
+
+        def _on_timeout():
+            nonlocal timed_out
+            with done_lock:
+                if done:
+                    return
+                timed_out = True
+                self.alive = False
+                self._kill_proc()
+
+        timer = threading.Timer(timeout, _on_timeout)
+        timer.start()
+        try:
+            self._proc.stdin.write(payload)
+            self._proc.stdin.flush()
+            reply = self._proc.stdout.readline()
+        except (OSError, UnicodeDecodeError) as exc:
+            self.alive = False
+            raise oracle.OracleError(f"WholeRenderProbe server I/O error: {exc} ({self._log_tail()})") from exc
+        finally:
+            with done_lock:
+                done = True
+            timer.cancel()
+
+        if timed_out:
+            self.alive = False
+            raise oracle.OracleError(f"WholeRenderProbe server timed out after {timeout}s ({self._log_tail()})")
+        if not reply:
+            self.alive = False
+            rc = self._proc.poll()
+            raise oracle.OracleError(f"WholeRenderProbe server exited unexpectedly (rc={rc}): {self._log_tail()}")
+        if not reply.endswith("\n"):
+            self.alive = False
+            rc = self._proc.poll()
+            raise oracle.OracleError(
+                f"WholeRenderProbe server truncated response {reply!r} (rc={rc}): {self._log_tail()}"
+            )
+        status = reply.rstrip("\r\n")
+        if status == "OK":
+            return
+        if status.startswith("ERR\t"):
+            self.alive = False
+            raise oracle.OracleError(f"WholeRenderProbe failed: {status[4:]} ({self._log_tail()})")
+        self.alive = False
+        raise oracle.OracleError(f"WholeRenderProbe server protocol error: {status!r} ({self._log_tail()})")
+
+    def close(self, *, check_clean_exit=False):
+        was_alive = self.alive
+        self.alive = False
+        rc = None
+        try:
+            if self._proc.stdin and not self._proc.stdin.closed:
+                self._proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            rc = self._proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self._kill_proc()
+            try:
+                rc = self._proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        finally:
+            try:
+                if self._proc.stdout and not self._proc.stdout.closed:
+                    self._proc.stdout.close()
+            except OSError:
+                pass
+            tail = self._log_tail() if (check_clean_exit and was_alive and rc != 0) else ""
+            try:
+                self._log_file.close()
+            except OSError:
+                pass
+        if check_clean_exit and was_alive and rc != 0:
+            raise oracle.OracleError(f"WholeRenderProbe server exited with status {rc} on teardown ({tail})")
+
+
+class _JavaProbePool:
+    """Paired pools ('a' and 'b') of persistent WholeRenderProbe --server JVMs.
+
+    Every A/B repeat comparison routes 'a' to pool 'a' and 'b' to pool 'b', guaranteeing
+    that repeatability checks always compare two independent OS JVM processes with separate
+    isolated user.home directories while eliminating repeated JVM cold-start overhead.
+    """
+
+    def __init__(self, java, runtime_cp, work, max_per_slot):
+        self.java = java
+        self.runtime_cp = runtime_cp
+        self.work = work
+        self.max_per_slot = max(1, max_per_slot)
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._idle = {"a": collections.deque(), "b": collections.deque()}
+        self._spawned = {"a": 0, "b": 0}
+        self._seq = {"a": 0, "b": 0}
+        self._workers = []
+        self._single_seq = 0
+        self._closed = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close(check_clean_exit=(exc_type is None))
+
+    def _acquire(self, slot):
+        spawn_idx = None
+        with self._cond:
+            while True:
+                if self._closed:
+                    raise oracle.OracleError("WholeRenderProbe pool is closed")
+                if self._idle[slot]:
+                    return self._idle[slot].popleft()
+                if self._spawned[slot] < self.max_per_slot:
+                    self._spawned[slot] += 1
+                    self._seq[slot] += 1
+                    spawn_idx = self._seq[slot]
+                    break
+                self._cond.wait()
+        home = self.work / f"jvm-server-{slot}-{spawn_idx}.home"
+        home.mkdir()
+        log_path = self.work / f"jvm-server-{slot}-{spawn_idx}.err"
+        try:
+            worker = _JavaProbeWorker(self.java, self.runtime_cp, home, log_path)
+        except BaseException:
+            with self._cond:
+                self._spawned[slot] -= 1
+                self._cond.notify_all()
+            raise
+        with self._cond:
+            if self._closed:
+                self._spawned[slot] -= 1
+                self._cond.notify_all()
+                worker.close()
+                raise oracle.OracleError("WholeRenderProbe pool is closed")
+            self._workers.append(worker)
+        return worker
+
+    def run_single(self, args, *, timeout=120, cwd=None):
+        with self._lock:
+            self._single_seq += 1
+            seq = self._single_seq
+        home = self.work / f"jvm-single-{seq}.home"
+        home.mkdir()
+        log_path = self.work / f"jvm-single-{seq}.log"
+        with log_path.open("wb") as log:
+            res = _run_cmd(
+                [self.java, "-Djava.awt.headless=true", f"-Duser.home={home}",
+                 "-cp", self.runtime_cp, "WholeRenderProbe", *args],
+                cwd=cwd or oracle.ROOT,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                timeout=timeout,
+            )
+        if res.returncode != 0:
+            tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-8:]
+            raise oracle.OracleError(f"WholeRenderProbe failed ({res.returncode}): {' | '.join(tail)}")
+
+    def run(self, args, *, slot="a", timeout=120, cwd=None):
+        if slot not in ("a", "b"):
+            raise ValueError(f"invalid JVM pool slot: {slot!r}")
+        str_args = [str(a) for a in args]
+        if cwd is not None or any(any(ch in a for ch in "\t\r\n") for a in str_args):
+            self.run_single(str_args, timeout=timeout, cwd=cwd)
+            return
+        worker = self._acquire(slot)
+        try:
+            worker.run(str_args, timeout=timeout)
+        finally:
+            retire = False
+            with self._cond:
+                if worker.alive and not self._closed:
+                    self._idle[slot].append(worker)
+                else:
+                    self._spawned[slot] -= 1
+                    retire = True
+                self._cond.notify_all()
+            if retire:
+                worker.close()
+
+    def close(self, *, check_clean_exit=False):
+        with self._cond:
+            self._closed = True
+            workers = list(self._workers)
+            self._workers.clear()
+            self._idle["a"].clear()
+            self._idle["b"].clear()
+            self._cond.notify_all()
+        first_err = None
+        for worker in workers:
+            try:
+                worker.close(check_clean_exit=check_clean_exit)
+            except BaseException as exc:
+                if first_err is None:
+                    first_err = exc
+        if first_err is not None:
+            raise first_err
+
+
+def _build_rust_examples(work, *, include_solid=True):
     examples = ["capture_whole_render"]
-    if include_replay:
-        examples.append("replay_solid_pixels")
+    if include_solid:
+        examples.extend([
+            "replay_solid_pixels",
+            "check_direct_solid_geometry",
+            "replay_java_solid_batches",
+            "check_java_solid_shading",
+        ])
     cmd = ["cargo", "build", "--locked", "--release", "--message-format=json-render-diagnostics",
            "-p", "rwildfire-cpu"]
     for ex in examples:
         cmd.extend(["--example", ex])
-    proc = subprocess.run(cmd, cwd=oracle.ROOT, check=True, timeout=300,
-                          capture_output=True, text=True)
+    proc = _run_cmd(cmd, cwd=oracle.ROOT, check=True, timeout=600,
+                    capture_output=True, text=True)
     found = {}
     for line in proc.stdout.splitlines():
         if not line.startswith("{"):
@@ -75,7 +423,7 @@ def _build_rust_examples(work, *, include_replay=True):
         dst = bin_dir / src.name
         shutil.copy2(src, dst)
         copied[name] = dst
-    return copied["capture_whole_render"], copied.get("replay_solid_pixels")
+    return copied
 
 
 def read_capture(prefix, quality, layers=1, oversample=1, radius=1, channels=3, *, hits_per_sample=1, expected_border=None):
@@ -125,7 +473,7 @@ def write_backdrop(path, width, height, rgba=False):
                      + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
-def check_background_cellular(java, runtime_cp, work, capture_bin, *, spacefold=False):
+def check_background_cellular(probe_pool, work, capture_bin, *, spacefold=False):
     text = (oracle.ROOT / "fixtures/background-swirl.flame").read_text(encoding="utf-8")
     anchor = ' waves22_fx_priority="-1"'
     if text.count(anchor) != 1:
@@ -147,11 +495,7 @@ def check_background_cellular(java, runtime_cp, work, capture_bin, *, spacefold=
         scene = work / f"{name}-{tag}.flame"
         scene.write_text(text.replace(anchor, anchor + fields) if tag != "unweighted" else text, encoding="utf-8")
         prefix = scene.with_suffix("")
-        home = prefix.with_suffix(".home")
-        home.mkdir()
-        subprocess.run([java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", runtime_cp,
-                        "WholeRenderProbe", str(scene), str(prefix), *args],
-                       cwd=oracle.ROOT, check=True, timeout=120, capture_output=True)
+        probe_pool.run([str(scene), str(prefix), *args], slot="b" if tag == "b" else "a")
         captures[tag] = read_capture(prefix, QUALITY, oversample=2, channels=4)
     prefix = work / f"{name}-rust"
     subprocess.run([str(capture_bin), str(work / f"{name}-a.flame"), str(prefix), *args],
@@ -201,7 +545,7 @@ def check_null_chaos(java, runtime_cp, work, capture_bin, *, layered=False):
 
 
 
-def check_ordinary_generalization(java, runtime_cp, work, capture_bin):
+def check_ordinary_generalization(probe_pool, work, capture_bin):
     """Verify ordinary-flame mod_*, subflame_wf, enforced fx_priority="1", and lifted solid variations."""
     base_wl = (oracle.ROOT / "fixtures/white-level.flame").read_text(encoding="utf-8")
     base_tr = (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8")
@@ -213,18 +557,7 @@ def check_ordinary_generalization(java, runtime_cp, work, capture_bin):
         j_caps = []
         for rep in ("a", "b"):
             pref = work / f"ord-gen-{tag}-{rep}"
-            home = pref.with_suffix(".home")
-            home.mkdir()
-            log_path = pref.with_suffix(".log")
-            with log_path.open("wb") as log:
-                res = subprocess.run(
-                    [java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", runtime_cp,
-                     "WholeRenderProbe", str(scene), str(pref), *args],
-                    cwd=oracle.ROOT, stdout=log, stderr=subprocess.STDOUT, timeout=120,
-                )
-            if res.returncode != 0:
-                tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-8:]
-                raise oracle.OracleError(f"ord-gen {tag}-{rep} Java failed ({res.returncode}): {' | '.join(tail)}")
+            probe_pool.run([str(scene), str(pref), *args], slot=rep)
             j_caps.append(read_capture(pref, QUALITY, oversample=oversample, radius=radius))
         compare(j_caps[0], j_caps[1], f"ord-gen {tag} Java repeat")
         rpref = work / f"ord-gen-{tag}-rust"
@@ -351,7 +684,7 @@ def check_ordinary_generalization(java, runtime_cp, work, capture_bin):
     }
 
 
-def check_indexed_and_nblur(java, runtime_cp, work, capture_bin):
+def check_indexed_and_nblur(probe_pool, work, capture_bin):
     """Verify multi-instance #N# indexed variations (ordinary & solid) and full nBlur parity."""
     base_tr = (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8")
     base_solid = (oracle.ROOT / "fixtures/solid-waves22.flame").read_text(encoding="utf-8")
@@ -364,18 +697,7 @@ def check_indexed_and_nblur(java, runtime_cp, work, capture_bin):
         j_caps = []
         for rep in ("a", "b"):
             pref = work / f"idx-nblur-{tag}-{rep}"
-            home = pref.with_suffix(".home")
-            home.mkdir()
-            log_path = pref.with_suffix(".log")
-            with log_path.open("wb") as log:
-                res = subprocess.run(
-                    [java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", runtime_cp,
-                     "WholeRenderProbe", str(scene), str(pref), *args],
-                    cwd=oracle.ROOT, stdout=log, stderr=subprocess.STDOUT, timeout=120,
-                )
-            if res.returncode != 0:
-                tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-8:]
-                raise oracle.OracleError(f"idx-nblur {tag}-{rep} Java failed ({res.returncode}): {' | '.join(tail)}")
+            probe_pool.run([str(scene), str(pref), *args], slot=rep)
             j_caps.append(read_capture(pref, QUALITY, oversample=3, radius=0))
         compare(j_caps[0], j_caps[1], f"idx-nblur {tag} Java repeat")
         rpref = work / f"idx-nblur-{tag}-rust"
@@ -391,18 +713,7 @@ def check_indexed_and_nblur(java, runtime_cp, work, capture_bin):
         j_caps = []
         for rep in ("a", "b"):
             pref = work / f"idx-nblur-solid-{tag}-{rep}"
-            home = pref.with_suffix(".home")
-            home.mkdir()
-            log_path = pref.with_suffix(".log")
-            with log_path.open("wb") as log:
-                res = subprocess.run(
-                    [java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", runtime_cp,
-                     "WholeRenderProbe", str(scene), str(pref), *solid_args],
-                    cwd=oracle.ROOT, stdout=log, stderr=subprocess.STDOUT, timeout=120,
-                )
-            if res.returncode != 0:
-                tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-8:]
-                raise oracle.OracleError(f"idx-nblur solid {tag}-{rep} Java failed ({res.returncode}): {' | '.join(tail)}")
+            probe_pool.run([str(scene), str(pref), *solid_args], slot=rep)
             j_caps.append(tuple(pref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")))
         if j_caps[0] != j_caps[1]:
             raise oracle.OracleError(f"idx-nblur solid {tag}: Java did not repeat")
@@ -510,7 +821,7 @@ def check_indexed_and_nblur(java, runtime_cp, work, capture_bin):
     }
 
 
-def check_ordinary_dof_and_vars(java, runtime_cp, work, capture_bin):
+def check_ordinary_dof_and_vars(probe_pool, work, capture_bin):
     """Verify ordinary active camera DOF (legacy & new_dof across 5 shapes) and eCollide/wedge/epispiral."""
     base_tr = (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8")
     base_solid = (oracle.ROOT / "fixtures/solid-waves22.flame").read_text(encoding="utf-8")
@@ -523,18 +834,7 @@ def check_ordinary_dof_and_vars(java, runtime_cp, work, capture_bin):
         j_caps = []
         for rep in ("a", "b"):
             pref = work / f"ord-dof-{tag}-{rep}"
-            home = pref.with_suffix(".home")
-            home.mkdir()
-            log_path = pref.with_suffix(".log")
-            with log_path.open("wb") as log:
-                res = subprocess.run(
-                    [java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", runtime_cp,
-                     "WholeRenderProbe", str(scene), str(pref), *args],
-                    cwd=oracle.ROOT, stdout=log, stderr=subprocess.STDOUT, timeout=120,
-                )
-            if res.returncode != 0:
-                tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-8:]
-                raise oracle.OracleError(f"ord-dof {tag}-{rep} Java failed ({res.returncode}): {' | '.join(tail)}")
+            probe_pool.run([str(scene), str(pref), *args], slot=rep)
             j_caps.append(read_capture(pref, QUALITY, oversample=3, radius=0, hits_per_sample=hits_per_sample))
         compare(j_caps[0], j_caps[1], f"ord-dof {tag} Java repeat")
         rpref = work / f"ord-dof-{tag}-rust"
@@ -550,18 +850,7 @@ def check_ordinary_dof_and_vars(java, runtime_cp, work, capture_bin):
         j_caps = []
         for rep in ("a", "b"):
             pref = work / f"ord-dof-solid-{tag}-{rep}"
-            home = pref.with_suffix(".home")
-            home.mkdir()
-            log_path = pref.with_suffix(".log")
-            with log_path.open("wb") as log:
-                res = subprocess.run(
-                    [java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", runtime_cp,
-                     "WholeRenderProbe", str(scene), str(pref), *solid_args],
-                    cwd=oracle.ROOT, stdout=log, stderr=subprocess.STDOUT, timeout=120,
-                )
-            if res.returncode != 0:
-                tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-8:]
-                raise oracle.OracleError(f"ord-dof solid {tag}-{rep} Java failed ({res.returncode}): {' | '.join(tail)}")
+            probe_pool.run([str(scene), str(pref), *solid_args], slot=rep)
             j_caps.append(tuple(pref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")))
         if j_caps[0] != j_caps[1]:
             raise oracle.OracleError(f"ord-dof solid {tag}: Java did not repeat")
@@ -694,8 +983,13 @@ def check_ordinary_dof_and_vars(java, runtime_cp, work, capture_bin):
     }
 
 
-def check_solid(jdk, runtime_cp, work, export, capture_bin, replay_bin, workers):
+def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
     java = jdk["java"]
+    capture_bin = rust_bins["capture_whole_render"]
+    replay_bin = rust_bins["replay_solid_pixels"]
+    direct_bin = rust_bins["check_direct_solid_geometry"]
+    batches_bin = rust_bins["replay_java_solid_batches"]
+    shading_bin = rust_bins["check_java_solid_shading"]
     scene = oracle.ROOT / "fixtures/solid-waves22.flame"
     bindings = struct.Struct(">5B12d")  # Five flags, ten fields, two visibility values.
     bits = struct.Struct(">5B12Q")
@@ -705,13 +999,11 @@ def check_solid(jdk, runtime_cp, work, export, capture_bin, replay_bin, workers)
 
     def run(tag, source, expected_dims=(164, 124), expected_lights=2):
         prefix = work / f"solid-{tag}"
-        home = prefix.with_suffix(".home")
-        home.mkdir()
-        subprocess.run([
-            java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", runtime_cp,
-            "WholeRenderProbe", str(source), str(prefix), str(WIDTH), str(HEIGHT),
+        slot = "b" if (tag == "b" or tag.endswith("-b") or tag == "no-shadows-repeat") else "a"
+        probe_pool.run([
+            str(source), str(prefix), str(WIDTH), str(HEIGHT),
             str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--solid",
-        ], cwd=oracle.ROOT, check=True, timeout=120)
+        ], slot=slot)
         solid_path, rgb_path = prefix.with_suffix(".solid"), prefix.with_suffix(".rgb")
         solid, rgb = solid_path.read_bytes(), rgb_path.read_bytes()
         exp_w, exp_h = expected_dims
@@ -775,9 +1067,9 @@ def check_solid(jdk, runtime_cp, work, export, capture_bin, replay_bin, workers)
 
 
     def rust_capture(source, prefix, **kwargs):
-        return subprocess.run([str(capture_bin), str(source), str(prefix),
-                               *map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS)), "--corpus"],
-                              cwd=oracle.ROOT, timeout=120, **kwargs)
+        return _run_cmd([str(capture_bin), str(source), str(prefix),
+                         *map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS)), "--corpus"],
+                        cwd=oracle.ROOT, timeout=120, **kwargs)
 
     for source in (explicit, omitted):
         prefix = work / (source.stem + "-rust")
@@ -1142,17 +1434,14 @@ def check_solid(jdk, runtime_cp, work, export, capture_bin, replay_bin, workers)
 
         def run_scaled_java(tag, source, oversample, expected_border):
             prefix = work / f"solid-{tag}"
-            home = prefix.with_suffix(".home")
-            home.mkdir()
-            subprocess.run([
-                java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", runtime_cp,
-                "WholeRenderProbe", str(source), str(prefix), str(WIDTH), str(HEIGHT),
+            probe_pool.run([
+                str(source), str(prefix), str(WIDTH), str(HEIGHT),
                 str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--solid",
-            ], cwd=oracle.ROOT, check=True, timeout=120)
+            ], slot="b" if tag.endswith("-b") else "a")
             return read_scaled_solid(prefix, tag, oversample, expected_border)
 
         def rust_release_capture(source, prefix, **kwargs):
-            return subprocess.run([
+            return _run_cmd([
                 str(capture_bin), str(source), str(prefix),
                 *map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS)), "--corpus",
             ], cwd=oracle.ROOT, timeout=120, **kwargs)
@@ -4246,7 +4535,7 @@ def check_solid(jdk, runtime_cp, work, export, capture_bin, replay_bin, workers)
         _solid_sec_28,
         _solid_sec_29,
     ]
-    _run_pool([(i, fn) for i, fn in enumerate(_solid_sections)], workers)
+    _run_pool([(i, fn) for i, fn in enumerate(_solid_sections)], workers, on_abort=probe_pool.close)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):
@@ -4267,24 +4556,25 @@ def check_solid(jdk, runtime_cp, work, export, capture_bin, replay_bin, workers)
     batch_source = batch_traces[0]
     if platform.system() == "Linux" and platform.machine() == "x86_64":
         batch_source = work / "solid-generated-rust.batches"
-        subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
-                        "check_direct_solid_geometry", "--", str(scene), "-", str(batch_source)],
-                       cwd=oracle.ROOT, check=True, timeout=120)
+        direct_raster = work / "solid-direct-rust.solid"
+        direct_rgb = work / "solid-direct-rust.rgb"
+        _run_pool([
+            ("batches", lambda: _run_cmd(
+                [str(direct_bin), str(scene), "-", str(batch_source)],
+                cwd=oracle.ROOT, check=True, timeout=120)),
+            ("render", lambda: _run_cmd(
+                [str(direct_bin), str(scene), "--render", str(direct_raster), str(direct_rgb)],
+                cwd=oracle.ROOT, check=True, timeout=120)),
+        ], min(2, workers))
         if batch_source.read_bytes() != batch_traces[0].read_bytes():
             raise oracle.OracleError("independently generated Rust batches differ from Java")
         trace_provenance["rust_batch_sha256"] = oracle.sha256_file(batch_source)
-        direct_raster = work / "solid-direct-rust.solid"
-        direct_rgb = work / "solid-direct-rust.rgb"
-        subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
-                        "check_direct_solid_geometry", "--", str(scene), "--render", str(direct_raster), str(direct_rgb)],
-                       cwd=oracle.ROOT, check=True, timeout=120)
         if direct_raster.read_bytes() != raster or direct_rgb.read_bytes() != rgb:
             raise oracle.OracleError("typed direct solid render differs from native raster or decoded RGB")
         trace_provenance["rust_direct_raster_sha256"] = oracle.sha256_file(direct_raster)
         trace_provenance["rust_direct_rgb_sha256"] = oracle.sha256_file(direct_rgb)
     rust_raster = work / "solid-batches-rust.solid"
-    subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
-                    "replay_java_solid_batches", "--", str(batch_source), str(rust_raster)],
+    subprocess.run([str(batches_bin), str(batch_source), str(rust_raster)],
                    cwd=oracle.ROOT, check=True, timeout=120)
     candidate = rust_raster.read_bytes()
     if candidate != raster:
@@ -4303,28 +4593,37 @@ def check_solid(jdk, runtime_cp, work, export, capture_bin, replay_bin, workers)
                    cwd=oracle.ROOT, check=True, timeout=120)
     shade_cp = os.pathsep.join((str(shade_classes), runtime_cp))
     shading = {"probe_sha256": oracle.sha256_file(probe), "trace_sha256": {}}
-    for variant, flame, source in (
+    shading_variants = (
         ("fixture", scene, rust_raster),
         ("edges", scene, rust_raster),
         ("no-ao", work / "solid-no-ao.flame", work / "solid-no-ao.solid"),
         ("no-shadows", work / "solid-no-shadows.flame", work / "solid-no-shadows.solid"),
-    ):
+    )
+
+    def _run_shading_variant(variant, flame, source):
         traces = []
         for tag in ("a", "b"):
             trace = work / f"solid-shading-{variant}-{tag}.bin"
             home = trace.with_suffix(".home")
             home.mkdir()
-            subprocess.run([java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", shade_cp,
-                            "SolidShadingProbe", str(flame), str(source), str(trace),
-                            *(["--edges"] if variant == "edges" else [])],
-                           cwd=oracle.ROOT, check=True, timeout=120)
+            _run_cmd([java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", shade_cp,
+                      "SolidShadingProbe", str(flame), str(source), str(trace),
+                      *(["--edges"] if variant == "edges" else [])],
+                     cwd=oracle.ROOT, check=True, timeout=120)
             traces.append(trace)
         if traces[0].read_bytes() != traces[1].read_bytes():
             raise oracle.OracleError(f"{variant}: solid shading differs across JVMs")
-        subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
-                        "check_java_solid_shading", "--", str(traces[0])],
-                       cwd=oracle.ROOT, check=True, timeout=120)
-        shading["trace_sha256"][variant] = [oracle.sha256_file(p) for p in traces]
+        _run_cmd([str(shading_bin), str(traces[0])],
+                 cwd=oracle.ROOT, check=True, timeout=120)
+        return [oracle.sha256_file(p) for p in traces]
+
+    shading_results = _run_pool(
+        [(variant, lambda v=variant, f=flame, s=source: _run_shading_variant(v, f, s))
+         for variant, flame, source in shading_variants],
+        workers,
+    )
+    for variant, _, _ in shading_variants:
+        shading["trace_sha256"][variant] = shading_results[variant]
     gaussian = work / "solid-gaussian.flame"
     gaussian.write_text(text.replace('oversample="1" filter="1.0"',
                                      'oversample="2" filter="0.5" filter_kernel="GAUSSIAN"'), encoding="utf-8")
@@ -4343,14 +4642,14 @@ def check_solid(jdk, runtime_cp, work, export, capture_bin, replay_bin, workers)
         "<flame ", '<flame cam_dof="0.0892" new_dof="1" cam_dof_area="0.5" cam_dof_exponent="2.0" ', 1),
         encoding="utf-8")
     # These controls use native rasters.
-    pixel_proof = {}
-    gaussian_rgb = None
-    for variant, flame, source, expected in (
+    pixel_variants = (
         ("fixture", scene, rust_raster, rgb),
         ("gaussian", gaussian, None, None),
         ("post-dof", dof, None, None),
         ("attractor", attractor, None, None),
-    ):
+    )
+
+    def _run_pixel_variant(variant, flame, source, expected):
         captures = []
         for tag in ("a", "b"):
             prefix = work / f"solid-pixels-{variant}-{tag}"
@@ -4359,45 +4658,53 @@ def check_solid(jdk, runtime_cp, work, export, capture_bin, replay_bin, workers)
             java_cmd = [java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", shade_cp]
             raster_path = source if source is not None else prefix.with_suffix(".solid")
             if source is None:
-                subprocess.run(java_cmd + ["WholeRenderProbe", str(flame), str(prefix), str(WIDTH), str(HEIGHT),
-                                           str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--solid"],
-                               cwd=oracle.ROOT, check=True, timeout=120)
+                probe_pool.run([str(flame), str(prefix), str(WIDTH), str(HEIGHT),
+                                str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--solid"],
+                               slot=tag)
             settings = prefix.with_suffix(".settings")
-            subprocess.run(java_cmd + ["SolidShadingProbe", str(flame), str(raster_path), str(settings), "--pixels"],
-                           cwd=oracle.ROOT, check=True, timeout=120)
+            _run_cmd(java_cmd + ["SolidShadingProbe", str(flame), str(raster_path), str(settings), "--pixels"],
+                     cwd=oracle.ROOT, check=True, timeout=120)
             captures.append((settings.read_bytes(), raster_path.read_bytes(),
                              expected if expected is not None else prefix.with_suffix(".rgb").read_bytes()))
         if captures[0] != captures[1]:
             raise oracle.OracleError(f"{variant}: solid settings, raster or decoded RGB differs across JVMs")
         stem = work / f"solid-pixels-{variant}-a"
         output = work / f"solid-pixels-{variant}-rust.rgb"
-        subprocess.run([str(replay_bin),
-                        str(stem.with_suffix(".settings")), str(source or stem.with_suffix(".solid")), str(output)],
-                       cwd=oracle.ROOT, check=True, timeout=120)
+        _run_cmd([str(replay_bin),
+                  str(stem.with_suffix(".settings")), str(source or stem.with_suffix(".solid")), str(output)],
+                 cwd=oracle.ROOT, check=True, timeout=120)
         if output.read_bytes() != captures[0][2]:
             raise oracle.OracleError(f"{variant}: Rust solid pixel replay differs from decoded Java RGB")
         if variant in ("fixture", "gaussian"):
             xml_output = work / f"solid-pixels-{variant}-xml.rgb"
-            subprocess.run([str(replay_bin),
-                            "--flame", str(flame), str(source or stem.with_suffix(".solid")), str(xml_output)],
-                           cwd=oracle.ROOT, check=True, timeout=120)
+            _run_cmd([str(replay_bin),
+                      "--flame", str(flame), str(source or stem.with_suffix(".solid")), str(xml_output)],
+                     cwd=oracle.ROOT, check=True, timeout=120)
             if xml_output.read_bytes() != captures[0][2]:
                 raise oracle.OracleError(f"{variant}: XML-configured solid pixels differ from decoded Java RGB")
         if variant in ("post-dof", "attractor") and platform.system() == "Linux" and platform.machine() == "x86_64":
             direct_raster = work / f"solid-{variant}-direct.solid"
             direct_rgb = work / f"solid-{variant}-direct.rgb"
-            subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
-                            "check_direct_solid_geometry", "--", str(flame), "--render",
-                            str(direct_raster), str(direct_rgb)], cwd=oracle.ROOT, check=True, timeout=120)
+            _run_cmd([str(direct_bin), str(flame), "--render",
+                      str(direct_raster), str(direct_rgb)], cwd=oracle.ROOT, check=True, timeout=120)
             if (direct_raster.read_bytes(), direct_rgb.read_bytes()) != captures[0][1:]:
                 raise oracle.OracleError(f"{variant}: direct solid render differs from native raster or decoded RGB")
-        if variant == "post-dof" and captures[0][2] == gaussian_rgb:
-            raise oracle.OracleError("post-DOF control did not change decoded RGB")
-        if variant == "gaussian":
-            gaussian_rgb = captures[0][2]
-        pixel_proof[variant] = {"settings_sha256": oracle.sha256_file(stem.with_suffix(".settings")),
-                                "rgb_sha256": oracle.sha256_file(output)}
         print(f"solid-waves22 {variant}: Rust pixel replay matches decoded Java RGB byte-for-byte", flush=True)
+        return (
+            {"settings_sha256": oracle.sha256_file(stem.with_suffix(".settings")),
+             "rgb_sha256": oracle.sha256_file(output)},
+            captures[0][2],
+        )
+
+    pixel_results = _run_pool(
+        [(variant, lambda v=variant, f=flame, s=source, e=expected: _run_pixel_variant(v, f, s, e))
+         for variant, flame, source, expected in pixel_variants],
+        workers,
+        on_abort=probe_pool.close,
+    )
+    if pixel_results["post-dof"][1] == pixel_results["gaussian"][1]:
+        raise oracle.OracleError("post-DOF control did not change decoded RGB")
+    pixel_proof = {variant: pixel_results[variant][0] for variant, _, _, _ in pixel_variants}
     return {"status": "rust_pixel_replay", "runs": dict(sorted(results.items())), "batches": trace_provenance, "shading": shading,
             "pixels": pixel_proof}
 
@@ -4424,9 +4731,11 @@ def check_document_interop(jdk, runtime_cp, work):
     return report
 
 
-def check_cpu_no_denoising(jdk, runtime_cp, work, capture_bin):
+def check_cpu_no_denoising(probe_pool, work, capture_bin, workers):
     # The reference without an OPTiX request must match both explicit CPU
     # captures of the same public scene with the request present in its XML.
+    # Baseline runs in a fresh single-shot JVM while explicit/repeat run on
+    # paired server slots ('a'/'b'), proving server-mode equivalence on every run.
     source = oracle.ROOT / "fixtures" / "translation-only.flame"
     xml = source.read_text(encoding="utf-8")
     if "ai_post_denoiser=" in xml or "<flame " not in xml:
@@ -4435,16 +4744,9 @@ def check_cpu_no_denoising(jdk, runtime_cp, work, capture_bin):
     active.write_text(xml.replace("<flame ", '<flame ai_post_denoiser="OPTIX" ', 1), encoding="utf-8")
     args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS)))
     baseline_mode = "--corpus" if platform.system() == "Linux" else "--cpu-no-denoising"
-    for tag, flame, mode in (
-        ("baseline", source, baseline_mode),
-        ("explicit", active, "--cpu-no-denoising"),
-        ("repeat", active, "--cpu-no-denoising"),
-    ):
-        home = work / f"cpu-{tag}.home"
-        home.mkdir()
-        subprocess.run([jdk["java"], "-Djava.awt.headless=true", f"-Duser.home={home}",
-                        "-cp", runtime_cp, "WholeRenderProbe", str(flame),
-                        str(work / f"cpu-java-{tag}"), *args, mode], check=True, timeout=60)
+    probe_pool.run_single([str(source), str(work / "cpu-java-baseline"), *args, baseline_mode], timeout=60)
+    probe_pool.run([str(active), str(work / "cpu-java-explicit"), *args, "--cpu-no-denoising"], slot="a", timeout=60)
+    probe_pool.run([str(active), str(work / "cpu-java-repeat"), *args, "--cpu-no-denoising"], slot="b", timeout=60)
     subprocess.run([str(capture_bin), str(active), str(work / "cpu-rust-explicit"),
                     *args, "--cpu-no-denoising"], cwd=oracle.ROOT, check=True, timeout=120)
     baseline = read_capture(work / "cpu-java-baseline", QUALITY, oversample=3, radius=0)
@@ -4507,8 +4809,7 @@ def check_cpu_no_denoising(jdk, runtime_cp, work, capture_bin):
             'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="2.0"',
             1,
         )
-        captured = {}
-        for name, content in (
+        solid_cases = (
             ("solid-fast-optix", solid_fast_optix),
             ("solid-smooth", solid_smooth),
             ("solid-off", solid_off),
@@ -4516,27 +4817,31 @@ def check_cpu_no_denoising(jdk, runtime_cp, work, capture_bin):
             ("solid-off-diff", solid_off_diff),
             ("solid-off-os3-mitchell", solid_off_os3_mitchell),
             ("solid-fast-dof", solid_dof),
-        ):
+        )
+
+        def _run_solid_witness(name, content):
             flame_path = work / f"cpu-{name}.flame"
             flame_path.write_text(content, encoding="utf-8")
             java_runs = []
             for tag in ("a", "b"):
-                home = work / f"cpu-{name}-{tag}.home"
-                home.mkdir()
                 prefix = work / f"cpu-{name}-java-{tag}"
-                subprocess.run([jdk["java"], "-Djava.awt.headless=true", f"-Duser.home={home}",
-                                "-cp", runtime_cp, "WholeRenderProbe", str(flame_path),
-                                str(prefix), *args, "--solid-no-denoising"], check=True, timeout=120)
+                probe_pool.run([str(flame_path), str(prefix), *args, "--solid-no-denoising"], slot=tag)
                 java_runs.append(read_solid_capture(prefix, f"{name}-java-{tag}"))
             if java_runs[0] != java_runs[1]:
                 raise oracle.OracleError(f"explicit solid CPU {name}: Java did not repeat across JVMs")
             rust_prefix = work / f"cpu-{name}-rust"
-            subprocess.run([str(capture_bin), str(flame_path), str(rust_prefix),
-                            *args, "--solid-no-denoising"], cwd=oracle.ROOT, check=True, timeout=120)
+            _run_cmd([str(capture_bin), str(flame_path), str(rust_prefix),
+                      *args, "--solid-no-denoising"], cwd=oracle.ROOT, check=True, timeout=120)
             rust_out = read_solid_capture(rust_prefix, f"{name}-rust")
             if rust_out != java_runs[0]:
                 raise oracle.OracleError(f"explicit solid CPU {name}: Rust raster or RGB differs from pinned Java")
-            captured[name] = java_runs[0]
+            return java_runs[0]
+
+        captured = _run_pool(
+            [(name, lambda n=name, c=content: _run_solid_witness(n, c)) for name, content in solid_cases],
+            workers,
+            on_abort=probe_pool.close,
+        )
         for left, right in (
             ("solid-off", "solid-fast-optix"),
             ("solid-smooth", "solid-off"),
@@ -4584,7 +4889,8 @@ def check(source, *, cpu_only=False):
     artifacts = oracle.ROOT / "artifacts"
     artifacts.mkdir(exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="whole-render.", dir=artifacts))
-    print(f"check-whole-render: artifacts={work}", flush=True)
+    workers = _worker_count()
+    print(f"check-whole-render: artifacts={work} workers={workers}", flush=True)
     classes = work / "classes"
     classes.mkdir()
     probe = oracle.ROOT / "oracle/WholeRenderProbe.java"
@@ -4592,14 +4898,22 @@ def check(source, *, cpu_only=False):
     probes = [str(probe)]
     if not cpu_only:
         probes.append(str(oracle.ROOT / "oracle/DocumentInteropProbe.java"))
-    subprocess.run([
-        jdk["javac"], "-encoding", "ISO-8859-1", "-proc:none", "-cp", cp,
-        "-sourcepath", str(export / "src"), "-d", str(classes), *probes,
-    ], check=True, timeout=600)
-    runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     host = {"system": platform.system(), "machine": platform.machine()}
     linux_x86_64 = (host["system"], host["machine"]) == ("Linux", "x86_64")
-    capture_bin, replay_bin = _build_rust_examples(work, include_replay=not cpu_only and linux_x86_64)
+
+    def _compile_java():
+        _run_cmd([
+            jdk["javac"], "-encoding", "ISO-8859-1", "-proc:none", "-cp", cp,
+            "-sourcepath", str(export / "src"), "-d", str(classes), *probes,
+        ], check=True, timeout=600)
+
+    prep = _run_pool([
+        ("javac", _compile_java),
+        ("cargo", lambda: _build_rust_examples(work, include_solid=not cpu_only and linux_x86_64)),
+    ], min(2, workers))
+    rust_bins = prep["cargo"]
+    capture_bin = rust_bins["capture_whole_render"]
+    runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     provenance = {
         "platform": host, "conditional_checks": {},
         "suite": "whole-render-v84", "upstream_commit": info["upstream_commit"],
@@ -4608,15 +4922,23 @@ def check(source, *, cpu_only=False):
         "probe_sha256": oracle.sha256_file(probe), "workers": 1, "seed": SEED,
         "width": WIDTH, "height": HEIGHT, "quality": QUALITY, "scenes": {},
     }
-    if cpu_only:
-        print(f"explicit CPU oracle: upstream {info['upstream_commit']}, Java {jdk['java_version']}", flush=True)
-        check_cpu_no_denoising(jdk, runtime_cp, work, capture_bin)
-        return
-    workers = _worker_count()
-    provenance["parallel_workers"] = workers
-    provenance["document_interop"] = check_document_interop(jdk, runtime_cp, work)
-    if host["system"] == "Linux":
-        provenance["explicit_cpu_capture"] = check_cpu_no_denoising(jdk, runtime_cp, work, capture_bin)
+    with _JavaProbePool(jdk["java"], runtime_cp, work, max_per_slot=workers) as probe_pool:
+        if cpu_only:
+            print(f"explicit CPU oracle: upstream {info['upstream_commit']}, Java {jdk['java_version']}", flush=True)
+            check_cpu_no_denoising(probe_pool, work, capture_bin, workers)
+            return
+        provenance["parallel_workers"] = workers
+        provenance["document_interop"] = check_document_interop(jdk, runtime_cp, work)
+        if host["system"] == "Linux":
+            provenance["explicit_cpu_capture"] = check_cpu_no_denoising(probe_pool, work, capture_bin, workers)
+        _check_scenes_and_solid(
+            jdk, runtime_cp, work, export, rust_bins, probe_pool, workers, host, linux_x86_64, provenance
+        )
+    (work / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
+
+
+def _check_scenes_and_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers, host, linux_x86_64, provenance):
+    capture_bin = rust_bins["capture_whole_render"]
     scenes = {name: export / "resources/flames" / (name + ".flame") for name in SCENES}
     for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "legacy-mitchell", "legacy-mitchell-smooth", "legacy-gaussian", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "zero-radius-sinepow", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank", "preserve-z", "elliptic", "pre-blur", "mobius-dragon", "smooth-palette", "post-stages", "hole-shapes", "w-boundary", "orbit-recovery", "complex-branches", "crop-hide-carry", "background-swirl", "waves22", "dc-carpet", "dc-cylinder2", "waves2-radial", "bwraps7", "pre-waves22", "bipolar-ejulia", "waveblur", "lazysusan", "weighted-rhodonea", "circlize-modulus", "cellular-color", "cubic-color"):
         if name in ("complex-branches", "pre-waves22", "bipolar-ejulia") and not linux_x86_64:
@@ -4758,16 +5080,12 @@ def check(source, *, cpu_only=False):
 
         def run(label, quality, amount=AA_AMOUNT, source_flame=scene, expected_kernel=kernel, aa_radius=AA_RADIUS, *, hits_per_sample=6 if name in ("point-symmetry", "motion-packets") else 1, corpus=name.startswith("fallback-gradient-map") or name in ("point-symmetry", "motion-packets")):
             prefix = work / f"{name}-{label}"
-            home = prefix.with_suffix(".home")
-            home.mkdir()
-            with prefix.with_suffix(".log").open("wb") as log:
-                subprocess.run([
-                    jdk["java"], "-Djava.awt.headless=true", f"-Duser.home={home}",
-                    "-cp", runtime_cp, "WholeRenderProbe", str(source_flame), str(prefix),
-                    str(WIDTH), str(HEIGHT), str(quality), str(SEED), str(amount), str(aa_radius),
-                    *(["--corpus"] if corpus else [str(layers), str(oversample), str(radius),
-                       expected_kernel, str(channels == 4).lower()]),
-                ], stdout=log, stderr=subprocess.STDOUT, check=True, timeout=120, cwd=source_flame.parent if image_backdrop else None)
+            probe_pool.run([
+                str(source_flame), str(prefix),
+                str(WIDTH), str(HEIGHT), str(quality), str(SEED), str(amount), str(aa_radius),
+                *(["--corpus"] if corpus else [str(layers), str(oversample), str(radius),
+                   expected_kernel, str(channels == 4).lower()]),
+            ], slot="b" if label == "b" else "a", cwd=source_flame.parent if image_backdrop else None)
             raster, rgb, hits, budget = read_capture(
                 prefix, quality, layers, oversample, radius, channels,
                 hits_per_sample=hits_per_sample, expected_border=expected_border)
@@ -5348,6 +5666,27 @@ def check(source, *, cpu_only=False):
             different = sum(a[1][i:i + 3] != control[1][i:i + 3] for i in range(0, len(a[1]), 3))
             record["fixed_control_sha256"] = oracle.sha256_file(fixed)
             print(f"{name}: fixed control preserves all {bins:,} bins and changes {different:,} RGB pixels", flush=True)
+            # Cold-vs-warm filter-cache isolation check: run a same-key non-ADAPTIVE
+            # capture (same MITCHELL_SINEPOW, oversample=2, filter=1.0) on a dedicated
+            # single-worker server pool, then render adaptive-mitchell on that SAME warm
+            # JVM and prove byte-identical output vs a fresh single-shot cold JVM.
+            same_key_global = work / "adaptive-same-key-global.flame"
+            same_key_global.write_text(scene.read_text(encoding="utf-8").replace(
+                'filter_type="ADAPTIVE"',
+                'filter_type="GLOBAL_SHARPENING"',
+            ), encoding="utf-8")
+            (work / "adaptive-iso").mkdir(exist_ok=True)
+            with _JavaProbePool(jdk["java"], runtime_cp, work / "adaptive-iso", max_per_slot=1) as iso_pool:
+                iso_args = [str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS),
+                            str(layers), str(oversample), str(radius), kernel, str(channels == 4).lower()]
+                iso_pool.run([str(same_key_global), str(work / "adaptive-iso-warm"), *iso_args], slot="a")
+                iso_pool.run([str(scene), str(work / "adaptive-iso-after"), *iso_args], slot="a")
+                iso_pool.run_single([str(scene), str(work / "adaptive-iso-cold"), *iso_args])
+            warm_after = read_capture(work / "adaptive-iso-after", QUALITY, layers, oversample, radius, channels)
+            cold_fresh = read_capture(work / "adaptive-iso-cold", QUALITY, layers, oversample, radius, channels)
+            compare(cold_fresh, warm_after, f"{name} cold-vs-warm filter cache isolation", channels)
+            compare(cold_fresh, a, f"{name} cold-vs-pool", channels)
+            print(f"{name}: warm server JVM after same-key GLOBAL_SHARPENING matches fresh cold JVM byte-for-byte", flush=True)
         if name == "tone-controls":
             for key, value in (("contrast", "1.63"), ("vibrancy", "0.61"), ("low_density_brightness", "1.37")):
                 control_flame = work / f"tone-default-{key}.flame"
@@ -5470,6 +5809,7 @@ def check(source, *, cpu_only=False):
     _scene_results = _run_pool(
         [(n, lambda n=n, s=s: _run_scene(n, s)) for n, s in scenes.items()],
         workers,
+        on_abort=probe_pool.close,
     )
     for n in scenes:
         _, record, extra_conditionals = _scene_results[n]
@@ -5479,22 +5819,21 @@ def check(source, *, cpu_only=False):
             provenance["conditional_checks"][n] = "passed"
     if linux_x86_64:
         _aux_tasks = [
-            ("background_cellular", lambda: check_background_cellular(jdk["java"], runtime_cp, work, capture_bin)),
-            ("background_spacefold", lambda: check_background_cellular(jdk["java"], runtime_cp, work, capture_bin, spacefold=True)),
+            ("background_cellular", lambda: check_background_cellular(probe_pool, work, capture_bin)),
+            ("background_spacefold", lambda: check_background_cellular(probe_pool, work, capture_bin, spacefold=True)),
             ("null_chaos", lambda: check_null_chaos(jdk["java"], runtime_cp, work, capture_bin)),
             ("layered_null_chaos", lambda: check_null_chaos(jdk["java"], runtime_cp, work, capture_bin, layered=True)),
-            ("ordinary_generalization", lambda: check_ordinary_generalization(jdk["java"], runtime_cp, work, capture_bin)),
-            ("indexed_and_nblur", lambda: check_indexed_and_nblur(jdk["java"], runtime_cp, work, capture_bin)),
-            ("ordinary_dof_and_vars", lambda: check_ordinary_dof_and_vars(jdk["java"], runtime_cp, work, capture_bin)),
+            ("ordinary_generalization", lambda: check_ordinary_generalization(probe_pool, work, capture_bin)),
+            ("indexed_and_nblur", lambda: check_indexed_and_nblur(probe_pool, work, capture_bin)),
+            ("ordinary_dof_and_vars", lambda: check_ordinary_dof_and_vars(probe_pool, work, capture_bin)),
         ]
-        _aux_results = _run_pool(_aux_tasks, workers)
+        _aux_results = _run_pool(_aux_tasks, workers, on_abort=probe_pool.close)
         for _k, _ in _aux_tasks:
             provenance[_k] = _aux_results[_k]
-        provenance["solid_waves22"] = check_solid(jdk, runtime_cp, work, export, capture_bin, replay_bin, workers)
+        provenance["solid_waves22"] = check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers)
     else:
         provenance["solid_waves22"] = {"status": "not_applicable"}
         print("solid-waves22: Java-only check scoped to Linux x86-64", flush=True)
-    (work / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

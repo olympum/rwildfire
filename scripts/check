@@ -192,10 +192,67 @@ printf '\n== Java production CPU render repeatability\n'
 python3 tools/check_whole_render.py
 
 # Two separate processes, each compiling the pinned Java oracle afresh.
-printf '\n== oracle capture A\n'
-"${CAPTURE_A[@]}"
-printf '\n== oracle capture B\n'
-"${CAPTURE_B[@]}"
+printf '\n== oracle capture A & B (parallel independent processes)\n'
+CAPTURE_PIDS=()
+USE_SETSID=0
+if command -v setsid >/dev/null 2>&1; then
+    USE_SETSID=1
+fi
+cleanup_captures() {
+    local pid
+    for pid in "${CAPTURE_PIDS[@]}"; do
+        [ -n "$pid" ] || continue
+        if [ "$USE_SETSID" -eq 1 ]; then
+            kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+        else
+            kill -TERM "$pid" 2>/dev/null || true
+        fi
+    done
+    for pid in "${CAPTURE_PIDS[@]}"; do
+        [ -n "$pid" ] || continue
+        if kill -0 "$pid" 2>/dev/null; then
+            sleep 0.2
+            if [ "$USE_SETSID" -eq 1 ]; then
+                kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+            else
+                kill -KILL "$pid" 2>/dev/null || true
+            fi
+        fi
+        wait "$pid" 2>/dev/null || true
+    done
+    CAPTURE_PIDS=()
+}
+trap - ERR
+trap 'cleanup_captures; exit 130' INT
+trap 'cleanup_captures; exit 143' TERM
+trap 'cleanup_captures' EXIT
+set +e
+if [ "$USE_SETSID" -eq 1 ]; then
+    setsid "${CAPTURE_A[@]}" >"$ART/capture-a.log" 2>&1 &
+    PID_A=$!
+    setsid "${CAPTURE_B[@]}" >"$ART/capture-b.log" 2>&1 &
+    PID_B=$!
+else
+    "${CAPTURE_A[@]}" >"$ART/capture-a.log" 2>&1 &
+    PID_A=$!
+    "${CAPTURE_B[@]}" >"$ART/capture-b.log" 2>&1 &
+    PID_B=$!
+fi
+CAPTURE_PIDS=("$PID_A" "$PID_B")
+wait "$PID_A"
+STATUS_A=$?
+wait "$PID_B"
+STATUS_B=$?
+CAPTURE_PIDS=()
+trap - INT TERM EXIT
+set -e
+trap on_error ERR
+printf '\n-- oracle capture A output --\n'
+cat "$ART/capture-a.log"
+printf '\n-- oracle capture B output --\n'
+cat "$ART/capture-b.log"
+[ "$STATUS_A" -eq 0 ] || fail "oracle capture A failed with exit $STATUS_A (log: $ART/capture-a.log)"
+[ "$STATUS_B" -eq 0 ] || fail "oracle capture B failed with exit $STATUS_B (log: $ART/capture-b.log)"
 
 for capture in "$ART/fresh-a.json" "$ART/fresh-b.json"; do
     [ -s "$capture" ] || fail "capture is missing or empty: $capture"
