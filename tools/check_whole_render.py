@@ -351,6 +351,165 @@ def check_ordinary_generalization(java, runtime_cp, work, capture_bin):
     }
 
 
+def check_indexed_and_nblur(java, runtime_cp, work, capture_bin):
+    """Verify multi-instance #N# indexed variations (ordinary & solid) and full nBlur parity."""
+    base_tr = (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8")
+    base_solid = (oracle.ROOT / "fixtures/solid-waves22.flame").read_text(encoding="utf-8")
+    args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS))) + ["--corpus"]
+    solid_args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS))) + ["--solid"]
+
+    def run_ord(tag, flame_text):
+        scene = work / f"idx-nblur-{tag}.flame"
+        scene.write_text(flame_text, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"idx-nblur-{tag}-{rep}"
+            home = pref.with_suffix(".home")
+            home.mkdir()
+            log_path = pref.with_suffix(".log")
+            with log_path.open("wb") as log:
+                res = subprocess.run(
+                    [java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", runtime_cp,
+                     "WholeRenderProbe", str(scene), str(pref), *args],
+                    cwd=oracle.ROOT, stdout=log, stderr=subprocess.STDOUT, timeout=120,
+                )
+            if res.returncode != 0:
+                tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-8:]
+                raise oracle.OracleError(f"idx-nblur {tag}-{rep} Java failed ({res.returncode}): {' | '.join(tail)}")
+            j_caps.append(read_capture(pref, QUALITY, oversample=3, radius=0))
+        compare(j_caps[0], j_caps[1], f"idx-nblur {tag} Java repeat")
+        rpref = work / f"idx-nblur-{tag}-rust"
+        subprocess.run([str(capture_bin), str(scene), str(rpref), *args],
+                       cwd=oracle.ROOT, check=True, timeout=120)
+        rcap = read_capture(rpref, QUALITY, oversample=3, radius=0)
+        compare(j_caps[0], rcap, f"idx-nblur {tag} Rust")
+        return j_caps[0], rpref
+
+    def run_solid(tag, flame_text):
+        scene = work / f"idx-nblur-solid-{tag}.flame"
+        scene.write_text(flame_text, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"idx-nblur-solid-{tag}-{rep}"
+            home = pref.with_suffix(".home")
+            home.mkdir()
+            log_path = pref.with_suffix(".log")
+            with log_path.open("wb") as log:
+                res = subprocess.run(
+                    [java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", runtime_cp,
+                     "WholeRenderProbe", str(scene), str(pref), *solid_args],
+                    cwd=oracle.ROOT, stdout=log, stderr=subprocess.STDOUT, timeout=120,
+                )
+            if res.returncode != 0:
+                tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-8:]
+                raise oracle.OracleError(f"idx-nblur solid {tag}-{rep} Java failed ({res.returncode}): {' | '.join(tail)}")
+            j_caps.append(tuple(pref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")))
+        if j_caps[0] != j_caps[1]:
+            raise oracle.OracleError(f"idx-nblur solid {tag}: Java did not repeat")
+        rpref = work / f"idx-nblur-solid-{tag}-rust"
+        subprocess.run([str(capture_bin), str(scene), str(rpref), *args],
+                       cwd=oracle.ROOT, check=True, timeout=120)
+        rcap = tuple(rpref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb"))
+        if rcap != j_caps[0]:
+            raise oracle.OracleError(f"idx-nblur solid {tag}: Rust solid raster or RGB differs from pinned Java")
+        return j_caps[0], rpref
+
+    # 1. Ordinary baseline vs multi-instance #N# (duplicate nBlur with 3000 edges, pos/neg stripes, exactCalc+hole0.99,
+    #    duplicate pre_blur, duplicate stateful post_point_crop, duplicate waves2 with indexed fx_priority="1").
+    tr_base, _ = run_ord("base", base_tr)
+    multi_ord = base_tr.replace(
+        'linear3D="0.75"',
+        'pre_blur="0.08" pre_blur#1#="0.05" linear3D="0.4" '
+        'nBlur="0.35" nBlur_numEdges="3000" nBlur_numStripes="5" nBlur_ratioStripes="1.4" '
+        'nBlur#1#="0.25" nBlur#1#_numEdges="5" nBlur#1#_numStripes="-3" nBlur#1#_ratioStripes="0.6" '
+        'nBlur#1#_exactCalc="1" nBlur#1#_ratioHole="0.99" '
+        'waves2="0.15" waves2_scalex="0.2" waves2_scaley="0.2" waves2_freqx="2.0" waves2_freqy="2.0" '
+        'waves2#1#="0.2" waves2#1#_fx_priority="1" waves2#1#_scalex="-0.15" waves2#1#_scaley="0.15" '
+        'waves2#1#_freqx="3.0" waves2#1#_freqy="2.5" '
+        'post_point_crop="1.0" post_point_crop_fx_priority="1" post_point_crop_x_offset="0.35" post_point_crop_x_width="0.2" post_point_crop_point_hide_enable="0" post_point_crop_point_crop_enable="1" '
+        'post_point_crop#1#="1.0" post_point_crop#1#_fx_priority="1" post_point_crop#1#_y_offset="-0.3" post_point_crop#1#_y_width="0.25" post_point_crop#1#_point_hide_enable="0" post_point_crop#1#_point_crop_enable="1"',
+        1,
+    )
+    if multi_ord == base_tr:
+        raise oracle.OracleError("idx-nblur: missing linear3D anchor in translation-only.flame")
+    multi_cap, multi_pref = run_ord("multi-ord", multi_ord)
+    if multi_cap[0] == tr_base[0] or multi_cap[1] == tr_base[1]:
+        raise oracle.OracleError("idx-nblur: multi-instance #N# + full nBlur must change raster and RGB")
+
+    # 2. Ordinary nBlur primary-over-alias precedence + indexed nb_* fallback + indexed eclipse weighting field.
+    nb_alt = base_tr.replace(
+        'linear3D="0.75"',
+        'wfield_type="VALUE_NOISE" wfield_var_param1_var_name="eclipse" wfield_var_param1_param_name="shift" '
+        'wfield_var_param1_intensity="0.4" eclipse="0.25" eclipse_shift="0.2" eclipse#1#="0.2" eclipse#1#_shift="-0.3" '
+        'nBlur="0.4" nBlur_numEdges="7" nb_numEdges="5" nb_numStripes="-2" nb_ratioStripes="1.5" '
+        'nb_exactCalc="1" nb_ratioHole="0.5" nb_highlightEdges="0.8" nBlur#1#="0.25"',
+        1,
+    )
+    nb_cap, nb_pref = run_ord("nb-alt", nb_alt)
+    if nb_cap[0] == tr_base[0] or nb_cap[1] == tr_base[1]:
+        raise oracle.OracleError("idx-nblur: nb_* alias nBlur + weighted indexed eclipse must change raster and RGB")
+
+    # 3. Solid multi-instance #N# (post_mirror_wf + post_mirror_wf#1# + post_mirror_wf#2#).
+    solid_base_xml = base_solid.replace('sld_render_shadow_type="FAST"', 'sld_render_shadow_type="OFF"', 1)
+    if solid_base_xml == base_solid:
+        raise oracle.OracleError("idx-nblur: missing shadow type anchor in solid-waves22.flame")
+    solid_base_cap, _ = run_solid("base", solid_base_xml)
+    solid_idx_xml = solid_base_xml.replace(
+        'linear3D="1"',
+        'linear3D="1" post_mirror_wf="1.0" post_mirror_wf_fx_priority="1" post_mirror_wf_xaxis="1" post_mirror_wf_xshift="0.2" '
+        'post_mirror_wf#1#="1.0" post_mirror_wf#1#_fx_priority="1" post_mirror_wf#1#_yaxis="1" post_mirror_wf#1#_yshift="-0.15" '
+        'post_mirror_wf#2#="1.0" post_mirror_wf#2#_fx_priority="1" post_mirror_wf#2#_zaxis="1" post_mirror_wf#2#_zshift="0.1"',
+        1,
+    )
+    if solid_idx_xml == solid_base_xml:
+        raise oracle.OracleError("idx-nblur: missing linear3D anchor in solid-waves22.flame")
+    solid_idx_cap, solid_idx_pref = run_solid("multi-mirror", solid_idx_xml)
+    if any(a == b for a, b in zip(solid_idx_cap, solid_base_cap)):
+        raise oracle.OracleError("idx-nblur: solid multi-instance #N# must change raster and RGB")
+
+    # 4. Fail-closed negative controls (malformed #, orphans, reserved token, non-canonical quote, bounds).
+    for tag, bad_xml, diag in (
+        ("malformed-hash", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" linear3D#1="0.2"', 1),
+         b"invalid indexed attribute name"),
+        ("orphan-idx-param", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" nBlur#1#_numEdges="6"', 1),
+         b"indexed attribute nBlur#1#_numEdges requires matching nBlur#1# variation"),
+        ("orphan-idx-prio", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" waves2#1#_fx_priority="1"', 1),
+         b"indexed attribute waves2#1#_fx_priority requires matching waves2#1# variation"),
+        ("reserved-token", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" linear3D__rwf_idx_1__="0.2"', 1),
+         b"unsupported reserved attribute token"),
+        ("non-canonical-quote", base_tr.replace('linear3D="0.75"', "linear3D=\"0.75\" linear3D#1#='0.2'", 1),
+         b"indexed attribute requires canonical double-quoted syntax"),
+        ("indexed-non-var", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" weight#1#="0.5"', 1),
+         b"unsupported indexed xform attribute: weight#1#"),
+        ("nblur-edges-cap", base_tr.replace('linear3D="0.75"', 'linear3D="0.5" nBlur="0.5" nBlur_numEdges="16385"', 1),
+         b"16384 edges"),
+        ("nblur-stripes-cap", base_tr.replace('linear3D="0.75"', 'linear3D="0.5" nBlur="0.5" nBlur_numStripes="1025"', 1),
+         b"1024 stripes"),
+        ("nb-orphan", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" nb_numEdges="6"', 1),
+         b"nBlur parameters require a nBlur variation"),
+        ("circle-bad-exact", base_tr.replace('linear3D="0.75"', 'linear3D="0.5" nBlur="0.5" nBlur_circumCircle="1" nBlur_exactCalc="bogus"', 1),
+         b"invalid nBlur_exactCalc"),
+        ("non-canonical-neighbor", base_tr.replace('linear3D="0.75"', "linear3D='0.75' linear3D#1#=\"0.2\"", 1),
+         b"indexed attribute requires canonical double-quoted syntax"),
+    ):
+        src = work / f"idx-nblur-bad-{tag}.flame"
+        src.write_text(bad_xml, encoding="utf-8")
+        rej = work / f"idx-nblur-bad-{tag}-rust"
+        res = subprocess.run([str(capture_bin), str(src), str(rej), *args],
+                             cwd=oracle.ROOT, capture_output=True, timeout=120)
+        if res.returncode != 21 or diag not in res.stderr or list(work.glob(rej.name + ".*")):
+            raise oracle.OracleError(f"idx-nblur: must reject {tag} before writing output (rc={res.returncode}, stderr={res.stderr!r})")
+
+    print("indexed #N# multi-instance and full nBlur: Rust matches 2x Java across 3 positive controls "
+          "(ordinary multi-#N# + stripes/exactCalc/3000-edge nBlur, nb_* precedence + weighted indexed eclipse, solid multi-#N#); "
+          "11 invalid controls rejected", flush=True)
+    return {
+        "multi_ord_rgb_sha256": oracle.sha256_file(multi_pref.with_suffix(".rgb")),
+        "nb_alt_rgb_sha256": oracle.sha256_file(nb_pref.with_suffix(".rgb")),
+        "solid_multi_rgb_sha256": oracle.sha256_file(solid_idx_pref.with_suffix(".rgb")),
+    }
+
+
 def check_solid(jdk, runtime_cp, work, export, capture_bin, replay_bin, workers):
     java = jdk["java"]
     scene = oracle.ROOT / "fixtures/solid-waves22.flame"
@@ -5141,6 +5300,7 @@ def check(source, *, cpu_only=False):
             ("null_chaos", lambda: check_null_chaos(jdk["java"], runtime_cp, work, capture_bin)),
             ("layered_null_chaos", lambda: check_null_chaos(jdk["java"], runtime_cp, work, capture_bin, layered=True)),
             ("ordinary_generalization", lambda: check_ordinary_generalization(jdk["java"], runtime_cp, work, capture_bin)),
+            ("indexed_and_nblur", lambda: check_indexed_and_nblur(jdk["java"], runtime_cp, work, capture_bin)),
         ]
         _aux_results = _run_pool(_aux_tasks, workers)
         for _k, _ in _aux_tasks:

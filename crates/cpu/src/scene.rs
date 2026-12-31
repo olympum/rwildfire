@@ -114,7 +114,7 @@ const AFFINE3D_PARAMS: [(&str, f64); 15] = [
     ("affine3D_shearZY", 0.0),
 ];
 
-fn read_affine3d(n: Element<'_, '_>) -> Result<Affine3D, String> {
+fn read_affine3d<'a, 'i>(n: impl AttrLookup<'i>) -> Result<Affine3D, String> {
     let mut params = [0.0; 15];
     for (param, (name, default)) in params.iter_mut().zip(AFFINE3D_PARAMS) {
         *param = number(n, name, default)?;
@@ -277,7 +277,7 @@ const WAVES22_PARAMS: &[&str] = &[
     "waves22_powery",
 ];
 
-fn read_waves22(n: Element<'_, '_>) -> Result<Waves22, String> {
+fn read_waves22<'i>(n: impl AttrLookup<'i>) -> Result<Waves22, String> {
     let param = |name, default| number(n, name, default);
     Ok(Waves22 {
         scales: [
@@ -415,11 +415,13 @@ pub enum VariationKind {
     Cylinder,
     NBlur {
         edges: i32,
+        stripes: i32,
         ratio_stripes: f64,
         hole: f64,
         circle: bool,
         linear: bool,
         equal: bool,
+        exact_calc: bool,
         highlight: f64,
     },
     RadialBlur {
@@ -1279,7 +1281,84 @@ impl VariationKind {
 }
 
 type Element<'a, 'i> = Node<'a, 'i>;
-fn required<'i>(n: Element<'_, 'i>, key: &str) -> Result<String, String> {
+
+pub(crate) use crate::indexed_xml::{normalize_indexed_attrs, IDX_MARKER};
+
+trait AttrLookup<'a>: Copy {
+    fn attribute(&self, key: &str) -> Option<&'a str>;
+}
+
+impl<'a, 'i> AttrLookup<'a> for Element<'a, 'i> {
+    fn attribute(&self, key: &str) -> Option<&'a str> {
+        Element::attribute(self, key)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct VarScope<'a, 'i> {
+    elem: Element<'a, 'i>,
+    inst: Option<(&'a str, &'a str)>,
+}
+
+impl<'a, 'i> AttrLookup<'a> for VarScope<'a, 'i> {
+    fn attribute(&self, key: &str) -> Option<&'a str> {
+        if key.starts_with("wfield_") {
+            return self.elem.attribute(key);
+        }
+        if let Some((inst_prefix, base)) = self.inst {
+            if key == base {
+                return self.elem.attribute(inst_prefix);
+            }
+            if let Some(rest) = key.strip_prefix(base) {
+                if rest.starts_with('_') {
+                    let mut buf = String::with_capacity(inst_prefix.len() + rest.len());
+                    buf.push_str(inst_prefix);
+                    buf.push_str(rest);
+                    return self.elem.attribute(buf.as_str());
+                }
+            }
+            return None;
+        }
+        self.elem.attribute(key)
+    }
+}
+
+fn strip_index(raw: &str) -> (std::borrow::Cow<'_, str>, Option<(&str, &str)>) {
+    let Some(start) = raw.find(IDX_MARKER) else {
+        return (std::borrow::Cow::Borrowed(raw), None);
+    };
+    let after = &raw[start + IDX_MARKER.len()..];
+    let Some(end_rel) = after.find("__") else {
+        return (std::borrow::Cow::Borrowed(raw), None);
+    };
+    let end = start + IDX_MARKER.len() + end_rel + 2;
+    let base = &raw[..start];
+    let inst_prefix = &raw[..end];
+    let rest = &raw[end..];
+    if rest.is_empty() {
+        (std::borrow::Cow::Borrowed(base), Some((inst_prefix, base)))
+    } else {
+        (
+            std::borrow::Cow::Owned(format!("{base}{rest}")),
+            Some((inst_prefix, base)),
+        )
+    }
+}
+
+fn display_attr_name(raw: &str) -> String {
+    let Some(start) = raw.find(IDX_MARKER) else {
+        return raw.to_owned();
+    };
+    let after = &raw[start + IDX_MARKER.len()..];
+    let Some(end_rel) = after.find("__") else {
+        return raw.to_owned();
+    };
+    let digits = &after[..end_rel];
+    let rest = &after[end_rel + 2..];
+    format!("{}#{digits}#{rest}", &raw[..start])
+}
+
+fn required<'i>(n: impl AttrLookup<'i>, key: &str) -> Result<String, String> {
     n.attribute(key)
         .map(str::to_owned)
         .ok_or_else(|| format!("missing {key}"))
@@ -1424,7 +1503,7 @@ fn motion_packets(
     Ok((packets, evaluate(frame)))
 }
 
-fn number(n: Element<'_, '_>, key: &str, default: f64) -> Result<f64, String> {
+fn number<'i>(n: impl AttrLookup<'i>, key: &str, default: f64) -> Result<f64, String> {
     n.attribute(key).map_or(Ok(default), |s| finite(s, key))
 }
 fn vector<T: std::str::FromStr, const N: usize>(
@@ -1441,6 +1520,87 @@ fn vector<T: std::str::FromStr, const N: usize>(
 }
 fn allowed(n: Element<'_, '_>, keys: &[&str]) -> Result<(), String> {
     allowed_with(n, keys, |_, _| Ok(false))
+}
+
+const XFORM_HEADER_KEYS: &[&str] = &[
+    "name",
+    "weight",
+    "color",
+    "symmetry",
+    "color_type",
+    "material",
+    "material_speed",
+    "opacity",
+    "mod_gamma",
+    "mod_gamma_speed",
+    "mod_contrast",
+    "mod_contrast_speed",
+    "mod_saturation",
+    "mod_saturation_speed",
+    "mod_hue",
+    "mod_hue_speed",
+    "coefs",
+    "yzCoefs",
+    "zxCoefs",
+    "post",
+    "yzPost",
+    "zxPost",
+    "chaos",
+];
+
+fn allowed_xform_attrs<'a, 'i>(
+    n: Element<'a, 'i>,
+    keys: &[&str],
+    extra: impl Fn(&str, &str, VarScope<'a, 'i>) -> Result<bool, String>,
+) -> Result<(), String> {
+    if n.tag_name().namespace().is_some() {
+        return Err("namespaced element is unsupported".into());
+    }
+    for a in n.attributes() {
+        if a.namespace().is_some() {
+            return Err(format!(
+                "unsupported {} attribute: {}",
+                n.tag_name().name(),
+                display_attr_name(a.name())
+            ));
+        }
+        let (canon, inst) = strip_index(a.name());
+        if let Some((inst_prefix, base)) = inst {
+            if XFORM_HEADER_KEYS.contains(&base)
+                || base.starts_with("wfield_")
+                || matches!(base, "sattractor3D" | "dc_perlin")
+            {
+                return Err(format!(
+                    "unsupported indexed {} attribute: {}",
+                    n.tag_name().name(),
+                    display_attr_name(a.name())
+                ));
+            }
+            if n.attribute(inst_prefix).is_none() {
+                return Err(format!(
+                    "indexed attribute {} requires matching {} variation",
+                    display_attr_name(a.name()),
+                    display_attr_name(inst_prefix)
+                ));
+            }
+            if n.attribute("wfield_var_param1_var_name")
+                .is_some_and(|w| w == base && w != "eclipse")
+            {
+                return Err(format!(
+                    "unsupported weighting field parameter target on indexed variation: {base}"
+                ));
+            }
+        }
+        let scope = VarScope { elem: n, inst };
+        if !keys.contains(&canon.as_ref()) && !extra(canon.as_ref(), a.value(), scope)? {
+            return Err(format!(
+                "unsupported {} attribute: {}",
+                n.tag_name().name(),
+                display_attr_name(a.name())
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn allowed_with(
@@ -1614,6 +1774,15 @@ pub fn parse(xml: &str) -> Result<Scene, String> {
     parse_still(xml, StillContract::STRICT)
 }
 
+/// Report whether `xml` is a solid-rendered flame root element, normalizing
+/// JWildfire `#N#` indexed variation attributes before parsing.
+pub fn is_solid_flame_xml(xml: &str) -> bool {
+    normalize_indexed_attrs(xml).is_ok_and(|normalized| {
+        Document::parse(&normalized)
+            .is_ok_and(|doc| doc.root_element().attribute("sld_render_enabled") == Some("1"))
+    })
+}
+
 /// Resolve an unchanged input under a still request that explicitly fixes
 /// density estimation radius to zero, as the pinned corpus oracle does.
 /// Invalid density settings and all other unsupported settings still fail.
@@ -1660,7 +1829,8 @@ pub fn parse_cpu_no_denoising_still(xml: &str) -> Result<Scene, String> {
 }
 
 fn parse_still(xml: &str, contract: StillContract) -> Result<Scene, String> {
-    let doc = Document::parse(xml).map_err(|err| err.to_string())?;
+    let normalized = normalize_indexed_attrs(xml)?;
+    let doc = Document::parse(&normalized).map_err(|err| err.to_string())?;
     parse_still_root(doc.root_element(), contract, false, |_, _| false)
 }
 
@@ -2720,7 +2890,10 @@ fn parse_subflame_xml(raw_hex: &str, budget: &mut SubFlameBudget) -> Result<SubF
     }
     let xml =
         String::from_utf8(bytes).map_err(|_| "non-UTF-8 subflame_wf_flame XML".to_string())?;
-    let doc = Document::parse(&xml).map_err(|e| format!("invalid subflame_wf_flame XML: {e}"))?;
+    let normalized =
+        normalize_indexed_attrs(&xml).map_err(|e| format!("invalid subflame_wf_flame XML: {e}"))?;
+    let doc =
+        Document::parse(&normalized).map_err(|e| format!("invalid subflame_wf_flame XML: {e}"))?;
     let root = doc.root_element();
     if root.tag_name().name() != "flame" {
         return Err("subflame_wf_flame must contain a single flame element".into());
@@ -2823,7 +2996,7 @@ fn read_layer_inner(
                 *canonical_xform.get_or_init(|| canonical_elem_attrs(c))
             }
         };
-        allowed_with(
+        allowed_xform_attrs(
             c,
             &[
                 "name",
@@ -2864,6 +3037,15 @@ fn read_layer_inner(
                 "nBlur_equalBlur",
                 "nBlur_exactCalc",
                 "nBlur_highlightEdges",
+                "nb_numEdges",
+                "nb_numStripes",
+                "nb_ratioStripes",
+                "nb_ratioHole",
+                "nb_circumCircle",
+                "nb_adjustToLinear",
+                "nb_equalBlur",
+                "nb_exactCalc",
+                "nb_highlightEdges",
                 "radial_blur",
                 "radial_blur_angle",
                 "curl",
@@ -3148,7 +3330,7 @@ fn read_layer_inner(
                 "elliptic",
                 "elliptic_mode",
             ],
-            |key, value| {
+            |key, value, c| {
                 if AFFINE3D_PARAMS.iter().any(|&(name, _)| key == name) {
                     if c.attribute("affine3D").is_none() {
                         return Err("affine3D parameters require an affine3D variation".into());
@@ -4433,8 +4615,9 @@ fn read_layer_inner(
                     if !shadow_free_solid || is_final {
                         return Err("auger requires a supported solid xform".into());
                     }
+                    let elem = c.elem;
                     let canonical = |a: roxmltree::Attribute<'_, '_>| {
-                        let raw = &c.document().input_text()[a.range()];
+                        let raw = &elem.document().input_text()[a.range()];
                         let k = a.name();
                         raw.len() == k.len() + a.value().len() + 3
                             && raw.starts_with(k)
@@ -4442,7 +4625,7 @@ fn read_layer_inner(
                             && raw.ends_with('"')
                             && &raw[k.len() + 2..raw.len() - 1] == a.value()
                     };
-                    if !in_subflame && !c.attributes().all(canonical) {
+                    if !in_subflame && !elem.attributes().all(canonical) {
                         return Err("auger requires canonical double-quoted attributes".into());
                     }
                     if c.attribute("auger_fx_priority") != Some("-1") {
@@ -5006,6 +5189,24 @@ fn read_layer_inner(
                 }
             }
         }
+        let has_any_nblur = c.attributes().any(|a| strip_index(a.name()).0 == "nBlur");
+        if !has_any_nblur
+            && [
+                "nb_numEdges",
+                "nb_numStripes",
+                "nb_ratioStripes",
+                "nb_ratioHole",
+                "nb_circumCircle",
+                "nb_adjustToLinear",
+                "nb_equalBlur",
+                "nb_exactCalc",
+                "nb_highlightEdges",
+            ]
+            .iter()
+            .any(|key| c.attribute(*key).is_some())
+        {
+            return Err("nBlur parameters require a nBlur variation".into());
+        }
         // AbstractFlameReader inserts variations as it walks XML attributes;
         // XForm initializes in that order and preserves it within each stage.
         let mut priorities: Vec<_> = c
@@ -5019,8 +5220,18 @@ fn read_layer_inner(
         let mut variations = Vec::new();
         let mut plot_formulas = Vec::new();
         let mut subflames = Vec::new();
-        for attr in c.attributes() {
-            let mut kind = match attr.name() {
+        let elem = c;
+        let mut matched_indexed = std::collections::HashSet::new();
+        for attr in elem.attributes() {
+            let raw_name = attr.name();
+            let (canon_name, inst) = strip_index(raw_name);
+            if let Some((inst_prefix, _)) = inst {
+                if raw_name != inst_prefix {
+                    continue;
+                }
+            }
+            let c = VarScope { elem, inst };
+            let mut kind = match canon_name.as_ref() {
                 "sattractor3D" => VariationKind::StrangeAttractor,
                 "dc_perlin" => {
                     if finite(attr.value(), "dc_perlin")? != 0.0 {
@@ -5039,27 +5250,50 @@ fn read_layer_inner(
                 "spherical" => VariationKind::Spherical,
                 "cylinder" => VariationKind::Cylinder,
                 "nBlur" => {
-                    let int = |key, default| {
-                        number(c, key, default).map(|v| (v.abs() + 0.5).copysign(v) as i32)
+                    let nb_num = |param: &str, default: f64| -> Result<f64, String> {
+                        let primary = format!("nBlur_{param}");
+                        if let Some(raw) = c.attribute(&primary) {
+                            return finite(raw, &primary);
+                        }
+                        let alt = format!("nb_{param}");
+                        if let Some(raw) = elem.attribute(alt.as_str()) {
+                            return finite(raw, &alt);
+                        }
+                        Ok(default)
                     };
-                    let flag = |key, default| int(key, default).map(|v| v > 0);
-                    if int("nBlur_numStripes", 0.0)? != 0 || flag("nBlur_exactCalc", 0.0)? {
-                        return Err("nBlur stripes and exact calculation are unsupported".into());
+                    let nb_int = |param: &str, default: f64| -> Result<i32, String> {
+                        nb_num(param, default).map(|v| (v.abs() + 0.5).copysign(v) as i32)
+                    };
+                    let nb_flag = |param: &str, default: f64| -> Result<bool, String> {
+                        nb_int(param, default).map(|v| v.clamp(0, 1) != 0)
+                    };
+                    let edges = nb_int("numEdges", 3.0)?.max(3);
+                    if edges > 16_384 {
+                        return Err("nBlur supports at most 16384 edges".into());
                     }
-                    let edges = int("nBlur_numEdges", 3.0)?.max(3);
-                    if edges > 256 {
-                        return Err("nBlur supports at most 256 edges".into());
+                    let stripes = nb_int("numStripes", 0.0)?;
+                    if stripes.unsigned_abs() > 1024 {
+                        return Err("nBlur supports at most 1024 stripes".into());
                     }
-                    let circle = flag("nBlur_circumCircle", 0.0)?;
-                    let highlight = number(c, "nBlur_highlightEdges", 1.0)?.max(0.1);
+                    let circle = nb_flag("circumCircle", 0.0)?;
+                    let raw_exact = nb_flag("exactCalc", 0.0)?;
+                    let raw_highlight = nb_num("highlightEdges", 1.0)?;
+                    let exact_calc = if circle { false } else { raw_exact };
+                    let mut hole = nb_num("ratioHole", 0.0)?.clamp(0.0, 1.0);
+                    if hole > 0.95 && exact_calc && !circle {
+                        hole = 0.95;
+                    }
+                    let highlight = if circle { 0.1 } else { raw_highlight.max(0.1) };
                     VariationKind::NBlur {
                         edges,
-                        ratio_stripes: number(c, "nBlur_ratioStripes", 1.0)?.clamp(0.0, 2.0),
-                        hole: number(c, "nBlur_ratioHole", 0.0)?.clamp(0.0, 1.0),
+                        stripes,
+                        ratio_stripes: nb_num("ratioStripes", 1.0)?.clamp(0.0, 2.0),
+                        hole,
                         circle,
-                        linear: flag("nBlur_adjustToLinear", 1.0)?,
-                        equal: flag("nBlur_equalBlur", 1.0)?,
-                        highlight: if circle { 0.1 } else { highlight },
+                        linear: nb_flag("adjustToLinear", 1.0)?,
+                        equal: nb_flag("equalBlur", 1.0)?,
+                        exact_calc,
+                        highlight,
                     }
                 }
                 "radial_blur" => VariationKind::RadialBlur {
@@ -6979,8 +7213,12 @@ fn read_layer_inner(
                 },
                 _ => continue,
             };
+            if let Some((inst_prefix, _)) = inst {
+                matched_indexed.insert(inst_prefix);
+            }
             if let Some(index) = priorities.iter().position(|(name, _)| *name == attr.name()) {
-                let (name, priority) = priorities.remove(index);
+                let (raw_prio_name, priority) = priorities.remove(index);
+                let name = display_attr_name(raw_prio_name);
                 let native = match kind {
                     VariationKind::PrePostCirclize { .. } | VariationKind::PrePostMobius { .. } => {
                         2
@@ -7127,17 +7365,20 @@ fn read_layer_inner(
             });
         }
         if let Some((name, _)) = priorities.first() {
+            let name = display_attr_name(name);
             return Err(format!(
                 "{name}_fx_priority requires a supported {name} variation"
             ));
         }
-        if variations
-            .iter()
-            .filter(|v| matches!(v.kind, VariationKind::DcCylinder2 { .. }))
-            .count()
-            > 1
-        {
-            return Err("dc_cylinder2 supports at most one instance per transform".into());
+        for attr in elem.attributes() {
+            if let Some((inst_prefix, _)) = strip_index(attr.name()).1 {
+                if !matched_indexed.contains(inst_prefix) {
+                    return Err(format!(
+                        "unsupported indexed variation attribute: {}",
+                        display_attr_name(attr.name())
+                    ));
+                }
+            }
         }
         if variations
             .iter()
@@ -7570,6 +7811,58 @@ fn read_layer_inner(
         .fold(0usize, |acc, t| acc.saturating_add(count_subdiv_faces(t)));
     if subdivided_primitive_faces > crate::obj_mesh::MAX_SCENE_SUBDIV_FACES {
         return Err("unsupported scene obj_mesh_primitive_wf subdivided face budget".into());
+    }
+    const MAX_VARIATIONS_PER_TRANSFORM: usize = 128;
+    const MAX_VARIATIONS_PER_SCENE: usize = 2048;
+    const MAX_CRACKLE_PER_SCENE: usize = 16;
+    const MAX_POINT_SYMMETRY_PER_SCENE: usize = 32;
+    fn check_variation_budgets(
+        t: &Transform,
+        total_vars: &mut usize,
+        crackle_count: &mut usize,
+        point_sym_count: &mut usize,
+    ) -> Result<(), String> {
+        if t.variations.len() > MAX_VARIATIONS_PER_TRANSFORM {
+            return Err("transform exceeds maximum supported variation count".into());
+        }
+        *total_vars = total_vars.saturating_add(t.variations.len());
+        if *total_vars > MAX_VARIATIONS_PER_SCENE {
+            return Err("scene exceeds maximum supported variation count".into());
+        }
+        for v in &t.variations {
+            match v.kind {
+                VariationKind::Crackle { .. } => {
+                    *crackle_count += 1;
+                    if *crackle_count > MAX_CRACKLE_PER_SCENE {
+                        return Err(
+                            "scene exceeds maximum supported crackle variation count".into()
+                        );
+                    }
+                }
+                VariationKind::PostPointSymmetry { .. } => {
+                    *point_sym_count += 1;
+                    if *point_sym_count > MAX_POINT_SYMMETRY_PER_SCENE {
+                        return Err(
+                            "scene exceeds maximum supported post_point_symmetry_wf variation count"
+                                .into(),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        for sf in &t.subflames {
+            for sub_t in sf.transforms.iter().chain(sf.final_transforms.iter()) {
+                check_variation_budgets(sub_t, total_vars, crackle_count, point_sym_count)?;
+            }
+        }
+        Ok(())
+    }
+    let mut total_vars = 0usize;
+    let mut crackle_count = 0usize;
+    let mut point_sym_count = 0usize;
+    for t in transforms.iter().chain(final_transforms.iter()) {
+        check_variation_budgets(t, &mut total_vars, &mut crackle_count, &mut point_sym_count)?;
     }
     fn count_subflame_retained_faces(t: &Transform, inside_subflame: bool) -> usize {
         let local = if inside_subflame {

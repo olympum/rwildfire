@@ -16,6 +16,7 @@ mod fast_sqrt;
 mod fast_tan;
 mod filter;
 mod formula;
+mod indexed_xml;
 mod java_log;
 mod marsaglia;
 mod obj_mesh;

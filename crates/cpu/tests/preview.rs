@@ -793,13 +793,28 @@ fn new_variations_reject_orphans_and_priority_overrides() {
 }
 
 #[test]
-fn nblur_rejects_stripes_exact_sampling_and_excess_edges() {
+fn nblur_accepts_stripes_exact_sampling_and_enforces_bounds() {
     let source = include_str!("../../../fixtures/ordered-variations.flame");
     assert!(parse(source).is_ok());
+    for ok_attr in [
+        "nBlur_numStripes=\"-3\" nBlur_ratioStripes=\"1.4\"",
+        "nBlur_exactCalc=\"1\" nBlur_ratioHole=\"0.99\"",
+        "nBlur_numEdges=\"3000\"",
+        "nb_numEdges=\"6\" nb_numStripes=\"2\"",
+    ] {
+        assert!(
+            parse(&source.replace(
+                "nBlur=\"0.11\" nBlur_ratioHole=\"0.8\"",
+                &format!("nBlur=\"0.11\" {ok_attr}")
+            ))
+            .is_ok(),
+            "{ok_attr}"
+        );
+    }
     for (attr, expected) in [
-        ("nBlur_numStripes=\"-1\"", "stripes"),
-        ("nBlur_exactCalc=\"1\"", "exact calculation"),
-        ("nBlur_numEdges=\"257\"", "256 edges"),
+        ("nBlur_numStripes=\"-1025\"", "1024 stripes"),
+        ("nBlur_numStripes=\"1025\"", "1024 stripes"),
+        ("nBlur_numEdges=\"16385\"", "16384 edges"),
     ] {
         assert!(
             matches!(parse(&source.replace("nBlur=\"0.11\"", &format!("nBlur=\"0.11\" {attr}"))), Err(reason) if reason.contains(expected)),
