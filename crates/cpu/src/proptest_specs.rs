@@ -763,11 +763,17 @@ proptest! {
 
         let non_solid = ORDINARY_BASE.replacen(
             "linear3D=\"0.75\"",
-            &format!("linear3D=\"0.75\" extrude=\"{amount}\""),
+            &format!("linear3D=\"0.75\" extrude=\"{amount}\" extrude_fx_priority=\"0\" extrude_root_face=\"{root_face}\""),
             1,
         );
-        let non_solid_err = scene::parse(&non_solid).err().unwrap();
-        prop_assert!(non_solid_err.contains("supported solid"), "{non_solid_err}");
+        prop_assert!(scene::parse(&non_solid).is_ok());
+        let non_solid_bad_prio = non_solid.replacen(
+            "extrude_fx_priority=\"0\"",
+            &format!("extrude_fx_priority=\"{bad_priority}\""),
+            1,
+        );
+        let non_solid_err = scene::parse(&non_solid_bad_prio).err().unwrap();
+        prop_assert!(non_solid_err.contains("priority override"), "{non_solid_err}");
     }
 
     #[test]

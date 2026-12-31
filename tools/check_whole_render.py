@@ -1,11 +1,14 @@
 """Check repeatability through the pinned production Java CPU renderer."""
 
 import argparse
+import concurrent.futures
+import threading
 import json
 import math
 import os
 import platform
 import re
+import shutil
 from pathlib import Path
 import struct
 import subprocess
@@ -20,6 +23,59 @@ from solid_batch_trace import compile_trace_raster
 WIDTH, HEIGHT, QUALITY, SEED = 160, 120, 20, 741103597
 AA_AMOUNT, AA_RADIUS = 0.25, 0.5
 SCENES = ("TINA0010", "TINA0012")
+
+def _worker_count():
+    raw = os.environ.get("RWILDFIRE_PARITY_JOBS")
+    if raw:
+        return max(1, int(raw))
+    return max(1, min(4, os.cpu_count() or 2))
+
+
+def _run_pool(tasks, workers):
+    """Execute callables concurrently, reporting the first failure promptly and cancelling queued work."""
+    results = {}
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
+    try:
+        fut_to_key = {pool.submit(fn): key for key, fn in tasks}
+        for fut in concurrent.futures.as_completed(fut_to_key):
+            results[fut_to_key[fut]] = fut.result()
+    except BaseException:
+        pool.shutdown(wait=True, cancel_futures=True)
+        raise
+    pool.shutdown(wait=True)
+    return results
+
+
+def _build_rust_examples(work, *, include_replay=True):
+    examples = ["capture_whole_render"]
+    if include_replay:
+        examples.append("replay_solid_pixels")
+    cmd = ["cargo", "build", "--locked", "--release", "--message-format=json-render-diagnostics",
+           "-p", "rwildfire-cpu"]
+    for ex in examples:
+        cmd.extend(["--example", ex])
+    proc = subprocess.run(cmd, cwd=oracle.ROOT, check=True, timeout=300,
+                          capture_output=True, text=True)
+    found = {}
+    for line in proc.stdout.splitlines():
+        if not line.startswith("{"):
+            continue
+        msg = json.loads(line)
+        if msg.get("reason") == "compiler-artifact" and msg.get("executable"):
+            name = msg.get("target", {}).get("name")
+            if name in examples:
+                found[name] = Path(msg["executable"]).resolve()
+    missing = [ex for ex in examples if ex not in found]
+    if missing:
+        raise oracle.OracleError(f"cargo build did not report executable paths for: {', '.join(missing)}")
+    bin_dir = (work / "bin").resolve()
+    bin_dir.mkdir(exist_ok=True)
+    copied = {}
+    for name, src in found.items():
+        dst = bin_dir / src.name
+        shutil.copy2(src, dst)
+        copied[name] = dst
+    return copied["capture_whole_render"], copied.get("replay_solid_pixels")
 
 
 def read_capture(prefix, quality, layers=1, oversample=1, radius=1, channels=3, *, hits_per_sample=1, expected_border=None):
@@ -69,7 +125,7 @@ def write_backdrop(path, width, height, rgba=False):
                      + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
-def check_background_cellular(java, runtime_cp, work, *, spacefold=False):
+def check_background_cellular(java, runtime_cp, work, capture_bin, *, spacefold=False):
     text = (oracle.ROOT / "fixtures/background-swirl.flame").read_text(encoding="utf-8")
     anchor = ' waves22_fx_priority="-1"'
     if text.count(anchor) != 1:
@@ -98,8 +154,7 @@ def check_background_cellular(java, runtime_cp, work, *, spacefold=False):
                        cwd=oracle.ROOT, check=True, timeout=120, capture_output=True)
         captures[tag] = read_capture(prefix, QUALITY, oversample=2, channels=4)
     prefix = work / f"{name}-rust"
-    subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
-                    "capture_whole_render", "--", str(work / f"{name}-a.flame"), str(prefix), *args],
+    subprocess.run([str(capture_bin), str(work / f"{name}-a.flame"), str(prefix), *args],
                    cwd=oracle.ROOT, check=True, timeout=120)
     candidate = read_capture(prefix, QUALITY, oversample=2, channels=4)
     compare(captures["a"], captures["b"], f"{name} Java repeat", channels=4)
@@ -110,7 +165,7 @@ def check_background_cellular(java, runtime_cp, work, *, spacefold=False):
             "rgba_sha256": oracle.sha256_file(prefix.with_suffix(".rgba"))}
 
 
-def check_null_chaos(java, runtime_cp, work, *, layered=False):
+def check_null_chaos(java, runtime_cp, work, capture_bin, *, layered=False):
     if layered:
         name, fixture, layers = "layered-null-chaos", "layer-rounds", 3
         anchor = 'coefs="0.58 0.14 -0.14 0.58 -0.22 -0.09"'
@@ -136,8 +191,7 @@ def check_null_chaos(java, runtime_cp, work, *, layered=False):
             raise oracle.OracleError(f"{name}: did not reach the native iteration error cap")
         captures.append(read_capture(prefix, QUALITY, layers=layers))
     prefix = work / f"{name}-rust"
-    subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
-                    "capture_whole_render", "--", str(scene), str(prefix), *args],
+    subprocess.run([str(capture_bin), str(scene), str(prefix), *args],
                    cwd=oracle.ROOT, check=True, timeout=120)
     candidate = read_capture(prefix, QUALITY, layers=layers)
     compare(captures[0], captures[1], f"{name} Java repeat")
@@ -146,13 +200,165 @@ def check_null_chaos(java, runtime_cp, work, *, layered=False):
             "rgb_sha256": oracle.sha256_file(prefix.with_suffix(".rgb"))}
 
 
-def check_solid(jdk, runtime_cp, work, export):
+
+def check_ordinary_generalization(java, runtime_cp, work, capture_bin):
+    """Verify ordinary-flame mod_*, subflame_wf, enforced fx_priority="1", and lifted solid variations."""
+    base_wl = (oracle.ROOT / "fixtures/white-level.flame").read_text(encoding="utf-8")
+    base_tr = (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8")
+    args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS))) + ["--corpus"]
+
+    def run_pair(tag, flame_text, oversample=3, radius=0):
+        scene = work / f"ord-gen-{tag}.flame"
+        scene.write_text(flame_text, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"ord-gen-{tag}-{rep}"
+            home = pref.with_suffix(".home")
+            home.mkdir()
+            log_path = pref.with_suffix(".log")
+            with log_path.open("wb") as log:
+                res = subprocess.run(
+                    [java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", runtime_cp,
+                     "WholeRenderProbe", str(scene), str(pref), *args],
+                    cwd=oracle.ROOT, stdout=log, stderr=subprocess.STDOUT, timeout=120,
+                )
+            if res.returncode != 0:
+                tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-8:]
+                raise oracle.OracleError(f"ord-gen {tag}-{rep} Java failed ({res.returncode}): {' | '.join(tail)}")
+            j_caps.append(read_capture(pref, QUALITY, oversample=oversample, radius=radius))
+        compare(j_caps[0], j_caps[1], f"ord-gen {tag} Java repeat")
+        rpref = work / f"ord-gen-{tag}-rust"
+        subprocess.run([str(capture_bin), str(scene), str(rpref), *args],
+                       cwd=oracle.ROOT, check=True, timeout=120)
+        rcap = read_capture(rpref, QUALITY, oversample=oversample, radius=radius)
+        compare(j_caps[0], rcap, f"ord-gen {tag} Rust")
+        return j_caps[0], rpref
+
+    # 1. Ordinary mod_gamma / mod_contrast / mod_saturation / mod_hue (incl. hue_speed) + pre-final p semantics.
+    wl_base, _ = run_pair("wl-base", base_wl)
+    wl_mod_text = base_wl.replace(
+        'mod_gamma="0.0" mod_gamma_speed="0.0" mod_contrast="0.0" mod_contrast_speed="0.0" '
+        'mod_saturation="0.0" mod_saturation_speed="0.0" mod_hue="0.0" mod_hue_speed="0.0"',
+        'mod_gamma="0.65" mod_gamma_speed="0.2" mod_contrast="0.35" mod_contrast_speed="-0.15" '
+        'mod_saturation="-0.25" mod_saturation_speed="0.1" mod_hue="0.18" mod_hue_speed="-0.3"',
+        1,
+    )
+    if wl_mod_text == base_wl:
+        raise oracle.OracleError("ord-gen: missing mod_* anchor in white-level.flame")
+    wl_mod, wl_mod_pref = run_pair("wl-mod", wl_mod_text)
+    if wl_mod[0] == wl_base[0] or wl_mod[1] == wl_base[1]:
+        raise oracle.OracleError("ord-gen: active ordinary mod_* must change raster and RGB")
+
+    wl_final_plain = base_wl.replace(
+        "</flame>",
+        '  <finalxform weight="0.0" color="0.85" symmetry="0.2" color_type="DIFFUSION" linear3D="1.0" coefs="1 0 0 1 0 0" />\n</flame>',
+        1,
+    )
+    wl_final_mod = base_wl.replace(
+        "</flame>",
+        '  <finalxform weight="0.0" color="0.85" symmetry="0.2" color_type="DIFFUSION" mod_gamma="1.5" mod_contrast="0.8" '
+        'mod_saturation="0.8" mod_hue="0.4" mod_hue_speed="-0.4" linear3D="1.0" coefs="1 0 0 1 0 0" />\n</flame>',
+        1,
+    )
+    fp_cap, _ = run_pair("wl-final-plain", wl_final_plain)
+    fm_cap, _ = run_pair("wl-final-mod", wl_final_mod)
+    if fp_cap[0] == wl_base[0] or fp_cap[1] == wl_base[1]:
+        raise oracle.OracleError("ord-gen: color-changing finalxform must change baseline raster and RGB")
+    if fp_cap[0] != fm_cap[0] or fp_cap[1] != fm_cap[1]:
+        raise oracle.OracleError("ord-gen: finalxform mod_* must not alter transformPlotColor(p)")
+
+    # 2. Ordinary subflame_wf (CM_DIRECT).
+    pal = "FF402020FF402040FF" * 85 + "FF4020"
+    leaf_xml = (
+        '<flame name="ord_leaf" version="JWildfire 9.20" size="64 64" center="0 0" scale="20" '
+        'preserve_z="0" new_linear="1" oversample="1" filter="0.4" quality="1" background="0 0 0" '
+        'brightness="4" gamma="4" gamma_threshold="0.01">\n'
+        '  <xform weight="0.6" color="0.2" symmetry="0.0" linear3D="0.7" coefs="0.65 0.1 -0.1 0.65 0.25 0.1" />\n'
+        '  <xform weight="0.4" color="0.8" symmetry="0.0" spherical3D="0.5" coefs="0.7 -0.1 0.1 0.7 -0.25 -0.1" />\n'
+        f'  <palette count="256" format="RGB">{pal}</palette>\n'
+        '</flame>'
+    )
+    leaf_hex = leaf_xml.encode("utf-8").hex().upper()
+    tr_base, _ = run_pair("tr-base", base_tr)
+    sf_direct = base_tr.replace(
+        'linear3D="0.75"',
+        f'linear3D="0.4" subflame_wf="0.6" subflame_wf_scale="0.8" subflame_wf_angle="18.0" '
+        f'subflame_wf_offset_x="0.1" subflame_wf_color_mode="0" subflame_wf_flame="{leaf_hex}"',
+        1,
+    )
+    sf_cap, sf_pref = run_pair("tr-subflame-direct", sf_direct)
+    if sf_cap[0] == tr_base[0] or sf_cap[1] == tr_base[1]:
+        raise oracle.OracleError("ord-gen: ordinary subflame_wf must change raster and RGB")
+
+    # 3. Ordinary enforced fx_priority="1" + lifted variations (extrude, crackle, bwrands, dc_carpet3D, truchet_ae, parplot2d_wf).
+    lifted_a = base_tr.replace(
+        'linear3D="0.75"',
+        'extrude="0.35" crackle="0.3" crackle_cellsize="0.6" bwrands="0.35" '
+        'waves2="0.25" waves2_fx_priority="1" waves2_scalex="0.2" waves2_scaley="0.2" '
+        'waves2_freqx="3.0" waves2_freqy="3.0" linear3D="0.75" linear3D_fx_priority="1"',
+        1,
+    )
+    lifted_b = base_tr.replace(
+        'linear3D="0.75"',
+        'dc_carpet3D="0.4" truchet_ae="0.35" truchet_ae_seed="7" truchet_ae_step="0.5" '
+        'parplot2d_wf="0.25" parplot2d_wf_preset_id="12" linear3D="0.5"',
+        1,
+    )
+    la_cap, la_pref = run_pair("tr-lifted-a", lifted_a)
+    lb_cap, lb_pref = run_pair("tr-lifted-b", lifted_b)
+    if la_cap[0] == tr_base[0] or lb_cap[0] == tr_base[0]:
+        raise oracle.OracleError("ord-gen: lifted ordinary variations must change raster")
+
+    # 3b. Ordinary zero-weight blur3D xform affecting warm-up step 0 and chaos.
+    zw_ord = base_tr.replace(
+        '  <xform ',
+        '  <xform weight="0.0" color="0.0" symmetry="0.0" blur3D="0.0" blur3D_fx_priority="0" coefs="1 0 0 1 0 0" />\n  <xform ',
+        1,
+    )
+    zw_cap, zw_pref = run_pair("tr-zero-weight-blur3d", zw_ord)
+    if zw_cap[0] == tr_base[0]:
+        raise oracle.OracleError("ord-gen: ordinary zero-weight blur3D must change raster via warm-up")
+
+    # 4. Fail-closed negative controls for ordinary scenes.
+    for tag, bad_xml, diag in (
+        ("sf-cm-flame", sf_direct.replace('subflame_wf_color_mode="0"', 'subflame_wf_color_mode="-2"', 1),
+         b"unsupported subflame_wf_color_mode"),
+        ("waves2-pre", lifted_a.replace('waves2_fx_priority="1"', 'waves2_fx_priority="-1"', 1),
+         b"unsupported waves2 priority override"),
+        ("extrude-wfield", base_tr.replace('linear3D="0.75"', 'wfield_type="VALUE_NOISE" extrude="0.4" linear3D="0.75"', 1),
+         b"extrude does not support weighting fields"),
+        ("extrude-single-quote", base_tr.replace('linear3D="0.75"', "linear3D=\"0.75\" extrude='0.4'", 1),
+         b"extrude requires canonical double-quoted attributes"),
+        ("mod-nan", base_wl.replace('mod_gamma="0.0"', 'mod_gamma="NaN"', 1),
+         b"mod_gamma"),
+    ):
+        src = work / f"ord-gen-bad-{tag}.flame"
+        src.write_text(bad_xml, encoding="utf-8")
+        rej = work / f"ord-gen-bad-{tag}-rust"
+        res = subprocess.run([str(capture_bin), str(src), str(rej), *args],
+                             cwd=oracle.ROOT, capture_output=True, timeout=120)
+        if res.returncode != 21 or diag not in res.stderr or list(work.glob(rej.name + ".*")):
+            raise oracle.OracleError(f"ord-gen: must reject {tag} before writing output")
+
+    print("ordinary generalization (mod_*, pre-final p, subflame_wf, fx_priority=1, lifted variations, zero-weight blur3D): "
+          "Rust matches 2x Java across 7 positive controls; 5 invalid controls rejected", flush=True)
+    return {
+        "mod_rgb_sha256": oracle.sha256_file(wl_mod_pref.with_suffix(".rgb")),
+        "subflame_rgb_sha256": oracle.sha256_file(sf_pref.with_suffix(".rgb")),
+        "lifted_a_rgb_sha256": oracle.sha256_file(la_pref.with_suffix(".rgb")),
+        "lifted_b_rgb_sha256": oracle.sha256_file(lb_pref.with_suffix(".rgb")),
+        "zero_weight_blur3d_rgb_sha256": oracle.sha256_file(zw_pref.with_suffix(".rgb")),
+    }
+
+
+def check_solid(jdk, runtime_cp, work, export, capture_bin, replay_bin, workers):
     java = jdk["java"]
     scene = oracle.ROOT / "fixtures/solid-waves22.flame"
     bindings = struct.Struct(">5B12d")  # Five flags, ten fields, two visibility values.
     bits = struct.Struct(">5B12Q")
     header = struct.pack(">III", 164, 124, 2)
     results = {}
+    results_lock = threading.Lock()
 
     def run(tag, source, expected_dims=(164, 124), expected_lights=2):
         prefix = work / f"solid-{tag}"
@@ -179,9 +385,10 @@ def check_solid(jdk, runtime_cp, work, export):
             occupied += row[0]
         if not 0 < occupied < exp_w * exp_h:
             raise oracle.OracleError(f"{tag}: expected occupied and empty solid bins")
-        results[tag] = {"input_sha256": oracle.sha256_file(source),
-                        "solid_sha256": oracle.sha256_file(solid_path),
-                        "rgb_sha256": oracle.sha256_file(rgb_path), "occupied": occupied}
+        with results_lock:
+            results[tag] = {"input_sha256": oracle.sha256_file(source),
+                            "solid_sha256": oracle.sha256_file(solid_path),
+                            "rgb_sha256": oracle.sha256_file(rgb_path), "occupied": occupied}
         return solid, rgb
 
     raster, rgb = run("a", scene)
@@ -222,13 +429,7 @@ def check_solid(jdk, runtime_cp, work, export):
     if any(row[4] or row[15] or row[16] for row in bindings.iter_unpack(native_off[0][12:])):
         raise oracle.OracleError("unexpected shadow data for OFF")
 
-    subprocess.run(["cargo", "build", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu",
-                    "--example", "capture_whole_render"], cwd=oracle.ROOT, check=True, timeout=300)
-    capture_bin = (
-        Path(os.environ.get("CARGO_TARGET_DIR") or (oracle.ROOT / "target"))
-        / "release" / "examples"
-        / ("capture_whole_render.exe" if platform.system() == "Windows" else "capture_whole_render")
-    )
+
 
     def rust_capture(source, prefix, **kwargs):
         return subprocess.run([str(capture_bin), str(source), str(prefix),
@@ -249,3449 +450,3460 @@ def check_solid(jdk, runtime_cp, work, export):
     if refusal.returncode != 21 or list(work.glob(rejected.name + ".*")):
         raise oracle.OracleError("unsupported BOGUS shadows must reject before writing output")
     print("solid-waves22 OFF and omitted: Rust matches Java raster and RGB", flush=True)
-    scaled = work / "solid-pre-zscale.flame"
     unscaled_text = omitted.read_text(encoding="utf-8")
-    scaled_text = unscaled_text.replace(
-        'yzCoefs="1 0 0 1 0 2.4"',
-        'yzCoefs="1 0 0 1 0 2.4" pre_zscale="0.5" pre_zscale_fx_priority="-1"', 1)
-    if scaled_text == unscaled_text:
-        raise oracle.OracleError("missing synthetic pre_zscale input anchor")
-    scaled.write_text(scaled_text, encoding="utf-8")
-    expected = run("pre-zscale-a", scaled)
-    if expected != run("pre-zscale-b", scaled):
-        raise oracle.OracleError("pre_zscale did not repeat across JVMs")
-    if any(a == b for a, b in zip(expected, native_off)):
-        raise oracle.OracleError("pre_zscale must change both raster and decoded RGB")
-    prefix = work / "solid-pre-zscale-rust"
-    rust_capture(scaled, prefix, check=True)
-    if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != expected:
-        raise oracle.OracleError("pre_zscale: Rust solid raster or RGB differs from pinned Java")
-    for tag, invalid, diagnostic in (
-        ("priority", scaled_text.replace('pre_zscale_fx_priority="-1"', 'pre_zscale_fx_priority="0"'),
-         b"unsupported pre_zscale priority override"),
-        ("bad-shadow", scaled_text.replace('sld_render_enabled="1"',
-                                    'sld_render_enabled="1" sld_render_shadow_type="BOGUS"'),
-         b"unsupported solid shadow type"),
-    ):
-        source = work / f"solid-pre-zscale-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-pre-zscale-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"pre_zscale must reject unsupported {tag} before writing output")
-    print("solid pre_zscale: Rust matches Java raster and RGB; priority and FAST rejected", flush=True)
-    inflate = work / "solid-post-inflate-z.flame"
-    inflate_text = unscaled_text.replace(
-        'yzCoefs="1 0 0 1 0 2.4"',
-        'yzCoefs="1 0 0 1 0 2.4" inflateZ_1="0.125" inflateZ_1_fx_priority="1"', 1)
-    if inflate_text == unscaled_text:
-        raise oracle.OracleError("missing synthetic inflateZ_1 input anchor")
-    inflate.write_text(inflate_text, encoding="utf-8")
-    expected = run("inflate-z-a", inflate)
-    if expected != run("inflate-z-b", inflate) or any(a == b for a, b in zip(expected, native_off)):
-        raise oracle.OracleError("inflateZ_1 must repeat across JVMs and change both raster and decoded RGB")
-    prefix = work / "solid-post-inflate-z-rust"
-    rust_capture(inflate, prefix, check=True)
-    if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != expected:
-        raise oracle.OracleError("inflateZ_1: Rust solid raster or RGB differs from pinned Java")
-    for tag, invalid, diagnostic in (
-        ("priority", inflate_text.replace('inflateZ_1_fx_priority="1"', 'inflateZ_1_fx_priority="0"'),
-         b"inflateZ_1 requires explicit post priority 1"),
-        ("bad-shadow", inflate_text.replace('sld_render_enabled="1"',
-                                     'sld_render_enabled="1" sld_render_shadow_type="BOGUS"'),
-         b"unsupported solid shadow type"),
-        ("weighted", inflate_text.replace('inflateZ_1="0.125"',
-                                         'wfield_type="VALUE_NOISE" inflateZ_1="0.125"'),
-         b"inflateZ_1 does not support weighting fields"),
-    ):
-        source = work / f"solid-inflate-z-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-inflate-z-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"inflateZ_1 must reject unsupported {tag} before writing output")
-    print("solid inflateZ_1: Rust matches Java raster and RGB; priority, FAST and weighting rejected", flush=True)
-    blob3d = work / "solid-blob3d.flame"
-    blob3d_text = unscaled_text.replace(
-        'yzCoefs="1 0 0 1 0 2.4"',
-        'yzCoefs="1 0 0 1 0 2.4" blob3D="0.25" blob3D_fx_priority="0" '
-        'blob3D_low="0.2" blob3D_high="1.4" blob3D_waves="5.25"', 1)
-    if blob3d_text == unscaled_text:
-        raise oracle.OracleError("missing synthetic blob3D input anchor")
-    blob3d.write_text(blob3d_text, encoding="utf-8")
-    expected = run("blob3d-a", blob3d)
-    if expected != run("blob3d-b", blob3d) or any(a == b for a, b in zip(expected, native_off)):
-        raise oracle.OracleError("blob3D must repeat across JVMs and change both raster and decoded RGB")
-    prefix = work / "solid-blob3d-rust"
-    rust_capture(blob3d, prefix, check=True)
-    if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != expected:
-        raise oracle.OracleError("blob3D: Rust solid raster or RGB differs from pinned Java")
-    blob3d_default = work / "solid-blob3d-default.flame"
-    blob3d_default_text = unscaled_text.replace(
-        'yzCoefs="1 0 0 1 0 2.4"',
-        'yzCoefs="1 0 0 1 0 2.4" blob3D="0.25"', 1)
-    blob3d_default.write_text(blob3d_default_text, encoding="utf-8")
-    expected_default = run("blob3d-default-a", blob3d_default)
-    if (expected_default != run("blob3d-default-b", blob3d_default)
-            or any(a == b for a, b in zip(expected_default, native_off))
-            or any(a == b for a, b in zip(expected_default, expected))):
-        raise oracle.OracleError("blob3D defaults must repeat across JVMs and differ from baseline and custom params")
-    prefix = work / "solid-blob3d-default-rust"
-    rust_capture(blob3d_default, prefix, check=True)
-    if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != expected_default:
-        raise oracle.OracleError("blob3D defaults: Rust solid raster or RGB differs from pinned Java")
-    for tag, invalid, diagnostic in (
-        ("priority", blob3d_text.replace('blob3D_fx_priority="0"', 'blob3D_fx_priority="-1"'),
-         b"unsupported blob3D priority override"),
-        ("bad-shadow", blob3d_text.replace('sld_render_enabled="1"',
-                                     'sld_render_enabled="1" sld_render_shadow_type="BOGUS"'),
-         b"unsupported solid shadow type"),
-        ("weighted", blob3d_text.replace('blob3D="0.25"',
-                                         'wfield_type="VALUE_NOISE" blob3D="0.25"'),
-         b"blob3D does not support weighting fields"),
-        ("orphan", unscaled_text.replace('yzCoefs="1 0 0 1 0 2.4"',
-                                         'yzCoefs="1 0 0 1 0 2.4" blob3D_low="0.2"', 1),
-         b"blob3D parameters require a blob3D variation"),
-        ("final", unscaled_text.replace('</flame>',
-                                        '  <finalxform color="0" symmetry="1" blob3D="0.25" coefs="1 0 0 1 0 0"/>\n</flame>', 1),
-         b"blob3D requires a supported solid xform"),
-        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'linear3D="0.75" blob3D="0.25"', 1),
-         b"blob3D requires a supported solid xform"),
-    ):
-        source = work / f"solid-blob3d-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-blob3d-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"blob3D must reject unsupported {tag} before writing output")
-    print("solid blob3D: Rust matches Java raster and RGB; priority, FAST, weighting, orphan, final and non-solid rejected", flush=True)
-    # Material light_diff_func presets (COSA, COSA_SQUARE, COSA_HALVE, COSA_HALVE_SQUARE)
-    # and morphed material interpolation in shadow-free solids.
-    mat_template = unscaled_text.replace(
-        'sld_render_enabled="1"',
-        'sld_render_enabled="1" sld_render_material_count="2" '
-        'sld_render_material_ambient0="0.4" sld_render_material_diffuse0="0.6" '
-        'sld_render_material_phong0="0.8" sld_render_material_phong_size0="12.0" '
-        'sld_render_material_phong_red0="1.0" sld_render_material_phong_green0="0.9" '
-        'sld_render_material_phong_blue0="0.8" sld_render_material_refl_map_intensity0="0.5" '
-        'sld_render_material_light_diif_func0="{func0}" '
-        'sld_render_material_ambient1="0.3" sld_render_material_diffuse1="0.5" '
-        'sld_render_material_phong1="0.7" sld_render_material_phong_size1="8.0" '
-        'sld_render_material_phong_red1="0.8" sld_render_material_phong_green1="0.9" '
-        'sld_render_material_phong_blue1="1.0" sld_render_material_refl_map_intensity1="0.45" '
-        'sld_render_material_light_diif_func1="{func1}"',
-        1,
-    )
-    if mat_template == unscaled_text:
-        raise oracle.OracleError("missing synthetic light_diff_func anchor")
-    preset_captures = {}
-    for preset in ("COSA", "COSA_SQUARE", "COSA_HALVE", "COSA_HALVE_SQUARE"):
-        src = work / f"solid-diff-{preset.lower()}.flame"
-        src.write_text(mat_template.format(func0=preset, func1="COSA"), encoding="utf-8")
-        exp = run(f"diff-{preset.lower()}-a", src)
-        if exp != run(f"diff-{preset.lower()}-b", src):
-            raise oracle.OracleError(f"light_diff_func {preset} did not repeat across JVMs")
-        prefix = work / f"solid-diff-{preset.lower()}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"light_diff_func {preset}: Rust solid raster or RGB differs from pinned Java")
-        preset_captures[preset] = exp
-    presets = list(preset_captures)
-    for idx, left in enumerate(presets):
-        for right in presets[idx + 1:]:
-            if preset_captures[left][0] != preset_captures[right][0]:
-                raise oracle.OracleError(f"light_diff_func {left} vs {right}: expected identical raster")
-            if preset_captures[left][1] == preset_captures[right][1]:
-                raise oracle.OracleError(f"light_diff_func {left} vs {right}: expected distinct decoded RGB")
-    # Exercise fractional-material morphing via pinned Java raster + Rust XML replay.
-    morph_src = work / "solid-diff-morph.flame"
-    morph_src.write_text(
-        mat_template.replace("<xform ", '<xform material="0.5" material_speed="1.0" ').format(
-            func0="COSA_SQUARE", func1="COSA_HALVE"),
-        encoding="utf-8",
-    )
-    morph_java = run("diff-morph-a", morph_src)
-    if morph_java != run("diff-morph-b", morph_src):
-        raise oracle.OracleError("morphed light_diff_func did not repeat across JVMs")
-    morph_raster = work / "solid-diff-morph-a.solid"
-    morph_rgb = work / "solid-diff-morph-xml.rgb"
-    subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example", "replay_solid_pixels", "--",
-                    "--flame", str(morph_src), str(morph_raster), str(morph_rgb)],
-                   cwd=oracle.ROOT, check=True, timeout=120)
-    if morph_rgb.read_bytes() != morph_java[1]:
-        raise oracle.OracleError("morphed light_diff_func: XML-configured Rust replay differs from pinned Java RGB")
-    for end_tag, f0, f1 in (("pure0", "COSA_SQUARE", "COSA_SQUARE"), ("pure1", "COSA_HALVE", "COSA_HALVE")):
-        end_src = work / f"solid-diff-morph-{end_tag}.flame"
-        end_src.write_text(
-            mat_template.replace("<xform ", '<xform material="0.5" material_speed="1.0" ').format(func0=f0, func1=f1),
+    explicit_off_text = explicit.read_text(encoding="utf-8")
+
+    def hex_str(s):
+        return s.encode("utf-8").hex().upper()
+
+    def _solid_sec_0():
+        scaled = work / "solid-pre-zscale.flame"
+        scaled_text = unscaled_text.replace(
+            'yzCoefs="1 0 0 1 0 2.4"',
+            'yzCoefs="1 0 0 1 0 2.4" pre_zscale="0.5" pre_zscale_fx_priority="-1"', 1)
+        if scaled_text == unscaled_text:
+            raise oracle.OracleError("missing synthetic pre_zscale input anchor")
+        scaled.write_text(scaled_text, encoding="utf-8")
+        expected = run("pre-zscale-a", scaled)
+        if expected != run("pre-zscale-b", scaled):
+            raise oracle.OracleError("pre_zscale did not repeat across JVMs")
+        if any(a == b for a, b in zip(expected, native_off)):
+            raise oracle.OracleError("pre_zscale must change both raster and decoded RGB")
+        prefix = work / "solid-pre-zscale-rust"
+        rust_capture(scaled, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != expected:
+            raise oracle.OracleError("pre_zscale: Rust solid raster or RGB differs from pinned Java")
+        for tag, invalid, diagnostic in (
+            ("priority", scaled_text.replace('pre_zscale_fx_priority="-1"', 'pre_zscale_fx_priority="0"'),
+             b"unsupported pre_zscale priority override"),
+            ("bad-shadow", scaled_text.replace('sld_render_enabled="1"',
+                                        'sld_render_enabled="1" sld_render_shadow_type="BOGUS"'),
+             b"unsupported solid shadow type"),
+        ):
+            source = work / f"solid-pre-zscale-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-pre-zscale-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"pre_zscale must reject unsupported {tag} before writing output")
+        print("solid pre_zscale: Rust matches Java raster and RGB; priority and FAST rejected", flush=True)
+
+    def _solid_sec_1():
+        inflate = work / "solid-post-inflate-z.flame"
+        inflate_text = unscaled_text.replace(
+            'yzCoefs="1 0 0 1 0 2.4"',
+            'yzCoefs="1 0 0 1 0 2.4" inflateZ_1="0.125" inflateZ_1_fx_priority="1"', 1)
+        if inflate_text == unscaled_text:
+            raise oracle.OracleError("missing synthetic inflateZ_1 input anchor")
+        inflate.write_text(inflate_text, encoding="utf-8")
+        expected = run("inflate-z-a", inflate)
+        if expected != run("inflate-z-b", inflate) or any(a == b for a, b in zip(expected, native_off)):
+            raise oracle.OracleError("inflateZ_1 must repeat across JVMs and change both raster and decoded RGB")
+        prefix = work / "solid-post-inflate-z-rust"
+        rust_capture(inflate, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != expected:
+            raise oracle.OracleError("inflateZ_1: Rust solid raster or RGB differs from pinned Java")
+        for tag, invalid, diagnostic in (
+            ("priority", inflate_text.replace('inflateZ_1_fx_priority="1"', 'inflateZ_1_fx_priority="0"'),
+             b"inflateZ_1 requires explicit post priority 1"),
+            ("bad-shadow", inflate_text.replace('sld_render_enabled="1"',
+                                         'sld_render_enabled="1" sld_render_shadow_type="BOGUS"'),
+             b"unsupported solid shadow type"),
+            ("weighted", inflate_text.replace('inflateZ_1="0.125"',
+                                             'wfield_type="VALUE_NOISE" inflateZ_1="0.125"'),
+             b"inflateZ_1 does not support weighting fields"),
+        ):
+            source = work / f"solid-inflate-z-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-inflate-z-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"inflateZ_1 must reject unsupported {tag} before writing output")
+        print("solid inflateZ_1: Rust matches Java raster and RGB; priority, FAST and weighting rejected", flush=True)
+
+    def _solid_sec_2():
+        blob3d = work / "solid-blob3d.flame"
+        blob3d_text = unscaled_text.replace(
+            'yzCoefs="1 0 0 1 0 2.4"',
+            'yzCoefs="1 0 0 1 0 2.4" blob3D="0.25" blob3D_fx_priority="0" '
+            'blob3D_low="0.2" blob3D_high="1.4" blob3D_waves="5.25"', 1)
+        if blob3d_text == unscaled_text:
+            raise oracle.OracleError("missing synthetic blob3D input anchor")
+        blob3d.write_text(blob3d_text, encoding="utf-8")
+        expected = run("blob3d-a", blob3d)
+        if expected != run("blob3d-b", blob3d) or any(a == b for a, b in zip(expected, native_off)):
+            raise oracle.OracleError("blob3D must repeat across JVMs and change both raster and decoded RGB")
+        prefix = work / "solid-blob3d-rust"
+        rust_capture(blob3d, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != expected:
+            raise oracle.OracleError("blob3D: Rust solid raster or RGB differs from pinned Java")
+        blob3d_default = work / "solid-blob3d-default.flame"
+        blob3d_default_text = unscaled_text.replace(
+            'yzCoefs="1 0 0 1 0 2.4"',
+            'yzCoefs="1 0 0 1 0 2.4" blob3D="0.25"', 1)
+        blob3d_default.write_text(blob3d_default_text, encoding="utf-8")
+        expected_default = run("blob3d-default-a", blob3d_default)
+        if (expected_default != run("blob3d-default-b", blob3d_default)
+                or any(a == b for a, b in zip(expected_default, native_off))
+                or any(a == b for a, b in zip(expected_default, expected))):
+            raise oracle.OracleError("blob3D defaults must repeat across JVMs and differ from baseline and custom params")
+        prefix = work / "solid-blob3d-default-rust"
+        rust_capture(blob3d_default, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != expected_default:
+            raise oracle.OracleError("blob3D defaults: Rust solid raster or RGB differs from pinned Java")
+        for tag, invalid, diagnostic in (
+            ("priority", blob3d_text.replace('blob3D_fx_priority="0"', 'blob3D_fx_priority="-1"'),
+             b"unsupported blob3D priority override"),
+            ("bad-shadow", blob3d_text.replace('sld_render_enabled="1"',
+                                         'sld_render_enabled="1" sld_render_shadow_type="BOGUS"'),
+             b"unsupported solid shadow type"),
+            ("weighted", blob3d_text.replace('blob3D="0.25"',
+                                             'wfield_type="VALUE_NOISE" blob3D="0.25"'),
+             b"blob3D does not support weighting fields"),
+            ("orphan", unscaled_text.replace('yzCoefs="1 0 0 1 0 2.4"',
+                                             'yzCoefs="1 0 0 1 0 2.4" blob3D_low="0.2"', 1),
+             b"blob3D parameters require a blob3D variation"),
+            ("final", unscaled_text.replace('</flame>',
+                                            '  <finalxform color="0" symmetry="1" blob3D="0.25" coefs="1 0 0 1 0 0"/>\n</flame>', 1),
+             b"blob3D requires a supported solid xform"),
+        ):
+            source = work / f"solid-blob3d-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-blob3d-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"blob3D must reject unsupported {tag} before writing output")
+        print("solid blob3D: Rust matches Java raster and RGB; priority, FAST, weighting, orphan and final rejected", flush=True)
+
+    def _solid_sec_3():
+        # Material light_diff_func presets (COSA, COSA_SQUARE, COSA_HALVE, COSA_HALVE_SQUARE)
+        # and morphed material interpolation in shadow-free solids.
+        mat_template = unscaled_text.replace(
+            'sld_render_enabled="1"',
+            'sld_render_enabled="1" sld_render_material_count="2" '
+            'sld_render_material_ambient0="0.4" sld_render_material_diffuse0="0.6" '
+            'sld_render_material_phong0="0.8" sld_render_material_phong_size0="12.0" '
+            'sld_render_material_phong_red0="1.0" sld_render_material_phong_green0="0.9" '
+            'sld_render_material_phong_blue0="0.8" sld_render_material_refl_map_intensity0="0.5" '
+            'sld_render_material_light_diif_func0="{func0}" '
+            'sld_render_material_ambient1="0.3" sld_render_material_diffuse1="0.5" '
+            'sld_render_material_phong1="0.7" sld_render_material_phong_size1="8.0" '
+            'sld_render_material_phong_red1="0.8" sld_render_material_phong_green1="0.9" '
+            'sld_render_material_phong_blue1="1.0" sld_render_material_refl_map_intensity1="0.45" '
+            'sld_render_material_light_diif_func1="{func1}"',
+            1,
+        )
+        if mat_template == unscaled_text:
+            raise oracle.OracleError("missing synthetic light_diff_func anchor")
+        preset_captures = {}
+        for preset in ("COSA", "COSA_SQUARE", "COSA_HALVE", "COSA_HALVE_SQUARE"):
+            src = work / f"solid-diff-{preset.lower()}.flame"
+            src.write_text(mat_template.format(func0=preset, func1="COSA"), encoding="utf-8")
+            exp = run(f"diff-{preset.lower()}-a", src)
+            if exp != run(f"diff-{preset.lower()}-b", src):
+                raise oracle.OracleError(f"light_diff_func {preset} did not repeat across JVMs")
+            prefix = work / f"solid-diff-{preset.lower()}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"light_diff_func {preset}: Rust solid raster or RGB differs from pinned Java")
+            preset_captures[preset] = exp
+        presets = list(preset_captures)
+        for idx, left in enumerate(presets):
+            for right in presets[idx + 1:]:
+                if preset_captures[left][0] != preset_captures[right][0]:
+                    raise oracle.OracleError(f"light_diff_func {left} vs {right}: expected identical raster")
+                if preset_captures[left][1] == preset_captures[right][1]:
+                    raise oracle.OracleError(f"light_diff_func {left} vs {right}: expected distinct decoded RGB")
+        # Exercise fractional-material morphing via pinned Java raster + Rust XML replay.
+        morph_src = work / "solid-diff-morph.flame"
+        morph_src.write_text(
+            mat_template.replace("<xform ", '<xform material="0.5" material_speed="1.0" ').format(
+                func0="COSA_SQUARE", func1="COSA_HALVE"),
             encoding="utf-8",
         )
-        end_rgb = work / f"solid-diff-morph-{end_tag}-xml.rgb"
-        subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example", "replay_solid_pixels", "--",
-                        "--flame", str(end_src), str(morph_raster), str(end_rgb)],
+        morph_java = run("diff-morph-a", morph_src)
+        if morph_java != run("diff-morph-b", morph_src):
+            raise oracle.OracleError("morphed light_diff_func did not repeat across JVMs")
+        morph_raster = work / "solid-diff-morph-a.solid"
+        morph_rgb = work / "solid-diff-morph-xml.rgb"
+        subprocess.run([str(replay_bin),
+                        "--flame", str(morph_src), str(morph_raster), str(morph_rgb)],
                        cwd=oracle.ROOT, check=True, timeout=120)
-        if end_rgb.read_bytes() == morph_java[1]:
-            raise oracle.OracleError(f"morphed light_diff_func must differ from pure endpoint {end_tag}")
-    # Verify OFF XML replay rejects a shadowed (FAST) raster before writing output.
-    shadowed_replay_out = work / "solid-diff-off-shadowed-replay.rgb"
-    shadowed_refusal = subprocess.run(
-        ["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example", "replay_solid_pixels", "--",
-         "--flame", str(work / "solid-diff-cosa_halve.flame"), str(work / "solid-a.solid"), str(shadowed_replay_out)],
-        cwd=oracle.ROOT, capture_output=True, timeout=120,
-    )
-    if (shadowed_refusal.returncode == 0
-            or b"unexpected shadow visibility in OFF-shadow solid raster" not in shadowed_refusal.stderr
-            or shadowed_replay_out.exists()):
-        raise oracle.OracleError("OFF XML replay must reject shadowed raster bins before writing output")
-    for tag, invalid, diagnostic in (
-        ("bad-shadow-square",
-         mat_template.format(func0="COSA_SQUARE", func1="COSA").replace(
-             'sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("bad-shadow-halve",
-         mat_template.format(func0="COSA_HALVE", func1="COSA").replace(
-             'sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("bad-shadow-halve-square",
-         mat_template.format(func0="COSA_HALVE_SQUARE", func1="COSA").replace(
-             'sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("unknown",
-         mat_template.format(func0="BOGUS", func1="COSA"),
-         b"unsupported material light_diff_func"),
-        ("refl-map",
-         mat_template.format(func0="COSA_SQUARE", func1="COSA").replace(
-             'sld_render_material_refl_map_intensity0="0.5"',
-             'sld_render_material_refl_map_intensity0="0.5" sld_render_material_refl_map_filename0="env.png"', 1),
-         b"reflection maps are unsupported"),
-        ("orphan-no-count",
-         unscaled_text.replace('sld_render_enabled="1"',
-                               'sld_render_enabled="1" sld_render_material_light_diif_func0="COSA_SQUARE"', 1),
-         b"orphan material attribute exceeds sld_render_material_count"),
-        ("orphan-count-1",
-         unscaled_text.replace('sld_render_enabled="1"',
-                               'sld_render_enabled="1" sld_render_material_count="1" '
-                               'sld_render_material_light_diif_func0="COSA" '
-                               'sld_render_material_light_diif_func1="COSA_SQUARE"', 1),
-         b"orphan material attribute exceeds sld_render_material_count"),
-        ("orphan-refl-map",
-         unscaled_text.replace('sld_render_enabled="1"',
-                               'sld_render_enabled="1" sld_render_material_count="1" '
-                               'sld_render_material_refl_map_filename1="env.png"', 1),
-         b"orphan material attribute exceeds sld_render_material_count"),
-    ):
-        source = work / f"solid-diff-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-diff-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"light_diff_func must reject unsupported {tag} before writing output")
-    print("solid light_diff_func: Rust matches Java for all 4 presets and morphed replay; "
-          "FAST, unknown, orphan, reflection map and shadowed OFF replay rejected", flush=True)
-    auger = work / "solid-auger.flame"
-    auger_text = unscaled_text.replace(
-        'yzCoefs="1 0 0 1 0 2.4"',
-        'yzCoefs="1 0 0 1 0 2.4" auger="0.236" auger_fx_priority="-1" '
-        'auger_freq="3.62" auger_weight="0.75" auger_sym="0.35" auger_scale="-11.86"', 1)
-    if auger_text == unscaled_text:
-        raise oracle.OracleError("missing synthetic auger input anchor")
-    auger.write_text(auger_text, encoding="utf-8")
-    expected = run("auger-a", auger)
-    if expected != run("auger-b", auger) or any(a == b for a, b in zip(expected, native_off)):
-        raise oracle.OracleError("auger must repeat across JVMs and change both raster and decoded RGB")
-    prefix = work / "solid-auger-rust"
-    rust_capture(auger, prefix, check=True)
-    if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != expected:
-        raise oracle.OracleError("auger: Rust solid raster or RGB differs from pinned Java")
-    auger_default = work / "solid-auger-default.flame"
-    auger_default_text = unscaled_text.replace(' preserve_z="1"', '', 1).replace(
-        'yzCoefs="1 0 0 1 0 2.4"',
-        'yzCoefs="1 0 0 1 0 2.4" auger="0.236" auger_fx_priority="-1"', 1)
-    auger_default.write_text(auger_default_text, encoding="utf-8")
-    expected_default = run("auger-default-a", auger_default)
-    if (expected_default != run("auger-default-b", auger_default)
-            or any(a == b for a, b in zip(expected_default, native_off))
-            or any(a == b for a, b in zip(expected_default, expected))):
-        raise oracle.OracleError("auger defaults (preserve_z=0) must repeat across JVMs and differ from baseline and custom")
-    prefix = work / "solid-auger-default-rust"
-    rust_capture(auger_default, prefix, check=True)
-    if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != expected_default:
-        raise oracle.OracleError("auger defaults: Rust solid raster or RGB differs from pinned Java")
-    # Explicit OFF with auger + pre_blur in both attribute orders.
-    explicit_off_text = explicit.read_text(encoding="utf-8")
-    for order_tag, snippet in (
-        ("blur-first", 'yzCoefs="1 0 0 1 0 2.4" pre_blur="0.15" auger="0.236" auger_fx_priority="-1" auger_weight="0.75" auger_sym="0.35"'),
-        ("auger-first", 'yzCoefs="1 0 0 1 0 2.4" auger="0.236" auger_fx_priority="-1" auger_weight="0.75" auger_sym="0.35" pre_blur="0.15"'),
-    ):
-        combo = work / f"solid-auger-{order_tag}.flame"
-        combo.write_text(explicit_off_text.replace('yzCoefs="1 0 0 1 0 2.4"', snippet, 1), encoding="utf-8")
-        exp_combo = run(f"auger-{order_tag}-a", combo)
-        if exp_combo != run(f"auger-{order_tag}-b", combo):
-            raise oracle.OracleError(f"auger {order_tag} did not repeat across JVMs")
-        prefix = work / f"solid-auger-{order_tag}-rust"
-        rust_capture(combo, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp_combo:
-            raise oracle.OracleError(f"auger {order_tag}: Rust solid raster or RGB differs from pinned Java")
-    for tag, invalid, diagnostic in (
-        ("priority", auger_text.replace('auger_fx_priority="-1"', 'auger_fx_priority="0"'),
-         b"auger requires explicit pre priority -1"),
-        ("missing-priority", auger_text.replace(' auger_fx_priority="-1"', ''),
-         b"auger requires explicit pre priority -1"),
-        ("single-quoted-priority", auger_text.replace('auger_fx_priority="-1"', "auger_fx_priority='-1'"),
-         b"auger requires canonical double-quoted attributes"),
-        ("spaced-priority", auger_text.replace('auger_fx_priority="-1"', 'auger_fx_priority= "-1"'),
-         b"auger requires canonical double-quoted attributes"),
-        ("entity-priority", auger_text.replace('auger_fx_priority="-1"', 'auger_fx_priority="&#45;1"'),
-         b"auger requires canonical double-quoted attributes"),
-        ("entity-param", auger_text.replace('auger_weight="0.75"', 'auger_weight="&#48;.75"'),
-         b"auger requires canonical double-quoted attributes"),
-        ("single-quoted-peer", auger_text.replace('auger="0.236" ', "auger=\"0.236\" name='fixture' "),
-         b"auger requires canonical double-quoted attributes"),
-        ("bad-shadow", auger_text.replace('sld_render_enabled="1"',
-                                    'sld_render_enabled="1" sld_render_shadow_type="BOGUS"'),
-         b"unsupported solid shadow type"),
-        ("weighted", auger_text.replace('auger="0.236"',
-                                        'wfield_type="VALUE_NOISE" auger="0.236"'),
-         b"auger does not support weighting fields"),
-        ("orphan", unscaled_text.replace('yzCoefs="1 0 0 1 0 2.4"',
-                                         'yzCoefs="1 0 0 1 0 2.4" auger_freq="3.62"', 1),
-         b"auger parameters require an auger variation"),
-        ("final", unscaled_text.replace('</flame>',
-                                        '  <finalxform color="0" symmetry="1" auger="0.236" auger_fx_priority="-1" coefs="1 0 0 1 0 0"/>\n</flame>', 1),
-         b"auger requires a supported solid xform"),
-        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'linear3D="0.75" auger="0.236" auger_fx_priority="-1"', 1),
-         b"auger requires a supported solid xform"),
-    ):
-        source = work / f"solid-auger-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-auger-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"auger must reject unsupported {tag} before writing output")
-    print("solid auger: Rust matches Java raster and RGB (preserve_z=1 custom + preserve_z=0 defaults); "
-          "priority, FAST, weighting, orphan, final and non-solid rejected", flush=True)
-    # Shadow-free solid spatial oversampling 1..=6 and MITCHELL primary kernel.
-    def read_scaled_solid(prefix, label, oversample, expected_border):
-        solid = prefix.with_suffix(".solid").read_bytes()
-        rgb = prefix.with_suffix(".rgb").read_bytes()
-        exp_w = WIDTH * oversample + 2 * expected_border
-        exp_h = HEIGHT * oversample + 2 * expected_border
-        if solid[:12] != struct.pack(">III", exp_w, exp_h, 2) or len(solid) != 12 + exp_w * exp_h * bindings.size:
-            raise oracle.OracleError(f"{label}: unexpected solid raster dimensions or length")
-        if len(rgb) != 3 * WIDTH * HEIGHT or not any(rgb):
-            raise oracle.OracleError(f"{label}: invalid or blank solid RGB")
-        flags = solid[12::bindings.size]
-        if any(flag > 1 for flag in flags) or not any(flags):
-            raise oracle.OracleError(f"{label}: invalid or empty solid occupancy")
-        return solid, rgb
+        if morph_rgb.read_bytes() != morph_java[1]:
+            raise oracle.OracleError("morphed light_diff_func: XML-configured Rust replay differs from pinned Java RGB")
+        for end_tag, f0, f1 in (("pure0", "COSA_SQUARE", "COSA_SQUARE"), ("pure1", "COSA_HALVE", "COSA_HALVE")):
+            end_src = work / f"solid-diff-morph-{end_tag}.flame"
+            end_src.write_text(
+                mat_template.replace("<xform ", '<xform material="0.5" material_speed="1.0" ').format(func0=f0, func1=f1),
+                encoding="utf-8",
+            )
+            end_rgb = work / f"solid-diff-morph-{end_tag}-xml.rgb"
+            subprocess.run([str(replay_bin),
+                            "--flame", str(end_src), str(morph_raster), str(end_rgb)],
+                           cwd=oracle.ROOT, check=True, timeout=120)
+            if end_rgb.read_bytes() == morph_java[1]:
+                raise oracle.OracleError(f"morphed light_diff_func must differ from pure endpoint {end_tag}")
+        # Verify OFF XML replay rejects a shadowed (FAST) raster before writing output.
+        shadowed_replay_out = work / "solid-diff-off-shadowed-replay.rgb"
+        shadowed_refusal = subprocess.run(
+            [str(replay_bin),
+             "--flame", str(work / "solid-diff-cosa_halve.flame"), str(work / "solid-a.solid"), str(shadowed_replay_out)],
+            cwd=oracle.ROOT, capture_output=True, timeout=120,
+        )
+        if (shadowed_refusal.returncode == 0
+                or b"unexpected shadow visibility in OFF-shadow solid raster" not in shadowed_refusal.stderr
+                or shadowed_replay_out.exists()):
+            raise oracle.OracleError("OFF XML replay must reject shadowed raster bins before writing output")
+        for tag, invalid, diagnostic in (
+            ("bad-shadow-square",
+             mat_template.format(func0="COSA_SQUARE", func1="COSA").replace(
+                 'sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("bad-shadow-halve",
+             mat_template.format(func0="COSA_HALVE", func1="COSA").replace(
+                 'sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("bad-shadow-halve-square",
+             mat_template.format(func0="COSA_HALVE_SQUARE", func1="COSA").replace(
+                 'sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("unknown",
+             mat_template.format(func0="BOGUS", func1="COSA"),
+             b"unsupported material light_diff_func"),
+            ("refl-map",
+             mat_template.format(func0="COSA_SQUARE", func1="COSA").replace(
+                 'sld_render_material_refl_map_intensity0="0.5"',
+                 'sld_render_material_refl_map_intensity0="0.5" sld_render_material_refl_map_filename0="env.png"', 1),
+             b"reflection maps are unsupported"),
+            ("orphan-no-count",
+             unscaled_text.replace('sld_render_enabled="1"',
+                                   'sld_render_enabled="1" sld_render_material_light_diif_func0="COSA_SQUARE"', 1),
+             b"orphan material attribute exceeds sld_render_material_count"),
+            ("orphan-count-1",
+             unscaled_text.replace('sld_render_enabled="1"',
+                                   'sld_render_enabled="1" sld_render_material_count="1" '
+                                   'sld_render_material_light_diif_func0="COSA" '
+                                   'sld_render_material_light_diif_func1="COSA_SQUARE"', 1),
+             b"orphan material attribute exceeds sld_render_material_count"),
+            ("orphan-refl-map",
+             unscaled_text.replace('sld_render_enabled="1"',
+                                   'sld_render_enabled="1" sld_render_material_count="1" '
+                                   'sld_render_material_refl_map_filename1="env.png"', 1),
+             b"orphan material attribute exceeds sld_render_material_count"),
+        ):
+            source = work / f"solid-diff-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-diff-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"light_diff_func must reject unsupported {tag} before writing output")
+        print("solid light_diff_func: Rust matches Java for all 4 presets and morphed replay; "
+              "FAST, unknown, orphan, reflection map and shadowed OFF replay rejected", flush=True)
 
-    def run_scaled_java(tag, source, oversample, expected_border):
-        prefix = work / f"solid-{tag}"
-        home = prefix.with_suffix(".home")
-        home.mkdir()
-        subprocess.run([
-            java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", runtime_cp,
-            "WholeRenderProbe", str(source), str(prefix), str(WIDTH), str(HEIGHT),
-            str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--solid",
-        ], cwd=oracle.ROOT, check=True, timeout=120)
-        return read_scaled_solid(prefix, tag, oversample, expected_border)
+    def _solid_sec_4():
+        auger = work / "solid-auger.flame"
+        auger_text = unscaled_text.replace(
+            'yzCoefs="1 0 0 1 0 2.4"',
+            'yzCoefs="1 0 0 1 0 2.4" auger="0.236" auger_fx_priority="-1" '
+            'auger_freq="3.62" auger_weight="0.75" auger_sym="0.35" auger_scale="-11.86"', 1)
+        if auger_text == unscaled_text:
+            raise oracle.OracleError("missing synthetic auger input anchor")
+        auger.write_text(auger_text, encoding="utf-8")
+        expected = run("auger-a", auger)
+        if expected != run("auger-b", auger) or any(a == b for a, b in zip(expected, native_off)):
+            raise oracle.OracleError("auger must repeat across JVMs and change both raster and decoded RGB")
+        prefix = work / "solid-auger-rust"
+        rust_capture(auger, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != expected:
+            raise oracle.OracleError("auger: Rust solid raster or RGB differs from pinned Java")
+        auger_default = work / "solid-auger-default.flame"
+        auger_default_text = unscaled_text.replace(' preserve_z="1"', '', 1).replace(
+            'yzCoefs="1 0 0 1 0 2.4"',
+            'yzCoefs="1 0 0 1 0 2.4" auger="0.236" auger_fx_priority="-1"', 1)
+        auger_default.write_text(auger_default_text, encoding="utf-8")
+        expected_default = run("auger-default-a", auger_default)
+        if (expected_default != run("auger-default-b", auger_default)
+                or any(a == b for a, b in zip(expected_default, native_off))
+                or any(a == b for a, b in zip(expected_default, expected))):
+            raise oracle.OracleError("auger defaults (preserve_z=0) must repeat across JVMs and differ from baseline and custom")
+        prefix = work / "solid-auger-default-rust"
+        rust_capture(auger_default, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != expected_default:
+            raise oracle.OracleError("auger defaults: Rust solid raster or RGB differs from pinned Java")
+        # Explicit OFF with auger + pre_blur in both attribute orders.
+        for order_tag, snippet in (
+            ("blur-first", 'yzCoefs="1 0 0 1 0 2.4" pre_blur="0.15" auger="0.236" auger_fx_priority="-1" auger_weight="0.75" auger_sym="0.35"'),
+            ("auger-first", 'yzCoefs="1 0 0 1 0 2.4" auger="0.236" auger_fx_priority="-1" auger_weight="0.75" auger_sym="0.35" pre_blur="0.15"'),
+        ):
+            combo = work / f"solid-auger-{order_tag}.flame"
+            combo.write_text(explicit_off_text.replace('yzCoefs="1 0 0 1 0 2.4"', snippet, 1), encoding="utf-8")
+            exp_combo = run(f"auger-{order_tag}-a", combo)
+            if exp_combo != run(f"auger-{order_tag}-b", combo):
+                raise oracle.OracleError(f"auger {order_tag} did not repeat across JVMs")
+            prefix = work / f"solid-auger-{order_tag}-rust"
+            rust_capture(combo, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp_combo:
+                raise oracle.OracleError(f"auger {order_tag}: Rust solid raster or RGB differs from pinned Java")
+        for tag, invalid, diagnostic in (
+            ("priority", auger_text.replace('auger_fx_priority="-1"', 'auger_fx_priority="0"'),
+             b"auger requires explicit pre priority -1"),
+            ("missing-priority", auger_text.replace(' auger_fx_priority="-1"', ''),
+             b"auger requires explicit pre priority -1"),
+            ("single-quoted-priority", auger_text.replace('auger_fx_priority="-1"', "auger_fx_priority='-1'"),
+             b"auger requires canonical double-quoted attributes"),
+            ("spaced-priority", auger_text.replace('auger_fx_priority="-1"', 'auger_fx_priority= "-1"'),
+             b"auger requires canonical double-quoted attributes"),
+            ("entity-priority", auger_text.replace('auger_fx_priority="-1"', 'auger_fx_priority="&#45;1"'),
+             b"auger requires canonical double-quoted attributes"),
+            ("entity-param", auger_text.replace('auger_weight="0.75"', 'auger_weight="&#48;.75"'),
+             b"auger requires canonical double-quoted attributes"),
+            ("single-quoted-peer", auger_text.replace('auger="0.236" ', "auger=\"0.236\" name='fixture' "),
+             b"auger requires canonical double-quoted attributes"),
+            ("bad-shadow", auger_text.replace('sld_render_enabled="1"',
+                                        'sld_render_enabled="1" sld_render_shadow_type="BOGUS"'),
+             b"unsupported solid shadow type"),
+            ("weighted", auger_text.replace('auger="0.236"',
+                                            'wfield_type="VALUE_NOISE" auger="0.236"'),
+             b"auger does not support weighting fields"),
+            ("orphan", unscaled_text.replace('yzCoefs="1 0 0 1 0 2.4"',
+                                             'yzCoefs="1 0 0 1 0 2.4" auger_freq="3.62"', 1),
+             b"auger parameters require an auger variation"),
+            ("final", unscaled_text.replace('</flame>',
+                                            '  <finalxform color="0" symmetry="1" auger="0.236" auger_fx_priority="-1" coefs="1 0 0 1 0 0"/>\n</flame>', 1),
+             b"auger requires a supported solid xform"),
+        ):
+            source = work / f"solid-auger-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-auger-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"auger must reject unsupported {tag} before writing output")
+        print("solid auger: Rust matches Java raster and RGB (preserve_z=1 custom + preserve_z=0 defaults); "
+              "priority, FAST, weighting, orphan and final rejected", flush=True)
 
-    def rust_release_capture(source, prefix, **kwargs):
-        return subprocess.run([
-            "cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu", "--example",
-            "capture_whole_render", "--", str(source), str(prefix),
-            *map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS)), "--corpus",
-        ], cwd=oracle.ROOT, timeout=120, **kwargs)
+    def _solid_sec_5():
+        # Shadow-free solid spatial oversampling 1..=6 and MITCHELL primary kernel.
+        def read_scaled_solid(prefix, label, oversample, expected_border):
+            solid = prefix.with_suffix(".solid").read_bytes()
+            rgb = prefix.with_suffix(".rgb").read_bytes()
+            exp_w = WIDTH * oversample + 2 * expected_border
+            exp_h = HEIGHT * oversample + 2 * expected_border
+            if solid[:12] != struct.pack(">III", exp_w, exp_h, 2) or len(solid) != 12 + exp_w * exp_h * bindings.size:
+                raise oracle.OracleError(f"{label}: unexpected solid raster dimensions or length")
+            if len(rgb) != 3 * WIDTH * HEIGHT or not any(rgb):
+                raise oracle.OracleError(f"{label}: invalid or blank solid RGB")
+            flags = solid[12::bindings.size]
+            if any(flag > 1 for flag in flags) or not any(flags):
+                raise oracle.OracleError(f"{label}: invalid or empty solid occupancy")
+            return solid, rgb
 
-    os_captures = {}
-    for tag, xml, os_val, border in (
-        ("os3-mitchell",
-         unscaled_text.replace('oversample="1" filter="1.0"',
-                               'oversample="3" filter="1.0" filter_kernel="MITCHELL"', 1)
-         .replace('fg_opacity="1.2"', 'fg_opacity="1.0"', 1),
-         3, 5),
-        ("os3-mitchell-smooth",
-         unscaled_text.replace('oversample="1" filter="1.0"',
-                               'oversample="3" filter="1.0" filter_kernel="MITCHELL_SMOOTH"', 1)
-         .replace('fg_opacity="1.2"', 'fg_opacity="1.0"', 1),
-         3, 5),
-        ("os5-mitchell-explicit-off",
-         explicit.read_text(encoding="utf-8").replace(
-             'oversample="1" filter="1.0"',
-             'oversample="5" filter="1.0" filter_kernel="MITCHELL"', 1),
-         5, 8),
-        ("os6-gaussian",
-         unscaled_text.replace('oversample="1" filter="1.0"',
-                               'oversample="6" filter="0.5" filter_kernel="GAUSSIAN"', 1),
-         6, 2),
-    ):
-        if xml in (unscaled_text, explicit.read_text(encoding="utf-8")):
-            raise oracle.OracleError(f"missing oversample/MITCHELL fixture anchor for {tag}")
-        src = work / f"solid-{tag}.flame"
-        src.write_text(xml, encoding="utf-8")
-        exp = run_scaled_java(f"{tag}-a", src, os_val, border)
-        if exp != run_scaled_java(f"{tag}-b", src, os_val, border):
-            raise oracle.OracleError(f"{tag}: Java did not repeat across JVMs")
-        prefix = work / f"solid-{tag}-rust"
-        rust_release_capture(src, prefix, check=True)
-        if read_scaled_solid(prefix, f"{tag}-rust", os_val, border) != exp:
-            raise oracle.OracleError(f"{tag}: Rust solid raster or RGB differs from pinned Java")
-        os_captures[tag] = exp
-    if os_captures["os3-mitchell"][0] != os_captures["os3-mitchell-smooth"][0]:
-        raise oracle.OracleError("MITCHELL vs MITCHELL_SMOOTH at oversample=3 must share identical raster")
-    if os_captures["os3-mitchell"][1] == os_captures["os3-mitchell-smooth"][1]:
-        raise oracle.OracleError("MITCHELL vs MITCHELL_SMOOTH at oversample=3 must differ in RGB")
-    if os_captures["os3-mitchell"][0] == os_captures["os5-mitchell-explicit-off"][0] or (
-            os_captures["os3-mitchell"][1] == os_captures["os5-mitchell-explicit-off"][1]):
-        raise oracle.OracleError("oversample=3 and oversample=5 must differ in raster and RGB")
-    if os_captures["os3-mitchell"][1] == native_off[1] or os_captures["os6-gaussian"][1] == native_off[1]:
-        raise oracle.OracleError("oversampled solid captures must differ from oversample=1 baseline")
-    os5_replay_rgb = work / "solid-os5-mitchell-xml.rgb"
-    subprocess.run(["cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu", "--example",
-                    "replay_solid_pixels", "--", "--flame", str(work / "solid-os5-mitchell-explicit-off.flame"),
-                    str(work / "solid-os5-mitchell-explicit-off-a.solid"), str(os5_replay_rgb)],
-                   cwd=oracle.ROOT, check=True, timeout=120)
-    if os5_replay_rgb.read_bytes() != os_captures["os5-mitchell-explicit-off"][1]:
-        raise oracle.OracleError("oversample=5 MITCHELL XML replay differs from pinned Java RGB")
-    bad_replay_flame = work / "solid-os5-mitchell-adaptive.flame"
-    bad_replay_flame.write_text(
-        (work / "solid-os5-mitchell-explicit-off.flame").read_text(encoding="utf-8").replace(
-            'filter_kernel="MITCHELL"', 'filter_kernel="MITCHELL" filter_type="ADAPTIVE"', 1),
-        encoding="utf-8",
-    )
-    bad_replay_out = work / "solid-os5-mitchell-adaptive.rgb"
-    bad_replay = subprocess.run(
-        ["cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu", "--example",
-         "replay_solid_pixels", "--", "--flame", str(bad_replay_flame),
-         str(work / "solid-os5-mitchell-explicit-off-a.solid"), str(bad_replay_out)],
-        cwd=oracle.ROOT, capture_output=True, timeout=120,
-    )
-    if bad_replay.returncode == 0 or b"unsupported solid filter type" not in bad_replay.stderr or bad_replay_out.exists():
-        raise oracle.OracleError("XML replay must reject ADAPTIVE filter_type before writing output")
-    ordinary_os4 = (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-        'oversample="3"', 'oversample="4"', 1)
-    for tag, invalid, diagnostic in (
-        ("fast-os7",
-         text.replace('oversample="1"', 'oversample="7"', 1),
-         b"oversample must be in 1..=6"),
-        ("off-os7",
-         unscaled_text.replace('oversample="1"', 'oversample="7"', 1),
-         b"oversample must be in 1..=6"),
-        ("off-os0",
-         unscaled_text.replace('oversample="1"', 'oversample="0"', 1),
-         b"oversample must be in 1..=6"),
-        ("off-mitchell-zero",
-         unscaled_text.replace('oversample="1" filter="1.0"',
-                               'oversample="3" filter="0.0" filter_kernel="MITCHELL"', 1),
-         b"unsupported solid filter radius"),
-        ("off-mitchell-adaptive",
-         unscaled_text.replace('oversample="1" filter="1.0"',
-                               'oversample="3" filter="1.0" filter_kernel="MITCHELL" filter_type="ADAPTIVE"', 1),
-         b"unsupported filter kernel, type or thresholds"),
-        ("ordinary-os4",
-         ordinary_os4,
-         b"oversample must be in 1..=3"),
-    ):
-        source = work / f"solid-os-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-os-bad-{tag}-rust"
-        refusal = rust_release_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"solid oversample/MITCHELL must reject unsupported {tag} before writing output")
-    print("solid oversample/MITCHELL: Rust matches Java for os3/os5 MITCHELL, os3 MITCHELL_SMOOTH, os6 GAUSSIAN and "
-          "XML replay; FAST os3/MITCHELL, os7, os0, zero radius, adaptive and ordinary os4 rejected", flush=True)
-    # Zero-weight xform with zero-amount blur3D in shadow-free solids (runs warm-up step 0 and chaos transition).
-    zw_xform = ('  <xform weight="0.0" color="0.68" symmetry="0.16" blur3D="0.0" blur3D_fx_priority="0" '
-                'coefs="1 0 0 1 0 0" post="0.5 0 0 0.5 0.02 0.03" chaos="{c0}" />\n')
+        def run_scaled_java(tag, source, oversample, expected_border):
+            prefix = work / f"solid-{tag}"
+            home = prefix.with_suffix(".home")
+            home.mkdir()
+            subprocess.run([
+                java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", runtime_cp,
+                "WholeRenderProbe", str(source), str(prefix), str(WIDTH), str(HEIGHT),
+                str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--solid",
+            ], cwd=oracle.ROOT, check=True, timeout=120)
+            return read_scaled_solid(prefix, tag, oversample, expected_border)
 
-    def zw_build(src, c0, *, trailing=False):
-        # Two disjoint nonempty closed components with fixed peer chaos rows: {x1, x2} and {x3}.
-        body = (src.replace('bubble="0.25" ', 'bubble="0.25" chaos="0 1 1 0" ', 1)
-                   .replace('xerf="0.2" ', 'xerf="0.2" chaos="0 1 1 0" ', 1)
-                   .replace('linear3D="1" ', 'linear3D="0.5" blur3D="0.35" chaos="0 0 0 1" ', 1))
-        if trailing:
-            body = (src.replace('bubble="0.25" ', 'bubble="0.25" chaos="1 1 0 0" ', 1)
-                       .replace('xerf="0.2" ', 'xerf="0.2" chaos="1 1 0 0" ', 1)
-                       .replace('linear3D="1" ', 'linear3D="0.5" blur3D="0.35" chaos="0 0 1 0" ', 1))
-            return body.replace("  <palette ", zw_xform.format(c0=c0) + "  <palette ", 1)
-        return body.replace("  <xform ", zw_xform.format(c0=c0) + "  <xform ", 1)
+        def rust_release_capture(source, prefix, **kwargs):
+            return subprocess.run([
+                str(capture_bin), str(source), str(prefix),
+                *map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS)), "--corpus",
+            ], cwd=oracle.ROOT, timeout=120, **kwargs)
 
-    zw_first_text = zw_build(unscaled_text, "1.0 1.0 1.0 0.0")
-    zw_explicit_text = zw_build(explicit_off_text, "1.0 1.0 1.0 0.0")
-    # Identical peer chaos rows; only index-0 chaos changes to steer into {x3}.
-    zw_alt_text = zw_build(unscaled_text, "1.0 0.0 0.0 1.0")
-    zw_trailing_text = zw_build(unscaled_text, "1.0 1.0 0.0 1.0", trailing=True)
-    if (zw_first_text == unscaled_text or zw_explicit_text == explicit_off_text
-            or zw_alt_text == zw_first_text or zw_trailing_text == unscaled_text):
-        raise oracle.OracleError("missing synthetic zero-weight blur3D fixture anchor")
-    zw_captures = {}
-    for zw_tag, zw_xml in (
-        ("zw-blur3d-first", zw_first_text),
-        ("zw-blur3d-explicit-off", zw_explicit_text),
-        ("zw-blur3d-alt", zw_alt_text),
-        ("zw-blur3d-trailing", zw_trailing_text),
-    ):
-        src = work / f"solid-{zw_tag}.flame"
-        src.write_text(zw_xml, encoding="utf-8")
-        exp = run(f"{zw_tag}-a", src)
-        if exp != run(f"{zw_tag}-b", src):
-            raise oracle.OracleError(f"{zw_tag}: did not repeat across JVMs")
-        prefix = work / f"solid-{zw_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{zw_tag}: Rust solid raster or RGB differs from pinned Java")
-        zw_captures[zw_tag] = exp
-    if zw_captures["zw-blur3d-first"] != zw_captures["zw-blur3d-explicit-off"]:
-        raise oracle.OracleError("zero-weight blur3D omitted vs explicit OFF must match identically")
-    if any(a == b for a, b in zip(zw_captures["zw-blur3d-first"], native_off)):
-        raise oracle.OracleError("zero-weight blur3D steered orbit must differ from baseline in raster and RGB")
-    if any(a == b for a, b in zip(zw_captures["zw-blur3d-first"], zw_captures["zw-blur3d-alt"])):
-        raise oracle.OracleError("zero-weight blur3D index-0 chaos steering must isolate distinct targets in raster and RGB")
-    all_zero_weights = re.sub(r'weight="[^"]*"', 'weight="0.0"', zw_first_text)
-    for tag, invalid, diagnostic in (
-        ("bad-shadow", zw_first_text.replace('sld_render_enabled="1"',
-                                       'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("positive-weight", zw_first_text.replace('weight="0.0"', 'weight="0.5"', 1),
-         b"invalid xform weight, color or variation amounts"),
-        ("negative-weight", zw_first_text.replace('weight="0.0"', 'weight="-0.1"', 1),
-         b"invalid xform weight, color or variation amounts"),
-        ("all-zero-weights", all_zero_weights,
-         b"invalid total xform weight"),
-        ("linear3d-zero", zw_first_text.replace('blur3D="0.0" blur3D_fx_priority="0"',
-                                                'linear3D="0.0" linear3D_fx_priority="0"', 1),
-         b"invalid xform weight, color or variation amounts"),
-        ("extra-staged", zw_first_text.replace('blur3D="0.0"', 'blur3D="0.0" pre_blur="0.1"', 1),
-         b"invalid xform weight, color or variation amounts"),
-        ("priority", zw_first_text.replace('blur3D_fx_priority="0"', 'blur3D_fx_priority="-1"', 1),
-         b"unsupported blur3D priority override"),
-        ("weighted", zw_first_text.replace('blur3D="0.0"', 'wfield_type="VALUE_NOISE" blur3D="0.0"', 1),
-         b"invalid xform weight, color or variation amounts"),
-        ("entity-amount", zw_first_text.replace('blur3D="0.0"', 'blur3D="&#48;.0"', 1),
-         b"invalid xform weight, color or variation amounts"),
-        ("single-quoted", zw_first_text.replace('blur3D="0.0"', "blur3D='0.0'", 1),
-         b"invalid xform weight, color or variation amounts"),
-        ("newline-tag", zw_first_text.replace('<xform weight="0.0"', '<xform\nweight="0.0"', 1),
-         b"invalid xform weight, color or variation amounts"),
-        ("xmlns-decl", zw_first_text.replace('<xform weight="0.0"', "<xform xmlns:unused='urn:probe' weight=\"0.0\"", 1),
-         b"invalid xform weight, color or variation amounts"),
-        ("single-quoted-solid", zw_first_text.replace('sld_render_enabled="1"', "sld_render_enabled='1'", 1),
-         b"invalid xform weight, color or variation amounts"),
-        ("xml-comment", zw_first_text.replace('</flame>', '<!-- <xform weight="1" linear3D="1"/> --></flame>', 1),
-         b"invalid xform weight, color or variation amounts"),
-        ("double-space-chaos", zw_first_text.replace('chaos="1.0 1.0 1.0 0.0"', 'chaos="1.0  1.0 1.0 0.0"', 1),
-         b"invalid xform weight, color or variation amounts"),
-        ("null-transition", zw_first_text.replace('chaos="1.0 1.0 1.0 0.0"', 'chaos="1.0 0.0 0.0 0.0"', 1),
-         b"null solid transition"),
-        ("final", unscaled_text.replace(
-            '</flame>',
-            '  <finalxform color="0" symmetry="1" blur3D="0.0" blur3D_fx_priority="0" coefs="1 0 0 1 0 0"/>\n</flame>',
-            1),
-         b"invalid xform weight, color or variation amounts"),
-        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            '  <xform ', zw_xform.format(c0="1.0 1.0 1.0 0.0").replace(' chaos="1.0 1.0 1.0 0.0"', '') + '  <xform ', 1),
-         b"invalid xform weight, color or variation amounts"),
-    ):
-        source = work / f"solid-zw-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-zw-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"zero-weight blur3D must reject unsupported {tag} before writing output")
-    print("solid zero-weight blur3D: Rust matches Java for index-0, explicit OFF, isolated chaos steering, and trailing placement; "
-          "FAST, positive/negative/all-zero weights, linear3D=0, extra staged, priority, weighted, non-canonical spellings, null transition, final and non-solid rejected", flush=True)
-    # Post point symmetry (post_point_symmetry_wf, native post priority 1) in shadow-free solids.
-    pps_final_text = unscaled_text.replace(
-        "</flame>",
-        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
-        'post_point_symmetry_wf="1.0" post_point_symmetry_wf_fx_priority="1" '
-        'post_point_symmetry_wf_centre_x="0.35" post_point_symmetry_wf_centre_y="-0.25" '
-        'post_point_symmetry_wf_order="4" coefs="1 0 0 1 0 0" />\n</flame>',
-        1,
-    )
-    pps_final_explicit_off = explicit_off_text.replace(
-        "</flame>",
-        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
-        'post_point_symmetry_wf="1.0" post_point_symmetry_wf_fx_priority="1" '
-        'post_point_symmetry_wf_centre_x="0.35" post_point_symmetry_wf_centre_y="-0.25" '
-        'post_point_symmetry_wf_order="4" coefs="1 0 0 1 0 0" />\n</flame>',
-        1,
-    )
-    pps_ordinary_color_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="1" post_point_symmetry_wf="0.85" post_point_symmetry_wf_colorshift="0.27"',
-        1,
-    )
-    pps_zero_amount_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="1" post_point_symmetry_wf="0"',
-        1,
-    )
-    pps_neg_amount_text = pps_final_text.replace(
-        'post_point_symmetry_wf="1.0"',
-        'post_point_symmetry_wf="-0.85"',
-        1,
-    )
-    pps_final_diffuse_zero_text = pps_final_text.replace(
-        '<finalxform weight="0.0"',
-        '<finalxform color_type="DIFFUSION" weight="0.0"',
-        1,
-    )
-    pps_final_diffuse_pos_text = pps_final_diffuse_zero_text.replace(
-        'post_point_symmetry_wf_order="4"',
-        'post_point_symmetry_wf_order="4" post_point_symmetry_wf_colorshift="0.31"',
-        1,
-    )
-    pps_final_diffuse_neg_text = pps_final_diffuse_zero_text.replace(
-        'post_point_symmetry_wf_order="4"',
-        'post_point_symmetry_wf_order="4" post_point_symmetry_wf_colorshift="-0.27"',
-        1,
-    )
-    pps_clamped_order_text = pps_final_text.replace(
-        'post_point_symmetry_wf_order="4"',
-        'post_point_symmetry_wf_order="-3"',
-        1,
-    )
-    pps_order_cap_text = pps_final_text.replace(
-        'post_point_symmetry_wf_order="4"',
-        'post_point_symmetry_wf_order="1023.5"',
-        1,
-    )
-    pps_post_order_ab_text = pps_final_text.replace(
-        'post_point_symmetry_wf="1.0"',
-        'post_point_symmetry_wf="1.0" post_spherical="0.35"',
-        1,
-    )
-    pps_post_order_ba_text = pps_final_text.replace(
-        'post_point_symmetry_wf="1.0"',
-        'post_spherical="0.35" post_point_symmetry_wf="1.0"',
-        1,
-    )
-    if (pps_final_text == unscaled_text or pps_final_explicit_off == explicit_off_text
-            or pps_ordinary_color_text == unscaled_text
-            or pps_zero_amount_text == unscaled_text
-            or pps_neg_amount_text == pps_final_text
-            or pps_final_diffuse_zero_text == pps_final_text
-            or pps_final_diffuse_pos_text == pps_final_diffuse_zero_text
-            or pps_final_diffuse_neg_text == pps_final_diffuse_zero_text
-            or pps_clamped_order_text == pps_final_text
-            or pps_order_cap_text == pps_final_text
-            or pps_post_order_ab_text == pps_final_text
-            or pps_post_order_ba_text == pps_final_text):
-        raise oracle.OracleError("missing synthetic post_point_symmetry_wf fixture anchor")
-    pps_captures = {}
-    for pps_tag, pps_xml in (
-        ("pps-final", pps_final_text),
-        ("pps-final-explicit-off", pps_final_explicit_off),
-        ("pps-ordinary-color", pps_ordinary_color_text),
-        ("pps-zero-amount", pps_zero_amount_text),
-        ("pps-neg-amount", pps_neg_amount_text),
-        ("pps-final-diffuse-zero", pps_final_diffuse_zero_text),
-        ("pps-final-diffuse-pos", pps_final_diffuse_pos_text),
-        ("pps-final-diffuse-neg", pps_final_diffuse_neg_text),
-        ("pps-clamped-order", pps_clamped_order_text),
-        ("pps-order-cap", pps_order_cap_text),
-        ("pps-post-order-ab", pps_post_order_ab_text),
-        ("pps-post-order-ba", pps_post_order_ba_text),
-    ):
-        src = work / f"solid-{pps_tag}.flame"
-        src.write_text(pps_xml, encoding="utf-8")
-        exp = run(f"{pps_tag}-a", src)
-        if exp != run(f"{pps_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
-            raise oracle.OracleError(f"{pps_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
-        prefix = work / f"solid-{pps_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{pps_tag}: Rust solid raster or RGB differs from pinned Java")
-        pps_captures[pps_tag] = exp
-    if pps_captures["pps-final"] != pps_captures["pps-final-explicit-off"]:
-        raise oracle.OracleError("post_point_symmetry_wf omitted vs explicit OFF must match identically")
-    for left, right, reason in (
-        ("pps-final-diffuse-zero", "pps-final-diffuse-pos", "positive colorshift on DIFFUSION final"),
-        ("pps-final-diffuse-zero", "pps-final-diffuse-neg", "negative colorshift on DIFFUSION final"),
-        ("pps-final-diffuse-pos", "pps-final-diffuse-neg", "positive vs negative colorshift on DIFFUSION final"),
-        ("pps-final", "pps-clamped-order", "clamped order=1 vs order=4"),
-        ("pps-final", "pps-neg-amount", "negative vs positive amount"),
-        ("pps-post-order-ab", "pps-post-order-ba", "post variation ordering with post_spherical"),
-    ):
-        if any(a == b for a, b in zip(pps_captures[left], pps_captures[right])):
-            raise oracle.OracleError(f"post_point_symmetry_wf {reason} must change raster and RGB")
-    for tag, invalid, diagnostic in (
-        ("priority-zero", pps_final_text.replace('post_point_symmetry_wf_fx_priority="1"',
-                                                 'post_point_symmetry_wf_fx_priority="0"', 1),
-         b"unsupported post_point_symmetry_wf priority override"),
-        ("priority-pre", pps_final_text.replace('post_point_symmetry_wf_fx_priority="1"',
-                                                'post_point_symmetry_wf_fx_priority="-1"', 1),
-         b"unsupported post_point_symmetry_wf priority override"),
-        ("bad-shadow", pps_final_text.replace('sld_render_enabled="1"',
-                                        'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("weighted", pps_ordinary_color_text.replace('post_point_symmetry_wf="0.85"',
-                                                     'wfield_type="VALUE_NOISE" post_point_symmetry_wf="0.85"', 1),
-         b"post_point_symmetry_wf does not support weighting fields"),
-        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" post_point_symmetry_wf_order="4"', 1),
-         b"post_point_symmetry_wf parameters require a post_point_symmetry_wf variation"),
-        ("order-over-cap", pps_final_text.replace('post_point_symmetry_wf_order="4"',
-                                                  'post_point_symmetry_wf_order="1025"', 1),
-         b"unsupported post_point_symmetry_wf order"),
-        ("order-frac-over-cap", pps_final_text.replace('post_point_symmetry_wf_order="4"',
-                                                       'post_point_symmetry_wf_order="1024.5"', 1),
-         b"unsupported post_point_symmetry_wf order"),
-        ("single-quoted", pps_final_text.replace('post_point_symmetry_wf="1.0"',
-                                                 "post_point_symmetry_wf='1.0'", 1),
-         b"post_point_symmetry_wf requires canonical double-quoted attributes"),
-        ("entity-order", pps_final_text.replace('post_point_symmetry_wf_order="4"',
-                                                'post_point_symmetry_wf_order="&#52;"', 1),
-         b"post_point_symmetry_wf requires canonical double-quoted attributes"),
-        ("newline-tag", pps_final_text.replace('<finalxform ', '<finalxform\n', 1),
-         b"post_point_symmetry_wf requires canonical double-quoted attributes"),
-        ("xmlns-decl", pps_final_text.replace('<finalxform ', "<finalxform xmlns:unused='urn:probe' ", 1),
-         b"post_point_symmetry_wf requires canonical double-quoted attributes"),
-        ("single-quoted-solid", pps_final_text.replace('sld_render_enabled="1"',
-                                                       "sld_render_enabled='1'", 1),
-         b"post_point_symmetry_wf requires canonical double-quoted attributes"),
-        ("xml-comment", pps_final_text.replace('</flame>', '<!-- <finalxform weight="0.0" linear3D="1"/> --></flame>', 1),
-         b"post_point_symmetry_wf requires canonical double-quoted attributes"),
-        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'linear3D="0.75" post_point_symmetry_wf="1.0"', 1),
-         b"post_point_symmetry_wf requires a supported solid xform"),
-    ):
-        source = work / f"solid-pps-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-pps-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"post_point_symmetry_wf must reject unsupported {tag} before writing output")
-    print("solid post_point_symmetry_wf: Rust matches Java across 12 positive controls "
-          "(final, explicit OFF, ordinary, zero/negative amount, isolated +/- DIFFUSION colorshift, "
-          "clamped/1023.5 order, post_spherical ordering); 14 invalid/non-canonical controls rejected", flush=True)
-    # Extrude (native ordinary priority 0, Z-overwrite with 2- or 4-draw RNG branch) in shadow-free solids.
-    ext_pos_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="1" extrude="0.504" extrude_fx_priority="0"',
-        1,
-    )
-    ext_pos_explicit_off = explicit_off_text.replace(
-        'linear3D="1"',
-        'linear3D="1" extrude="0.504" extrude_fx_priority="0"',
-        1,
-    )
-    ext_neg_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="1" extrude="-0.45" extrude_root_face="0.5"',
-        1,
-    )
-    ext_rf_zero_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="1" extrude="0.504" extrude_root_face="0.0"',
-        1,
-    )
-    ext_rf_full_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="1" extrude="0.504" extrude_root_face="1.01"',
-        1,
-    )
-    ext_before_linear_text = unscaled_text.replace(
-        'linear3D="1"',
-        'extrude="0.504" extrude_fx_priority="0" linear3D="1"',
-        1,
-    )
-    ext_preserve_z_text = ext_pos_text.replace(
-        'preserve_z="1"',
-        'preserve_z="0"',
-        1,
-    )
-    ext_zero_amount_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="1" extrude="0"',
-        1,
-    )
-    ext_final_text = unscaled_text.replace(
-        "</flame>",
-        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
-        'extrude="0.504" extrude_fx_priority="0" extrude_root_face="0.35" coefs="1 0 0 1 0 0" />\n</flame>',
-        1,
-    )
-    ext_ordinary_solo_text = unscaled_text.replace(
-        'linear3D="1"',
-        'extrude="0.504" extrude_fx_priority="0" extrude_root_face="0.35"',
-        1,
-    )
-    ext_xmlns_name_text = ext_pos_text.replace(
-        '<xform ',
-        '<xform name="xmlns ornament" ',
-        1,
-    )
-    if (ext_pos_text == unscaled_text or ext_pos_explicit_off == explicit_off_text
-            or ext_neg_text == unscaled_text or ext_rf_zero_text == unscaled_text
-            or ext_rf_full_text == unscaled_text or ext_before_linear_text == unscaled_text
-            or ext_preserve_z_text == ext_pos_text or ext_zero_amount_text == unscaled_text
-            or ext_final_text == unscaled_text or ext_ordinary_solo_text == unscaled_text
-            or ext_xmlns_name_text == ext_pos_text):
-        raise oracle.OracleError("missing synthetic extrude fixture anchor")
-    ext_captures = {}
-    for ext_tag, ext_xml in (
-        ("ext-pos", ext_pos_text),
-        ("ext-pos-explicit-off", ext_pos_explicit_off),
-        ("ext-neg", ext_neg_text),
-        ("ext-rf-zero", ext_rf_zero_text),
-        ("ext-rf-full", ext_rf_full_text),
-        ("ext-before-linear", ext_before_linear_text),
-        ("ext-preserve-z", ext_preserve_z_text),
-        ("ext-zero-amount", ext_zero_amount_text),
-        ("ext-final", ext_final_text),
-        ("ext-ordinary-solo", ext_ordinary_solo_text),
-        ("ext-xmlns-name", ext_xmlns_name_text),
-    ):
-        src = work / f"solid-{ext_tag}.flame"
-        src.write_text(ext_xml, encoding="utf-8")
-        exp = run(f"{ext_tag}-a", src)
-        if exp != run(f"{ext_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
-            raise oracle.OracleError(f"{ext_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
-        prefix = work / f"solid-{ext_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{ext_tag}: Rust solid raster or RGB differs from pinned Java")
-        ext_captures[ext_tag] = exp
-    if ext_captures["ext-pos"] != ext_captures["ext-pos-explicit-off"]:
-        raise oracle.OracleError("extrude omitted vs explicit OFF must match identically")
-    if ext_captures["ext-pos"] != ext_captures["ext-xmlns-name"]:
-        raise oracle.OracleError("extrude xform name containing 'xmlns' word must match baseline extrude")
-    for left, right, reason in (
-        ("ext-pos", "ext-neg", "negative vs positive amount"),
-        ("ext-pos", "ext-rf-zero", "root_face=0.0 vs default 0.5"),
-        ("ext-pos", "ext-rf-full", "root_face=1.01 vs default 0.5"),
-        ("ext-rf-zero", "ext-rf-full", "root_face=0.0 vs 1.01"),
-        ("ext-pos", "ext-before-linear", "attribute ordering (z overwrite vs subsequent linear3D z add)"),
-        ("ext-pos", "ext-zero-amount", "amount=0 vs amount=0.504"),
-        ("ext-pos", "ext-ordinary-solo", "standalone ordinary extrude vs linear3D+extrude"),
-    ):
-        if any(a == b for a, b in zip(ext_captures[left], ext_captures[right])):
-            raise oracle.OracleError(f"extrude {reason} must change raster and RGB")
-    for tag, invalid, diagnostic in (
-        ("priority-pre", ext_pos_text.replace('extrude_fx_priority="0"', 'extrude_fx_priority="-1"', 1),
-         b"unsupported extrude priority override"),
-        ("priority-post", ext_pos_text.replace('extrude_fx_priority="0"', 'extrude_fx_priority="1"', 1),
-         b"unsupported extrude priority override"),
-        ("bad-shadow", ext_pos_text.replace('sld_render_enabled="1"',
-                                      'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("weighted", ext_pos_text.replace('extrude="0.504"', 'wfield_type="VALUE_NOISE" extrude="0.504"', 1),
-         b"extrude does not support weighting fields"),
-        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" extrude_root_face="0.5"', 1),
-         b"extrude parameters require an extrude variation"),
-        ("non-finite", ext_neg_text.replace('extrude_root_face="0.5"', 'extrude_root_face="NaN"', 1),
-         b"invalid extrude_root_face"),
-        ("standalone-zero", unscaled_text.replace('linear3D="1"', 'extrude="0"', 1),
-         b"invalid xform weight, color or variation amounts"),
-        ("single-quoted", ext_pos_text.replace('extrude="0.504"', "extrude='0.504'", 1),
-         b"extrude requires canonical double-quoted attributes"),
-        ("entity-root-face", ext_neg_text.replace('extrude_root_face="0.5"', 'extrude_root_face="&#48;.5"', 1),
-         b"extrude requires canonical double-quoted attributes"),
-        ("newline-tag", ext_pos_text.replace('<xform ', '<xform\n', 1),
-         b"extrude requires canonical double-quoted attributes"),
-        ("xmlns-decl", ext_pos_text.replace('<xform ', "<xform xmlns:unused='urn:probe' ", 1),
-         b"extrude requires canonical double-quoted attributes"),
-        ("reserved-xmlns-xml", ext_pos_text.replace('<xform ', '<xform xmlns:xml="http://www.w3.org/XML/1998/namespace" ', 1),
-         b"extrude requires canonical double-quoted attributes"),
-        ("gt-in-attr", ext_pos_text.replace('<xform ', '<xform name="a>b" ', 1),
-         b"extrude requires canonical double-quoted attributes"),
-        ("closing-xform", ext_pos_text[::-1].replace("/>"[::-1], "></xform>"[::-1], 1)[::-1],
-         b"extrude requires canonical double-quoted attributes"),
-        ("closing-flame-space", ext_pos_text.replace("</flame>", "</flame >", 1),
-         b"extrude requires canonical double-quoted attributes"),
-        ("prolog-pi", '<?jwf <jwf-flame ?>\n' + ext_pos_text,
-         b"extrude requires canonical double-quoted attributes"),
-        ("palette-tab", ext_pos_text.replace("<palette ", "<palette\t", 1),
-         b"extrude requires canonical double-quoted attributes"),
-        ("palette-cdata", re.sub(r'(<palette [^>]*>)(.*?)(</palette>)', r'\1<![CDATA[\2]]>\3', ext_pos_text, count=1, flags=re.S),
-         b"extrude requires canonical double-quoted attributes"),
-        ("double-space-coefs", re.sub(r'coefs="(\S+) ', r'coefs="\1  ', ext_pos_text, count=1),
-         b"extrude requires canonical double-quoted attributes"),
-        ("double-space-chaos", ext_pos_text.replace('extrude="0.504"', 'extrude="0.504" chaos="1  1 1"', 1),
-         b"extrude requires canonical double-quoted attributes"),
-        ("single-quoted-solid", ext_pos_text.replace('sld_render_enabled="1"', "sld_render_enabled='1'", 1),
-         b"extrude requires canonical double-quoted attributes"),
-        ("xml-comment", ext_pos_text.replace('</flame>', '<!-- <xform weight="1" linear3D="1"/> --></flame>', 1),
-         b"extrude requires canonical double-quoted attributes"),
-        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'linear3D="0.75" extrude="0.5"', 1),
-         b"extrude requires a supported solid xform"),
-    ):
-        source = work / f"solid-ext-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-ext-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"extrude must reject unsupported {tag} before writing output")
-    print("solid extrude: Rust matches Java across 11 positive controls "
-          "(pos, explicit OFF, neg, root_face 0/1.01, attribute order, preserve_z, amount=0, final, solo xform, xmlns name); "
-          "23 invalid/non-canonical controls rejected", flush=True)
-    # flower_db (native ordinary priority 0, 3D petal/stem variation) in shadow-free solids.
-    fdb_default_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="1" flower_db="0.26" flower_db_fx_priority="0"',
-        1,
-    )
-    fdb_explicit_off = explicit_off_text.replace(
-        'linear3D="1"',
-        'linear3D="1" flower_db="0.26" flower_db_fx_priority="0"',
-        1,
-    )
-    fdb_corpus_params = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="1" flower_db="0.26" flower_db_fx_priority="0" '
-        'flower_db_petals="6.0" flower_db_petal_split="2.3" flower_db_petal_spread="-6.04" '
-        'flower_db_stem_thickness="1.0" flower_db_stem_length="4.98" '
-        'flower_db_petal_fold_strength="0.0" flower_db_petal_fold_radius="1.0"',
-        1,
-    )
-    fdb_fold_text = fdb_corpus_params.replace(
-        'flower_db_petal_fold_strength="0.0" flower_db_petal_fold_radius="1.0"',
-        'flower_db_petal_fold_strength="0.75" flower_db_petal_fold_radius="0.2"',
-        1,
-    )
-    fdb_before_linear = unscaled_text.replace(
-        'linear3D="1"',
-        'flower_db="0.26" flower_db_fx_priority="0" flower_db_petal_fold_strength="0.75" '
-        'flower_db_petal_fold_radius="0.2" linear3D="1"',
-        1,
-    )
-    fdb_after_linear = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="1" flower_db="0.26" flower_db_fx_priority="0" flower_db_petal_fold_strength="0.75" '
-        'flower_db_petal_fold_radius="0.2"',
-        1,
-    )
-    fdb_preserve_z_off = fdb_default_text.replace(
-        'preserve_z="1"',
-        'preserve_z="0"',
-        1,
-    )
-    fdb_neg_amount = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="1" flower_db="-0.26" flower_db_fx_priority="0"',
-        1,
-    )
-    fdb_final_text = unscaled_text.replace(
-        "</flame>",
-        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
-        'flower_db="0.26" flower_db_fx_priority="0" flower_db_stem_length="2.5" coefs="1 0 0 1 0 0" />\n</flame>',
-        1,
-    )
-    fdb_solo_text = unscaled_text.replace(
-        'linear3D="1"',
-        'flower_db="0.26" flower_db_fx_priority="0" flower_db_stem_length="4.0"',
-        1,
-    )
-    if (fdb_default_text == unscaled_text or fdb_explicit_off == explicit_off_text
-            or fdb_corpus_params == unscaled_text or fdb_fold_text == fdb_corpus_params
-            or fdb_before_linear == unscaled_text or fdb_after_linear == unscaled_text
-            or fdb_preserve_z_off == fdb_default_text or fdb_neg_amount == unscaled_text
-            or fdb_final_text == unscaled_text or fdb_solo_text == unscaled_text):
-        raise oracle.OracleError("missing synthetic flower_db fixture anchor")
-    fdb_captures = {}
-    for fdb_tag, fdb_xml in (
-        ("fdb-default", fdb_default_text),
-        ("fdb-explicit-off", fdb_explicit_off),
-        ("fdb-corpus-params", fdb_corpus_params),
-        ("fdb-fold", fdb_fold_text),
-        ("fdb-before-linear", fdb_before_linear),
-        ("fdb-after-linear", fdb_after_linear),
-        ("fdb-preserve-z-off", fdb_preserve_z_off),
-        ("fdb-neg-amount", fdb_neg_amount),
-        ("fdb-final", fdb_final_text),
-        ("fdb-solo", fdb_solo_text),
-    ):
-        src = work / f"solid-{fdb_tag}.flame"
-        src.write_text(fdb_xml, encoding="utf-8")
-        exp = run(f"{fdb_tag}-a", src)
-        if exp != run(f"{fdb_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
-            raise oracle.OracleError(f"{fdb_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
-        prefix = work / f"solid-{fdb_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{fdb_tag}: Rust solid raster or RGB differs from pinned Java")
-        fdb_captures[fdb_tag] = exp
-    if fdb_captures["fdb-default"] != fdb_captures["fdb-explicit-off"]:
-        raise oracle.OracleError("flower_db omitted vs explicit OFF must match identically")
-    for left, right, reason in (
-        ("fdb-default", "fdb-corpus-params", "corpus params vs defaults"),
-        ("fdb-corpus-params", "fdb-fold", "nonzero petal_fold_strength vs 0"),
-        ("fdb-before-linear", "fdb-after-linear", "attribute ordering (rnew on accumulated pVarTP)"),
-        ("fdb-default", "fdb-neg-amount", "negative vs positive amount"),
-        ("fdb-default", "fdb-solo", "standalone flower_db vs linear3D+flower_db"),
-    ):
-        if any(a == b for a, b in zip(fdb_captures[left], fdb_captures[right])):
-            raise oracle.OracleError(f"flower_db {reason} must change raster and RGB")
-    for tag, invalid, diagnostic in (
-        ("priority-pre", fdb_default_text.replace('flower_db_fx_priority="0"', 'flower_db_fx_priority="-1"', 1),
-         b"unsupported flower_db priority override"),
-        ("priority-post", fdb_default_text.replace('flower_db_fx_priority="0"', 'flower_db_fx_priority="1"', 1),
-         b"unsupported flower_db priority override"),
-        ("bad-shadow", fdb_default_text.replace('sld_render_enabled="1"',
-                                          'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("weighted", fdb_default_text.replace('flower_db="0.26"', 'wfield_type="VALUE_NOISE" flower_db="0.26"', 1),
-         b"flower_db does not support weighting fields"),
-        ("orphan-petals", unscaled_text.replace('linear3D="1"', 'linear3D="1" flower_db_petals="6.0"', 1),
-         b"flower_db parameters require a flower_db variation"),
-        ("orphan-fold", unscaled_text.replace('linear3D="1"', 'linear3D="1" flower_db_petal_fold_radius="1.0"', 1),
-         b"flower_db parameters require a flower_db variation"),
-        ("non-finite", fdb_corpus_params.replace('flower_db_stem_length="4.98"', 'flower_db_stem_length="NaN"', 1),
-         b"invalid flower_db_stem_length"),
-        ("standalone-zero", unscaled_text.replace('linear3D="1"', 'flower_db="0"', 1),
-         b"invalid xform weight, color or variation amounts"),
-        ("single-quoted", fdb_default_text.replace('flower_db="0.26"', "flower_db='0.26'", 1),
-         b"flower_db requires canonical double-quoted attributes"),
-        ("xml-comment", fdb_default_text.replace('</flame>', '<!-- note --></flame>', 1),
-         b"flower_db requires canonical double-quoted attributes"),
-        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'linear3D="0.75" flower_db="0.26"', 1),
-         b"flower_db requires a supported solid xform"),
-    ):
-        source = work / f"solid-fdb-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-fdb-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"flower_db must reject unsupported {tag} before writing output")
-    print("solid flower_db: Rust matches Java across 10 positive controls "
-          "(default, explicit OFF, corpus params, fold, attribute order, preserve_z, neg amount, final, solo); "
-          "11 invalid/non-canonical controls rejected", flush=True)
-    # glynnSim2 (native ordinary priority 0, 2D + preserve_z with 1- or 2-draw RNG branch) in shadow-free solids.
-    gs2_default_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="1" glynnSim2="0.75" glynnSim2_fx_priority="0"',
-        1,
-    )
-    gs2_explicit_off = explicit_off_text.replace(
-        'linear3D="1"',
-        'linear3D="1" glynnSim2="0.75" glynnSim2_fx_priority="0"',
-        1,
-    )
-    gs2_corpus_params = unscaled_text.replace(
-        'linear3D="1"',
-        'glynnSim2="1.0" glynnSim2_fx_priority="0" glynnSim2_radius="1.0" glynnSim2_thickness="0.1" '
-        'glynnSim2_contrast="0.5" glynnSim2_pow="1.5" glynnSim2_phi1="86.28" glynnSim2_phi2="150.0" '
-        'extrude="-0.4724" extrude_fx_priority="0" extrude_root_face="0.5"',
-        1,
-    )
-    gs2_neg_pow = gs2_default_text.replace(
-        'glynnSim2="0.75"',
-        'glynnSim2="0.75" glynnSim2_pow="-1.5"',
-        1,
-    )
-    gs2_neg_radius_even_pow = gs2_default_text.replace(
-        'glynnSim2="0.75"',
-        'glynnSim2="0.75" glynnSim2_radius="-0.75" glynnSim2_pow="2.0"',
-        1,
-    )
-    gs2_clamped = gs2_default_text.replace(
-        'glynnSim2="0.75"',
-        'glynnSim2="0.75" glynnSim2_thickness="2.5" glynnSim2_contrast="-0.5"',
-        1,
-    )
-    gs2_contrast_one = gs2_default_text.replace(
-        'glynnSim2="0.75"',
-        'glynnSim2="0.75" glynnSim2_contrast="1.0" glynnSim2_radius="0.45"',
-        1,
-    )
-    gs2_preserve_z_off = gs2_default_text.replace(
-        'preserve_z="1"',
-        'preserve_z="0"',
-        1,
-    )
-    gs2_neg_amount = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="1" glynnSim2="-0.75" glynnSim2_fx_priority="0"',
-        1,
-    )
-    gs2_final_text = unscaled_text.replace(
-        "</flame>",
-        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
-        'glynnSim2="0.5" glynnSim2_fx_priority="0" glynnSim2_radius="0.8" coefs="1 0 0 1 0 0" />\n</flame>',
-        1,
-    )
-    gs2_solo_text = unscaled_text.replace(
-        'linear3D="1"',
-        'glynnSim2="0.75" glynnSim2_fx_priority="0" glynnSim2_radius="0.75"',
-        1,
-    )
-    if (gs2_default_text == unscaled_text or gs2_explicit_off == explicit_off_text
-            or gs2_corpus_params == unscaled_text or gs2_neg_pow == gs2_default_text
-            or gs2_neg_radius_even_pow == gs2_default_text
-            or gs2_clamped == gs2_default_text or gs2_contrast_one == gs2_default_text
-            or gs2_preserve_z_off == gs2_default_text or gs2_neg_amount == unscaled_text
-            or gs2_final_text == unscaled_text or gs2_solo_text == unscaled_text):
-        raise oracle.OracleError("missing synthetic glynnSim2 fixture anchor")
-    gs2_captures = {}
-    for gs2_tag, gs2_xml in (
-        ("gs2-default", gs2_default_text),
-        ("gs2-explicit-off", gs2_explicit_off),
-        ("gs2-corpus-params", gs2_corpus_params),
-        ("gs2-neg-pow", gs2_neg_pow),
-        ("gs2-neg-radius-even-pow", gs2_neg_radius_even_pow),
-        ("gs2-clamped", gs2_clamped),
-        ("gs2-contrast-one", gs2_contrast_one),
-        ("gs2-preserve-z-off", gs2_preserve_z_off),
-        ("gs2-neg-amount", gs2_neg_amount),
-        ("gs2-final", gs2_final_text),
-        ("gs2-solo", gs2_solo_text),
-    ):
-        src = work / f"solid-{gs2_tag}.flame"
-        src.write_text(gs2_xml, encoding="utf-8")
-        exp = run(f"{gs2_tag}-a", src)
-        if exp != run(f"{gs2_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
-            raise oracle.OracleError(f"{gs2_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
-        prefix = work / f"solid-{gs2_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{gs2_tag}: Rust solid raster or RGB differs from pinned Java")
-        gs2_captures[gs2_tag] = exp
-    if gs2_captures["gs2-default"] != gs2_captures["gs2-explicit-off"]:
-        raise oracle.OracleError("glynnSim2 omitted vs explicit OFF must match identically")
-    if gs2_captures["gs2-default"] != gs2_captures["gs2-neg-pow"]:
-        raise oracle.OracleError("glynnSim2 pow=-1.5 must match pow=1.5 via abs(pow)")
-    for left, right, reason in (
-        ("gs2-default", "gs2-corpus-params", "corpus glynnSim2+extrude vs default"),
-        ("gs2-default", "gs2-clamped", "clamped thickness/contrast vs defaults"),
-        ("gs2-default", "gs2-contrast-one", "contrast=1 radius=0.45 vs defaults"),
-        ("gs2-default", "gs2-preserve-z-off", "preserve_z=0 vs preserve_z=1"),
-        ("gs2-default", "gs2-neg-amount", "negative vs positive amount"),
-        ("gs2-default", "gs2-solo", "standalone glynnSim2 vs linear3D+glynnSim2"),
-    ):
-        if any(a == b for a, b in zip(gs2_captures[left], gs2_captures[right])):
-            raise oracle.OracleError(f"glynnSim2 {reason} must change raster and RGB")
-    for tag, invalid, diagnostic in (
-        ("priority-pre", gs2_default_text.replace('glynnSim2_fx_priority="0"', 'glynnSim2_fx_priority="-1"', 1),
-         b"unsupported glynnSim2 priority override"),
-        ("priority-post", gs2_default_text.replace('glynnSim2_fx_priority="0"', 'glynnSim2_fx_priority="1"', 1),
-         b"unsupported glynnSim2 priority override"),
-        ("bad-shadow", gs2_default_text.replace('sld_render_enabled="1"',
-                                          'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("weighted", gs2_default_text.replace('glynnSim2="0.75"', 'wfield_type="VALUE_NOISE" glynnSim2="0.75"', 1),
-         b"glynnSim2 does not support weighting fields"),
-        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" glynnSim2_radius="1.0"', 1),
-         b"glynnSim2 parameters require a glynnSim2 variation"),
-        ("alt-name", gs2_default_text.replace('glynnSim2="0.75"', 'glynnSim2="0.75" GlynnSim2_radius="1.0"', 1),
-         b"unsupported xform attribute: GlynnSim2_radius"),
-        ("non-finite", gs2_default_text.replace('glynnSim2="0.75"', 'glynnSim2="0.75" glynnSim2_phi1="NaN"', 1),
-         b"invalid glynnSim2_phi1"),
-        ("standalone-zero", unscaled_text.replace('linear3D="1"', 'glynnSim2="0"', 1),
-         b"invalid xform weight, color or variation amounts"),
-        ("single-quoted", gs2_default_text.replace('glynnSim2="0.75"', "glynnSim2='0.75'", 1),
-         b"glynnSim2 requires canonical double-quoted attributes"),
-        ("xml-comment", gs2_default_text.replace('</flame>', '<!-- note --></flame>', 1),
-         b"glynnSim2 requires canonical double-quoted attributes"),
-        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'linear3D="0.75" glynnSim2="0.75"', 1),
-         b"glynnSim2 requires a supported solid xform"),
-    ):
-        source = work / f"solid-gs2-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-gs2-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"glynnSim2 must reject unsupported {tag} before writing output")
-    print("solid glynnSim2: Rust matches Java across 11 positive controls "
-          "(default, explicit OFF, corpus+extrude, neg pow, neg radius+pow=2, clamped thickness/contrast, contrast=1, preserve_z, neg amount, final, solo); "
-          "11 invalid/non-canonical controls rejected", flush=True)
-    # lazyjess (native ordinary priority 0, 2D polygon/strip fold + preserve_z) in shadow-free solids.
-    lj_default_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.35" lazyjess="0.55" lazyjess_fx_priority="0"',
-        1,
-    )
-    lj_explicit_off = explicit_off_text.replace(
-        'linear3D="1"',
-        'linear3D="0.35" lazyjess="0.55" lazyjess_fx_priority="0"',
-        1,
-    )
-    lj_corpus_n2 = unscaled_text.replace(
-        'linear3D="1"',
-        'lazyjess="0.8956" lazyjess_fx_priority="0" lazyjess_n="2" '
-        'lazyjess_spin="3.141592653589793" lazyjess_space="0.0" lazyjess_corner="3" '
-        'extrude="-0.05" extrude_fx_priority="0" extrude_root_face="0.5"',
-        1,
-    )
-    lj_n2_spin_corner = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.35" lazyjess="0.55" lazyjess_fx_priority="0" lazyjess_n="2" '
-        'lazyjess_spin="1.2" lazyjess_space="0.35" lazyjess_corner="3"',
-        1,
-    )
-    lj_n_clamped = lj_n2_spin_corner.replace('lazyjess_n="2"', 'lazyjess_n="-3"', 1)
-    lj_n5_poly = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.35" lazyjess="0.55" lazyjess_fx_priority="0" lazyjess_n="4.6" '
-        'lazyjess_spin="-12.0" lazyjess_space="0.25" lazyjess_corner="1.6"',
-        1,
-    )
-    lj_preserve_z_off = lj_default_text.replace('preserve_z="1"', 'preserve_z="0"', 1)
-    lj_neg_amount = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="1" lazyjess="-0.8956" lazyjess_fx_priority="0"',
-        1,
-    )
-    lj_final_text = unscaled_text.replace(
-        "</flame>",
-        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
-        'lazyjess="0.6" lazyjess_fx_priority="0" lazyjess_n="3" lazyjess_spin="1.0" coefs="1 0 0 1 0 0" />\n</flame>',
-        1,
-    )
-    lj_solo_text = unscaled_text.replace(
-        'linear3D="1"',
-        'lazyjess="0.8956" lazyjess_fx_priority="0" lazyjess_n="4" lazyjess_spin="1.1"',
-        1,
-    )
-    if (lj_default_text == unscaled_text or lj_explicit_off == explicit_off_text
-            or lj_corpus_n2 == unscaled_text or lj_n2_spin_corner == unscaled_text
-            or lj_n_clamped == lj_n2_spin_corner or lj_n5_poly == unscaled_text
-            or lj_preserve_z_off == lj_default_text or lj_neg_amount == unscaled_text
-            or lj_final_text == unscaled_text or lj_solo_text == unscaled_text):
-        raise oracle.OracleError("missing synthetic lazyjess fixture anchor")
-    lj_captures = {}
-    for lj_tag, lj_xml in (
-        ("lj-default", lj_default_text),
-        ("lj-explicit-off", lj_explicit_off),
-        ("lj-corpus-n2", lj_corpus_n2),
-        ("lj-n2-spin-corner", lj_n2_spin_corner),
-        ("lj-n-clamped", lj_n_clamped),
-        ("lj-n5-poly", lj_n5_poly),
-        ("lj-preserve-z-off", lj_preserve_z_off),
-        ("lj-neg-amount", lj_neg_amount),
-        ("lj-final", lj_final_text),
-        ("lj-solo", lj_solo_text),
-    ):
-        src = work / f"solid-{lj_tag}.flame"
-        src.write_text(lj_xml, encoding="utf-8")
-        exp = run(f"{lj_tag}-a", src)
-        if exp != run(f"{lj_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
-            raise oracle.OracleError(f"{lj_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
-        prefix = work / f"solid-{lj_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{lj_tag}: Rust solid raster or RGB differs from pinned Java")
-        lj_captures[lj_tag] = exp
-    if lj_captures["lj-default"] != lj_captures["lj-explicit-off"]:
-        raise oracle.OracleError("lazyjess omitted vs explicit OFF must match identically")
-    if lj_captures["lj-n2-spin-corner"] != lj_captures["lj-n-clamped"]:
-        raise oracle.OracleError("lazyjess n < 2 must clamp to n = 2")
-    for left, right, reason in (
-        ("lj-default", "lj-corpus-n2", "corpus lazyjess n=2 + extrude vs default"),
-        ("lj-default", "lj-n5-poly", "n=5 spin/space/corner vs defaults"),
-        ("lj-default", "lj-preserve-z-off", "preserve_z=0 vs preserve_z=1"),
-        ("lj-default", "lj-neg-amount", "negative vs positive amount"),
-        ("lj-default", "lj-solo", "standalone lazyjess vs linear3D+lazyjess"),
-    ):
-        if any(a == b for a, b in zip(lj_captures[left], lj_captures[right])):
-            raise oracle.OracleError(f"lazyjess {reason} must change raster and RGB")
-    for tag, invalid, diagnostic in (
-        ("priority-pre", lj_default_text.replace('lazyjess_fx_priority="0"', 'lazyjess_fx_priority="-1"', 1),
-         b"unsupported lazyjess priority override"),
-        ("priority-post", lj_default_text.replace('lazyjess_fx_priority="0"', 'lazyjess_fx_priority="1"', 1),
-         b"unsupported lazyjess priority override"),
-        ("bad-shadow", lj_default_text.replace('sld_render_enabled="1"',
-                                         'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("weighted", lj_default_text.replace('lazyjess="0.55"', 'wfield_type="VALUE_NOISE" lazyjess="0.55"', 1),
-         b"lazyjess does not support weighting fields"),
-        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" lazyjess_n="2"', 1),
-         b"lazyjess parameters require a lazyjess variation"),
-        ("non-finite", lj_default_text.replace('lazyjess="0.55"', 'lazyjess="0.55" lazyjess_spin="NaN"', 1),
-         b"invalid lazyjess_spin"),
-        ("standalone-zero", unscaled_text.replace('linear3D="1"', 'lazyjess="0"', 1),
-         b"invalid xform weight, color or variation amounts"),
-        ("single-quoted", lj_default_text.replace('lazyjess="0.55"', "lazyjess='0.55'", 1),
-         b"lazyjess requires canonical double-quoted attributes"),
-        ("xml-comment", lj_default_text.replace('</flame>', '<!-- note --></flame>', 1),
-         b"lazyjess requires canonical double-quoted attributes"),
-        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'linear3D="0.75" lazyjess="0.8956"', 1),
-         b"lazyjess requires a supported solid xform"),
-    ):
-        source = work / f"solid-lj-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-lj-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"lazyjess must reject unsupported {tag} before writing output")
-    print("solid lazyjess: Rust matches Java across 10 positive controls "
-          "(default, explicit OFF, corpus n=2+extrude, n=2 spin/space/corner, n<2 clamp, n=4.6/corner=1.6/spin=-12 poly, preserve_z, neg amount, final, solo); "
-          "10 invalid/non-canonical controls rejected", flush=True)
-    # fract_julia_wf (native ordinary priority 0, escape-time Julia fractal) in shadow-free solids.
-    fj_default_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="1" fract_julia_wf="0.5" fract_julia_wf_fx_priority="0"',
-        1,
-    )
-    fj_explicit_off = explicit_off_text.replace(
-        'linear3D="1"',
-        'linear3D="1" fract_julia_wf="0.5" fract_julia_wf_fx_priority="0"',
-        1,
-    )
-    fj_corpus_params = unscaled_text.replace(
-        'linear3D="1"',
-        'fract_julia_wf="1.0" fract_julia_wf_fx_priority="0" fract_julia_wf_max_iter="100" '
-        'fract_julia_wf_xmin="-0.36" fract_julia_wf_xmax="2.0" fract_julia_wf_ymin="-2.0" fract_julia_wf_ymax="2.0" '
-        'fract_julia_wf_buddhabrot_mode="0" fract_julia_wf_power="2" fract_julia_wf_xseed="0.57956625" '
-        'fract_julia_wf_yseed="-0.34342143" fract_julia_wf_direct_color="1" fract_julia_wf_scalez="11.580063" '
-        'fract_julia_wf_clip_iter_min="4" fract_julia_wf_clip_iter_max="-5" fract_julia_wf_max_clip_iter="4" '
-        'fract_julia_wf_buddhabrot_min_iter="7" fract_julia_wf_scale="2.0" fract_julia_wf_offsetx="0.0" '
-        'fract_julia_wf_offsety="0.0" fract_julia_wf_offsetz="0.0" fract_julia_wf_z_fill="1.0" fract_julia_wf_z_logscale="0"',
-        1,
-    )
-    fj_p3_z_fill = fj_default_text.replace(
-        'fract_julia_wf="0.5"',
-        'fract_julia_wf="0.5" fract_julia_wf_power="3" fract_julia_wf_z_fill="0.6"',
-        1,
-    )
-    fj_power4 = fj_default_text.replace(
-        'fract_julia_wf="0.5"',
-        'fract_julia_wf="0.5" fract_julia_wf_power="4" fract_julia_wf_direct_color="0"',
-        1,
-    )
-    fj_power5 = fj_default_text.replace(
-        'fract_julia_wf="0.5"',
-        'fract_julia_wf="0.5" fract_julia_wf_power="5" fract_julia_wf_xseed="0.2" fract_julia_wf_yseed="-0.15"',
-        1,
-    )
-    fj_power6 = fj_default_text.replace(
-        'fract_julia_wf="0.5"',
-        'fract_julia_wf="0.5" fract_julia_wf_power="6" fract_julia_wf_xseed="0.2" fract_julia_wf_yseed="-0.15"',
-        1,
-    )
-    fj_color_only = fj_default_text.replace(
-        'fract_julia_wf="0.5"',
-        'fract_julia_wf="0.5" fract_julia_wf_color_only="1" fract_julia_wf_clip_iter_min="0" fract_julia_wf_clip_iter_max="0"',
-        1,
-    )
-    fj_z_logscale = fj_default_text.replace(
-        'fract_julia_wf="0.5"',
-        'fract_julia_wf="0.5" fract_julia_wf_z_logscale="1"',
-        1,
-    )
-    fj_final_text = unscaled_text.replace(
-        "</flame>",
-        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
-        'fract_julia_wf="0.4" fract_julia_wf_fx_priority="0" fract_julia_wf_z_fill="0.5" coefs="1 0 0 1 0 0" />\n</flame>',
-        1,
-    )
-    if (fj_default_text == unscaled_text or fj_explicit_off == explicit_off_text
-            or fj_corpus_params == unscaled_text or fj_p3_z_fill == fj_default_text
-            or fj_power4 == fj_default_text or fj_power5 == fj_default_text
-            or fj_power6 == fj_default_text or fj_color_only == fj_default_text
-            or fj_z_logscale == fj_default_text or fj_final_text == unscaled_text):
-        raise oracle.OracleError("missing synthetic fract_julia_wf fixture anchor")
-    fj_captures = {}
-    for fj_tag, fj_xml in (
-        ("fj-default", fj_default_text),
-        ("fj-explicit-off", fj_explicit_off),
-        ("fj-corpus-params", fj_corpus_params),
-        ("fj-p3-z-fill", fj_p3_z_fill),
-        ("fj-power4", fj_power4),
-        ("fj-power5", fj_power5),
-        ("fj-power6", fj_power6),
-        ("fj-color-only", fj_color_only),
-        ("fj-z-logscale", fj_z_logscale),
-        ("fj-final", fj_final_text),
-    ):
-        src = work / f"solid-{fj_tag}.flame"
-        src.write_text(fj_xml, encoding="utf-8")
-        exp = run(f"{fj_tag}-a", src)
-        if exp != run(f"{fj_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
-            raise oracle.OracleError(f"{fj_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
-        prefix = work / f"solid-{fj_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{fj_tag}: Rust solid raster or RGB differs from pinned Java")
-        fj_captures[fj_tag] = exp
-    if fj_captures["fj-default"] != fj_captures["fj-explicit-off"]:
-        raise oracle.OracleError("fract_julia_wf omitted vs explicit OFF must match identically")
-    for left, right, reason in (
-        ("fj-default", "fj-corpus-params", "corpus params vs defaults"),
-        ("fj-default", "fj-p3-z-fill", "power=3 + z_fill vs defaults"),
-        ("fj-default", "fj-power4", "power=4 + direct_color=0 vs defaults"),
-        ("fj-power5", "fj-power6", "power=5 vs power=6"),
-        ("fj-default", "fj-color-only", "color_only=1 vs default"),
-        ("fj-default", "fj-z-logscale", "z_logscale=1 vs z_logscale=0"),
-    ):
-        if any(a == b for a, b in zip(fj_captures[left], fj_captures[right])):
-            raise oracle.OracleError(f"fract_julia_wf {reason} must change raster and RGB")
-    for tag, invalid, diagnostic in (
-        ("priority-pre", fj_default_text.replace('fract_julia_wf_fx_priority="0"', 'fract_julia_wf_fx_priority="-1"', 1),
-         b"unsupported fract_julia_wf priority override"),
-        ("priority-post", fj_default_text.replace('fract_julia_wf_fx_priority="0"', 'fract_julia_wf_fx_priority="1"', 1),
-         b"unsupported fract_julia_wf priority override"),
-        ("bad-shadow", fj_default_text.replace('sld_render_enabled="1"',
-                                         'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("weighted", fj_default_text.replace('fract_julia_wf="0.5"', 'wfield_type="VALUE_NOISE" fract_julia_wf="0.5"', 1),
-         b"fract_julia_wf does not support weighting fields"),
-        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" fract_julia_wf_power="3"', 1),
-         b"fract_julia_wf parameters require a fract_julia_wf variation"),
-        ("buddhabrot", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_buddhabrot_mode="1"', 1),
-         b"unsupported fract_julia_wf buddhabrot_mode"),
-        ("zero-iter", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_max_iter="0.49"', 1),
-         b"unsupported fract_julia_wf max_iter"),
-        ("huge-power", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_power="17"', 1),
-         b"unsupported fract_julia_wf power"),
-        ("huge-iter", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_max_iter="1001"', 1),
-         b"unsupported fract_julia_wf max_iter"),
-        ("huge-clip", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_max_clip_iter="65"', 1),
-         b"unsupported fract_julia_wf max_clip_iter"),
-        ("budget-cap", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_power="16" fract_julia_wf_max_iter="1000" fract_julia_wf_max_clip_iter="10"', 1),
-         b"unsupported fract_julia_wf iteration budget"),
-        ("non-finite", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_xseed="NaN"', 1),
-         b"invalid fract_julia_wf_xseed"),
-        ("standalone-zero", unscaled_text.replace('linear3D="1"', 'fract_julia_wf="0"', 1),
-         b"invalid xform weight, color or variation amounts"),
-        ("single-quoted", fj_default_text.replace('fract_julia_wf="0.5"', "fract_julia_wf='0.5'", 1),
-         b"fract_julia_wf requires canonical double-quoted attributes"),
-        ("xml-comment", fj_default_text.replace('</flame>', '<!-- note --></flame>', 1),
-         b"fract_julia_wf requires canonical double-quoted attributes"),
-        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'linear3D="0.75" fract_julia_wf="0.5"', 1),
-         b"fract_julia_wf requires a supported solid xform"),
-    ):
-        source = work / f"solid-fj-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-fj-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"fract_julia_wf must reject unsupported {tag} before writing output")
-    print("solid fract_julia_wf: Rust matches Java across 10 positive controls "
-          "(default, explicit OFF, corpus params, power=3+z_fill, power=4, power=5, power=6, color_only, z_logscale, final); "
-          "16 invalid/non-canonical controls rejected", flush=True)
-    # fract_dragon_wf (native ordinary priority 0, escape-time Dragon fractal with x87 log10 z_logscale) in shadow-free solids.
-    fd_default_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="1" fract_dragon_wf="0.5" fract_dragon_wf_fx_priority="0"',
-        1,
-    )
-    fd_explicit_off = explicit_off_text.replace(
-        'linear3D="1"',
-        'linear3D="1" fract_dragon_wf="0.5" fract_dragon_wf_fx_priority="0"',
-        1,
-    )
-    fd_corpus_params = unscaled_text.replace(
-        'linear3D="1"',
-        'fract_dragon_wf="1.0" fract_dragon_wf_fx_priority="0" fract_dragon_wf_max_iter="131" '
-        'fract_dragon_wf_xmin="-2.0" fract_dragon_wf_xmax="2.0" fract_dragon_wf_ymin="-1.6" fract_dragon_wf_ymax="4.14" '
-        'fract_dragon_wf_buddhabrot_mode="0" fract_dragon_wf_xseed="0.31488556" fract_dragon_wf_yseed="1.3954215" '
-        'fract_dragon_wf_direct_color="1" fract_dragon_wf_scalez="34.7428727" fract_dragon_wf_clip_iter_min="4" '
-        'fract_dragon_wf_clip_iter_max="-5" fract_dragon_wf_max_clip_iter="3" fract_dragon_wf_buddhabrot_min_iter="7" '
-        'fract_dragon_wf_scale="2.0" fract_dragon_wf_offsetx="-0.5" fract_dragon_wf_offsety="0.0" '
-        'fract_dragon_wf_offsetz="0.0" fract_dragon_wf_z_fill="1.0" fract_dragon_wf_z_logscale="1"',
-        1,
-    )
-    fd_logscale_off = fd_corpus_params.replace('fract_dragon_wf_z_logscale="1"', 'fract_dragon_wf_z_logscale="0"', 1)
-    fd_z_fill_off = fd_corpus_params.replace('fract_dragon_wf_z_fill="1.0"', 'fract_dragon_wf_z_fill="0.0"', 1)
-    fd_color_only = fd_default_text.replace(
-        'fract_dragon_wf="0.5"',
-        'fract_dragon_wf="0.5" fract_dragon_wf_color_only="1" fract_dragon_wf_clip_iter_min="0" fract_dragon_wf_clip_iter_max="0"',
-        1,
-    )
-    fd_neg_amount = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="1" fract_dragon_wf="-0.5" fract_dragon_wf_fx_priority="0" fract_dragon_wf_z_logscale="1"',
-        1,
-    )
-    fd_final_text = unscaled_text.replace(
-        "</flame>",
-        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
-        'fract_dragon_wf="0.4" fract_dragon_wf_fx_priority="0" fract_dragon_wf_z_fill="0.5" '
-        'fract_dragon_wf_z_logscale="1" coefs="1 0 0 1 0 0" />\n</flame>',
-        1,
-    )
-    if (fd_default_text == unscaled_text or fd_explicit_off == explicit_off_text
-            or fd_corpus_params == unscaled_text or fd_logscale_off == fd_corpus_params
-            or fd_z_fill_off == fd_corpus_params or fd_color_only == fd_default_text
-            or fd_neg_amount == unscaled_text or fd_final_text == unscaled_text):
-        raise oracle.OracleError("missing synthetic fract_dragon_wf fixture anchor")
-    fd_captures = {}
-    for fd_tag, fd_xml in (
-        ("fd-default", fd_default_text),
-        ("fd-explicit-off", fd_explicit_off),
-        ("fd-corpus-params", fd_corpus_params),
-        ("fd-logscale-off", fd_logscale_off),
-        ("fd-z-fill-off", fd_z_fill_off),
-        ("fd-color-only", fd_color_only),
-        ("fd-neg-amount", fd_neg_amount),
-        ("fd-final", fd_final_text),
-    ):
-        src = work / f"solid-{fd_tag}.flame"
-        src.write_text(fd_xml, encoding="utf-8")
-        exp = run(f"{fd_tag}-a", src)
-        if exp != run(f"{fd_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
-            raise oracle.OracleError(f"{fd_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
-        prefix = work / f"solid-{fd_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{fd_tag}: Rust solid raster or RGB differs from pinned Java")
-        fd_captures[fd_tag] = exp
-    if fd_captures["fd-default"] != fd_captures["fd-explicit-off"]:
-        raise oracle.OracleError("fract_dragon_wf omitted vs explicit OFF must match identically")
-    for left, right, reason in (
-        ("fd-default", "fd-corpus-params", "corpus params vs defaults"),
-        ("fd-corpus-params", "fd-logscale-off", "z_logscale=1 vs z_logscale=0"),
-        ("fd-corpus-params", "fd-z-fill-off", "z_fill=1 vs z_fill=0 under z_logscale=1"),
-        ("fd-default", "fd-color-only", "color_only=1 vs default"),
-        ("fd-default", "fd-neg-amount", "negative vs positive amount"),
-    ):
-        if any(a == b for a, b in zip(fd_captures[left], fd_captures[right])):
-            raise oracle.OracleError(f"fract_dragon_wf {reason} must change raster and RGB")
-    for tag, invalid, diagnostic in (
-        ("priority-pre", fd_default_text.replace('fract_dragon_wf_fx_priority="0"', 'fract_dragon_wf_fx_priority="-1"', 1),
-         b"unsupported fract_dragon_wf priority override"),
-        ("priority-post", fd_default_text.replace('fract_dragon_wf_fx_priority="0"', 'fract_dragon_wf_fx_priority="1"', 1),
-         b"unsupported fract_dragon_wf priority override"),
-        ("bad-shadow", fd_default_text.replace('sld_render_enabled="1"',
-                                         'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("weighted", fd_default_text.replace('fract_dragon_wf="0.5"', 'wfield_type="VALUE_NOISE" fract_dragon_wf="0.5"', 1),
-         b"fract_dragon_wf does not support weighting fields"),
-        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" fract_dragon_wf_xseed="1.4"', 1),
-         b"fract_dragon_wf parameters require a fract_dragon_wf variation"),
-        ("unknown-power", fd_default_text.replace('fract_dragon_wf="0.5"', 'fract_dragon_wf="0.5" fract_dragon_wf_power="2"', 1),
-         b"unsupported xform attribute: fract_dragon_wf_power"),
-        ("buddhabrot", fd_default_text.replace('fract_dragon_wf="0.5"', 'fract_dragon_wf="0.5" fract_dragon_wf_buddhabrot_mode="1"', 1),
-         b"unsupported fract_dragon_wf buddhabrot_mode"),
-        ("zero-iter", fd_default_text.replace('fract_dragon_wf="0.5"', 'fract_dragon_wf="0.5" fract_dragon_wf_max_iter="0.49"', 1),
-         b"unsupported fract_dragon_wf max_iter"),
-        ("huge-iter", fd_default_text.replace('fract_dragon_wf="0.5"', 'fract_dragon_wf="0.5" fract_dragon_wf_max_iter="1001"', 1),
-         b"unsupported fract_dragon_wf max_iter"),
-        ("huge-clip", fd_default_text.replace('fract_dragon_wf="0.5"', 'fract_dragon_wf="0.5" fract_dragon_wf_max_clip_iter="65"', 1),
-         b"unsupported fract_dragon_wf max_clip_iter"),
-        ("scene-budget", unscaled_text.replace(
+        os_captures = {}
+        for tag, xml, os_val, border in (
+            ("os3-mitchell",
+             unscaled_text.replace('oversample="1" filter="1.0"',
+                                   'oversample="3" filter="1.0" filter_kernel="MITCHELL"', 1)
+             .replace('fg_opacity="1.2"', 'fg_opacity="1.0"', 1),
+             3, 5),
+            ("os3-mitchell-smooth",
+             unscaled_text.replace('oversample="1" filter="1.0"',
+                                   'oversample="3" filter="1.0" filter_kernel="MITCHELL_SMOOTH"', 1)
+             .replace('fg_opacity="1.2"', 'fg_opacity="1.0"', 1),
+             3, 5),
+            ("os5-mitchell-explicit-off",
+             explicit.read_text(encoding="utf-8").replace(
+                 'oversample="1" filter="1.0"',
+                 'oversample="5" filter="1.0" filter_kernel="MITCHELL"', 1),
+             5, 8),
+            ("os6-gaussian",
+             unscaled_text.replace('oversample="1" filter="1.0"',
+                                   'oversample="6" filter="0.5" filter_kernel="GAUSSIAN"', 1),
+             6, 2),
+        ):
+            if xml in (unscaled_text, explicit.read_text(encoding="utf-8")):
+                raise oracle.OracleError(f"missing oversample/MITCHELL fixture anchor for {tag}")
+            src = work / f"solid-{tag}.flame"
+            src.write_text(xml, encoding="utf-8")
+            exp = run_scaled_java(f"{tag}-a", src, os_val, border)
+            if exp != run_scaled_java(f"{tag}-b", src, os_val, border):
+                raise oracle.OracleError(f"{tag}: Java did not repeat across JVMs")
+            prefix = work / f"solid-{tag}-rust"
+            rust_release_capture(src, prefix, check=True)
+            if read_scaled_solid(prefix, f"{tag}-rust", os_val, border) != exp:
+                raise oracle.OracleError(f"{tag}: Rust solid raster or RGB differs from pinned Java")
+            os_captures[tag] = exp
+        if os_captures["os3-mitchell"][0] != os_captures["os3-mitchell-smooth"][0]:
+            raise oracle.OracleError("MITCHELL vs MITCHELL_SMOOTH at oversample=3 must share identical raster")
+        if os_captures["os3-mitchell"][1] == os_captures["os3-mitchell-smooth"][1]:
+            raise oracle.OracleError("MITCHELL vs MITCHELL_SMOOTH at oversample=3 must differ in RGB")
+        if os_captures["os3-mitchell"][0] == os_captures["os5-mitchell-explicit-off"][0] or (
+                os_captures["os3-mitchell"][1] == os_captures["os5-mitchell-explicit-off"][1]):
+            raise oracle.OracleError("oversample=3 and oversample=5 must differ in raster and RGB")
+        if os_captures["os3-mitchell"][1] == native_off[1] or os_captures["os6-gaussian"][1] == native_off[1]:
+            raise oracle.OracleError("oversampled solid captures must differ from oversample=1 baseline")
+        os5_replay_rgb = work / "solid-os5-mitchell-xml.rgb"
+        subprocess.run([str(replay_bin), "--flame", str(work / "solid-os5-mitchell-explicit-off.flame"),
+                        str(work / "solid-os5-mitchell-explicit-off-a.solid"), str(os5_replay_rgb)],
+                       cwd=oracle.ROOT, check=True, timeout=120)
+        if os5_replay_rgb.read_bytes() != os_captures["os5-mitchell-explicit-off"][1]:
+            raise oracle.OracleError("oversample=5 MITCHELL XML replay differs from pinned Java RGB")
+        bad_replay_flame = work / "solid-os5-mitchell-adaptive.flame"
+        bad_replay_flame.write_text(
+            (work / "solid-os5-mitchell-explicit-off.flame").read_text(encoding="utf-8").replace(
+                'filter_kernel="MITCHELL"', 'filter_kernel="MITCHELL" filter_type="ADAPTIVE"', 1),
+            encoding="utf-8",
+        )
+        bad_replay_out = work / "solid-os5-mitchell-adaptive.rgb"
+        bad_replay = subprocess.run(
+            [str(replay_bin), "--flame", str(bad_replay_flame),
+             str(work / "solid-os5-mitchell-explicit-off-a.solid"), str(bad_replay_out)],
+            cwd=oracle.ROOT, capture_output=True, timeout=120,
+        )
+        if bad_replay.returncode == 0 or b"unsupported solid filter type" not in bad_replay.stderr or bad_replay_out.exists():
+            raise oracle.OracleError("XML replay must reject ADAPTIVE filter_type before writing output")
+        ordinary_os4 = (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'oversample="3"', 'oversample="4"', 1)
+        for tag, invalid, diagnostic in (
+            ("fast-os7",
+             text.replace('oversample="1"', 'oversample="7"', 1),
+             b"oversample must be in 1..=6"),
+            ("off-os7",
+             unscaled_text.replace('oversample="1"', 'oversample="7"', 1),
+             b"oversample must be in 1..=6"),
+            ("off-os0",
+             unscaled_text.replace('oversample="1"', 'oversample="0"', 1),
+             b"oversample must be in 1..=6"),
+            ("off-mitchell-zero",
+             unscaled_text.replace('oversample="1" filter="1.0"',
+                                   'oversample="3" filter="0.0" filter_kernel="MITCHELL"', 1),
+             b"unsupported solid filter radius"),
+            ("off-mitchell-adaptive",
+             unscaled_text.replace('oversample="1" filter="1.0"',
+                                   'oversample="3" filter="1.0" filter_kernel="MITCHELL" filter_type="ADAPTIVE"', 1),
+             b"unsupported filter kernel, type or thresholds"),
+            ("ordinary-os4",
+             ordinary_os4,
+             b"oversample must be in 1..=3"),
+        ):
+            source = work / f"solid-os-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-os-bad-{tag}-rust"
+            refusal = rust_release_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"solid oversample/MITCHELL must reject unsupported {tag} before writing output")
+        print("solid oversample/MITCHELL: Rust matches Java for os3/os5 MITCHELL, os3 MITCHELL_SMOOTH, os6 GAUSSIAN and "
+              "XML replay; FAST os3/MITCHELL, os7, os0, zero radius, adaptive and ordinary os4 rejected", flush=True)
+
+    def _solid_sec_6():
+        # Zero-weight xform with zero-amount blur3D in shadow-free solids (runs warm-up step 0 and chaos transition).
+        zw_xform = ('  <xform weight="0.0" color="0.68" symmetry="0.16" blur3D="0.0" blur3D_fx_priority="0" '
+                    'coefs="1 0 0 1 0 0" post="0.5 0 0 0.5 0.02 0.03" chaos="{c0}" />\n')
+
+        def zw_build(src, c0, *, trailing=False):
+            # Two disjoint nonempty closed components with fixed peer chaos rows: {x1, x2} and {x3}.
+            body = (src.replace('bubble="0.25" ', 'bubble="0.25" chaos="0 1 1 0" ', 1)
+                       .replace('xerf="0.2" ', 'xerf="0.2" chaos="0 1 1 0" ', 1)
+                       .replace('linear3D="1" ', 'linear3D="0.5" blur3D="0.35" chaos="0 0 0 1" ', 1))
+            if trailing:
+                body = (src.replace('bubble="0.25" ', 'bubble="0.25" chaos="1 1 0 0" ', 1)
+                           .replace('xerf="0.2" ', 'xerf="0.2" chaos="1 1 0 0" ', 1)
+                           .replace('linear3D="1" ', 'linear3D="0.5" blur3D="0.35" chaos="0 0 1 0" ', 1))
+                return body.replace("  <palette ", zw_xform.format(c0=c0) + "  <palette ", 1)
+            return body.replace("  <xform ", zw_xform.format(c0=c0) + "  <xform ", 1)
+
+        zw_first_text = zw_build(unscaled_text, "1.0 1.0 1.0 0.0")
+        zw_explicit_text = zw_build(explicit_off_text, "1.0 1.0 1.0 0.0")
+        # Identical peer chaos rows; only index-0 chaos changes to steer into {x3}.
+        zw_alt_text = zw_build(unscaled_text, "1.0 0.0 0.0 1.0")
+        zw_trailing_text = zw_build(unscaled_text, "1.0 1.0 0.0 1.0", trailing=True)
+        if (zw_first_text == unscaled_text or zw_explicit_text == explicit_off_text
+                or zw_alt_text == zw_first_text or zw_trailing_text == unscaled_text):
+            raise oracle.OracleError("missing synthetic zero-weight blur3D fixture anchor")
+        zw_captures = {}
+        for zw_tag, zw_xml in (
+            ("zw-blur3d-first", zw_first_text),
+            ("zw-blur3d-explicit-off", zw_explicit_text),
+            ("zw-blur3d-alt", zw_alt_text),
+            ("zw-blur3d-trailing", zw_trailing_text),
+        ):
+            src = work / f"solid-{zw_tag}.flame"
+            src.write_text(zw_xml, encoding="utf-8")
+            exp = run(f"{zw_tag}-a", src)
+            if exp != run(f"{zw_tag}-b", src):
+                raise oracle.OracleError(f"{zw_tag}: did not repeat across JVMs")
+            prefix = work / f"solid-{zw_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{zw_tag}: Rust solid raster or RGB differs from pinned Java")
+            zw_captures[zw_tag] = exp
+        if zw_captures["zw-blur3d-first"] != zw_captures["zw-blur3d-explicit-off"]:
+            raise oracle.OracleError("zero-weight blur3D omitted vs explicit OFF must match identically")
+        if any(a == b for a, b in zip(zw_captures["zw-blur3d-first"], native_off)):
+            raise oracle.OracleError("zero-weight blur3D steered orbit must differ from baseline in raster and RGB")
+        if any(a == b for a, b in zip(zw_captures["zw-blur3d-first"], zw_captures["zw-blur3d-alt"])):
+            raise oracle.OracleError("zero-weight blur3D index-0 chaos steering must isolate distinct targets in raster and RGB")
+        all_zero_weights = re.sub(r'weight="[^"]*"', 'weight="0.0"', zw_first_text)
+        for tag, invalid, diagnostic in (
+            ("bad-shadow", zw_first_text.replace('sld_render_enabled="1"',
+                                           'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("positive-weight", zw_first_text.replace('weight="0.0"', 'weight="0.5"', 1),
+             b"invalid xform weight, color or variation amounts"),
+            ("negative-weight", zw_first_text.replace('weight="0.0"', 'weight="-0.1"', 1),
+             b"invalid xform weight, color or variation amounts"),
+            ("all-zero-weights", all_zero_weights,
+             b"invalid total xform weight"),
+            ("linear3d-zero", zw_first_text.replace('blur3D="0.0" blur3D_fx_priority="0"',
+                                                    'linear3D="0.0" linear3D_fx_priority="0"', 1),
+             b"invalid xform weight, color or variation amounts"),
+            ("extra-staged", zw_first_text.replace('blur3D="0.0"', 'blur3D="0.0" pre_blur="0.1"', 1),
+             b"invalid xform weight, color or variation amounts"),
+            ("priority", zw_first_text.replace('blur3D_fx_priority="0"', 'blur3D_fx_priority="-1"', 1),
+             b"unsupported blur3D priority override"),
+            ("weighted", zw_first_text.replace('blur3D="0.0"', 'wfield_type="VALUE_NOISE" blur3D="0.0"', 1),
+             b"invalid xform weight, color or variation amounts"),
+            ("entity-amount", zw_first_text.replace('blur3D="0.0"', 'blur3D="&#48;.0"', 1),
+             b"invalid xform weight, color or variation amounts"),
+            ("single-quoted", zw_first_text.replace('blur3D="0.0"', "blur3D='0.0'", 1),
+             b"invalid xform weight, color or variation amounts"),
+            ("newline-tag", zw_first_text.replace('<xform weight="0.0"', '<xform\nweight="0.0"', 1),
+             b"invalid xform weight, color or variation amounts"),
+            ("xmlns-decl", zw_first_text.replace('<xform weight="0.0"', "<xform xmlns:unused='urn:probe' weight=\"0.0\"", 1),
+             b"invalid xform weight, color or variation amounts"),
+            ("single-quoted-solid", zw_first_text.replace('sld_render_enabled="1"', "sld_render_enabled='1'", 1),
+             b"invalid xform weight, color or variation amounts"),
+            ("xml-comment", zw_first_text.replace('</flame>', '<!-- <xform weight="1" linear3D="1"/> --></flame>', 1),
+             b"invalid xform weight, color or variation amounts"),
+            ("double-space-chaos", zw_first_text.replace('chaos="1.0 1.0 1.0 0.0"', 'chaos="1.0  1.0 1.0 0.0"', 1),
+             b"invalid xform weight, color or variation amounts"),
+            ("null-transition", zw_first_text.replace('chaos="1.0 1.0 1.0 0.0"', 'chaos="1.0 0.0 0.0 0.0"', 1),
+             b"null solid transition"),
+            ("final", unscaled_text.replace(
+                '</flame>',
+                '  <finalxform color="0" symmetry="1" blur3D="0.0" blur3D_fx_priority="0" coefs="1 0 0 1 0 0"/>\n</flame>',
+                1),
+             b"invalid xform weight, color or variation amounts"),
+        ):
+            source = work / f"solid-zw-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-zw-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"zero-weight blur3D must reject unsupported {tag} before writing output")
+        print("solid zero-weight blur3D: Rust matches Java for index-0, explicit OFF, isolated chaos steering, and trailing placement; "
+              "FAST, positive/negative/all-zero weights, linear3D=0, extra staged, priority, weighted, non-canonical spellings, null transition and final rejected", flush=True)
+
+    def _solid_sec_7():
+        # Post point symmetry (post_point_symmetry_wf, native post priority 1) in shadow-free solids.
+        pps_final_text = unscaled_text.replace(
             "</flame>",
-            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" fract_dragon_wf="0.5" fract_dragon_wf_fx_priority="0" '
-            'fract_dragon_wf_max_iter="1000" fract_dragon_wf_max_clip_iter="64" coefs="1 0 0 1 0 0" />\n'
-            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" fract_dragon_wf="0.5" fract_dragon_wf_fx_priority="0" '
-            'fract_dragon_wf_max_iter="1000" fract_dragon_wf_max_clip_iter="64" coefs="1 0 0 1 0 0" />\n</flame>',
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
+            'post_point_symmetry_wf="1.0" post_point_symmetry_wf_fx_priority="1" '
+            'post_point_symmetry_wf_centre_x="0.35" post_point_symmetry_wf_centre_y="-0.25" '
+            'post_point_symmetry_wf_order="4" coefs="1 0 0 1 0 0" />\n</flame>',
             1,
-        ),
-         b"unsupported scene escape fractal iteration budget"),
-        ("non-finite", fd_default_text.replace('fract_dragon_wf="0.5"', 'fract_dragon_wf="0.5" fract_dragon_wf_xseed="NaN"', 1),
-         b"invalid fract_dragon_wf_xseed"),
-        ("standalone-zero", unscaled_text.replace('linear3D="1"', 'fract_dragon_wf="0"', 1),
-         b"invalid xform weight, color or variation amounts"),
-        ("single-quoted", fd_default_text.replace('fract_dragon_wf="0.5"', "fract_dragon_wf='0.5'", 1),
-         b"fract_dragon_wf requires canonical double-quoted attributes"),
-        ("xml-comment", fd_default_text.replace('</flame>', '<!-- note --></flame>', 1),
-         b"fract_dragon_wf requires canonical double-quoted attributes"),
-        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'linear3D="0.75" fract_dragon_wf="0.5"', 1),
-         b"fract_dragon_wf requires a supported solid xform"),
-    ):
-        source = work / f"solid-fd-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-fd-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"fract_dragon_wf must reject unsupported {tag} before writing output")
-    print("solid fract_dragon_wf: Rust matches Java across 8 positive controls "
-          "(default, explicit OFF, corpus params+z_logscale, logscale off, z_fill off, color_only, neg amount, final); "
-          "16 invalid/non-canonical controls rejected", flush=True)
-    # fract_pearls_wf (native priority 0) + enforced post curl3D (priority 1) in shadow-free solids.
-    fp_default_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="1" fract_pearls_wf="0.5" fract_pearls_wf_fx_priority="0"',
-        1,
-    )
-    fp_explicit_off = explicit_off_text.replace(
-        'linear3D="1"',
-        'linear3D="1" fract_pearls_wf="0.5" fract_pearls_wf_fx_priority="0"',
-        1,
-    )
-    fp_corpus_post_curl = unscaled_text.replace(
-        'linear3D="1"',
-        'fract_pearls_wf="0.508" fract_pearls_wf_fx_priority="0" fract_pearls_wf_max_iter="100" '
-        'fract_pearls_wf_xmin="-2.0" fract_pearls_wf_xmax="2.0" fract_pearls_wf_ymin="-2.0" fract_pearls_wf_ymax="2.0" '
-        'fract_pearls_wf_buddhabrot_mode="-6" fract_pearls_wf_xseed="0.0" fract_pearls_wf_yseed="-0.31" '
-        'fract_pearls_wf_direct_color="1" fract_pearls_wf_scalez="5.0" fract_pearls_wf_clip_iter_min="1" '
-        'fract_pearls_wf_clip_iter_max="-5" fract_pearls_wf_max_clip_iter="3" fract_pearls_wf_buddhabrot_min_iter="7" '
-        'fract_pearls_wf_scale="2.45" fract_pearls_wf_offsetx="0.0" fract_pearls_wf_offsety="0.0" '
-        'fract_pearls_wf_offsetz="0.14" fract_pearls_wf_z_fill="1.0" fract_pearls_wf_z_logscale="1" '
-        'curl3D="0.35" curl3D_fx_priority="1" curl3D_cx="0.05" curl3D_cy="-0.08" curl3D_cz="0.04"',
-        1,
-    )
-    fp_post_curl_linear = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.7" curl3D="0.25" curl3D_fx_priority="1" curl3D_cx="0.12" curl3D_cy="-0.08" curl3D_cz="0.05"',
-        1,
-    )
-    fp_ord_curl_linear = fp_post_curl_linear.replace('curl3D_fx_priority="1"', 'curl3D_fx_priority="0"', 1)
-    fp_logscale_off = fp_corpus_post_curl.replace('fract_pearls_wf_z_logscale="1"', 'fract_pearls_wf_z_logscale="0"', 1)
-    fp_color_only = fp_default_text.replace(
-        'fract_pearls_wf="0.5"',
-        'fract_pearls_wf="0.5" fract_pearls_wf_color_only="1" fract_pearls_wf_clip_iter_min="0" fract_pearls_wf_clip_iter_max="0"',
-        1,
-    )
-    fp_final_text = unscaled_text.replace(
-        "</flame>",
-        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
-        'fract_pearls_wf="0.35" fract_pearls_wf_fx_priority="0" fract_pearls_wf_z_logscale="1" '
-        'curl3D="0.15" curl3D_fx_priority="1" coefs="1 0 0 1 0 0" />\n</flame>',
-        1,
-    )
-    if (fp_default_text == unscaled_text or fp_explicit_off == explicit_off_text
-            or fp_corpus_post_curl == unscaled_text or fp_post_curl_linear == unscaled_text
-            or fp_ord_curl_linear == fp_post_curl_linear or fp_logscale_off == fp_corpus_post_curl
-            or fp_color_only == fp_default_text or fp_final_text == unscaled_text):
-        raise oracle.OracleError("missing synthetic fract_pearls_wf / post curl3D fixture anchor")
-    fp_captures = {}
-    for fp_tag, fp_xml in (
-        ("fp-default", fp_default_text),
-        ("fp-explicit-off", fp_explicit_off),
-        ("fp-corpus-post-curl", fp_corpus_post_curl),
-        ("fp-post-curl-linear", fp_post_curl_linear),
-        ("fp-ord-curl-linear", fp_ord_curl_linear),
-        ("fp-logscale-off", fp_logscale_off),
-        ("fp-color-only", fp_color_only),
-        ("fp-final", fp_final_text),
-    ):
-        src = work / f"solid-{fp_tag}.flame"
-        src.write_text(fp_xml, encoding="utf-8")
-        exp = run(f"{fp_tag}-a", src)
-        if exp != run(f"{fp_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
-            raise oracle.OracleError(f"{fp_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
-        prefix = work / f"solid-{fp_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{fp_tag}: Rust solid raster or RGB differs from pinned Java")
-        fp_captures[fp_tag] = exp
-    if fp_captures["fp-default"] != fp_captures["fp-explicit-off"]:
-        raise oracle.OracleError("fract_pearls_wf omitted vs explicit OFF must match identically")
-    for left, right, reason in (
-        ("fp-default", "fp-corpus-post-curl", "corpus pearls+post-curl3D vs default"),
-        ("fp-post-curl-linear", "fp-ord-curl-linear", "post curl3D priority 1 vs ordinary priority 0"),
-        ("fp-corpus-post-curl", "fp-logscale-off", "z_logscale=1 vs z_logscale=0"),
-        ("fp-default", "fp-color-only", "color_only=1 vs default"),
-    ):
-        if any(a == b for a, b in zip(fp_captures[left], fp_captures[right])):
-            raise oracle.OracleError(f"fract_pearls_wf {reason} must change raster and RGB")
-    for tag, invalid, diagnostic in (
-        ("priority-pre", fp_default_text.replace('fract_pearls_wf_fx_priority="0"', 'fract_pearls_wf_fx_priority="-1"', 1),
-         b"unsupported fract_pearls_wf priority override"),
-        ("priority-post", fp_default_text.replace('fract_pearls_wf_fx_priority="0"', 'fract_pearls_wf_fx_priority="1"', 1),
-         b"unsupported fract_pearls_wf priority override"),
-        ("bad-shadow", fp_default_text.replace('sld_render_enabled="1"',
-                                         'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("weighted", fp_default_text.replace('fract_pearls_wf="0.5"', 'wfield_type="VALUE_NOISE" fract_pearls_wf="0.5"', 1),
-         b"fract_pearls_wf does not support weighting fields"),
-        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" fract_pearls_wf_xseed="0.0"', 1),
-         b"fract_pearls_wf parameters require a fract_pearls_wf variation"),
-        ("unknown-power", fp_default_text.replace('fract_pearls_wf="0.5"', 'fract_pearls_wf="0.5" fract_pearls_wf_power="2"', 1),
-         b"unsupported xform attribute: fract_pearls_wf_power"),
-        ("buddhabrot", fp_default_text.replace('fract_pearls_wf="0.5"', 'fract_pearls_wf="0.5" fract_pearls_wf_buddhabrot_mode="1"', 1),
-         b"unsupported fract_pearls_wf buddhabrot_mode"),
-        ("zero-iter", fp_default_text.replace('fract_pearls_wf="0.5"', 'fract_pearls_wf="0.5" fract_pearls_wf_max_iter="0"', 1),
-         b"unsupported fract_pearls_wf max_iter"),
-        ("huge-iter", fp_default_text.replace('fract_pearls_wf="0.5"', 'fract_pearls_wf="0.5" fract_pearls_wf_max_iter="1001"', 1),
-         b"unsupported fract_pearls_wf max_iter"),
-        ("huge-clip", fp_default_text.replace('fract_pearls_wf="0.5"', 'fract_pearls_wf="0.5" fract_pearls_wf_max_clip_iter="65"', 1),
-         b"unsupported fract_pearls_wf max_clip_iter"),
-        ("non-finite", fp_default_text.replace('fract_pearls_wf="0.5"', 'fract_pearls_wf="0.5" fract_pearls_wf_yseed="NaN"', 1),
-         b"invalid fract_pearls_wf_yseed"),
-        ("standalone-zero", unscaled_text.replace('linear3D="1"', 'fract_pearls_wf="0"', 1),
-         b"invalid xform weight, color or variation amounts"),
-        ("single-quoted", fp_default_text.replace('fract_pearls_wf="0.5"', "fract_pearls_wf='0.5'", 1),
-         b"fract_pearls_wf requires canonical double-quoted attributes"),
-        ("xml-comment", fp_default_text.replace('</flame>', '<!-- note --></flame>', 1),
-         b"fract_pearls_wf requires canonical double-quoted attributes"),
-        ("adjacent-xform", fp_default_text.replace('/>\n  <xform', '/><xform', 1),
-         b"fract_pearls_wf requires canonical double-quoted attributes"),
-        ("adjacent-final", fp_default_text.replace(
-            '/>\n  <xform',
-            '/><finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
-            'coefs="1 0 0 1 0 0" />\n  <xform',
+        )
+        pps_final_explicit_off = explicit_off_text.replace(
+            "</flame>",
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
+            'post_point_symmetry_wf="1.0" post_point_symmetry_wf_fx_priority="1" '
+            'post_point_symmetry_wf_centre_x="0.35" post_point_symmetry_wf_centre_y="-0.25" '
+            'post_point_symmetry_wf_order="4" coefs="1 0 0 1 0 0" />\n</flame>',
             1,
-        ),
-         b"fract_pearls_wf requires canonical double-quoted attributes"),
-        ("scene-budget", fp_default_text.replace(
+        )
+        pps_ordinary_color_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="1" post_point_symmetry_wf="0.85" post_point_symmetry_wf_colorshift="0.27"',
+            1,
+        )
+        pps_zero_amount_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="1" post_point_symmetry_wf="0"',
+            1,
+        )
+        pps_neg_amount_text = pps_final_text.replace(
+            'post_point_symmetry_wf="1.0"',
+            'post_point_symmetry_wf="-0.85"',
+            1,
+        )
+        pps_final_diffuse_zero_text = pps_final_text.replace(
+            '<finalxform weight="0.0"',
+            '<finalxform color_type="DIFFUSION" weight="0.0"',
+            1,
+        )
+        pps_final_diffuse_pos_text = pps_final_diffuse_zero_text.replace(
+            'post_point_symmetry_wf_order="4"',
+            'post_point_symmetry_wf_order="4" post_point_symmetry_wf_colorshift="0.31"',
+            1,
+        )
+        pps_final_diffuse_neg_text = pps_final_diffuse_zero_text.replace(
+            'post_point_symmetry_wf_order="4"',
+            'post_point_symmetry_wf_order="4" post_point_symmetry_wf_colorshift="-0.27"',
+            1,
+        )
+        pps_clamped_order_text = pps_final_text.replace(
+            'post_point_symmetry_wf_order="4"',
+            'post_point_symmetry_wf_order="-3"',
+            1,
+        )
+        pps_order_cap_text = pps_final_text.replace(
+            'post_point_symmetry_wf_order="4"',
+            'post_point_symmetry_wf_order="1023.5"',
+            1,
+        )
+        pps_post_order_ab_text = pps_final_text.replace(
+            'post_point_symmetry_wf="1.0"',
+            'post_point_symmetry_wf="1.0" post_spherical="0.35"',
+            1,
+        )
+        pps_post_order_ba_text = pps_final_text.replace(
+            'post_point_symmetry_wf="1.0"',
+            'post_spherical="0.35" post_point_symmetry_wf="1.0"',
+            1,
+        )
+        if (pps_final_text == unscaled_text or pps_final_explicit_off == explicit_off_text
+                or pps_ordinary_color_text == unscaled_text
+                or pps_zero_amount_text == unscaled_text
+                or pps_neg_amount_text == pps_final_text
+                or pps_final_diffuse_zero_text == pps_final_text
+                or pps_final_diffuse_pos_text == pps_final_diffuse_zero_text
+                or pps_final_diffuse_neg_text == pps_final_diffuse_zero_text
+                or pps_clamped_order_text == pps_final_text
+                or pps_order_cap_text == pps_final_text
+                or pps_post_order_ab_text == pps_final_text
+                or pps_post_order_ba_text == pps_final_text):
+            raise oracle.OracleError("missing synthetic post_point_symmetry_wf fixture anchor")
+        pps_captures = {}
+        for pps_tag, pps_xml in (
+            ("pps-final", pps_final_text),
+            ("pps-final-explicit-off", pps_final_explicit_off),
+            ("pps-ordinary-color", pps_ordinary_color_text),
+            ("pps-zero-amount", pps_zero_amount_text),
+            ("pps-neg-amount", pps_neg_amount_text),
+            ("pps-final-diffuse-zero", pps_final_diffuse_zero_text),
+            ("pps-final-diffuse-pos", pps_final_diffuse_pos_text),
+            ("pps-final-diffuse-neg", pps_final_diffuse_neg_text),
+            ("pps-clamped-order", pps_clamped_order_text),
+            ("pps-order-cap", pps_order_cap_text),
+            ("pps-post-order-ab", pps_post_order_ab_text),
+            ("pps-post-order-ba", pps_post_order_ba_text),
+        ):
+            src = work / f"solid-{pps_tag}.flame"
+            src.write_text(pps_xml, encoding="utf-8")
+            exp = run(f"{pps_tag}-a", src)
+            if exp != run(f"{pps_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+                raise oracle.OracleError(f"{pps_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+            prefix = work / f"solid-{pps_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{pps_tag}: Rust solid raster or RGB differs from pinned Java")
+            pps_captures[pps_tag] = exp
+        if pps_captures["pps-final"] != pps_captures["pps-final-explicit-off"]:
+            raise oracle.OracleError("post_point_symmetry_wf omitted vs explicit OFF must match identically")
+        for left, right, reason in (
+            ("pps-final-diffuse-zero", "pps-final-diffuse-pos", "positive colorshift on DIFFUSION final"),
+            ("pps-final-diffuse-zero", "pps-final-diffuse-neg", "negative colorshift on DIFFUSION final"),
+            ("pps-final-diffuse-pos", "pps-final-diffuse-neg", "positive vs negative colorshift on DIFFUSION final"),
+            ("pps-final", "pps-clamped-order", "clamped order=1 vs order=4"),
+            ("pps-final", "pps-neg-amount", "negative vs positive amount"),
+            ("pps-post-order-ab", "pps-post-order-ba", "post variation ordering with post_spherical"),
+        ):
+            if any(a == b for a, b in zip(pps_captures[left], pps_captures[right])):
+                raise oracle.OracleError(f"post_point_symmetry_wf {reason} must change raster and RGB")
+        for tag, invalid, diagnostic in (
+            ("priority-zero", pps_final_text.replace('post_point_symmetry_wf_fx_priority="1"',
+                                                     'post_point_symmetry_wf_fx_priority="0"', 1),
+             b"unsupported post_point_symmetry_wf priority override"),
+            ("priority-pre", pps_final_text.replace('post_point_symmetry_wf_fx_priority="1"',
+                                                    'post_point_symmetry_wf_fx_priority="-1"', 1),
+             b"unsupported post_point_symmetry_wf priority override"),
+            ("bad-shadow", pps_final_text.replace('sld_render_enabled="1"',
+                                            'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("weighted", pps_ordinary_color_text.replace('post_point_symmetry_wf="0.85"',
+                                                         'wfield_type="VALUE_NOISE" post_point_symmetry_wf="0.85"', 1),
+             b"post_point_symmetry_wf does not support weighting fields"),
+            ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" post_point_symmetry_wf_order="4"', 1),
+             b"post_point_symmetry_wf parameters require a post_point_symmetry_wf variation"),
+            ("order-over-cap", pps_final_text.replace('post_point_symmetry_wf_order="4"',
+                                                      'post_point_symmetry_wf_order="1025"', 1),
+             b"unsupported post_point_symmetry_wf order"),
+            ("order-frac-over-cap", pps_final_text.replace('post_point_symmetry_wf_order="4"',
+                                                           'post_point_symmetry_wf_order="1024.5"', 1),
+             b"unsupported post_point_symmetry_wf order"),
+            ("single-quoted", pps_final_text.replace('post_point_symmetry_wf="1.0"',
+                                                     "post_point_symmetry_wf='1.0'", 1),
+             b"post_point_symmetry_wf requires canonical double-quoted attributes"),
+            ("entity-order", pps_final_text.replace('post_point_symmetry_wf_order="4"',
+                                                    'post_point_symmetry_wf_order="&#52;"', 1),
+             b"post_point_symmetry_wf requires canonical double-quoted attributes"),
+            ("newline-tag", pps_final_text.replace('<finalxform ', '<finalxform\n', 1),
+             b"post_point_symmetry_wf requires canonical double-quoted attributes"),
+            ("xmlns-decl", pps_final_text.replace('<finalxform ', "<finalxform xmlns:unused='urn:probe' ", 1),
+             b"post_point_symmetry_wf requires canonical double-quoted attributes"),
+            ("single-quoted-solid", pps_final_text.replace('sld_render_enabled="1"',
+                                                           "sld_render_enabled='1'", 1),
+             b"post_point_symmetry_wf requires canonical double-quoted attributes"),
+            ("xml-comment", pps_final_text.replace('</flame>', '<!-- <finalxform weight="0.0" linear3D="1"/> --></flame>', 1),
+             b"post_point_symmetry_wf requires canonical double-quoted attributes"),
+        ):
+            source = work / f"solid-pps-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-pps-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"post_point_symmetry_wf must reject unsupported {tag} before writing output")
+        print("solid post_point_symmetry_wf: Rust matches Java across 12 positive controls "
+              "(final, explicit OFF, ordinary, zero/negative amount, isolated +/- DIFFUSION colorshift, "
+              "clamped/1023.5 order, post_spherical ordering); 14 invalid/non-canonical controls rejected", flush=True)
+
+    def _solid_sec_8():
+        # Extrude (native ordinary priority 0, Z-overwrite with 2- or 4-draw RNG branch) in shadow-free solids.
+        ext_pos_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="1" extrude="0.504" extrude_fx_priority="0"',
+            1,
+        )
+        ext_pos_explicit_off = explicit_off_text.replace(
+            'linear3D="1"',
+            'linear3D="1" extrude="0.504" extrude_fx_priority="0"',
+            1,
+        )
+        ext_neg_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="1" extrude="-0.45" extrude_root_face="0.5"',
+            1,
+        )
+        ext_rf_zero_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="1" extrude="0.504" extrude_root_face="0.0"',
+            1,
+        )
+        ext_rf_full_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="1" extrude="0.504" extrude_root_face="1.01"',
+            1,
+        )
+        ext_before_linear_text = unscaled_text.replace(
+            'linear3D="1"',
+            'extrude="0.504" extrude_fx_priority="0" linear3D="1"',
+            1,
+        )
+        ext_preserve_z_text = ext_pos_text.replace(
+            'preserve_z="1"',
+            'preserve_z="0"',
+            1,
+        )
+        ext_zero_amount_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="1" extrude="0"',
+            1,
+        )
+        ext_final_text = unscaled_text.replace(
+            "</flame>",
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
+            'extrude="0.504" extrude_fx_priority="0" extrude_root_face="0.35" coefs="1 0 0 1 0 0" />\n</flame>',
+            1,
+        )
+        ext_ordinary_solo_text = unscaled_text.replace(
+            'linear3D="1"',
+            'extrude="0.504" extrude_fx_priority="0" extrude_root_face="0.35"',
+            1,
+        )
+        ext_xmlns_name_text = ext_pos_text.replace(
+            '<xform ',
+            '<xform name="xmlns ornament" ',
+            1,
+        )
+        if (ext_pos_text == unscaled_text or ext_pos_explicit_off == explicit_off_text
+                or ext_neg_text == unscaled_text or ext_rf_zero_text == unscaled_text
+                or ext_rf_full_text == unscaled_text or ext_before_linear_text == unscaled_text
+                or ext_preserve_z_text == ext_pos_text or ext_zero_amount_text == unscaled_text
+                or ext_final_text == unscaled_text or ext_ordinary_solo_text == unscaled_text
+                or ext_xmlns_name_text == ext_pos_text):
+            raise oracle.OracleError("missing synthetic extrude fixture anchor")
+        ext_captures = {}
+        for ext_tag, ext_xml in (
+            ("ext-pos", ext_pos_text),
+            ("ext-pos-explicit-off", ext_pos_explicit_off),
+            ("ext-neg", ext_neg_text),
+            ("ext-rf-zero", ext_rf_zero_text),
+            ("ext-rf-full", ext_rf_full_text),
+            ("ext-before-linear", ext_before_linear_text),
+            ("ext-preserve-z", ext_preserve_z_text),
+            ("ext-zero-amount", ext_zero_amount_text),
+            ("ext-final", ext_final_text),
+            ("ext-ordinary-solo", ext_ordinary_solo_text),
+            ("ext-xmlns-name", ext_xmlns_name_text),
+        ):
+            src = work / f"solid-{ext_tag}.flame"
+            src.write_text(ext_xml, encoding="utf-8")
+            exp = run(f"{ext_tag}-a", src)
+            if exp != run(f"{ext_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+                raise oracle.OracleError(f"{ext_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+            prefix = work / f"solid-{ext_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{ext_tag}: Rust solid raster or RGB differs from pinned Java")
+            ext_captures[ext_tag] = exp
+        if ext_captures["ext-pos"] != ext_captures["ext-pos-explicit-off"]:
+            raise oracle.OracleError("extrude omitted vs explicit OFF must match identically")
+        if ext_captures["ext-pos"] != ext_captures["ext-xmlns-name"]:
+            raise oracle.OracleError("extrude xform name containing 'xmlns' word must match baseline extrude")
+        for left, right, reason in (
+            ("ext-pos", "ext-neg", "negative vs positive amount"),
+            ("ext-pos", "ext-rf-zero", "root_face=0.0 vs default 0.5"),
+            ("ext-pos", "ext-rf-full", "root_face=1.01 vs default 0.5"),
+            ("ext-rf-zero", "ext-rf-full", "root_face=0.0 vs 1.01"),
+            ("ext-pos", "ext-before-linear", "attribute ordering (z overwrite vs subsequent linear3D z add)"),
+            ("ext-pos", "ext-zero-amount", "amount=0 vs amount=0.504"),
+            ("ext-pos", "ext-ordinary-solo", "standalone ordinary extrude vs linear3D+extrude"),
+        ):
+            if any(a == b for a, b in zip(ext_captures[left], ext_captures[right])):
+                raise oracle.OracleError(f"extrude {reason} must change raster and RGB")
+        for tag, invalid, diagnostic in (
+            ("priority-pre", ext_pos_text.replace('extrude_fx_priority="0"', 'extrude_fx_priority="-1"', 1),
+             b"unsupported extrude priority override"),
+            ("priority-post", ext_pos_text.replace('extrude_fx_priority="0"', 'extrude_fx_priority="1"', 1),
+             b"unsupported extrude priority override"),
+            ("bad-shadow", ext_pos_text.replace('sld_render_enabled="1"',
+                                          'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("weighted", ext_pos_text.replace('extrude="0.504"', 'wfield_type="VALUE_NOISE" extrude="0.504"', 1),
+             b"extrude does not support weighting fields"),
+            ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" extrude_root_face="0.5"', 1),
+             b"extrude parameters require an extrude variation"),
+            ("non-finite", ext_neg_text.replace('extrude_root_face="0.5"', 'extrude_root_face="NaN"', 1),
+             b"invalid extrude_root_face"),
+            ("standalone-zero", unscaled_text.replace('linear3D="1"', 'extrude="0"', 1),
+             b"invalid xform weight, color or variation amounts"),
+            ("single-quoted", ext_pos_text.replace('extrude="0.504"', "extrude='0.504'", 1),
+             b"extrude requires canonical double-quoted attributes"),
+            ("entity-root-face", ext_neg_text.replace('extrude_root_face="0.5"', 'extrude_root_face="&#48;.5"', 1),
+             b"extrude requires canonical double-quoted attributes"),
+            ("newline-tag", ext_pos_text.replace('<xform ', '<xform\n', 1),
+             b"extrude requires canonical double-quoted attributes"),
+            ("xmlns-decl", ext_pos_text.replace('<xform ', "<xform xmlns:unused='urn:probe' ", 1),
+             b"extrude requires canonical double-quoted attributes"),
+            ("reserved-xmlns-xml", ext_pos_text.replace('<xform ', '<xform xmlns:xml="http://www.w3.org/XML/1998/namespace" ', 1),
+             b"extrude requires canonical double-quoted attributes"),
+            ("gt-in-attr", ext_pos_text.replace('<xform ', '<xform name="a>b" ', 1),
+             b"extrude requires canonical double-quoted attributes"),
+            ("closing-xform", ext_pos_text[::-1].replace("/>"[::-1], "></xform>"[::-1], 1)[::-1],
+             b"extrude requires canonical double-quoted attributes"),
+            ("closing-flame-space", ext_pos_text.replace("</flame>", "</flame >", 1),
+             b"extrude requires canonical double-quoted attributes"),
+            ("prolog-pi", '<?jwf <jwf-flame ?>\n' + ext_pos_text,
+             b"extrude requires canonical double-quoted attributes"),
+            ("palette-tab", ext_pos_text.replace("<palette ", "<palette\t", 1),
+             b"extrude requires canonical double-quoted attributes"),
+            ("palette-cdata", re.sub(r'(<palette [^>]*>)(.*?)(</palette>)', r'\1<![CDATA[\2]]>\3', ext_pos_text, count=1, flags=re.S),
+             b"extrude requires canonical double-quoted attributes"),
+            ("double-space-coefs", re.sub(r'coefs="(\S+) ', r'coefs="\1  ', ext_pos_text, count=1),
+             b"extrude requires canonical double-quoted attributes"),
+            ("double-space-chaos", ext_pos_text.replace('extrude="0.504"', 'extrude="0.504" chaos="1  1 1"', 1),
+             b"extrude requires canonical double-quoted attributes"),
+            ("single-quoted-solid", ext_pos_text.replace('sld_render_enabled="1"', "sld_render_enabled='1'", 1),
+             b"extrude requires canonical double-quoted attributes"),
+            ("xml-comment", ext_pos_text.replace('</flame>', '<!-- <xform weight="1" linear3D="1"/> --></flame>', 1),
+             b"extrude requires canonical double-quoted attributes"),
+        ):
+            source = work / f"solid-ext-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-ext-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"extrude must reject unsupported {tag} before writing output")
+        print("solid extrude: Rust matches Java across 11 positive controls "
+              "(pos, explicit OFF, neg, root_face 0/1.01, attribute order, preserve_z, amount=0, final, solo xform, xmlns name); "
+              "23 invalid/non-canonical controls rejected", flush=True)
+
+    def _solid_sec_9():
+        # flower_db (native ordinary priority 0, 3D petal/stem variation) in shadow-free solids.
+        fdb_default_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="1" flower_db="0.26" flower_db_fx_priority="0"',
+            1,
+        )
+        fdb_explicit_off = explicit_off_text.replace(
+            'linear3D="1"',
+            'linear3D="1" flower_db="0.26" flower_db_fx_priority="0"',
+            1,
+        )
+        fdb_corpus_params = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="1" flower_db="0.26" flower_db_fx_priority="0" '
+            'flower_db_petals="6.0" flower_db_petal_split="2.3" flower_db_petal_spread="-6.04" '
+            'flower_db_stem_thickness="1.0" flower_db_stem_length="4.98" '
+            'flower_db_petal_fold_strength="0.0" flower_db_petal_fold_radius="1.0"',
+            1,
+        )
+        fdb_fold_text = fdb_corpus_params.replace(
+            'flower_db_petal_fold_strength="0.0" flower_db_petal_fold_radius="1.0"',
+            'flower_db_petal_fold_strength="0.75" flower_db_petal_fold_radius="0.2"',
+            1,
+        )
+        fdb_before_linear = unscaled_text.replace(
+            'linear3D="1"',
+            'flower_db="0.26" flower_db_fx_priority="0" flower_db_petal_fold_strength="0.75" '
+            'flower_db_petal_fold_radius="0.2" linear3D="1"',
+            1,
+        )
+        fdb_after_linear = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="1" flower_db="0.26" flower_db_fx_priority="0" flower_db_petal_fold_strength="0.75" '
+            'flower_db_petal_fold_radius="0.2"',
+            1,
+        )
+        fdb_preserve_z_off = fdb_default_text.replace(
+            'preserve_z="1"',
+            'preserve_z="0"',
+            1,
+        )
+        fdb_neg_amount = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="1" flower_db="-0.26" flower_db_fx_priority="0"',
+            1,
+        )
+        fdb_final_text = unscaled_text.replace(
+            "</flame>",
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
+            'flower_db="0.26" flower_db_fx_priority="0" flower_db_stem_length="2.5" coefs="1 0 0 1 0 0" />\n</flame>',
+            1,
+        )
+        fdb_solo_text = unscaled_text.replace(
+            'linear3D="1"',
+            'flower_db="0.26" flower_db_fx_priority="0" flower_db_stem_length="4.0"',
+            1,
+        )
+        if (fdb_default_text == unscaled_text or fdb_explicit_off == explicit_off_text
+                or fdb_corpus_params == unscaled_text or fdb_fold_text == fdb_corpus_params
+                or fdb_before_linear == unscaled_text or fdb_after_linear == unscaled_text
+                or fdb_preserve_z_off == fdb_default_text or fdb_neg_amount == unscaled_text
+                or fdb_final_text == unscaled_text or fdb_solo_text == unscaled_text):
+            raise oracle.OracleError("missing synthetic flower_db fixture anchor")
+        fdb_captures = {}
+        for fdb_tag, fdb_xml in (
+            ("fdb-default", fdb_default_text),
+            ("fdb-explicit-off", fdb_explicit_off),
+            ("fdb-corpus-params", fdb_corpus_params),
+            ("fdb-fold", fdb_fold_text),
+            ("fdb-before-linear", fdb_before_linear),
+            ("fdb-after-linear", fdb_after_linear),
+            ("fdb-preserve-z-off", fdb_preserve_z_off),
+            ("fdb-neg-amount", fdb_neg_amount),
+            ("fdb-final", fdb_final_text),
+            ("fdb-solo", fdb_solo_text),
+        ):
+            src = work / f"solid-{fdb_tag}.flame"
+            src.write_text(fdb_xml, encoding="utf-8")
+            exp = run(f"{fdb_tag}-a", src)
+            if exp != run(f"{fdb_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+                raise oracle.OracleError(f"{fdb_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+            prefix = work / f"solid-{fdb_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{fdb_tag}: Rust solid raster or RGB differs from pinned Java")
+            fdb_captures[fdb_tag] = exp
+        if fdb_captures["fdb-default"] != fdb_captures["fdb-explicit-off"]:
+            raise oracle.OracleError("flower_db omitted vs explicit OFF must match identically")
+        for left, right, reason in (
+            ("fdb-default", "fdb-corpus-params", "corpus params vs defaults"),
+            ("fdb-corpus-params", "fdb-fold", "nonzero petal_fold_strength vs 0"),
+            ("fdb-before-linear", "fdb-after-linear", "attribute ordering (rnew on accumulated pVarTP)"),
+            ("fdb-default", "fdb-neg-amount", "negative vs positive amount"),
+            ("fdb-default", "fdb-solo", "standalone flower_db vs linear3D+flower_db"),
+        ):
+            if any(a == b for a, b in zip(fdb_captures[left], fdb_captures[right])):
+                raise oracle.OracleError(f"flower_db {reason} must change raster and RGB")
+        for tag, invalid, diagnostic in (
+            ("priority-pre", fdb_default_text.replace('flower_db_fx_priority="0"', 'flower_db_fx_priority="-1"', 1),
+             b"unsupported flower_db priority override"),
+            ("priority-post", fdb_default_text.replace('flower_db_fx_priority="0"', 'flower_db_fx_priority="1"', 1),
+             b"unsupported flower_db priority override"),
+            ("bad-shadow", fdb_default_text.replace('sld_render_enabled="1"',
+                                              'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("weighted", fdb_default_text.replace('flower_db="0.26"', 'wfield_type="VALUE_NOISE" flower_db="0.26"', 1),
+             b"flower_db does not support weighting fields"),
+            ("orphan-petals", unscaled_text.replace('linear3D="1"', 'linear3D="1" flower_db_petals="6.0"', 1),
+             b"flower_db parameters require a flower_db variation"),
+            ("orphan-fold", unscaled_text.replace('linear3D="1"', 'linear3D="1" flower_db_petal_fold_radius="1.0"', 1),
+             b"flower_db parameters require a flower_db variation"),
+            ("non-finite", fdb_corpus_params.replace('flower_db_stem_length="4.98"', 'flower_db_stem_length="NaN"', 1),
+             b"invalid flower_db_stem_length"),
+            ("standalone-zero", unscaled_text.replace('linear3D="1"', 'flower_db="0"', 1),
+             b"invalid xform weight, color or variation amounts"),
+            ("single-quoted", fdb_default_text.replace('flower_db="0.26"', "flower_db='0.26'", 1),
+             b"flower_db requires canonical double-quoted attributes"),
+            ("xml-comment", fdb_default_text.replace('</flame>', '<!-- note --></flame>', 1),
+             b"flower_db requires canonical double-quoted attributes"),
+        ):
+            source = work / f"solid-fdb-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-fdb-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"flower_db must reject unsupported {tag} before writing output")
+        print("solid flower_db: Rust matches Java across 10 positive controls "
+              "(default, explicit OFF, corpus params, fold, attribute order, preserve_z, neg amount, final, solo); "
+              "11 invalid/non-canonical controls rejected", flush=True)
+
+    def _solid_sec_10():
+        # glynnSim2 (native ordinary priority 0, 2D + preserve_z with 1- or 2-draw RNG branch) in shadow-free solids.
+        gs2_default_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="1" glynnSim2="0.75" glynnSim2_fx_priority="0"',
+            1,
+        )
+        gs2_explicit_off = explicit_off_text.replace(
+            'linear3D="1"',
+            'linear3D="1" glynnSim2="0.75" glynnSim2_fx_priority="0"',
+            1,
+        )
+        gs2_corpus_params = unscaled_text.replace(
+            'linear3D="1"',
+            'glynnSim2="1.0" glynnSim2_fx_priority="0" glynnSim2_radius="1.0" glynnSim2_thickness="0.1" '
+            'glynnSim2_contrast="0.5" glynnSim2_pow="1.5" glynnSim2_phi1="86.28" glynnSim2_phi2="150.0" '
+            'extrude="-0.4724" extrude_fx_priority="0" extrude_root_face="0.5"',
+            1,
+        )
+        gs2_neg_pow = gs2_default_text.replace(
+            'glynnSim2="0.75"',
+            'glynnSim2="0.75" glynnSim2_pow="-1.5"',
+            1,
+        )
+        gs2_neg_radius_even_pow = gs2_default_text.replace(
+            'glynnSim2="0.75"',
+            'glynnSim2="0.75" glynnSim2_radius="-0.75" glynnSim2_pow="2.0"',
+            1,
+        )
+        gs2_clamped = gs2_default_text.replace(
+            'glynnSim2="0.75"',
+            'glynnSim2="0.75" glynnSim2_thickness="2.5" glynnSim2_contrast="-0.5"',
+            1,
+        )
+        gs2_contrast_one = gs2_default_text.replace(
+            'glynnSim2="0.75"',
+            'glynnSim2="0.75" glynnSim2_contrast="1.0" glynnSim2_radius="0.45"',
+            1,
+        )
+        gs2_preserve_z_off = gs2_default_text.replace(
+            'preserve_z="1"',
+            'preserve_z="0"',
+            1,
+        )
+        gs2_neg_amount = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="1" glynnSim2="-0.75" glynnSim2_fx_priority="0"',
+            1,
+        )
+        gs2_final_text = unscaled_text.replace(
+            "</flame>",
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
+            'glynnSim2="0.5" glynnSim2_fx_priority="0" glynnSim2_radius="0.8" coefs="1 0 0 1 0 0" />\n</flame>',
+            1,
+        )
+        gs2_solo_text = unscaled_text.replace(
+            'linear3D="1"',
+            'glynnSim2="0.75" glynnSim2_fx_priority="0" glynnSim2_radius="0.75"',
+            1,
+        )
+        if (gs2_default_text == unscaled_text or gs2_explicit_off == explicit_off_text
+                or gs2_corpus_params == unscaled_text or gs2_neg_pow == gs2_default_text
+                or gs2_neg_radius_even_pow == gs2_default_text
+                or gs2_clamped == gs2_default_text or gs2_contrast_one == gs2_default_text
+                or gs2_preserve_z_off == gs2_default_text or gs2_neg_amount == unscaled_text
+                or gs2_final_text == unscaled_text or gs2_solo_text == unscaled_text):
+            raise oracle.OracleError("missing synthetic glynnSim2 fixture anchor")
+        gs2_captures = {}
+        for gs2_tag, gs2_xml in (
+            ("gs2-default", gs2_default_text),
+            ("gs2-explicit-off", gs2_explicit_off),
+            ("gs2-corpus-params", gs2_corpus_params),
+            ("gs2-neg-pow", gs2_neg_pow),
+            ("gs2-neg-radius-even-pow", gs2_neg_radius_even_pow),
+            ("gs2-clamped", gs2_clamped),
+            ("gs2-contrast-one", gs2_contrast_one),
+            ("gs2-preserve-z-off", gs2_preserve_z_off),
+            ("gs2-neg-amount", gs2_neg_amount),
+            ("gs2-final", gs2_final_text),
+            ("gs2-solo", gs2_solo_text),
+        ):
+            src = work / f"solid-{gs2_tag}.flame"
+            src.write_text(gs2_xml, encoding="utf-8")
+            exp = run(f"{gs2_tag}-a", src)
+            if exp != run(f"{gs2_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+                raise oracle.OracleError(f"{gs2_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+            prefix = work / f"solid-{gs2_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{gs2_tag}: Rust solid raster or RGB differs from pinned Java")
+            gs2_captures[gs2_tag] = exp
+        if gs2_captures["gs2-default"] != gs2_captures["gs2-explicit-off"]:
+            raise oracle.OracleError("glynnSim2 omitted vs explicit OFF must match identically")
+        if gs2_captures["gs2-default"] != gs2_captures["gs2-neg-pow"]:
+            raise oracle.OracleError("glynnSim2 pow=-1.5 must match pow=1.5 via abs(pow)")
+        for left, right, reason in (
+            ("gs2-default", "gs2-corpus-params", "corpus glynnSim2+extrude vs default"),
+            ("gs2-default", "gs2-clamped", "clamped thickness/contrast vs defaults"),
+            ("gs2-default", "gs2-contrast-one", "contrast=1 radius=0.45 vs defaults"),
+            ("gs2-default", "gs2-preserve-z-off", "preserve_z=0 vs preserve_z=1"),
+            ("gs2-default", "gs2-neg-amount", "negative vs positive amount"),
+            ("gs2-default", "gs2-solo", "standalone glynnSim2 vs linear3D+glynnSim2"),
+        ):
+            if any(a == b for a, b in zip(gs2_captures[left], gs2_captures[right])):
+                raise oracle.OracleError(f"glynnSim2 {reason} must change raster and RGB")
+        for tag, invalid, diagnostic in (
+            ("priority-pre", gs2_default_text.replace('glynnSim2_fx_priority="0"', 'glynnSim2_fx_priority="-1"', 1),
+             b"unsupported glynnSim2 priority override"),
+            ("priority-post", gs2_default_text.replace('glynnSim2_fx_priority="0"', 'glynnSim2_fx_priority="1"', 1),
+             b"unsupported glynnSim2 priority override"),
+            ("bad-shadow", gs2_default_text.replace('sld_render_enabled="1"',
+                                              'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("weighted", gs2_default_text.replace('glynnSim2="0.75"', 'wfield_type="VALUE_NOISE" glynnSim2="0.75"', 1),
+             b"glynnSim2 does not support weighting fields"),
+            ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" glynnSim2_radius="1.0"', 1),
+             b"glynnSim2 parameters require a glynnSim2 variation"),
+            ("alt-name", gs2_default_text.replace('glynnSim2="0.75"', 'glynnSim2="0.75" GlynnSim2_radius="1.0"', 1),
+             b"unsupported xform attribute: GlynnSim2_radius"),
+            ("non-finite", gs2_default_text.replace('glynnSim2="0.75"', 'glynnSim2="0.75" glynnSim2_phi1="NaN"', 1),
+             b"invalid glynnSim2_phi1"),
+            ("standalone-zero", unscaled_text.replace('linear3D="1"', 'glynnSim2="0"', 1),
+             b"invalid xform weight, color or variation amounts"),
+            ("single-quoted", gs2_default_text.replace('glynnSim2="0.75"', "glynnSim2='0.75'", 1),
+             b"glynnSim2 requires canonical double-quoted attributes"),
+            ("xml-comment", gs2_default_text.replace('</flame>', '<!-- note --></flame>', 1),
+             b"glynnSim2 requires canonical double-quoted attributes"),
+        ):
+            source = work / f"solid-gs2-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-gs2-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"glynnSim2 must reject unsupported {tag} before writing output")
+        print("solid glynnSim2: Rust matches Java across 11 positive controls "
+              "(default, explicit OFF, corpus+extrude, neg pow, neg radius+pow=2, clamped thickness/contrast, contrast=1, preserve_z, neg amount, final, solo); "
+              "11 invalid/non-canonical controls rejected", flush=True)
+
+    def _solid_sec_11():
+        # lazyjess (native ordinary priority 0, 2D polygon/strip fold + preserve_z) in shadow-free solids.
+        lj_default_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.35" lazyjess="0.55" lazyjess_fx_priority="0"',
+            1,
+        )
+        lj_explicit_off = explicit_off_text.replace(
+            'linear3D="1"',
+            'linear3D="0.35" lazyjess="0.55" lazyjess_fx_priority="0"',
+            1,
+        )
+        lj_corpus_n2 = unscaled_text.replace(
+            'linear3D="1"',
+            'lazyjess="0.8956" lazyjess_fx_priority="0" lazyjess_n="2" '
+            'lazyjess_spin="3.141592653589793" lazyjess_space="0.0" lazyjess_corner="3" '
+            'extrude="-0.05" extrude_fx_priority="0" extrude_root_face="0.5"',
+            1,
+        )
+        lj_n2_spin_corner = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.35" lazyjess="0.55" lazyjess_fx_priority="0" lazyjess_n="2" '
+            'lazyjess_spin="1.2" lazyjess_space="0.35" lazyjess_corner="3"',
+            1,
+        )
+        lj_n_clamped = lj_n2_spin_corner.replace('lazyjess_n="2"', 'lazyjess_n="-3"', 1)
+        lj_n5_poly = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.35" lazyjess="0.55" lazyjess_fx_priority="0" lazyjess_n="4.6" '
+            'lazyjess_spin="-12.0" lazyjess_space="0.25" lazyjess_corner="1.6"',
+            1,
+        )
+        lj_preserve_z_off = lj_default_text.replace('preserve_z="1"', 'preserve_z="0"', 1)
+        lj_neg_amount = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="1" lazyjess="-0.8956" lazyjess_fx_priority="0"',
+            1,
+        )
+        lj_final_text = unscaled_text.replace(
+            "</flame>",
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
+            'lazyjess="0.6" lazyjess_fx_priority="0" lazyjess_n="3" lazyjess_spin="1.0" coefs="1 0 0 1 0 0" />\n</flame>',
+            1,
+        )
+        lj_solo_text = unscaled_text.replace(
+            'linear3D="1"',
+            'lazyjess="0.8956" lazyjess_fx_priority="0" lazyjess_n="4" lazyjess_spin="1.1"',
+            1,
+        )
+        if (lj_default_text == unscaled_text or lj_explicit_off == explicit_off_text
+                or lj_corpus_n2 == unscaled_text or lj_n2_spin_corner == unscaled_text
+                or lj_n_clamped == lj_n2_spin_corner or lj_n5_poly == unscaled_text
+                or lj_preserve_z_off == lj_default_text or lj_neg_amount == unscaled_text
+                or lj_final_text == unscaled_text or lj_solo_text == unscaled_text):
+            raise oracle.OracleError("missing synthetic lazyjess fixture anchor")
+        lj_captures = {}
+        for lj_tag, lj_xml in (
+            ("lj-default", lj_default_text),
+            ("lj-explicit-off", lj_explicit_off),
+            ("lj-corpus-n2", lj_corpus_n2),
+            ("lj-n2-spin-corner", lj_n2_spin_corner),
+            ("lj-n-clamped", lj_n_clamped),
+            ("lj-n5-poly", lj_n5_poly),
+            ("lj-preserve-z-off", lj_preserve_z_off),
+            ("lj-neg-amount", lj_neg_amount),
+            ("lj-final", lj_final_text),
+            ("lj-solo", lj_solo_text),
+        ):
+            src = work / f"solid-{lj_tag}.flame"
+            src.write_text(lj_xml, encoding="utf-8")
+            exp = run(f"{lj_tag}-a", src)
+            if exp != run(f"{lj_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+                raise oracle.OracleError(f"{lj_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+            prefix = work / f"solid-{lj_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{lj_tag}: Rust solid raster or RGB differs from pinned Java")
+            lj_captures[lj_tag] = exp
+        if lj_captures["lj-default"] != lj_captures["lj-explicit-off"]:
+            raise oracle.OracleError("lazyjess omitted vs explicit OFF must match identically")
+        if lj_captures["lj-n2-spin-corner"] != lj_captures["lj-n-clamped"]:
+            raise oracle.OracleError("lazyjess n < 2 must clamp to n = 2")
+        for left, right, reason in (
+            ("lj-default", "lj-corpus-n2", "corpus lazyjess n=2 + extrude vs default"),
+            ("lj-default", "lj-n5-poly", "n=5 spin/space/corner vs defaults"),
+            ("lj-default", "lj-preserve-z-off", "preserve_z=0 vs preserve_z=1"),
+            ("lj-default", "lj-neg-amount", "negative vs positive amount"),
+            ("lj-default", "lj-solo", "standalone lazyjess vs linear3D+lazyjess"),
+        ):
+            if any(a == b for a, b in zip(lj_captures[left], lj_captures[right])):
+                raise oracle.OracleError(f"lazyjess {reason} must change raster and RGB")
+        for tag, invalid, diagnostic in (
+            ("priority-pre", lj_default_text.replace('lazyjess_fx_priority="0"', 'lazyjess_fx_priority="-1"', 1),
+             b"unsupported lazyjess priority override"),
+            ("priority-post", lj_default_text.replace('lazyjess_fx_priority="0"', 'lazyjess_fx_priority="1"', 1),
+             b"unsupported lazyjess priority override"),
+            ("bad-shadow", lj_default_text.replace('sld_render_enabled="1"',
+                                             'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("weighted", lj_default_text.replace('lazyjess="0.55"', 'wfield_type="VALUE_NOISE" lazyjess="0.55"', 1),
+             b"lazyjess does not support weighting fields"),
+            ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" lazyjess_n="2"', 1),
+             b"lazyjess parameters require a lazyjess variation"),
+            ("non-finite", lj_default_text.replace('lazyjess="0.55"', 'lazyjess="0.55" lazyjess_spin="NaN"', 1),
+             b"invalid lazyjess_spin"),
+            ("standalone-zero", unscaled_text.replace('linear3D="1"', 'lazyjess="0"', 1),
+             b"invalid xform weight, color or variation amounts"),
+            ("single-quoted", lj_default_text.replace('lazyjess="0.55"', "lazyjess='0.55'", 1),
+             b"lazyjess requires canonical double-quoted attributes"),
+            ("xml-comment", lj_default_text.replace('</flame>', '<!-- note --></flame>', 1),
+             b"lazyjess requires canonical double-quoted attributes"),
+        ):
+            source = work / f"solid-lj-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-lj-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"lazyjess must reject unsupported {tag} before writing output")
+        print("solid lazyjess: Rust matches Java across 10 positive controls "
+              "(default, explicit OFF, corpus n=2+extrude, n=2 spin/space/corner, n<2 clamp, n=4.6/corner=1.6/spin=-12 poly, preserve_z, neg amount, final, solo); "
+              "10 invalid/non-canonical controls rejected", flush=True)
+
+    def _solid_sec_12():
+        # fract_julia_wf (native ordinary priority 0, escape-time Julia fractal) in shadow-free solids.
+        fj_default_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="1" fract_julia_wf="0.5" fract_julia_wf_fx_priority="0"',
+            1,
+        )
+        fj_explicit_off = explicit_off_text.replace(
+            'linear3D="1"',
+            'linear3D="1" fract_julia_wf="0.5" fract_julia_wf_fx_priority="0"',
+            1,
+        )
+        fj_corpus_params = unscaled_text.replace(
+            'linear3D="1"',
+            'fract_julia_wf="1.0" fract_julia_wf_fx_priority="0" fract_julia_wf_max_iter="100" '
+            'fract_julia_wf_xmin="-0.36" fract_julia_wf_xmax="2.0" fract_julia_wf_ymin="-2.0" fract_julia_wf_ymax="2.0" '
+            'fract_julia_wf_buddhabrot_mode="0" fract_julia_wf_power="2" fract_julia_wf_xseed="0.57956625" '
+            'fract_julia_wf_yseed="-0.34342143" fract_julia_wf_direct_color="1" fract_julia_wf_scalez="11.580063" '
+            'fract_julia_wf_clip_iter_min="4" fract_julia_wf_clip_iter_max="-5" fract_julia_wf_max_clip_iter="4" '
+            'fract_julia_wf_buddhabrot_min_iter="7" fract_julia_wf_scale="2.0" fract_julia_wf_offsetx="0.0" '
+            'fract_julia_wf_offsety="0.0" fract_julia_wf_offsetz="0.0" fract_julia_wf_z_fill="1.0" fract_julia_wf_z_logscale="0"',
+            1,
+        )
+        fj_p3_z_fill = fj_default_text.replace(
+            'fract_julia_wf="0.5"',
+            'fract_julia_wf="0.5" fract_julia_wf_power="3" fract_julia_wf_z_fill="0.6"',
+            1,
+        )
+        fj_power4 = fj_default_text.replace(
+            'fract_julia_wf="0.5"',
+            'fract_julia_wf="0.5" fract_julia_wf_power="4" fract_julia_wf_direct_color="0"',
+            1,
+        )
+        fj_power5 = fj_default_text.replace(
+            'fract_julia_wf="0.5"',
+            'fract_julia_wf="0.5" fract_julia_wf_power="5" fract_julia_wf_xseed="0.2" fract_julia_wf_yseed="-0.15"',
+            1,
+        )
+        fj_power6 = fj_default_text.replace(
+            'fract_julia_wf="0.5"',
+            'fract_julia_wf="0.5" fract_julia_wf_power="6" fract_julia_wf_xseed="0.2" fract_julia_wf_yseed="-0.15"',
+            1,
+        )
+        fj_color_only = fj_default_text.replace(
+            'fract_julia_wf="0.5"',
+            'fract_julia_wf="0.5" fract_julia_wf_color_only="1" fract_julia_wf_clip_iter_min="0" fract_julia_wf_clip_iter_max="0"',
+            1,
+        )
+        fj_z_logscale = fj_default_text.replace(
+            'fract_julia_wf="0.5"',
+            'fract_julia_wf="0.5" fract_julia_wf_z_logscale="1"',
+            1,
+        )
+        fj_final_text = unscaled_text.replace(
+            "</flame>",
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
+            'fract_julia_wf="0.4" fract_julia_wf_fx_priority="0" fract_julia_wf_z_fill="0.5" coefs="1 0 0 1 0 0" />\n</flame>',
+            1,
+        )
+        if (fj_default_text == unscaled_text or fj_explicit_off == explicit_off_text
+                or fj_corpus_params == unscaled_text or fj_p3_z_fill == fj_default_text
+                or fj_power4 == fj_default_text or fj_power5 == fj_default_text
+                or fj_power6 == fj_default_text or fj_color_only == fj_default_text
+                or fj_z_logscale == fj_default_text or fj_final_text == unscaled_text):
+            raise oracle.OracleError("missing synthetic fract_julia_wf fixture anchor")
+        fj_captures = {}
+        for fj_tag, fj_xml in (
+            ("fj-default", fj_default_text),
+            ("fj-explicit-off", fj_explicit_off),
+            ("fj-corpus-params", fj_corpus_params),
+            ("fj-p3-z-fill", fj_p3_z_fill),
+            ("fj-power4", fj_power4),
+            ("fj-power5", fj_power5),
+            ("fj-power6", fj_power6),
+            ("fj-color-only", fj_color_only),
+            ("fj-z-logscale", fj_z_logscale),
+            ("fj-final", fj_final_text),
+        ):
+            src = work / f"solid-{fj_tag}.flame"
+            src.write_text(fj_xml, encoding="utf-8")
+            exp = run(f"{fj_tag}-a", src)
+            if exp != run(f"{fj_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+                raise oracle.OracleError(f"{fj_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+            prefix = work / f"solid-{fj_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{fj_tag}: Rust solid raster or RGB differs from pinned Java")
+            fj_captures[fj_tag] = exp
+        if fj_captures["fj-default"] != fj_captures["fj-explicit-off"]:
+            raise oracle.OracleError("fract_julia_wf omitted vs explicit OFF must match identically")
+        for left, right, reason in (
+            ("fj-default", "fj-corpus-params", "corpus params vs defaults"),
+            ("fj-default", "fj-p3-z-fill", "power=3 + z_fill vs defaults"),
+            ("fj-default", "fj-power4", "power=4 + direct_color=0 vs defaults"),
+            ("fj-power5", "fj-power6", "power=5 vs power=6"),
+            ("fj-default", "fj-color-only", "color_only=1 vs default"),
+            ("fj-default", "fj-z-logscale", "z_logscale=1 vs z_logscale=0"),
+        ):
+            if any(a == b for a, b in zip(fj_captures[left], fj_captures[right])):
+                raise oracle.OracleError(f"fract_julia_wf {reason} must change raster and RGB")
+        for tag, invalid, diagnostic in (
+            ("priority-pre", fj_default_text.replace('fract_julia_wf_fx_priority="0"', 'fract_julia_wf_fx_priority="-1"', 1),
+             b"unsupported fract_julia_wf priority override"),
+            ("priority-post", fj_default_text.replace('fract_julia_wf_fx_priority="0"', 'fract_julia_wf_fx_priority="1"', 1),
+             b"unsupported fract_julia_wf priority override"),
+            ("bad-shadow", fj_default_text.replace('sld_render_enabled="1"',
+                                             'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("weighted", fj_default_text.replace('fract_julia_wf="0.5"', 'wfield_type="VALUE_NOISE" fract_julia_wf="0.5"', 1),
+             b"fract_julia_wf does not support weighting fields"),
+            ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" fract_julia_wf_power="3"', 1),
+             b"fract_julia_wf parameters require a fract_julia_wf variation"),
+            ("buddhabrot", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_buddhabrot_mode="1"', 1),
+             b"unsupported fract_julia_wf buddhabrot_mode"),
+            ("zero-iter", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_max_iter="0.49"', 1),
+             b"unsupported fract_julia_wf max_iter"),
+            ("huge-power", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_power="17"', 1),
+             b"unsupported fract_julia_wf power"),
+            ("huge-iter", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_max_iter="1001"', 1),
+             b"unsupported fract_julia_wf max_iter"),
+            ("huge-clip", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_max_clip_iter="65"', 1),
+             b"unsupported fract_julia_wf max_clip_iter"),
+            ("budget-cap", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_power="16" fract_julia_wf_max_iter="1000" fract_julia_wf_max_clip_iter="10"', 1),
+             b"unsupported fract_julia_wf iteration budget"),
+            ("non-finite", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_xseed="NaN"', 1),
+             b"invalid fract_julia_wf_xseed"),
+            ("standalone-zero", unscaled_text.replace('linear3D="1"', 'fract_julia_wf="0"', 1),
+             b"invalid xform weight, color or variation amounts"),
+            ("single-quoted", fj_default_text.replace('fract_julia_wf="0.5"', "fract_julia_wf='0.5'", 1),
+             b"fract_julia_wf requires canonical double-quoted attributes"),
+            ("xml-comment", fj_default_text.replace('</flame>', '<!-- note --></flame>', 1),
+             b"fract_julia_wf requires canonical double-quoted attributes"),
+        ):
+            source = work / f"solid-fj-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-fj-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"fract_julia_wf must reject unsupported {tag} before writing output")
+        print("solid fract_julia_wf: Rust matches Java across 10 positive controls "
+              "(default, explicit OFF, corpus params, power=3+z_fill, power=4, power=5, power=6, color_only, z_logscale, final); "
+              "16 invalid/non-canonical controls rejected", flush=True)
+
+    def _solid_sec_13():
+        # fract_dragon_wf (native ordinary priority 0, escape-time Dragon fractal with x87 log10 z_logscale) in shadow-free solids.
+        fd_default_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="1" fract_dragon_wf="0.5" fract_dragon_wf_fx_priority="0"',
+            1,
+        )
+        fd_explicit_off = explicit_off_text.replace(
+            'linear3D="1"',
+            'linear3D="1" fract_dragon_wf="0.5" fract_dragon_wf_fx_priority="0"',
+            1,
+        )
+        fd_corpus_params = unscaled_text.replace(
+            'linear3D="1"',
+            'fract_dragon_wf="1.0" fract_dragon_wf_fx_priority="0" fract_dragon_wf_max_iter="131" '
+            'fract_dragon_wf_xmin="-2.0" fract_dragon_wf_xmax="2.0" fract_dragon_wf_ymin="-1.6" fract_dragon_wf_ymax="4.14" '
+            'fract_dragon_wf_buddhabrot_mode="0" fract_dragon_wf_xseed="0.31488556" fract_dragon_wf_yseed="1.3954215" '
+            'fract_dragon_wf_direct_color="1" fract_dragon_wf_scalez="34.7428727" fract_dragon_wf_clip_iter_min="4" '
+            'fract_dragon_wf_clip_iter_max="-5" fract_dragon_wf_max_clip_iter="3" fract_dragon_wf_buddhabrot_min_iter="7" '
+            'fract_dragon_wf_scale="2.0" fract_dragon_wf_offsetx="-0.5" fract_dragon_wf_offsety="0.0" '
+            'fract_dragon_wf_offsetz="0.0" fract_dragon_wf_z_fill="1.0" fract_dragon_wf_z_logscale="1"',
+            1,
+        )
+        fd_logscale_off = fd_corpus_params.replace('fract_dragon_wf_z_logscale="1"', 'fract_dragon_wf_z_logscale="0"', 1)
+        fd_z_fill_off = fd_corpus_params.replace('fract_dragon_wf_z_fill="1.0"', 'fract_dragon_wf_z_fill="0.0"', 1)
+        fd_color_only = fd_default_text.replace(
+            'fract_dragon_wf="0.5"',
+            'fract_dragon_wf="0.5" fract_dragon_wf_color_only="1" fract_dragon_wf_clip_iter_min="0" fract_dragon_wf_clip_iter_max="0"',
+            1,
+        )
+        fd_neg_amount = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="1" fract_dragon_wf="-0.5" fract_dragon_wf_fx_priority="0" fract_dragon_wf_z_logscale="1"',
+            1,
+        )
+        fd_final_text = unscaled_text.replace(
+            "</flame>",
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
+            'fract_dragon_wf="0.4" fract_dragon_wf_fx_priority="0" fract_dragon_wf_z_fill="0.5" '
+            'fract_dragon_wf_z_logscale="1" coefs="1 0 0 1 0 0" />\n</flame>',
+            1,
+        )
+        if (fd_default_text == unscaled_text or fd_explicit_off == explicit_off_text
+                or fd_corpus_params == unscaled_text or fd_logscale_off == fd_corpus_params
+                or fd_z_fill_off == fd_corpus_params or fd_color_only == fd_default_text
+                or fd_neg_amount == unscaled_text or fd_final_text == unscaled_text):
+            raise oracle.OracleError("missing synthetic fract_dragon_wf fixture anchor")
+        fd_captures = {}
+        for fd_tag, fd_xml in (
+            ("fd-default", fd_default_text),
+            ("fd-explicit-off", fd_explicit_off),
+            ("fd-corpus-params", fd_corpus_params),
+            ("fd-logscale-off", fd_logscale_off),
+            ("fd-z-fill-off", fd_z_fill_off),
+            ("fd-color-only", fd_color_only),
+            ("fd-neg-amount", fd_neg_amount),
+            ("fd-final", fd_final_text),
+        ):
+            src = work / f"solid-{fd_tag}.flame"
+            src.write_text(fd_xml, encoding="utf-8")
+            exp = run(f"{fd_tag}-a", src)
+            if exp != run(f"{fd_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+                raise oracle.OracleError(f"{fd_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+            prefix = work / f"solid-{fd_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{fd_tag}: Rust solid raster or RGB differs from pinned Java")
+            fd_captures[fd_tag] = exp
+        if fd_captures["fd-default"] != fd_captures["fd-explicit-off"]:
+            raise oracle.OracleError("fract_dragon_wf omitted vs explicit OFF must match identically")
+        for left, right, reason in (
+            ("fd-default", "fd-corpus-params", "corpus params vs defaults"),
+            ("fd-corpus-params", "fd-logscale-off", "z_logscale=1 vs z_logscale=0"),
+            ("fd-corpus-params", "fd-z-fill-off", "z_fill=1 vs z_fill=0 under z_logscale=1"),
+            ("fd-default", "fd-color-only", "color_only=1 vs default"),
+            ("fd-default", "fd-neg-amount", "negative vs positive amount"),
+        ):
+            if any(a == b for a, b in zip(fd_captures[left], fd_captures[right])):
+                raise oracle.OracleError(f"fract_dragon_wf {reason} must change raster and RGB")
+        for tag, invalid, diagnostic in (
+            ("priority-pre", fd_default_text.replace('fract_dragon_wf_fx_priority="0"', 'fract_dragon_wf_fx_priority="-1"', 1),
+             b"unsupported fract_dragon_wf priority override"),
+            ("priority-post", fd_default_text.replace('fract_dragon_wf_fx_priority="0"', 'fract_dragon_wf_fx_priority="1"', 1),
+             b"unsupported fract_dragon_wf priority override"),
+            ("bad-shadow", fd_default_text.replace('sld_render_enabled="1"',
+                                             'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("weighted", fd_default_text.replace('fract_dragon_wf="0.5"', 'wfield_type="VALUE_NOISE" fract_dragon_wf="0.5"', 1),
+             b"fract_dragon_wf does not support weighting fields"),
+            ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" fract_dragon_wf_xseed="1.4"', 1),
+             b"fract_dragon_wf parameters require a fract_dragon_wf variation"),
+            ("unknown-power", fd_default_text.replace('fract_dragon_wf="0.5"', 'fract_dragon_wf="0.5" fract_dragon_wf_power="2"', 1),
+             b"unsupported xform attribute: fract_dragon_wf_power"),
+            ("buddhabrot", fd_default_text.replace('fract_dragon_wf="0.5"', 'fract_dragon_wf="0.5" fract_dragon_wf_buddhabrot_mode="1"', 1),
+             b"unsupported fract_dragon_wf buddhabrot_mode"),
+            ("zero-iter", fd_default_text.replace('fract_dragon_wf="0.5"', 'fract_dragon_wf="0.5" fract_dragon_wf_max_iter="0.49"', 1),
+             b"unsupported fract_dragon_wf max_iter"),
+            ("huge-iter", fd_default_text.replace('fract_dragon_wf="0.5"', 'fract_dragon_wf="0.5" fract_dragon_wf_max_iter="1001"', 1),
+             b"unsupported fract_dragon_wf max_iter"),
+            ("huge-clip", fd_default_text.replace('fract_dragon_wf="0.5"', 'fract_dragon_wf="0.5" fract_dragon_wf_max_clip_iter="65"', 1),
+             b"unsupported fract_dragon_wf max_clip_iter"),
+            ("scene-budget", unscaled_text.replace(
+                "</flame>",
+                '  <finalxform weight="0.0" color="0.0" symmetry="0.0" fract_dragon_wf="0.5" fract_dragon_wf_fx_priority="0" '
+                'fract_dragon_wf_max_iter="1000" fract_dragon_wf_max_clip_iter="64" coefs="1 0 0 1 0 0" />\n'
+                '  <finalxform weight="0.0" color="0.0" symmetry="0.0" fract_dragon_wf="0.5" fract_dragon_wf_fx_priority="0" '
+                'fract_dragon_wf_max_iter="1000" fract_dragon_wf_max_clip_iter="64" coefs="1 0 0 1 0 0" />\n</flame>',
+                1,
+            ),
+             b"unsupported scene escape fractal iteration budget"),
+            ("non-finite", fd_default_text.replace('fract_dragon_wf="0.5"', 'fract_dragon_wf="0.5" fract_dragon_wf_xseed="NaN"', 1),
+             b"invalid fract_dragon_wf_xseed"),
+            ("standalone-zero", unscaled_text.replace('linear3D="1"', 'fract_dragon_wf="0"', 1),
+             b"invalid xform weight, color or variation amounts"),
+            ("single-quoted", fd_default_text.replace('fract_dragon_wf="0.5"', "fract_dragon_wf='0.5'", 1),
+             b"fract_dragon_wf requires canonical double-quoted attributes"),
+            ("xml-comment", fd_default_text.replace('</flame>', '<!-- note --></flame>', 1),
+             b"fract_dragon_wf requires canonical double-quoted attributes"),
+        ):
+            source = work / f"solid-fd-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-fd-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"fract_dragon_wf must reject unsupported {tag} before writing output")
+        print("solid fract_dragon_wf: Rust matches Java across 8 positive controls "
+              "(default, explicit OFF, corpus params+z_logscale, logscale off, z_fill off, color_only, neg amount, final); "
+              "16 invalid/non-canonical controls rejected", flush=True)
+
+    def _solid_sec_14():
+        # fract_pearls_wf (native priority 0) + enforced post curl3D (priority 1) in shadow-free solids.
+        fp_default_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="1" fract_pearls_wf="0.5" fract_pearls_wf_fx_priority="0"',
+            1,
+        )
+        fp_explicit_off = explicit_off_text.replace(
+            'linear3D="1"',
+            'linear3D="1" fract_pearls_wf="0.5" fract_pearls_wf_fx_priority="0"',
+            1,
+        )
+        fp_corpus_post_curl = unscaled_text.replace(
+            'linear3D="1"',
+            'fract_pearls_wf="0.508" fract_pearls_wf_fx_priority="0" fract_pearls_wf_max_iter="100" '
+            'fract_pearls_wf_xmin="-2.0" fract_pearls_wf_xmax="2.0" fract_pearls_wf_ymin="-2.0" fract_pearls_wf_ymax="2.0" '
+            'fract_pearls_wf_buddhabrot_mode="-6" fract_pearls_wf_xseed="0.0" fract_pearls_wf_yseed="-0.31" '
+            'fract_pearls_wf_direct_color="1" fract_pearls_wf_scalez="5.0" fract_pearls_wf_clip_iter_min="1" '
+            'fract_pearls_wf_clip_iter_max="-5" fract_pearls_wf_max_clip_iter="3" fract_pearls_wf_buddhabrot_min_iter="7" '
+            'fract_pearls_wf_scale="2.45" fract_pearls_wf_offsetx="0.0" fract_pearls_wf_offsety="0.0" '
+            'fract_pearls_wf_offsetz="0.14" fract_pearls_wf_z_fill="1.0" fract_pearls_wf_z_logscale="1" '
+            'curl3D="0.35" curl3D_fx_priority="1" curl3D_cx="0.05" curl3D_cy="-0.08" curl3D_cz="0.04"',
+            1,
+        )
+        fp_post_curl_linear = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.7" curl3D="0.25" curl3D_fx_priority="1" curl3D_cx="0.12" curl3D_cy="-0.08" curl3D_cz="0.05"',
+            1,
+        )
+        fp_ord_curl_linear = fp_post_curl_linear.replace('curl3D_fx_priority="1"', 'curl3D_fx_priority="0"', 1)
+        fp_logscale_off = fp_corpus_post_curl.replace('fract_pearls_wf_z_logscale="1"', 'fract_pearls_wf_z_logscale="0"', 1)
+        fp_color_only = fp_default_text.replace(
             'fract_pearls_wf="0.5"',
-            'fract_pearls_wf="0.5" fract_pearls_wf_max_iter="1000" fract_pearls_wf_max_clip_iter="64"',
+            'fract_pearls_wf="0.5" fract_pearls_wf_color_only="1" fract_pearls_wf_clip_iter_min="0" fract_pearls_wf_clip_iter_max="0"',
+            1,
+        )
+        fp_final_text = unscaled_text.replace(
+            "</flame>",
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
+            'fract_pearls_wf="0.35" fract_pearls_wf_fx_priority="0" fract_pearls_wf_z_logscale="1" '
+            'curl3D="0.15" curl3D_fx_priority="1" coefs="1 0 0 1 0 0" />\n</flame>',
+            1,
+        )
+        if (fp_default_text == unscaled_text or fp_explicit_off == explicit_off_text
+                or fp_corpus_post_curl == unscaled_text or fp_post_curl_linear == unscaled_text
+                or fp_ord_curl_linear == fp_post_curl_linear or fp_logscale_off == fp_corpus_post_curl
+                or fp_color_only == fp_default_text or fp_final_text == unscaled_text):
+            raise oracle.OracleError("missing synthetic fract_pearls_wf / post curl3D fixture anchor")
+        fp_captures = {}
+        for fp_tag, fp_xml in (
+            ("fp-default", fp_default_text),
+            ("fp-explicit-off", fp_explicit_off),
+            ("fp-corpus-post-curl", fp_corpus_post_curl),
+            ("fp-post-curl-linear", fp_post_curl_linear),
+            ("fp-ord-curl-linear", fp_ord_curl_linear),
+            ("fp-logscale-off", fp_logscale_off),
+            ("fp-color-only", fp_color_only),
+            ("fp-final", fp_final_text),
+        ):
+            src = work / f"solid-{fp_tag}.flame"
+            src.write_text(fp_xml, encoding="utf-8")
+            exp = run(f"{fp_tag}-a", src)
+            if exp != run(f"{fp_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+                raise oracle.OracleError(f"{fp_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+            prefix = work / f"solid-{fp_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{fp_tag}: Rust solid raster or RGB differs from pinned Java")
+            fp_captures[fp_tag] = exp
+        if fp_captures["fp-default"] != fp_captures["fp-explicit-off"]:
+            raise oracle.OracleError("fract_pearls_wf omitted vs explicit OFF must match identically")
+        for left, right, reason in (
+            ("fp-default", "fp-corpus-post-curl", "corpus pearls+post-curl3D vs default"),
+            ("fp-post-curl-linear", "fp-ord-curl-linear", "post curl3D priority 1 vs ordinary priority 0"),
+            ("fp-corpus-post-curl", "fp-logscale-off", "z_logscale=1 vs z_logscale=0"),
+            ("fp-default", "fp-color-only", "color_only=1 vs default"),
+        ):
+            if any(a == b for a, b in zip(fp_captures[left], fp_captures[right])):
+                raise oracle.OracleError(f"fract_pearls_wf {reason} must change raster and RGB")
+        for tag, invalid, diagnostic in (
+            ("priority-pre", fp_default_text.replace('fract_pearls_wf_fx_priority="0"', 'fract_pearls_wf_fx_priority="-1"', 1),
+             b"unsupported fract_pearls_wf priority override"),
+            ("priority-post", fp_default_text.replace('fract_pearls_wf_fx_priority="0"', 'fract_pearls_wf_fx_priority="1"', 1),
+             b"unsupported fract_pearls_wf priority override"),
+            ("bad-shadow", fp_default_text.replace('sld_render_enabled="1"',
+                                             'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("weighted", fp_default_text.replace('fract_pearls_wf="0.5"', 'wfield_type="VALUE_NOISE" fract_pearls_wf="0.5"', 1),
+             b"fract_pearls_wf does not support weighting fields"),
+            ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" fract_pearls_wf_xseed="0.0"', 1),
+             b"fract_pearls_wf parameters require a fract_pearls_wf variation"),
+            ("unknown-power", fp_default_text.replace('fract_pearls_wf="0.5"', 'fract_pearls_wf="0.5" fract_pearls_wf_power="2"', 1),
+             b"unsupported xform attribute: fract_pearls_wf_power"),
+            ("buddhabrot", fp_default_text.replace('fract_pearls_wf="0.5"', 'fract_pearls_wf="0.5" fract_pearls_wf_buddhabrot_mode="1"', 1),
+             b"unsupported fract_pearls_wf buddhabrot_mode"),
+            ("zero-iter", fp_default_text.replace('fract_pearls_wf="0.5"', 'fract_pearls_wf="0.5" fract_pearls_wf_max_iter="0"', 1),
+             b"unsupported fract_pearls_wf max_iter"),
+            ("huge-iter", fp_default_text.replace('fract_pearls_wf="0.5"', 'fract_pearls_wf="0.5" fract_pearls_wf_max_iter="1001"', 1),
+             b"unsupported fract_pearls_wf max_iter"),
+            ("huge-clip", fp_default_text.replace('fract_pearls_wf="0.5"', 'fract_pearls_wf="0.5" fract_pearls_wf_max_clip_iter="65"', 1),
+             b"unsupported fract_pearls_wf max_clip_iter"),
+            ("non-finite", fp_default_text.replace('fract_pearls_wf="0.5"', 'fract_pearls_wf="0.5" fract_pearls_wf_yseed="NaN"', 1),
+             b"invalid fract_pearls_wf_yseed"),
+            ("standalone-zero", unscaled_text.replace('linear3D="1"', 'fract_pearls_wf="0"', 1),
+             b"invalid xform weight, color or variation amounts"),
+            ("single-quoted", fp_default_text.replace('fract_pearls_wf="0.5"', "fract_pearls_wf='0.5'", 1),
+             b"fract_pearls_wf requires canonical double-quoted attributes"),
+            ("xml-comment", fp_default_text.replace('</flame>', '<!-- note --></flame>', 1),
+             b"fract_pearls_wf requires canonical double-quoted attributes"),
+            ("adjacent-xform", fp_default_text.replace('/>\n  <xform', '/><xform', 1),
+             b"fract_pearls_wf requires canonical double-quoted attributes"),
+            ("adjacent-final", fp_default_text.replace(
+                '/>\n  <xform',
+                '/><finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" linear3D_fx_priority="0" '
+                'coefs="1 0 0 1 0 0" />\n  <xform',
+                1,
+            ),
+             b"fract_pearls_wf requires canonical double-quoted attributes"),
+            ("scene-budget", fp_default_text.replace(
+                'fract_pearls_wf="0.5"',
+                'fract_pearls_wf="0.5" fract_pearls_wf_max_iter="1000" fract_pearls_wf_max_clip_iter="64"',
+                1,
+            ).replace(
+                "</flame>",
+                '  <finalxform weight="0.0" color="0.0" symmetry="0.0" fract_pearls_wf="0.5" fract_pearls_wf_fx_priority="0" '
+                'fract_pearls_wf_max_iter="1000" fract_pearls_wf_max_clip_iter="64" coefs="1 0 0 1 0 0" />\n</flame>',
+                1,
+            ),
+             b"unsupported scene escape fractal iteration budget"),
+            ("post-curl3d-bad-shadow", fp_post_curl_linear.replace('sld_render_enabled="1"',
+                                                             'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("post-curl3d-weighted", fp_post_curl_linear.replace('curl3D="0.25"', 'wfield_type="VALUE_NOISE" curl3D="0.25"', 1),
+             b"post curl3D does not support weighting fields"),
+            ("post-curl3d-pre", fp_post_curl_linear.replace('curl3D_fx_priority="1"', 'curl3D_fx_priority="-1"', 1),
+             b"unsupported curl3D priority override"),
+            ("post-curl3d-solo", unscaled_text.replace('linear3D="1"', 'curl3D="0.25" curl3D_fx_priority="1"', 1),
+             b"invalid xform weight, color or variation amounts"),
+        ):
+            source = work / f"solid-fp-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-fp-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"fract_pearls_wf / post curl3D must reject unsupported {tag} before writing output")
+        print("solid fract_pearls_wf + post curl3D: Rust matches Java across 8 positive controls "
+              "(default, explicit OFF, corpus+post-curl3D, post vs ordinary curl3D, logscale off, color_only, final); "
+              "23 invalid/non-canonical controls rejected", flush=True)
+
+    def _solid_sec_15():
+        # hypertile3D2, poincare3D, ovoid3d, taurus (native priority 0, pure 3D) in shadow-free solids.
+        ht_default_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.5" hypertile3D2="0.6"',
+            1,
+        )
+        ht_explicit_off = explicit_off_text.replace(
+            'linear3D="1"',
+            'linear3D="0.5" hypertile3D2="0.6" hypertile3D2_fx_priority="0"',
+            1,
+        )
+        ht_p3_q3_clamp = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.5" hypertile3D2="0.6" hypertile3D2_p="1" hypertile3D2_q="2"',
+            1,
+        )
+        ht_p3_q3_exact = ht_p3_q3_clamp.replace('hypertile3D2_p="1" hypertile3D2_q="2"',
+                                                'hypertile3D2_p="3" hypertile3D2_q="3"', 1)
+        ht_pq_frac = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.5" hypertile3D2="0.6" hypertile3D2_p="4.6" hypertile3D2_q="3.4"',
+            1,
+        )
+        ht_pq_round = ht_pq_frac.replace('hypertile3D2_p="4.6" hypertile3D2_q="3.4"',
+                                         'hypertile3D2_p="5" hypertile3D2_q="3"', 1)
+        ht_poincare_default = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.4" hypertile3D2="0.4" poincare3D="0.35"',
+            1,
+        )
+        ht_poincare_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.4" hypertile3D2="0.4" hypertile3D2_fx_priority="0" hypertile3D2_p="4" hypertile3D2_q="5" '
+            'poincare3D="0.35" poincare3D_fx_priority="0" poincare3D_r="0.25" poincare3D_a="0.3" poincare3D_b="-0.2"',
+            1,
+        )
+        ht_ovoid_default = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.6" ovoid3d="0.25"',
+            1,
+        )
+        ht_ovoid_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.6" ovoid3d="0.25" ovoid3d_fx_priority="0" ovoid3d_x="0.8" ovoid3d_y="1.1" ovoid3d_z="0.7"',
+            1,
+        )
+        ht_taurus_default = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.4" hypertile3D2="0.4" taurus="0.06"',
+            1,
+        )
+        ht_taurus_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.4" hypertile3D2="0.4" hypertile3D2_fx_priority="0" '
+            'taurus="0.06" taurus_fx_priority="0" taurus_r="3.0" taurus_n="5.0" taurus_inv="1.5" taurus_sor="1.0"',
+            1,
+        )
+        ht_taurus_sor = ht_taurus_text.replace('taurus_sor="1.0"', 'taurus_sor="0.4"', 1)
+        ht_taurus_zero = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.5" taurus="0" taurus_sor="0.4"',
+            1,
+        )
+        ht_final_text = unscaled_text.replace(
+            "</flame>",
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.8" linear3D_fx_priority="0" '
+            'poincare3D="0.2" poincare3D_fx_priority="0" poincare3D_r="0.15" poincare3D_a="0.2" poincare3D_b="0.1" '
+            'ovoid3d="-0.14" ovoid3d_fx_priority="0" coefs="1 0 0 1 0 0" />\n</flame>',
+            1,
+        )
+        if (ht_default_text == unscaled_text or ht_explicit_off == explicit_off_text
+                or ht_p3_q3_clamp == unscaled_text or ht_p3_q3_exact == ht_p3_q3_clamp
+                or ht_pq_frac == unscaled_text or ht_pq_round == ht_pq_frac
+                or ht_poincare_default == unscaled_text or ht_poincare_text == unscaled_text
+                or ht_ovoid_default == unscaled_text or ht_ovoid_text == unscaled_text
+                or ht_taurus_default == unscaled_text or ht_taurus_text == unscaled_text
+                or ht_taurus_sor == ht_taurus_text or ht_taurus_zero == unscaled_text
+                or ht_final_text == unscaled_text):
+            raise oracle.OracleError("missing synthetic hypertile3D2/poincare3D/ovoid3d/taurus fixture anchor")
+        ht_captures = {}
+        for ht_tag, ht_xml in (
+            ("ht-default", ht_default_text),
+            ("ht-explicit-off", ht_explicit_off),
+            ("ht-p3-q3-clamp", ht_p3_q3_clamp),
+            ("ht-p3-q3-exact", ht_p3_q3_exact),
+            ("ht-pq-frac", ht_pq_frac),
+            ("ht-pq-round", ht_pq_round),
+            ("ht-poincare-default", ht_poincare_default),
+            ("ht-poincare", ht_poincare_text),
+            ("ht-ovoid-default", ht_ovoid_default),
+            ("ht-ovoid", ht_ovoid_text),
+            ("ht-taurus-default", ht_taurus_default),
+            ("ht-taurus", ht_taurus_text),
+            ("ht-taurus-sor", ht_taurus_sor),
+            ("ht-taurus-zero", ht_taurus_zero),
+            ("ht-final", ht_final_text),
+        ):
+            src = work / f"solid-{ht_tag}.flame"
+            src.write_text(ht_xml, encoding="utf-8")
+            exp = run(f"{ht_tag}-a", src)
+            if exp != run(f"{ht_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+                raise oracle.OracleError(f"{ht_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+            prefix = work / f"solid-{ht_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{ht_tag}: Rust solid raster or RGB differs from pinned Java")
+            ht_captures[ht_tag] = exp
+        if ht_captures["ht-default"] != ht_captures["ht-explicit-off"]:
+            raise oracle.OracleError("hypertile3D2 omitted vs explicit OFF must match identically")
+        if ht_captures["ht-p3-q3-clamp"] != ht_captures["ht-p3-q3-exact"]:
+            raise oracle.OracleError("hypertile3D2 p,q < 3 must clamp to 3")
+        if ht_captures["ht-pq-frac"] != ht_captures["ht-pq-round"]:
+            raise oracle.OracleError("hypertile3D2 fractional p,q must match Java Tools.FTOI rounding")
+        if ht_captures["ht-taurus-default"] != ht_captures["ht-taurus"]:
+            raise oracle.OracleError("taurus omitted defaults must match explicit defaults")
+        for left, right, reason in (
+            ("ht-default", "ht-p3-q3-exact", "p=3,q=3 (r<=0) vs default p=3,q=7"),
+            ("ht-default", "ht-pq-round", "p=5,q=3 vs default p=3,q=7"),
+            ("ht-poincare-default", "ht-poincare", "poincare3D defaults vs explicit params"),
+            ("ht-ovoid-default", "ht-ovoid", "ovoid3d defaults vs explicit params"),
+            ("ht-default", "ht-poincare", "hypertile3D2+poincare3D vs hypertile3D2 alone"),
+            ("ht-default", "ht-ovoid", "ovoid3d vs hypertile3D2"),
+            ("ht-default", "ht-taurus", "hypertile3D2+taurus vs hypertile3D2 alone"),
+            ("ht-taurus", "ht-taurus-sor", "taurus sor=0.4 vs sor=1.0"),
+        ):
+            if any(a == b for a, b in zip(ht_captures[left], ht_captures[right])):
+                raise oracle.OracleError(f"hypertile3D2 cluster {reason} must change raster and RGB")
+        for tag, invalid, diagnostic in (
+            ("ht-prio", ht_explicit_off.replace('hypertile3D2_fx_priority="0"', 'hypertile3D2_fx_priority="-1"', 1),
+             b"unsupported hypertile3D2 priority override"),
+            ("ht-bad-shadow", ht_default_text.replace('sld_render_enabled="1"',
+                                                'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("ht-weighted", ht_default_text.replace('hypertile3D2="0.6"', 'wfield_type="VALUE_NOISE" hypertile3D2="0.6"', 1),
+             b"hypertile3D2 does not support weighting fields"),
+            ("ht-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" hypertile3D2_p="4"', 1),
+             b"hypertile3D2 parameters require a hypertile3D2 variation"),
+            ("ht-unknown-param", ht_default_text.replace('hypertile3D2="0.6"', 'hypertile3D2="0.6" hypertile3D2_bogus="1"', 1),
+             b"unsupported xform attribute: hypertile3D2_bogus"),
+            ("ht-non-finite", ht_default_text.replace('hypertile3D2="0.6"', 'hypertile3D2="0.6" hypertile3D2_q="NaN"', 1),
+             b"invalid hypertile3D2_q"),
+            ("ht-single-quoted", ht_default_text.replace('hypertile3D2="0.6"', "hypertile3D2='0.6'", 1),
+             b"hypertile3D2 requires canonical double-quoted attributes"),
+            ("pc-prio", ht_poincare_text.replace('poincare3D_fx_priority="0"', 'poincare3D_fx_priority="-1"', 1),
+             b"unsupported poincare3D priority override"),
+            ("pc-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" poincare3D_r="0.1"', 1),
+             b"poincare3D parameters require a poincare3D variation"),
+            ("pc-bad-shadow", ht_poincare_text.replace('sld_render_enabled="1"',
+                                                 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("ov-prio", ht_ovoid_text.replace('ovoid3d_fx_priority="0"', 'ovoid3d_fx_priority="1"', 1),
+             b"unsupported ovoid3d priority override"),
+            ("ov-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" ovoid3d_x="0.92"', 1),
+             b"ovoid3d parameters require an ovoid3d variation"),
+            ("ta-prio", ht_taurus_text.replace('taurus_fx_priority="0"', 'taurus_fx_priority="1"', 1),
+             b"unsupported taurus priority override"),
+            ("ta-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" taurus_r="3.0"', 1),
+             b"taurus parameters require a taurus variation"),
+            ("ta-sole-zero", unscaled_text.replace('linear3D="1"', 'taurus="0" taurus_sor="0.4"', 1),
+             b"invalid xform weight, color or variation amounts"),
+        ):
+            source = work / f"solid-ht-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-ht-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"hypertile3D2 cluster must reject unsupported {tag} before writing output")
+        print("solid hypertile3D2/poincare3D/ovoid3d/taurus: Rust matches Java across 15 positive controls "
+              "(default, explicit OFF, p/q<3 clamp, p/q fractional rounding, poincare3D, ovoid3d, taurus defaults/sor/zero-amount, final); "
+              "18 invalid/non-canonical controls rejected", flush=True)
+
+    def _solid_sec_16():
+        # bubbleT3D (native priority 0, pure 3D) in shadow-free solids.
+        bt_default_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.5" bubbleT3D="0.7"',
+            1,
+        )
+        bt_explicit_off = explicit_off_text.replace(
+            'linear3D="1"',
+            'linear3D="0.5" bubbleT3D="0.7" bubbleT3D_fx_priority="0"',
+            1,
+        )
+        bt_stripes_sym = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.5" bubbleT3D="-0.512" bubbleT3D_fx_priority="0" bubbleT3D_number_of_stripes="4" '
+            'bubbleT3D_ratio_of_stripes="2.0" bubbleT3D_angle_of_hole="-5.08" bubbleT3D_exponent_z="-3.62" '
+            'bubbleT3D_symmetry_z="1" bubbleT3D_modus_blur="0"',
+            1,
+        )
+        bt_blur_ratio1 = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.5" bubbleT3D="0.7" bubbleT3D_number_of_stripes="6" bubbleT3D_ratio_of_stripes="1.0" '
+            'bubbleT3D_angle_of_hole="110.0" bubbleT3D_exponent_z="1.0" bubbleT3D_symmetry_z="0" bubbleT3D_modus_blur="1"',
+            1,
+        )
+        bt_blur_ratio_non1 = bt_blur_ratio1.replace('bubbleT3D_ratio_of_stripes="1.0"',
+                                                    'bubbleT3D_ratio_of_stripes="0.6"', 1)
+        bt_blur_sym_hole = bt_blur_ratio_non1.replace('bubbleT3D_symmetry_z="0"',
+                                                      'bubbleT3D_symmetry_z="1"', 1)
+        bt_inv_hole_blur = bt_blur_ratio1.replace('bubbleT3D_angle_of_hole="110.0"',
+                                                  'bubbleT3D_angle_of_hole="-110.0"', 1)
+        bt_inv_hole_mask = bt_inv_hole_blur.replace('bubbleT3D_modus_blur="1"',
+                                                    'bubbleT3D_modus_blur="0"', 1)
+        bt_exp_gt2 = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.5" bubbleT3D="0.7" bubbleT3D_exponent_z="3.0" bubbleT3D_angle_of_hole="110.0"',
+            1,
+        )
+        bt_exp_eq2 = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.5" bubbleT3D="0.7" bubbleT3D_exponent_z="2.0" bubbleT3D_angle_of_hole="93.8570124176146"',
+            1,
+        )
+        bt_neg_stripes = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.5" bubbleT3D="0.7" bubbleT3D_number_of_stripes="-3"',
+            1,
+        )
+        bt_final_text = unscaled_text.replace(
+            "</flame>",
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.7" linear3D_fx_priority="0" '
+            'bubbleT3D="0.35" bubbleT3D_number_of_stripes="3" bubbleT3D_ratio_of_stripes="1.4" '
+            'bubbleT3D_angle_of_hole="110.0" bubbleT3D_exponent_z="1.0" bubbleT3D_symmetry_z="1" '
+            'bubbleT3D_modus_blur="1" coefs="1 0 0 1 0 0" />\n</flame>',
+            1,
+        )
+        if (bt_default_text == unscaled_text or bt_explicit_off == explicit_off_text
+                or bt_stripes_sym == unscaled_text or bt_blur_ratio1 == unscaled_text
+                or bt_blur_ratio_non1 == bt_blur_ratio1 or bt_blur_sym_hole == bt_blur_ratio_non1
+                or bt_inv_hole_blur == bt_blur_ratio1 or bt_inv_hole_mask == bt_inv_hole_blur
+                or bt_exp_gt2 == unscaled_text or bt_exp_eq2 == unscaled_text
+                or bt_neg_stripes == unscaled_text or bt_final_text == unscaled_text):
+            raise oracle.OracleError("missing synthetic bubbleT3D fixture anchor")
+        bt_captures = {}
+        for bt_tag, bt_xml in (
+            ("bt-default", bt_default_text),
+            ("bt-explicit-off", bt_explicit_off),
+            ("bt-stripes-sym", bt_stripes_sym),
+            ("bt-blur-ratio1", bt_blur_ratio1),
+            ("bt-blur-ratio-non1", bt_blur_ratio_non1),
+            ("bt-blur-sym-hole", bt_blur_sym_hole),
+            ("bt-inv-hole-blur", bt_inv_hole_blur),
+            ("bt-inv-hole-mask", bt_inv_hole_mask),
+            ("bt-exp-gt2", bt_exp_gt2),
+            ("bt-exp-eq2", bt_exp_eq2),
+            ("bt-neg-stripes", bt_neg_stripes),
+            ("bt-final", bt_final_text),
+        ):
+            src = work / f"solid-{bt_tag}.flame"
+            src.write_text(bt_xml, encoding="utf-8")
+            exp = run(f"{bt_tag}-a", src)
+            if exp != run(f"{bt_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+                raise oracle.OracleError(f"{bt_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+            prefix = work / f"solid-{bt_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{bt_tag}: Rust solid raster or RGB differs from pinned Java")
+            bt_captures[bt_tag] = exp
+        if bt_captures["bt-default"] != bt_captures["bt-explicit-off"]:
+            raise oracle.OracleError("bubbleT3D omitted vs explicit OFF must match identically")
+        if bt_captures["bt-default"] != bt_captures["bt-neg-stripes"]:
+            raise oracle.OracleError("bubbleT3D negative number_of_stripes must clamp to 0")
+        for left, right, reason in (
+            ("bt-default", "bt-stripes-sym", "stripes+sym+neg-exp vs default"),
+            ("bt-blur-ratio1", "bt-blur-ratio-non1", "modus_blur ratio=1 vs ratio=0.6"),
+            ("bt-blur-ratio-non1", "bt-blur-sym-hole", "symmetry_z=0 vs symmetry_z=1"),
+            ("bt-blur-ratio1", "bt-inv-hole-blur", "positive vs negative angle_of_hole"),
+            ("bt-inv-hole-blur", "bt-inv-hole-mask", "inv_hole modus_blur=1 vs modus_blur=0"),
+            ("bt-default", "bt-exp-gt2", "exponent_z=3.0 vs default"),
+            ("bt-default", "bt-exp-eq2", "exponent_z=2.0 vs default"),
+        ):
+            if any(a == b for a, b in zip(bt_captures[left], bt_captures[right])):
+                raise oracle.OracleError(f"bubbleT3D {reason} must change raster and RGB")
+        for tag, invalid, diagnostic in (
+            ("prio", bt_explicit_off.replace('bubbleT3D_fx_priority="0"', 'bubbleT3D_fx_priority="1"', 1),
+             b"unsupported bubbleT3D priority override"),
+            ("bad-shadow", bt_default_text.replace('sld_render_enabled="1"',
+                                             'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("weighted", bt_default_text.replace('bubbleT3D="0.7"', 'wfield_type="VALUE_NOISE" bubbleT3D="0.7"', 1),
+             b"bubbleT3D does not support weighting fields"),
+            ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" bubbleT3D_exponent_z="2.0"', 1),
+             b"bubbleT3D parameters require a bubbleT3D variation"),
+            ("alt-exponentZ", bt_default_text.replace('bubbleT3D="0.7"', 'bubbleT3D="0.7" exponentZ="2.0"', 1),
+             b"unsupported xform attribute: exponentZ"),
+            ("alt-symmetryZ", bt_default_text.replace('bubbleT3D="0.7"', 'bubbleT3D="0.7" _symmetryZ="1"', 1),
+             b"unsupported xform attribute: _symmetryZ"),
+            ("alt-modusBlur", bt_default_text.replace('bubbleT3D="0.7"', 'bubbleT3D="0.7" _modusBlur="1"', 1),
+             b"unsupported xform attribute: _modusBlur"),
+            ("stripes-cap", bt_default_text.replace('bubbleT3D="0.7"', 'bubbleT3D="0.7" bubbleT3D_number_of_stripes="257"', 1),
+             b"unsupported bubbleT3D_number_of_stripes"),
+            ("non-finite", bt_default_text.replace('bubbleT3D="0.7"', 'bubbleT3D="0.7" bubbleT3D_exponent_z="NaN"', 1),
+             b"invalid bubbleT3D_exponent_z"),
+            ("single-quoted", bt_default_text.replace('bubbleT3D="0.7"', "bubbleT3D='0.7'", 1),
+             b"bubbleT3D requires canonical double-quoted attributes"),
+        ):
+            source = work / f"solid-bt-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-bt-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"bubbleT3D must reject unsupported {tag} before writing output")
+        print("solid bubbleT3D: Rust matches Java across 12 positive controls "
+              "(default, explicit OFF, stripes+sym, blur ratio=1/non-1/sym/inv-hole/inv-mask, exp=2/3, neg-stripes clamp, final); "
+              "11 invalid/non-canonical controls rejected", flush=True)
+
+    def _solid_sec_17():
+        # brownian_js (native priority 0, VARTYPE_2D simulation with deterministic explicit nonzero seed) in shadow-free solids.
+        br_default_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.4" brownian_js="0.6" brownian_js_seed="644"',
+            1,
+        )
+        br_explicit_off = explicit_off_text.replace(
+            'linear3D="1"',
+            'linear3D="0.4" brownian_js="0.6" brownian_js_fx_priority="0" brownian_js_seed="644"',
+            1,
+        )
+        br_corpus_params = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.4" brownian_js="0.6" brownian_js_fx_priority="0" brownian_js_level="5" '
+            'brownian_js_variation="15.192000000000004" brownian_js_seed="644" '
+            'brownian_js_line_thickness="0.5" brownian_js_show_lines="1.0" '
+            'brownian_js_show_points="0.0" brownian_js_point_thickness="3.0"',
+            1,
+        )
+        br_reordered = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.4" brownian_js="0.6" brownian_js_seed="644" brownian_js_point_thickness="3.0" '
+            'brownian_js_variation="15.192000000000004" brownian_js_level="5" '
+            'brownian_js_show_points="0.0" brownian_js_show_lines="1.0" brownian_js_line_thickness="0.5"',
+            1,
+        )
+        br_points_only = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.4" brownian_js="0.6" brownian_js_level="5" brownian_js_seed="644" '
+            'brownian_js_show_lines="0.0" brownian_js_show_points="1.0" brownian_js_point_thickness="4.0"',
+            1,
+        )
+        br_points_zero_thick = br_points_only.replace('brownian_js_point_thickness="4.0"',
+                                                      'brownian_js_point_thickness="0.0"', 1)
+        br_mixed_neg_seed = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.4" brownian_js="0.6" brownian_js_level="5" brownian_js_seed="-42" '
+            'brownian_js_line_thickness="0.0" brownian_js_show_lines="0.6" '
+            'brownian_js_show_points="0.4" brownian_js_point_thickness="2.5"',
+            1,
+        )
+        br_level_clamp0 = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.4" brownian_js="0.6" brownian_js_level="0" brownian_js_seed="644"',
+            1,
+        )
+        br_level_clamp1 = br_level_clamp0.replace('brownian_js_level="0"', 'brownian_js_level="1"', 1)
+        br_final_text = unscaled_text.replace(
+            "</flame>",
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.6" linear3D_fx_priority="0" '
+            'brownian_js="0.35" brownian_js_level="4" brownian_js_variation="4.5" brownian_js_seed="77" '
+            'coefs="1 0 0 1 0 0" />\n</flame>',
+            1,
+        )
+        if (br_default_text == unscaled_text or br_explicit_off == explicit_off_text
+                or br_corpus_params == unscaled_text or br_reordered == unscaled_text
+                or br_points_only == unscaled_text or br_points_zero_thick == br_points_only
+                or br_mixed_neg_seed == unscaled_text or br_level_clamp0 == unscaled_text
+                or br_level_clamp1 == br_level_clamp0 or br_final_text == unscaled_text):
+            raise oracle.OracleError("missing synthetic brownian_js fixture anchor")
+        br_captures = {}
+        for br_tag, br_xml in (
+            ("br-default", br_default_text),
+            ("br-explicit-off", br_explicit_off),
+            ("br-corpus-params", br_corpus_params),
+            ("br-reordered", br_reordered),
+            ("br-points-only", br_points_only),
+            ("br-points-zero-thick", br_points_zero_thick),
+            ("br-mixed-neg-seed", br_mixed_neg_seed),
+            ("br-level-clamp0", br_level_clamp0),
+            ("br-level-clamp1", br_level_clamp1),
+            ("br-final", br_final_text),
+        ):
+            src = work / f"solid-{br_tag}.flame"
+            src.write_text(br_xml, encoding="utf-8")
+            exp = run(f"{br_tag}-a", src)
+            if exp != run(f"{br_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+                raise oracle.OracleError(f"{br_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+            prefix = work / f"solid-{br_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{br_tag}: Rust solid raster or RGB differs from pinned Java")
+            br_captures[br_tag] = exp
+        if br_captures["br-default"] != br_captures["br-explicit-off"]:
+            raise oracle.OracleError("brownian_js omitted vs explicit OFF must match identically")
+        if br_captures["br-corpus-params"] != br_captures["br-reordered"]:
+            raise oracle.OracleError("brownian_js XML attribute order must match makeCopy paramNames replay")
+        if br_captures["br-level-clamp0"] != br_captures["br-level-clamp1"]:
+            raise oracle.OracleError("brownian_js level < 1 must clamp to 1")
+        for left, right, reason in (
+            ("br-default", "br-corpus-params", "level=5 variation=15.192 vs defaults"),
+            ("br-corpus-params", "br-points-only", "points-only vs lines-only"),
+            ("br-points-only", "br-points-zero-thick", "point_thickness=0 vs 4"),
+            ("br-corpus-params", "br-mixed-neg-seed", "mixed line/dot + negative seed vs lines-only"),
+        ):
+            if any(a == b for a, b in zip(br_captures[left], br_captures[right])):
+                raise oracle.OracleError(f"brownian_js {reason} must change raster and RGB")
+        br_budget_xform = (
+            '  <xform weight="0.5" color="0" symmetry="0" brownian_js="0.5" '
+            'brownian_js_level="15" brownian_js_seed="644" coefs="1 0 0 1 0 0" />\n'
+        )
+        br_budget_xml = unscaled_text.replace("  <xform", br_budget_xform * 3 + "  <xform", 1)
+        br_budget_final_xml = unscaled_text.replace(
+            "  <xform", br_budget_xform * 2 + "  <xform", 1
+        ).replace(
+            "</flame>",
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" brownian_js="0.5" '
+            'brownian_js_level="1" brownian_js_seed="644" coefs="1 0 0 1 0 0" />\n</flame>',
+            1,
+        )
+        for tag, invalid, diagnostic in (
+            ("missing-seed", unscaled_text.replace('linear3D="1"', 'linear3D="0.4" brownian_js="0.6"', 1),
+             b"brownian_js requires an explicit nonzero brownian_js_seed"),
+            ("zero-seed", br_default_text.replace('brownian_js_seed="644"', 'brownian_js_seed="0"', 1),
+             b"brownian_js requires an explicit nonzero brownian_js_seed"),
+            ("trunc-zero-seed", br_default_text.replace('brownian_js_seed="644"', 'brownian_js_seed="0.9"', 1),
+             b"brownian_js requires an explicit nonzero brownian_js_seed"),
+            ("prio", br_explicit_off.replace('brownian_js_fx_priority="0"', 'brownian_js_fx_priority="1"', 1),
+             b"unsupported brownian_js priority override"),
+            ("bad-shadow", br_default_text.replace('sld_render_enabled="1"',
+                                             'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("weighted", br_default_text.replace('brownian_js="0.6"', 'wfield_type="VALUE_NOISE" brownian_js="0.6"', 1),
+             b"brownian_js does not support weighting fields"),
+            ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" brownian_js_seed="644"', 1),
+             b"brownian_js parameters require a brownian_js variation"),
+            ("unknown-param", br_default_text.replace('brownian_js="0.6"', 'brownian_js="0.6" brownian_js_bogus="1"', 1),
+             b"unsupported xform attribute: brownian_js_bogus"),
+            ("non-finite", br_default_text.replace('brownian_js="0.6"', 'brownian_js="0.6" brownian_js_variation="NaN"', 1),
+             b"invalid brownian_js_variation"),
+            ("single-quoted", br_default_text.replace('brownian_js="0.6"', "brownian_js='0.6'", 1),
+             b"brownian_js requires canonical double-quoted attributes"),
+            ("segment-budget", br_budget_xml,
+             b"unsupported scene brownian_js segment budget"),
+            ("segment-budget-final", br_budget_final_xml,
+             b"unsupported scene brownian_js segment budget"),
+        ):
+            source = work / f"solid-br-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-br-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"brownian_js must reject unsupported {tag} before writing output")
+        print("solid brownian_js: Rust matches Java across 10 positive controls "
+              "(default, explicit OFF, corpus params, reordered attrs, points-only, point-thickness=0, mixed+neg-seed, level<1 clamp, final); "
+              "13 invalid/non-canonical controls rejected", flush=True)
+
+    def _solid_sec_18():
+        # obj_mesh_wf (default cube when obj_filename is omitted or empty, native priority 0, VARTYPE_BASE_SHAPE) in shadow-free solids.
+        om_default_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.35" obj_mesh_wf="0.65"',
+            1,
+        )
+        om_explicit_off = explicit_off_text.replace(
+            'linear3D="1"',
+            'linear3D="0.35" obj_mesh_wf="0.65" obj_mesh_wf_fx_priority="0" obj_mesh_wf_obj_filename="" '
+            'obj_mesh_wf_subdiv_level="2" obj_mesh_wf_subdiv_smooth_passes="12" '
+            'obj_mesh_wf_subdiv_smooth_lambda="0.42" obj_mesh_wf_subdiv_smooth_mu="-0.45" '
+            'obj_mesh_wf_colormap_filename="" obj_mesh_wf_displ_map_filename="" '
+            'obj_mesh_wf_receive_only_shadows="0"',
+            1,
+        )
+        om_scaled_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.35" obj_mesh_wf="0.65" obj_mesh_wf_scale_x="1.4" obj_mesh_wf_scale_y="0.7" '
+            'obj_mesh_wf_scale_z="1.2" obj_mesh_wf_offset_x="0.2" obj_mesh_wf_offset_y="-0.15" obj_mesh_wf_offset_z="0.1"',
+            1,
+        )
+        om_final_text = unscaled_text.replace(
+            "</flame>",
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.6" linear3D_fx_priority="0" '
+            'obj_mesh_wf="0.35" obj_mesh_wf_scale_x="0.8" obj_mesh_wf_scale_y="0.8" obj_mesh_wf_scale_z="0.8" '
+            'coefs="1 0 0 1 0 0" />\n</flame>',
+            1,
+        )
+        if (om_default_text == unscaled_text or om_explicit_off == explicit_off_text
+                or om_scaled_text == unscaled_text or om_final_text == unscaled_text):
+            raise oracle.OracleError("missing synthetic obj_mesh_wf fixture anchor")
+        om_captures = {}
+        for om_tag, om_xml in (
+            ("om-default", om_default_text),
+            ("om-explicit-off", om_explicit_off),
+            ("om-scaled", om_scaled_text),
+            ("om-final", om_final_text),
+        ):
+            src = work / f"solid-{om_tag}.flame"
+            src.write_text(om_xml, encoding="utf-8")
+            exp = run(f"{om_tag}-a", src)
+            if exp != run(f"{om_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+                raise oracle.OracleError(f"{om_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+            prefix = work / f"solid-{om_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{om_tag}: Rust solid raster or RGB differs from pinned Java")
+            om_captures[om_tag] = exp
+        if om_captures["om-default"] != om_captures["om-explicit-off"]:
+            raise oracle.OracleError("obj_mesh_wf omitted vs explicit empty filename + subdiv must match default cube identically")
+        if any(a == b for a, b in zip(om_captures["om-default"], om_captures["om-scaled"])):
+            raise oracle.OracleError("obj_mesh_wf scale/offset must change raster and RGB")
+        for tag, invalid, diagnostic in (
+            ("nonempty-obj", om_default_text.replace('obj_mesh_wf="0.65"', 'obj_mesh_wf="0.65" obj_mesh_wf_obj_filename="612E6F626A"', 1),
+             b"unsupported non-empty obj_mesh_wf_obj_filename"),
+            ("nonempty-cmap", om_default_text.replace('obj_mesh_wf="0.65"', 'obj_mesh_wf="0.65" obj_mesh_wf_colormap_filename="612E706E67"', 1),
+             b"unsupported non-empty obj_mesh_wf_colormap_filename"),
+            ("nonempty-dmap", om_default_text.replace('obj_mesh_wf="0.65"', 'obj_mesh_wf="0.65" obj_mesh_wf_displ_map_filename="612E706E67"', 1),
+             b"unsupported non-empty obj_mesh_wf_displ_map_filename"),
+            ("recv-shadows", om_default_text.replace('obj_mesh_wf="0.65"', 'obj_mesh_wf="0.65" obj_mesh_wf_receive_only_shadows="1"', 1),
+             b"unsupported obj_mesh_wf_receive_only_shadows"),
+            ("prio", om_explicit_off.replace('obj_mesh_wf_fx_priority="0"', 'obj_mesh_wf_fx_priority="1"', 1),
+             b"unsupported obj_mesh_wf priority override"),
+            ("bad-shadow", om_default_text.replace('sld_render_enabled="1"',
+                                             'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("weighted", om_default_text.replace('obj_mesh_wf="0.65"', 'wfield_type="VALUE_NOISE" obj_mesh_wf="0.65"', 1),
+             b"obj_mesh_wf does not support weighting fields"),
+            ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" obj_mesh_wf_scale_x="1.2"', 1),
+             b"obj_mesh_wf parameters require an obj_mesh_wf variation"),
+            ("unknown-param", om_default_text.replace('obj_mesh_wf="0.65"', 'obj_mesh_wf="0.65" obj_mesh_wf_bogus="1"', 1),
+             b"unsupported xform attribute: obj_mesh_wf_bogus"),
+            ("non-finite", om_default_text.replace('obj_mesh_wf="0.65"', 'obj_mesh_wf="0.65" obj_mesh_wf_scale_x="NaN"', 1),
+             b"invalid obj_mesh_wf_scale_x"),
+            ("single-quoted", om_default_text.replace('obj_mesh_wf="0.65"', "obj_mesh_wf='0.65'", 1),
+             b"obj_mesh_wf requires canonical double-quoted attributes"),
+        ):
+            source = work / f"solid-om-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-om-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"obj_mesh_wf must reject unsupported {tag} before writing output")
+        print("solid obj_mesh_wf: Rust matches Java across 4 positive controls "
+              "(default cube, explicit OFF+empty filename+subdiv ignored, scale/offset, final); "
+              "12 invalid/non-canonical controls rejected", flush=True)
+
+    def _solid_sec_19():
+        # obj_mesh_primitive_wf (25 non-mandelbulb bundled primitives, distributeFaces, interpolate+taubinSmooth) in shadow-free solids.
+        omp_default_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.35" obj_mesh_primitive_wf="0.65"',
+            1,
+        )
+        omp_explicit_off = explicit_off_text.replace(
+            'linear3D="1"',
+            'linear3D="0.35" obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_fx_priority="0" '
+            'obj_mesh_primitive_wf_primitive="0" obj_mesh_primitive_wf_subdiv_level="0" '
+            'obj_mesh_primitive_wf_colormap_filename="" obj_mesh_primitive_wf_displ_map_filename="" '
+            'obj_mesh_primitive_wf_primitive_reference="3030" obj_mesh_primitive_wf_receive_only_shadows="0"',
+            1,
+        )
+        omp_distribute_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.35" obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive="6" '
+            'obj_mesh_primitive_wf_subdiv_level="0"',
+            1,
+        )
+        omp_subdiv_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.35" obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive="11" '
+            'obj_mesh_primitive_wf_subdiv_level="2" obj_mesh_primitive_wf_subdiv_smooth_passes="12" '
+            'obj_mesh_primitive_wf_subdiv_smooth_lambda="0.42" obj_mesh_primitive_wf_subdiv_smooth_mu="-0.45" '
+            'obj_mesh_primitive_wf_scale_x="1.2" obj_mesh_primitive_wf_scale_y="0.8" obj_mesh_primitive_wf_offset_z="0.1"',
+            1,
+        )
+        omp_fallback_final = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.35" obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive="1e20"',
             1,
         ).replace(
             "</flame>",
-            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" fract_pearls_wf="0.5" fract_pearls_wf_fx_priority="0" '
-            'fract_pearls_wf_max_iter="1000" fract_pearls_wf_max_clip_iter="64" coefs="1 0 0 1 0 0" />\n</flame>',
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.6" linear3D_fx_priority="0" '
+            'obj_mesh_primitive_wf="0.35" obj_mesh_primitive_wf_primitive="5" coefs="1 0 0 1 0 0" />\n</flame>',
             1,
-        ),
-         b"unsupported scene escape fractal iteration budget"),
-        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'linear3D="0.75" fract_pearls_wf="0.5"', 1),
-         b"fract_pearls_wf requires a supported solid xform"),
-        ("post-curl3d-bad-shadow", fp_post_curl_linear.replace('sld_render_enabled="1"',
-                                                         'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("post-curl3d-weighted", fp_post_curl_linear.replace('curl3D="0.25"', 'wfield_type="VALUE_NOISE" curl3D="0.25"', 1),
-         b"post curl3D does not support weighting fields"),
-        ("post-curl3d-pre", fp_post_curl_linear.replace('curl3D_fx_priority="1"', 'curl3D_fx_priority="-1"', 1),
-         b"unsupported curl3D priority override"),
-        ("post-curl3d-solo", unscaled_text.replace('linear3D="1"', 'curl3D="0.25" curl3D_fx_priority="1"', 1),
-         b"invalid xform weight, color or variation amounts"),
-        ("post-curl3d-non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'linear3D="0.75" curl3D="0.25" curl3D_fx_priority="1"', 1),
-         b"post curl3D requires a supported solid xform"),
-    ):
-        source = work / f"solid-fp-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-fp-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"fract_pearls_wf / post curl3D must reject unsupported {tag} before writing output")
-    print("solid fract_pearls_wf + post curl3D: Rust matches Java across 8 positive controls "
-          "(default, explicit OFF, corpus+post-curl3D, post vs ordinary curl3D, logscale off, color_only, final); "
-          "23 invalid/non-canonical controls rejected", flush=True)
-    # hypertile3D2, poincare3D, ovoid3d, taurus (native priority 0, pure 3D) in shadow-free solids.
-    ht_default_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.5" hypertile3D2="0.6"',
-        1,
-    )
-    ht_explicit_off = explicit_off_text.replace(
-        'linear3D="1"',
-        'linear3D="0.5" hypertile3D2="0.6" hypertile3D2_fx_priority="0"',
-        1,
-    )
-    ht_p3_q3_clamp = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.5" hypertile3D2="0.6" hypertile3D2_p="1" hypertile3D2_q="2"',
-        1,
-    )
-    ht_p3_q3_exact = ht_p3_q3_clamp.replace('hypertile3D2_p="1" hypertile3D2_q="2"',
-                                            'hypertile3D2_p="3" hypertile3D2_q="3"', 1)
-    ht_pq_frac = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.5" hypertile3D2="0.6" hypertile3D2_p="4.6" hypertile3D2_q="3.4"',
-        1,
-    )
-    ht_pq_round = ht_pq_frac.replace('hypertile3D2_p="4.6" hypertile3D2_q="3.4"',
-                                     'hypertile3D2_p="5" hypertile3D2_q="3"', 1)
-    ht_poincare_default = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.4" hypertile3D2="0.4" poincare3D="0.35"',
-        1,
-    )
-    ht_poincare_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.4" hypertile3D2="0.4" hypertile3D2_fx_priority="0" hypertile3D2_p="4" hypertile3D2_q="5" '
-        'poincare3D="0.35" poincare3D_fx_priority="0" poincare3D_r="0.25" poincare3D_a="0.3" poincare3D_b="-0.2"',
-        1,
-    )
-    ht_ovoid_default = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.6" ovoid3d="0.25"',
-        1,
-    )
-    ht_ovoid_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.6" ovoid3d="0.25" ovoid3d_fx_priority="0" ovoid3d_x="0.8" ovoid3d_y="1.1" ovoid3d_z="0.7"',
-        1,
-    )
-    ht_taurus_default = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.4" hypertile3D2="0.4" taurus="0.06"',
-        1,
-    )
-    ht_taurus_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.4" hypertile3D2="0.4" hypertile3D2_fx_priority="0" '
-        'taurus="0.06" taurus_fx_priority="0" taurus_r="3.0" taurus_n="5.0" taurus_inv="1.5" taurus_sor="1.0"',
-        1,
-    )
-    ht_taurus_sor = ht_taurus_text.replace('taurus_sor="1.0"', 'taurus_sor="0.4"', 1)
-    ht_taurus_zero = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.5" taurus="0" taurus_sor="0.4"',
-        1,
-    )
-    ht_final_text = unscaled_text.replace(
-        "</flame>",
-        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.8" linear3D_fx_priority="0" '
-        'poincare3D="0.2" poincare3D_fx_priority="0" poincare3D_r="0.15" poincare3D_a="0.2" poincare3D_b="0.1" '
-        'ovoid3d="-0.14" ovoid3d_fx_priority="0" coefs="1 0 0 1 0 0" />\n</flame>',
-        1,
-    )
-    if (ht_default_text == unscaled_text or ht_explicit_off == explicit_off_text
-            or ht_p3_q3_clamp == unscaled_text or ht_p3_q3_exact == ht_p3_q3_clamp
-            or ht_pq_frac == unscaled_text or ht_pq_round == ht_pq_frac
-            or ht_poincare_default == unscaled_text or ht_poincare_text == unscaled_text
-            or ht_ovoid_default == unscaled_text or ht_ovoid_text == unscaled_text
-            or ht_taurus_default == unscaled_text or ht_taurus_text == unscaled_text
-            or ht_taurus_sor == ht_taurus_text or ht_taurus_zero == unscaled_text
-            or ht_final_text == unscaled_text):
-        raise oracle.OracleError("missing synthetic hypertile3D2/poincare3D/ovoid3d/taurus fixture anchor")
-    ht_captures = {}
-    for ht_tag, ht_xml in (
-        ("ht-default", ht_default_text),
-        ("ht-explicit-off", ht_explicit_off),
-        ("ht-p3-q3-clamp", ht_p3_q3_clamp),
-        ("ht-p3-q3-exact", ht_p3_q3_exact),
-        ("ht-pq-frac", ht_pq_frac),
-        ("ht-pq-round", ht_pq_round),
-        ("ht-poincare-default", ht_poincare_default),
-        ("ht-poincare", ht_poincare_text),
-        ("ht-ovoid-default", ht_ovoid_default),
-        ("ht-ovoid", ht_ovoid_text),
-        ("ht-taurus-default", ht_taurus_default),
-        ("ht-taurus", ht_taurus_text),
-        ("ht-taurus-sor", ht_taurus_sor),
-        ("ht-taurus-zero", ht_taurus_zero),
-        ("ht-final", ht_final_text),
-    ):
-        src = work / f"solid-{ht_tag}.flame"
-        src.write_text(ht_xml, encoding="utf-8")
-        exp = run(f"{ht_tag}-a", src)
-        if exp != run(f"{ht_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
-            raise oracle.OracleError(f"{ht_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
-        prefix = work / f"solid-{ht_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{ht_tag}: Rust solid raster or RGB differs from pinned Java")
-        ht_captures[ht_tag] = exp
-    if ht_captures["ht-default"] != ht_captures["ht-explicit-off"]:
-        raise oracle.OracleError("hypertile3D2 omitted vs explicit OFF must match identically")
-    if ht_captures["ht-p3-q3-clamp"] != ht_captures["ht-p3-q3-exact"]:
-        raise oracle.OracleError("hypertile3D2 p,q < 3 must clamp to 3")
-    if ht_captures["ht-pq-frac"] != ht_captures["ht-pq-round"]:
-        raise oracle.OracleError("hypertile3D2 fractional p,q must match Java Tools.FTOI rounding")
-    if ht_captures["ht-taurus-default"] != ht_captures["ht-taurus"]:
-        raise oracle.OracleError("taurus omitted defaults must match explicit defaults")
-    for left, right, reason in (
-        ("ht-default", "ht-p3-q3-exact", "p=3,q=3 (r<=0) vs default p=3,q=7"),
-        ("ht-default", "ht-pq-round", "p=5,q=3 vs default p=3,q=7"),
-        ("ht-poincare-default", "ht-poincare", "poincare3D defaults vs explicit params"),
-        ("ht-ovoid-default", "ht-ovoid", "ovoid3d defaults vs explicit params"),
-        ("ht-default", "ht-poincare", "hypertile3D2+poincare3D vs hypertile3D2 alone"),
-        ("ht-default", "ht-ovoid", "ovoid3d vs hypertile3D2"),
-        ("ht-default", "ht-taurus", "hypertile3D2+taurus vs hypertile3D2 alone"),
-        ("ht-taurus", "ht-taurus-sor", "taurus sor=0.4 vs sor=1.0"),
-    ):
-        if any(a == b for a, b in zip(ht_captures[left], ht_captures[right])):
-            raise oracle.OracleError(f"hypertile3D2 cluster {reason} must change raster and RGB")
-    for tag, invalid, diagnostic in (
-        ("ht-prio", ht_explicit_off.replace('hypertile3D2_fx_priority="0"', 'hypertile3D2_fx_priority="-1"', 1),
-         b"unsupported hypertile3D2 priority override"),
-        ("ht-bad-shadow", ht_default_text.replace('sld_render_enabled="1"',
+        )
+        if (omp_default_text == unscaled_text or omp_explicit_off == explicit_off_text
+                or omp_distribute_text == unscaled_text or omp_subdiv_text == unscaled_text
+                or omp_fallback_final == unscaled_text):
+            raise oracle.OracleError("missing synthetic obj_mesh_primitive_wf fixture anchor")
+        omp_captures = {}
+        for omp_tag, omp_xml in (
+            ("omp-default", omp_default_text),
+            ("omp-explicit-off", omp_explicit_off),
+            ("omp-distribute", omp_distribute_text),
+            ("omp-subdiv", omp_subdiv_text),
+            ("omp-fallback-final", omp_fallback_final),
+        ):
+            src = work / f"solid-{omp_tag}.flame"
+            src.write_text(omp_xml, encoding="utf-8")
+            exp = run(f"{omp_tag}-a", src)
+            if exp != run(f"{omp_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+                raise oracle.OracleError(f"{omp_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+            prefix = work / f"solid-{omp_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{omp_tag}: Rust solid raster or RGB differs from pinned Java")
+            omp_captures[omp_tag] = exp
+        if omp_captures["omp-default"] != omp_captures["omp-explicit-off"]:
+            raise oracle.OracleError("obj_mesh_primitive_wf omitted vs explicit OFF must match identically")
+        for left, right, reason in (
+            ("omp-default", "omp-distribute", "ball vs gear15 distributeFaces"),
+            ("omp-default", "omp-subdiv", "ball vs wedge subdiv=2+taubin"),
+            ("omp-default", "omp-fallback-final", "ball vs out-of-range fallback + final box"),
+        ):
+            if any(a == b for a, b in zip(omp_captures[left], omp_captures[right])):
+                raise oracle.OracleError(f"obj_mesh_primitive_wf {reason} must change raster and RGB")
+        omp_scene_budget_xml = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.35" obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive="0" '
+            'obj_mesh_primitive_wf_subdiv_level="4" obj_mesh_primitive_wf_subdiv_smooth_passes="0"',
+            1,
+        ).replace(
+            "</flame>",
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" obj_mesh_primitive_wf="1" '
+            'obj_mesh_primitive_wf_primitive="25" obj_mesh_primitive_wf_subdiv_level="2" '
+            'obj_mesh_primitive_wf_subdiv_smooth_passes="0" coefs="1 0 0 1 0 0" />\n</flame>',
+            1,
+        )
+        for tag, invalid, diagnostic in (
+            ("mandelbulb", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive="24"', 1),
+             b"unsupported obj_mesh_primitive_wf_primitive: mandelbulb"),
+            ("mandelbulb-round", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive="23.5"', 1),
+             b"unsupported obj_mesh_primitive_wf_primitive: mandelbulb"),
+            ("subdiv-budget", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive="25" obj_mesh_primitive_wf_subdiv_level="3"', 1),
+             b"unsupported obj_mesh_primitive_wf subdivided face budget"),
+            ("scene-budget", omp_scene_budget_xml,
+             b"unsupported scene obj_mesh_primitive_wf subdivided face budget"),
+            ("smooth-budget", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive="0" obj_mesh_primitive_wf_subdiv_level="4" obj_mesh_primitive_wf_subdiv_smooth_passes="24"', 1),
+             b"unsupported scene obj_mesh_primitive_wf smoothing budget"),
+            ("bad-ref", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive_reference="F"', 1),
+             b"invalid obj_mesh_primitive_wf_primitive_reference hex"),
+            ("nonempty-cmap", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_colormap_filename="612E706E67"', 1),
+             b"unsupported non-empty obj_mesh_primitive_wf_colormap_filename"),
+            ("nonempty-dmap", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_displ_map_filename="612E706E67"', 1),
+             b"unsupported non-empty obj_mesh_primitive_wf_displ_map_filename"),
+            ("recv-shadows", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_receive_only_shadows="1"', 1),
+             b"unsupported obj_mesh_primitive_wf_receive_only_shadows"),
+            ("prio", omp_explicit_off.replace('obj_mesh_primitive_wf_fx_priority="0"', 'obj_mesh_primitive_wf_fx_priority="1"', 1),
+             b"unsupported obj_mesh_primitive_wf priority override"),
+            ("bad-shadow", omp_default_text.replace('sld_render_enabled="1"',
+                                              'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("weighted", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'wfield_type="VALUE_NOISE" obj_mesh_primitive_wf="0.65"', 1),
+             b"obj_mesh_primitive_wf does not support weighting fields"),
+            ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" obj_mesh_primitive_wf_primitive="5"', 1),
+             b"obj_mesh_primitive_wf parameters require an obj_mesh_primitive_wf variation"),
+            ("unknown-param", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_bogus="1"', 1),
+             b"unsupported xform attribute: obj_mesh_primitive_wf_bogus"),
+        ):
+            source = work / f"solid-omp-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-omp-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"obj_mesh_primitive_wf must reject unsupported {tag} before writing output")
+        print("solid obj_mesh_primitive_wf: Rust matches Java across 5 positive controls "
+              "(default ball, explicit OFF, gear15 distributeFaces, wedge subdiv=2+taubin, out-of-range fallback+final box); "
+              "15 invalid/non-canonical controls rejected", flush=True)
+
+    def _solid_sec_20():
+        # parplot2d_wf (safe MathLib formula evaluator + 47 presets) in shadow-free solids.
+        pp_preset_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.35" parplot2d_wf="0.65" parplot2d_wf_preset_id="12" parplot2d_wf_use_preset="1" '
+            f'parplot2d_wf_xformula="{hex_str("legacy^ignored")}"',
+            1,
+        )
+        pp_explicit_off = explicit_off_text.replace(
+            'linear3D="1"',
+            'linear3D="0.35" parplot2d_wf="0.65" parplot2d_wf_fx_priority="0" '
+            'parplot2d_wf_preset_id="12" parplot2d_wf_direct_color="1" parplot2d_wf_color_mode="3" '
+            'parplot2d_wf_solid="1" parplot2d_wf_colormap_filename="" parplot2d_wf_displ_map_filename="" '
+            'parplot2d_wf_preset_id_reference="FF"',
+            1,
+        )
+        pp_custom_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.35" parplot2d_wf="0.65" parplot2d_wf_umin="-2.0" parplot2d_wf_umax="2.0" '
+            'parplot2d_wf_vmin="-3.141592653589793" parplot2d_wf_vmax="3.141592653589793" '
+            'parplot2d_wf_direct_color="1" parplot2d_wf_color_mode="1" parplot2d_wf_param_a="1.75" '
+            f'parplot2d_wf_xformula="{hex_str("u*cos(v)")}" '
+            f'parplot2d_wf_yformula="{hex_str("u*sin(v)")}" '
+            f'parplot2d_wf_zformula="{hex_str("exp(-u*u)*sin(param_a*pi*u) + pow(1.2, u)*0.1")}"',
+            1,
+        )
+        pp_solid0_final = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.35" parplot2d_wf="0.65" parplot2d_wf_preset_id="23" parplot2d_wf_solid="0" '
+            'parplot2d_wf_direct_color="1" parplot2d_wf_color_mode="2"',
+            1,
+        ).replace(
+            "</flame>",
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.6" linear3D_fx_priority="0" '
+            'parplot2d_wf="0.25" parplot2d_wf_preset_id="35" parplot2d_wf_param_a="3.0" '
+            'parplot2d_wf_direct_color="1" parplot2d_wf_color_mode="0" coefs="1 0 0 1 0 0" />\n</flame>',
+            1,
+        )
+        if (pp_preset_text == unscaled_text or pp_explicit_off == explicit_off_text
+                or pp_custom_text == unscaled_text or pp_solid0_final == unscaled_text):
+            raise oracle.OracleError("missing synthetic parplot2d_wf fixture anchor")
+        pp_captures = {}
+        for pp_tag, pp_xml in (
+            ("pp2d-preset", pp_preset_text),
+            ("pp2d-explicit-off", pp_explicit_off),
+            ("pp2d-custom-params", pp_custom_text),
+            ("pp2d-solid0-final", pp_solid0_final),
+        ):
+            src = work / f"solid-{pp_tag}.flame"
+            src.write_text(pp_xml, encoding="utf-8")
+            exp = run(f"{pp_tag}-a", src)
+            if exp != run(f"{pp_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+                raise oracle.OracleError(f"{pp_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+            prefix = work / f"solid-{pp_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{pp_tag}: Rust solid raster or RGB differs from pinned Java")
+            pp_captures[pp_tag] = exp
+        if pp_captures["pp2d-preset"] != pp_captures["pp2d-explicit-off"]:
+            raise oracle.OracleError("parplot2d_wf omitted vs explicit OFF must match identically")
+        for left, right, reason in (
+            ("pp2d-preset", "pp2d-custom-params", "preset 12 vs custom formula+param_a"),
+            ("pp2d-preset", "pp2d-solid0-final", "preset 12 vs solid=0 breather + final preset 35"),
+        ):
+            if any(a == b for a, b in zip(pp_captures[left], pp_captures[right])):
+                raise oracle.OracleError(f"parplot2d_wf {reason} must change raster and RGB")
+        pp_heavy_hex = hex_str("+".join(["sin(u)"] * 120))
+        pp_heavy_final = (
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" parplot2d_wf="1" '
+            'parplot2d_wf_umin="0" parplot2d_wf_umax="1" parplot2d_wf_vmin="0" parplot2d_wf_vmax="1" '
+            f'parplot2d_wf_xformula="{pp_heavy_hex}" parplot2d_wf_yformula="{pp_heavy_hex}" '
+            f'parplot2d_wf_zformula="{pp_heavy_hex}" coefs="1 0 0 1 0 0" />\n'
+        )
+        for tag, invalid, diagnostic in (
+            ("legacy-caret", pp_custom_text.replace(hex_str("u*cos(v)"), hex_str("sin(2*v)*(cos(u))^2"), 1),
+             b"unexpected trailing token in plot formula"),
+            ("inc-op", pp_custom_text.replace(hex_str("u*cos(v)"), hex_str("++u"), 1),
+             b"increment/decrement operators are not supported in plot formulas"),
+            ("unknown-fn", pp_custom_text.replace(hex_str("u*cos(v)"), hex_str("abs(u)"), 1),
+             b"unsupported plot formula function: abs"),
+            ("scene-ops", unscaled_text.replace("</flame>", pp_heavy_final * 3 + "</flame>", 1),
+             b"unsupported scene plot formula operation budget"),
+            ("missing-preset-bounds", unscaled_text.replace(
+                'linear3D="1"',
+                f'linear3D="0.35" parplot2d_wf="0.65" parplot2d_wf_xformula="{hex_str("u")}" '
+                f'parplot2d_wf_yformula="{hex_str("v")}" parplot2d_wf_zformula="{hex_str("0.0")}"', 1),
+             b"parplot2d_wf without preset_id requires explicit u/v bounds"),
+            ("missing-used-param", pp_custom_text.replace(' parplot2d_wf_param_a="1.75"', '', 1),
+             b"parplot2d_wf without preset_id requires explicit referenced params"),
+            ("bad-hex", pp_preset_text.replace(hex_str("legacy^ignored"), "F", 1),
+             b"invalid parplot2d_wf_xformula hex"),
+            ("nonempty-cmap", pp_preset_text.replace('parplot2d_wf="0.65"', 'parplot2d_wf="0.65" parplot2d_wf_colormap_filename="612E706E67"', 1),
+             b"unsupported non-empty parplot2d_wf_colormap_filename"),
+            ("nonempty-dmap", pp_preset_text.replace('parplot2d_wf="0.65"', 'parplot2d_wf="0.65" parplot2d_wf_displ_map_filename="612E706E67"', 1),
+             b"unsupported non-empty parplot2d_wf_displ_map_filename"),
+            ("prio", pp_explicit_off.replace('parplot2d_wf_fx_priority="0"', 'parplot2d_wf_fx_priority="1"', 1),
+             b"unsupported parplot2d_wf priority override"),
+            ("bad-shadow", pp_preset_text.replace('sld_render_enabled="1"',
                                             'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("ht-weighted", ht_default_text.replace('hypertile3D2="0.6"', 'wfield_type="VALUE_NOISE" hypertile3D2="0.6"', 1),
-         b"hypertile3D2 does not support weighting fields"),
-        ("ht-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" hypertile3D2_p="4"', 1),
-         b"hypertile3D2 parameters require a hypertile3D2 variation"),
-        ("ht-unknown-param", ht_default_text.replace('hypertile3D2="0.6"', 'hypertile3D2="0.6" hypertile3D2_bogus="1"', 1),
-         b"unsupported xform attribute: hypertile3D2_bogus"),
-        ("ht-non-finite", ht_default_text.replace('hypertile3D2="0.6"', 'hypertile3D2="0.6" hypertile3D2_q="NaN"', 1),
-         b"invalid hypertile3D2_q"),
-        ("ht-single-quoted", ht_default_text.replace('hypertile3D2="0.6"', "hypertile3D2='0.6'", 1),
-         b"hypertile3D2 requires canonical double-quoted attributes"),
-        ("ht-non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'linear3D="0.75" hypertile3D2="0.6"', 1),
-         b"hypertile3D2 requires a supported solid xform"),
-        ("pc-prio", ht_poincare_text.replace('poincare3D_fx_priority="0"', 'poincare3D_fx_priority="-1"', 1),
-         b"unsupported poincare3D priority override"),
-        ("pc-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" poincare3D_r="0.1"', 1),
-         b"poincare3D parameters require a poincare3D variation"),
-        ("pc-bad-shadow", ht_poincare_text.replace('sld_render_enabled="1"',
-                                             'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("ov-prio", ht_ovoid_text.replace('ovoid3d_fx_priority="0"', 'ovoid3d_fx_priority="1"', 1),
-         b"unsupported ovoid3d priority override"),
-        ("ov-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" ovoid3d_x="0.92"', 1),
-         b"ovoid3d parameters require an ovoid3d variation"),
-        ("ov-non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'linear3D="0.75" ovoid3d="0.2"', 1),
-         b"ovoid3d requires a supported solid xform"),
-        ("ta-prio", ht_taurus_text.replace('taurus_fx_priority="0"', 'taurus_fx_priority="1"', 1),
-         b"unsupported taurus priority override"),
-        ("ta-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" taurus_r="3.0"', 1),
-         b"taurus parameters require a taurus variation"),
-        ("ta-sole-zero", unscaled_text.replace('linear3D="1"', 'taurus="0" taurus_sor="0.4"', 1),
-         b"invalid xform weight, color or variation amounts"),
-        ("ta-non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'linear3D="0.75" taurus="0.05"', 1),
-         b"taurus requires a supported solid xform"),
-    ):
-        source = work / f"solid-ht-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-ht-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"hypertile3D2 cluster must reject unsupported {tag} before writing output")
-    print("solid hypertile3D2/poincare3D/ovoid3d/taurus: Rust matches Java across 15 positive controls "
-          "(default, explicit OFF, p/q<3 clamp, p/q fractional rounding, poincare3D, ovoid3d, taurus defaults/sor/zero-amount, final); "
-          "18 invalid/non-canonical controls rejected", flush=True)
-    # bubbleT3D (native priority 0, pure 3D) in shadow-free solids.
-    bt_default_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.5" bubbleT3D="0.7"',
-        1,
-    )
-    bt_explicit_off = explicit_off_text.replace(
-        'linear3D="1"',
-        'linear3D="0.5" bubbleT3D="0.7" bubbleT3D_fx_priority="0"',
-        1,
-    )
-    bt_stripes_sym = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.5" bubbleT3D="-0.512" bubbleT3D_fx_priority="0" bubbleT3D_number_of_stripes="4" '
-        'bubbleT3D_ratio_of_stripes="2.0" bubbleT3D_angle_of_hole="-5.08" bubbleT3D_exponent_z="-3.62" '
-        'bubbleT3D_symmetry_z="1" bubbleT3D_modus_blur="0"',
-        1,
-    )
-    bt_blur_ratio1 = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.5" bubbleT3D="0.7" bubbleT3D_number_of_stripes="6" bubbleT3D_ratio_of_stripes="1.0" '
-        'bubbleT3D_angle_of_hole="110.0" bubbleT3D_exponent_z="1.0" bubbleT3D_symmetry_z="0" bubbleT3D_modus_blur="1"',
-        1,
-    )
-    bt_blur_ratio_non1 = bt_blur_ratio1.replace('bubbleT3D_ratio_of_stripes="1.0"',
-                                                'bubbleT3D_ratio_of_stripes="0.6"', 1)
-    bt_blur_sym_hole = bt_blur_ratio_non1.replace('bubbleT3D_symmetry_z="0"',
-                                                  'bubbleT3D_symmetry_z="1"', 1)
-    bt_inv_hole_blur = bt_blur_ratio1.replace('bubbleT3D_angle_of_hole="110.0"',
-                                              'bubbleT3D_angle_of_hole="-110.0"', 1)
-    bt_inv_hole_mask = bt_inv_hole_blur.replace('bubbleT3D_modus_blur="1"',
-                                                'bubbleT3D_modus_blur="0"', 1)
-    bt_exp_gt2 = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.5" bubbleT3D="0.7" bubbleT3D_exponent_z="3.0" bubbleT3D_angle_of_hole="110.0"',
-        1,
-    )
-    bt_exp_eq2 = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.5" bubbleT3D="0.7" bubbleT3D_exponent_z="2.0" bubbleT3D_angle_of_hole="93.8570124176146"',
-        1,
-    )
-    bt_neg_stripes = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.5" bubbleT3D="0.7" bubbleT3D_number_of_stripes="-3"',
-        1,
-    )
-    bt_final_text = unscaled_text.replace(
-        "</flame>",
-        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.7" linear3D_fx_priority="0" '
-        'bubbleT3D="0.35" bubbleT3D_number_of_stripes="3" bubbleT3D_ratio_of_stripes="1.4" '
-        'bubbleT3D_angle_of_hole="110.0" bubbleT3D_exponent_z="1.0" bubbleT3D_symmetry_z="1" '
-        'bubbleT3D_modus_blur="1" coefs="1 0 0 1 0 0" />\n</flame>',
-        1,
-    )
-    if (bt_default_text == unscaled_text or bt_explicit_off == explicit_off_text
-            or bt_stripes_sym == unscaled_text or bt_blur_ratio1 == unscaled_text
-            or bt_blur_ratio_non1 == bt_blur_ratio1 or bt_blur_sym_hole == bt_blur_ratio_non1
-            or bt_inv_hole_blur == bt_blur_ratio1 or bt_inv_hole_mask == bt_inv_hole_blur
-            or bt_exp_gt2 == unscaled_text or bt_exp_eq2 == unscaled_text
-            or bt_neg_stripes == unscaled_text or bt_final_text == unscaled_text):
-        raise oracle.OracleError("missing synthetic bubbleT3D fixture anchor")
-    bt_captures = {}
-    for bt_tag, bt_xml in (
-        ("bt-default", bt_default_text),
-        ("bt-explicit-off", bt_explicit_off),
-        ("bt-stripes-sym", bt_stripes_sym),
-        ("bt-blur-ratio1", bt_blur_ratio1),
-        ("bt-blur-ratio-non1", bt_blur_ratio_non1),
-        ("bt-blur-sym-hole", bt_blur_sym_hole),
-        ("bt-inv-hole-blur", bt_inv_hole_blur),
-        ("bt-inv-hole-mask", bt_inv_hole_mask),
-        ("bt-exp-gt2", bt_exp_gt2),
-        ("bt-exp-eq2", bt_exp_eq2),
-        ("bt-neg-stripes", bt_neg_stripes),
-        ("bt-final", bt_final_text),
-    ):
-        src = work / f"solid-{bt_tag}.flame"
-        src.write_text(bt_xml, encoding="utf-8")
-        exp = run(f"{bt_tag}-a", src)
-        if exp != run(f"{bt_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
-            raise oracle.OracleError(f"{bt_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
-        prefix = work / f"solid-{bt_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{bt_tag}: Rust solid raster or RGB differs from pinned Java")
-        bt_captures[bt_tag] = exp
-    if bt_captures["bt-default"] != bt_captures["bt-explicit-off"]:
-        raise oracle.OracleError("bubbleT3D omitted vs explicit OFF must match identically")
-    if bt_captures["bt-default"] != bt_captures["bt-neg-stripes"]:
-        raise oracle.OracleError("bubbleT3D negative number_of_stripes must clamp to 0")
-    for left, right, reason in (
-        ("bt-default", "bt-stripes-sym", "stripes+sym+neg-exp vs default"),
-        ("bt-blur-ratio1", "bt-blur-ratio-non1", "modus_blur ratio=1 vs ratio=0.6"),
-        ("bt-blur-ratio-non1", "bt-blur-sym-hole", "symmetry_z=0 vs symmetry_z=1"),
-        ("bt-blur-ratio1", "bt-inv-hole-blur", "positive vs negative angle_of_hole"),
-        ("bt-inv-hole-blur", "bt-inv-hole-mask", "inv_hole modus_blur=1 vs modus_blur=0"),
-        ("bt-default", "bt-exp-gt2", "exponent_z=3.0 vs default"),
-        ("bt-default", "bt-exp-eq2", "exponent_z=2.0 vs default"),
-    ):
-        if any(a == b for a, b in zip(bt_captures[left], bt_captures[right])):
-            raise oracle.OracleError(f"bubbleT3D {reason} must change raster and RGB")
-    for tag, invalid, diagnostic in (
-        ("prio", bt_explicit_off.replace('bubbleT3D_fx_priority="0"', 'bubbleT3D_fx_priority="1"', 1),
-         b"unsupported bubbleT3D priority override"),
-        ("bad-shadow", bt_default_text.replace('sld_render_enabled="1"',
-                                         'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("weighted", bt_default_text.replace('bubbleT3D="0.7"', 'wfield_type="VALUE_NOISE" bubbleT3D="0.7"', 1),
-         b"bubbleT3D does not support weighting fields"),
-        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" bubbleT3D_exponent_z="2.0"', 1),
-         b"bubbleT3D parameters require a bubbleT3D variation"),
-        ("alt-exponentZ", bt_default_text.replace('bubbleT3D="0.7"', 'bubbleT3D="0.7" exponentZ="2.0"', 1),
-         b"unsupported xform attribute: exponentZ"),
-        ("alt-symmetryZ", bt_default_text.replace('bubbleT3D="0.7"', 'bubbleT3D="0.7" _symmetryZ="1"', 1),
-         b"unsupported xform attribute: _symmetryZ"),
-        ("alt-modusBlur", bt_default_text.replace('bubbleT3D="0.7"', 'bubbleT3D="0.7" _modusBlur="1"', 1),
-         b"unsupported xform attribute: _modusBlur"),
-        ("stripes-cap", bt_default_text.replace('bubbleT3D="0.7"', 'bubbleT3D="0.7" bubbleT3D_number_of_stripes="257"', 1),
-         b"unsupported bubbleT3D_number_of_stripes"),
-        ("non-finite", bt_default_text.replace('bubbleT3D="0.7"', 'bubbleT3D="0.7" bubbleT3D_exponent_z="NaN"', 1),
-         b"invalid bubbleT3D_exponent_z"),
-        ("single-quoted", bt_default_text.replace('bubbleT3D="0.7"', "bubbleT3D='0.7'", 1),
-         b"bubbleT3D requires canonical double-quoted attributes"),
-        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'linear3D="0.75" bubbleT3D="0.7"', 1),
-         b"bubbleT3D requires a supported solid xform"),
-    ):
-        source = work / f"solid-bt-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-bt-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"bubbleT3D must reject unsupported {tag} before writing output")
-    print("solid bubbleT3D: Rust matches Java across 12 positive controls "
-          "(default, explicit OFF, stripes+sym, blur ratio=1/non-1/sym/inv-hole/inv-mask, exp=2/3, neg-stripes clamp, final); "
-          "11 invalid/non-canonical controls rejected", flush=True)
-    # brownian_js (native priority 0, VARTYPE_2D simulation with deterministic explicit nonzero seed) in shadow-free solids.
-    br_default_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.4" brownian_js="0.6" brownian_js_seed="644"',
-        1,
-    )
-    br_explicit_off = explicit_off_text.replace(
-        'linear3D="1"',
-        'linear3D="0.4" brownian_js="0.6" brownian_js_fx_priority="0" brownian_js_seed="644"',
-        1,
-    )
-    br_corpus_params = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.4" brownian_js="0.6" brownian_js_fx_priority="0" brownian_js_level="5" '
-        'brownian_js_variation="15.192000000000004" brownian_js_seed="644" '
-        'brownian_js_line_thickness="0.5" brownian_js_show_lines="1.0" '
-        'brownian_js_show_points="0.0" brownian_js_point_thickness="3.0"',
-        1,
-    )
-    br_reordered = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.4" brownian_js="0.6" brownian_js_seed="644" brownian_js_point_thickness="3.0" '
-        'brownian_js_variation="15.192000000000004" brownian_js_level="5" '
-        'brownian_js_show_points="0.0" brownian_js_show_lines="1.0" brownian_js_line_thickness="0.5"',
-        1,
-    )
-    br_points_only = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.4" brownian_js="0.6" brownian_js_level="5" brownian_js_seed="644" '
-        'brownian_js_show_lines="0.0" brownian_js_show_points="1.0" brownian_js_point_thickness="4.0"',
-        1,
-    )
-    br_points_zero_thick = br_points_only.replace('brownian_js_point_thickness="4.0"',
-                                                  'brownian_js_point_thickness="0.0"', 1)
-    br_mixed_neg_seed = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.4" brownian_js="0.6" brownian_js_level="5" brownian_js_seed="-42" '
-        'brownian_js_line_thickness="0.0" brownian_js_show_lines="0.6" '
-        'brownian_js_show_points="0.4" brownian_js_point_thickness="2.5"',
-        1,
-    )
-    br_level_clamp0 = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.4" brownian_js="0.6" brownian_js_level="0" brownian_js_seed="644"',
-        1,
-    )
-    br_level_clamp1 = br_level_clamp0.replace('brownian_js_level="0"', 'brownian_js_level="1"', 1)
-    br_final_text = unscaled_text.replace(
-        "</flame>",
-        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.6" linear3D_fx_priority="0" '
-        'brownian_js="0.35" brownian_js_level="4" brownian_js_variation="4.5" brownian_js_seed="77" '
-        'coefs="1 0 0 1 0 0" />\n</flame>',
-        1,
-    )
-    if (br_default_text == unscaled_text or br_explicit_off == explicit_off_text
-            or br_corpus_params == unscaled_text or br_reordered == unscaled_text
-            or br_points_only == unscaled_text or br_points_zero_thick == br_points_only
-            or br_mixed_neg_seed == unscaled_text or br_level_clamp0 == unscaled_text
-            or br_level_clamp1 == br_level_clamp0 or br_final_text == unscaled_text):
-        raise oracle.OracleError("missing synthetic brownian_js fixture anchor")
-    br_captures = {}
-    for br_tag, br_xml in (
-        ("br-default", br_default_text),
-        ("br-explicit-off", br_explicit_off),
-        ("br-corpus-params", br_corpus_params),
-        ("br-reordered", br_reordered),
-        ("br-points-only", br_points_only),
-        ("br-points-zero-thick", br_points_zero_thick),
-        ("br-mixed-neg-seed", br_mixed_neg_seed),
-        ("br-level-clamp0", br_level_clamp0),
-        ("br-level-clamp1", br_level_clamp1),
-        ("br-final", br_final_text),
-    ):
-        src = work / f"solid-{br_tag}.flame"
-        src.write_text(br_xml, encoding="utf-8")
-        exp = run(f"{br_tag}-a", src)
-        if exp != run(f"{br_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
-            raise oracle.OracleError(f"{br_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
-        prefix = work / f"solid-{br_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{br_tag}: Rust solid raster or RGB differs from pinned Java")
-        br_captures[br_tag] = exp
-    if br_captures["br-default"] != br_captures["br-explicit-off"]:
-        raise oracle.OracleError("brownian_js omitted vs explicit OFF must match identically")
-    if br_captures["br-corpus-params"] != br_captures["br-reordered"]:
-        raise oracle.OracleError("brownian_js XML attribute order must match makeCopy paramNames replay")
-    if br_captures["br-level-clamp0"] != br_captures["br-level-clamp1"]:
-        raise oracle.OracleError("brownian_js level < 1 must clamp to 1")
-    for left, right, reason in (
-        ("br-default", "br-corpus-params", "level=5 variation=15.192 vs defaults"),
-        ("br-corpus-params", "br-points-only", "points-only vs lines-only"),
-        ("br-points-only", "br-points-zero-thick", "point_thickness=0 vs 4"),
-        ("br-corpus-params", "br-mixed-neg-seed", "mixed line/dot + negative seed vs lines-only"),
-    ):
-        if any(a == b for a, b in zip(br_captures[left], br_captures[right])):
-            raise oracle.OracleError(f"brownian_js {reason} must change raster and RGB")
-    br_budget_xform = (
-        '  <xform weight="0.5" color="0" symmetry="0" brownian_js="0.5" '
-        'brownian_js_level="15" brownian_js_seed="644" coefs="1 0 0 1 0 0" />\n'
-    )
-    br_budget_xml = unscaled_text.replace("  <xform", br_budget_xform * 3 + "  <xform", 1)
-    br_budget_final_xml = unscaled_text.replace(
-        "  <xform", br_budget_xform * 2 + "  <xform", 1
-    ).replace(
-        "</flame>",
-        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" brownian_js="0.5" '
-        'brownian_js_level="1" brownian_js_seed="644" coefs="1 0 0 1 0 0" />\n</flame>',
-        1,
-    )
-    for tag, invalid, diagnostic in (
-        ("missing-seed", unscaled_text.replace('linear3D="1"', 'linear3D="0.4" brownian_js="0.6"', 1),
-         b"brownian_js requires an explicit nonzero brownian_js_seed"),
-        ("zero-seed", br_default_text.replace('brownian_js_seed="644"', 'brownian_js_seed="0"', 1),
-         b"brownian_js requires an explicit nonzero brownian_js_seed"),
-        ("trunc-zero-seed", br_default_text.replace('brownian_js_seed="644"', 'brownian_js_seed="0.9"', 1),
-         b"brownian_js requires an explicit nonzero brownian_js_seed"),
-        ("prio", br_explicit_off.replace('brownian_js_fx_priority="0"', 'brownian_js_fx_priority="1"', 1),
-         b"unsupported brownian_js priority override"),
-        ("bad-shadow", br_default_text.replace('sld_render_enabled="1"',
-                                         'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("weighted", br_default_text.replace('brownian_js="0.6"', 'wfield_type="VALUE_NOISE" brownian_js="0.6"', 1),
-         b"brownian_js does not support weighting fields"),
-        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" brownian_js_seed="644"', 1),
-         b"brownian_js parameters require a brownian_js variation"),
-        ("unknown-param", br_default_text.replace('brownian_js="0.6"', 'brownian_js="0.6" brownian_js_bogus="1"', 1),
-         b"unsupported xform attribute: brownian_js_bogus"),
-        ("non-finite", br_default_text.replace('brownian_js="0.6"', 'brownian_js="0.6" brownian_js_variation="NaN"', 1),
-         b"invalid brownian_js_variation"),
-        ("single-quoted", br_default_text.replace('brownian_js="0.6"', "brownian_js='0.6'", 1),
-         b"brownian_js requires canonical double-quoted attributes"),
-        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'linear3D="0.75" brownian_js="0.6" brownian_js_seed="644"', 1),
-         b"brownian_js requires a supported solid xform"),
-        ("segment-budget", br_budget_xml,
-         b"unsupported scene brownian_js segment budget"),
-        ("segment-budget-final", br_budget_final_xml,
-         b"unsupported scene brownian_js segment budget"),
-    ):
-        source = work / f"solid-br-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-br-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"brownian_js must reject unsupported {tag} before writing output")
-    print("solid brownian_js: Rust matches Java across 10 positive controls "
-          "(default, explicit OFF, corpus params, reordered attrs, points-only, point-thickness=0, mixed+neg-seed, level<1 clamp, final); "
-          "13 invalid/non-canonical controls rejected", flush=True)
-    # obj_mesh_wf (default cube when obj_filename is omitted or empty, native priority 0, VARTYPE_BASE_SHAPE) in shadow-free solids.
-    om_default_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.35" obj_mesh_wf="0.65"',
-        1,
-    )
-    om_explicit_off = explicit_off_text.replace(
-        'linear3D="1"',
-        'linear3D="0.35" obj_mesh_wf="0.65" obj_mesh_wf_fx_priority="0" obj_mesh_wf_obj_filename="" '
-        'obj_mesh_wf_subdiv_level="2" obj_mesh_wf_subdiv_smooth_passes="12" '
-        'obj_mesh_wf_subdiv_smooth_lambda="0.42" obj_mesh_wf_subdiv_smooth_mu="-0.45" '
-        'obj_mesh_wf_colormap_filename="" obj_mesh_wf_displ_map_filename="" '
-        'obj_mesh_wf_receive_only_shadows="0"',
-        1,
-    )
-    om_scaled_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.35" obj_mesh_wf="0.65" obj_mesh_wf_scale_x="1.4" obj_mesh_wf_scale_y="0.7" '
-        'obj_mesh_wf_scale_z="1.2" obj_mesh_wf_offset_x="0.2" obj_mesh_wf_offset_y="-0.15" obj_mesh_wf_offset_z="0.1"',
-        1,
-    )
-    om_final_text = unscaled_text.replace(
-        "</flame>",
-        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.6" linear3D_fx_priority="0" '
-        'obj_mesh_wf="0.35" obj_mesh_wf_scale_x="0.8" obj_mesh_wf_scale_y="0.8" obj_mesh_wf_scale_z="0.8" '
-        'coefs="1 0 0 1 0 0" />\n</flame>',
-        1,
-    )
-    if (om_default_text == unscaled_text or om_explicit_off == explicit_off_text
-            or om_scaled_text == unscaled_text or om_final_text == unscaled_text):
-        raise oracle.OracleError("missing synthetic obj_mesh_wf fixture anchor")
-    om_captures = {}
-    for om_tag, om_xml in (
-        ("om-default", om_default_text),
-        ("om-explicit-off", om_explicit_off),
-        ("om-scaled", om_scaled_text),
-        ("om-final", om_final_text),
-    ):
-        src = work / f"solid-{om_tag}.flame"
-        src.write_text(om_xml, encoding="utf-8")
-        exp = run(f"{om_tag}-a", src)
-        if exp != run(f"{om_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
-            raise oracle.OracleError(f"{om_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
-        prefix = work / f"solid-{om_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{om_tag}: Rust solid raster or RGB differs from pinned Java")
-        om_captures[om_tag] = exp
-    if om_captures["om-default"] != om_captures["om-explicit-off"]:
-        raise oracle.OracleError("obj_mesh_wf omitted vs explicit empty filename + subdiv must match default cube identically")
-    if any(a == b for a, b in zip(om_captures["om-default"], om_captures["om-scaled"])):
-        raise oracle.OracleError("obj_mesh_wf scale/offset must change raster and RGB")
-    for tag, invalid, diagnostic in (
-        ("nonempty-obj", om_default_text.replace('obj_mesh_wf="0.65"', 'obj_mesh_wf="0.65" obj_mesh_wf_obj_filename="612E6F626A"', 1),
-         b"unsupported non-empty obj_mesh_wf_obj_filename"),
-        ("nonempty-cmap", om_default_text.replace('obj_mesh_wf="0.65"', 'obj_mesh_wf="0.65" obj_mesh_wf_colormap_filename="612E706E67"', 1),
-         b"unsupported non-empty obj_mesh_wf_colormap_filename"),
-        ("nonempty-dmap", om_default_text.replace('obj_mesh_wf="0.65"', 'obj_mesh_wf="0.65" obj_mesh_wf_displ_map_filename="612E706E67"', 1),
-         b"unsupported non-empty obj_mesh_wf_displ_map_filename"),
-        ("recv-shadows", om_default_text.replace('obj_mesh_wf="0.65"', 'obj_mesh_wf="0.65" obj_mesh_wf_receive_only_shadows="1"', 1),
-         b"unsupported obj_mesh_wf_receive_only_shadows"),
-        ("prio", om_explicit_off.replace('obj_mesh_wf_fx_priority="0"', 'obj_mesh_wf_fx_priority="1"', 1),
-         b"unsupported obj_mesh_wf priority override"),
-        ("bad-shadow", om_default_text.replace('sld_render_enabled="1"',
-                                         'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("weighted", om_default_text.replace('obj_mesh_wf="0.65"', 'wfield_type="VALUE_NOISE" obj_mesh_wf="0.65"', 1),
-         b"obj_mesh_wf does not support weighting fields"),
-        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" obj_mesh_wf_scale_x="1.2"', 1),
-         b"obj_mesh_wf parameters require an obj_mesh_wf variation"),
-        ("unknown-param", om_default_text.replace('obj_mesh_wf="0.65"', 'obj_mesh_wf="0.65" obj_mesh_wf_bogus="1"', 1),
-         b"unsupported xform attribute: obj_mesh_wf_bogus"),
-        ("non-finite", om_default_text.replace('obj_mesh_wf="0.65"', 'obj_mesh_wf="0.65" obj_mesh_wf_scale_x="NaN"', 1),
-         b"invalid obj_mesh_wf_scale_x"),
-        ("single-quoted", om_default_text.replace('obj_mesh_wf="0.65"', "obj_mesh_wf='0.65'", 1),
-         b"obj_mesh_wf requires canonical double-quoted attributes"),
-        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'linear3D="0.75" obj_mesh_wf="0.65"', 1),
-         b"obj_mesh_wf requires a supported solid xform"),
-    ):
-        source = work / f"solid-om-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-om-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"obj_mesh_wf must reject unsupported {tag} before writing output")
-    print("solid obj_mesh_wf: Rust matches Java across 4 positive controls "
-          "(default cube, explicit OFF+empty filename+subdiv ignored, scale/offset, final); "
-          "12 invalid/non-canonical controls rejected", flush=True)
-    # obj_mesh_primitive_wf (25 non-mandelbulb bundled primitives, distributeFaces, interpolate+taubinSmooth) in shadow-free solids.
-    omp_default_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.35" obj_mesh_primitive_wf="0.65"',
-        1,
-    )
-    omp_explicit_off = explicit_off_text.replace(
-        'linear3D="1"',
-        'linear3D="0.35" obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_fx_priority="0" '
-        'obj_mesh_primitive_wf_primitive="0" obj_mesh_primitive_wf_subdiv_level="0" '
-        'obj_mesh_primitive_wf_colormap_filename="" obj_mesh_primitive_wf_displ_map_filename="" '
-        'obj_mesh_primitive_wf_primitive_reference="3030" obj_mesh_primitive_wf_receive_only_shadows="0"',
-        1,
-    )
-    omp_distribute_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.35" obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive="6" '
-        'obj_mesh_primitive_wf_subdiv_level="0"',
-        1,
-    )
-    omp_subdiv_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.35" obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive="11" '
-        'obj_mesh_primitive_wf_subdiv_level="2" obj_mesh_primitive_wf_subdiv_smooth_passes="12" '
-        'obj_mesh_primitive_wf_subdiv_smooth_lambda="0.42" obj_mesh_primitive_wf_subdiv_smooth_mu="-0.45" '
-        'obj_mesh_primitive_wf_scale_x="1.2" obj_mesh_primitive_wf_scale_y="0.8" obj_mesh_primitive_wf_offset_z="0.1"',
-        1,
-    )
-    omp_fallback_final = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.35" obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive="1e20"',
-        1,
-    ).replace(
-        "</flame>",
-        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.6" linear3D_fx_priority="0" '
-        'obj_mesh_primitive_wf="0.35" obj_mesh_primitive_wf_primitive="5" coefs="1 0 0 1 0 0" />\n</flame>',
-        1,
-    )
-    if (omp_default_text == unscaled_text or omp_explicit_off == explicit_off_text
-            or omp_distribute_text == unscaled_text or omp_subdiv_text == unscaled_text
-            or omp_fallback_final == unscaled_text):
-        raise oracle.OracleError("missing synthetic obj_mesh_primitive_wf fixture anchor")
-    omp_captures = {}
-    for omp_tag, omp_xml in (
-        ("omp-default", omp_default_text),
-        ("omp-explicit-off", omp_explicit_off),
-        ("omp-distribute", omp_distribute_text),
-        ("omp-subdiv", omp_subdiv_text),
-        ("omp-fallback-final", omp_fallback_final),
-    ):
-        src = work / f"solid-{omp_tag}.flame"
-        src.write_text(omp_xml, encoding="utf-8")
-        exp = run(f"{omp_tag}-a", src)
-        if exp != run(f"{omp_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
-            raise oracle.OracleError(f"{omp_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
-        prefix = work / f"solid-{omp_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{omp_tag}: Rust solid raster or RGB differs from pinned Java")
-        omp_captures[omp_tag] = exp
-    if omp_captures["omp-default"] != omp_captures["omp-explicit-off"]:
-        raise oracle.OracleError("obj_mesh_primitive_wf omitted vs explicit OFF must match identically")
-    for left, right, reason in (
-        ("omp-default", "omp-distribute", "ball vs gear15 distributeFaces"),
-        ("omp-default", "omp-subdiv", "ball vs wedge subdiv=2+taubin"),
-        ("omp-default", "omp-fallback-final", "ball vs out-of-range fallback + final box"),
-    ):
-        if any(a == b for a, b in zip(omp_captures[left], omp_captures[right])):
-            raise oracle.OracleError(f"obj_mesh_primitive_wf {reason} must change raster and RGB")
-    omp_scene_budget_xml = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.35" obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive="0" '
-        'obj_mesh_primitive_wf_subdiv_level="4" obj_mesh_primitive_wf_subdiv_smooth_passes="0"',
-        1,
-    ).replace(
-        "</flame>",
-        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" obj_mesh_primitive_wf="1" '
-        'obj_mesh_primitive_wf_primitive="25" obj_mesh_primitive_wf_subdiv_level="2" '
-        'obj_mesh_primitive_wf_subdiv_smooth_passes="0" coefs="1 0 0 1 0 0" />\n</flame>',
-        1,
-    )
-    for tag, invalid, diagnostic in (
-        ("mandelbulb", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive="24"', 1),
-         b"unsupported obj_mesh_primitive_wf_primitive: mandelbulb"),
-        ("mandelbulb-round", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive="23.5"', 1),
-         b"unsupported obj_mesh_primitive_wf_primitive: mandelbulb"),
-        ("subdiv-budget", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive="25" obj_mesh_primitive_wf_subdiv_level="3"', 1),
-         b"unsupported obj_mesh_primitive_wf subdivided face budget"),
-        ("scene-budget", omp_scene_budget_xml,
-         b"unsupported scene obj_mesh_primitive_wf subdivided face budget"),
-        ("smooth-budget", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive="0" obj_mesh_primitive_wf_subdiv_level="4" obj_mesh_primitive_wf_subdiv_smooth_passes="24"', 1),
-         b"unsupported scene obj_mesh_primitive_wf smoothing budget"),
-        ("bad-ref", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_primitive_reference="F"', 1),
-         b"invalid obj_mesh_primitive_wf_primitive_reference hex"),
-        ("nonempty-cmap", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_colormap_filename="612E706E67"', 1),
-         b"unsupported non-empty obj_mesh_primitive_wf_colormap_filename"),
-        ("nonempty-dmap", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_displ_map_filename="612E706E67"', 1),
-         b"unsupported non-empty obj_mesh_primitive_wf_displ_map_filename"),
-        ("recv-shadows", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_receive_only_shadows="1"', 1),
-         b"unsupported obj_mesh_primitive_wf_receive_only_shadows"),
-        ("prio", omp_explicit_off.replace('obj_mesh_primitive_wf_fx_priority="0"', 'obj_mesh_primitive_wf_fx_priority="1"', 1),
-         b"unsupported obj_mesh_primitive_wf priority override"),
-        ("bad-shadow", omp_default_text.replace('sld_render_enabled="1"',
-                                          'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("weighted", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'wfield_type="VALUE_NOISE" obj_mesh_primitive_wf="0.65"', 1),
-         b"obj_mesh_primitive_wf does not support weighting fields"),
-        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" obj_mesh_primitive_wf_primitive="5"', 1),
-         b"obj_mesh_primitive_wf parameters require an obj_mesh_primitive_wf variation"),
-        ("unknown-param", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_bogus="1"', 1),
-         b"unsupported xform attribute: obj_mesh_primitive_wf_bogus"),
-        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'linear3D="0.75" obj_mesh_primitive_wf="0.65"', 1),
-         b"obj_mesh_primitive_wf requires a supported solid xform"),
-    ):
-        source = work / f"solid-omp-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-omp-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"obj_mesh_primitive_wf must reject unsupported {tag} before writing output")
-    print("solid obj_mesh_primitive_wf: Rust matches Java across 5 positive controls "
-          "(default ball, explicit OFF, gear15 distributeFaces, wedge subdiv=2+taubin, out-of-range fallback+final box); "
-          "15 invalid/non-canonical controls rejected", flush=True)
-    # parplot2d_wf (safe MathLib formula evaluator + 47 presets) in shadow-free solids.
-    def hex_str(s):
-        return s.encode("utf-8").hex().upper()
-    pp_preset_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.35" parplot2d_wf="0.65" parplot2d_wf_preset_id="12" parplot2d_wf_use_preset="1" '
-        f'parplot2d_wf_xformula="{hex_str("legacy^ignored")}"',
-        1,
-    )
-    pp_explicit_off = explicit_off_text.replace(
-        'linear3D="1"',
-        'linear3D="0.35" parplot2d_wf="0.65" parplot2d_wf_fx_priority="0" '
-        'parplot2d_wf_preset_id="12" parplot2d_wf_direct_color="1" parplot2d_wf_color_mode="3" '
-        'parplot2d_wf_solid="1" parplot2d_wf_colormap_filename="" parplot2d_wf_displ_map_filename="" '
-        'parplot2d_wf_preset_id_reference="FF"',
-        1,
-    )
-    pp_custom_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.35" parplot2d_wf="0.65" parplot2d_wf_umin="-2.0" parplot2d_wf_umax="2.0" '
-        'parplot2d_wf_vmin="-3.141592653589793" parplot2d_wf_vmax="3.141592653589793" '
-        'parplot2d_wf_direct_color="1" parplot2d_wf_color_mode="1" parplot2d_wf_param_a="1.75" '
-        f'parplot2d_wf_xformula="{hex_str("u*cos(v)")}" '
-        f'parplot2d_wf_yformula="{hex_str("u*sin(v)")}" '
-        f'parplot2d_wf_zformula="{hex_str("exp(-u*u)*sin(param_a*pi*u) + pow(1.2, u)*0.1")}"',
-        1,
-    )
-    pp_solid0_final = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.35" parplot2d_wf="0.65" parplot2d_wf_preset_id="23" parplot2d_wf_solid="0" '
-        'parplot2d_wf_direct_color="1" parplot2d_wf_color_mode="2"',
-        1,
-    ).replace(
-        "</flame>",
-        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.6" linear3D_fx_priority="0" '
-        'parplot2d_wf="0.25" parplot2d_wf_preset_id="35" parplot2d_wf_param_a="3.0" '
-        'parplot2d_wf_direct_color="1" parplot2d_wf_color_mode="0" coefs="1 0 0 1 0 0" />\n</flame>',
-        1,
-    )
-    if (pp_preset_text == unscaled_text or pp_explicit_off == explicit_off_text
-            or pp_custom_text == unscaled_text or pp_solid0_final == unscaled_text):
-        raise oracle.OracleError("missing synthetic parplot2d_wf fixture anchor")
-    pp_captures = {}
-    for pp_tag, pp_xml in (
-        ("pp2d-preset", pp_preset_text),
-        ("pp2d-explicit-off", pp_explicit_off),
-        ("pp2d-custom-params", pp_custom_text),
-        ("pp2d-solid0-final", pp_solid0_final),
-    ):
-        src = work / f"solid-{pp_tag}.flame"
-        src.write_text(pp_xml, encoding="utf-8")
-        exp = run(f"{pp_tag}-a", src)
-        if exp != run(f"{pp_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
-            raise oracle.OracleError(f"{pp_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
-        prefix = work / f"solid-{pp_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{pp_tag}: Rust solid raster or RGB differs from pinned Java")
-        pp_captures[pp_tag] = exp
-    if pp_captures["pp2d-preset"] != pp_captures["pp2d-explicit-off"]:
-        raise oracle.OracleError("parplot2d_wf omitted vs explicit OFF must match identically")
-    for left, right, reason in (
-        ("pp2d-preset", "pp2d-custom-params", "preset 12 vs custom formula+param_a"),
-        ("pp2d-preset", "pp2d-solid0-final", "preset 12 vs solid=0 breather + final preset 35"),
-    ):
-        if any(a == b for a, b in zip(pp_captures[left], pp_captures[right])):
-            raise oracle.OracleError(f"parplot2d_wf {reason} must change raster and RGB")
-    pp_heavy_hex = hex_str("+".join(["sin(u)"] * 120))
-    pp_heavy_final = (
-        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" parplot2d_wf="1" '
-        'parplot2d_wf_umin="0" parplot2d_wf_umax="1" parplot2d_wf_vmin="0" parplot2d_wf_vmax="1" '
-        f'parplot2d_wf_xformula="{pp_heavy_hex}" parplot2d_wf_yformula="{pp_heavy_hex}" '
-        f'parplot2d_wf_zformula="{pp_heavy_hex}" coefs="1 0 0 1 0 0" />\n'
-    )
-    for tag, invalid, diagnostic in (
-        ("legacy-caret", pp_custom_text.replace(hex_str("u*cos(v)"), hex_str("sin(2*v)*(cos(u))^2"), 1),
-         b"unexpected trailing token in plot formula"),
-        ("inc-op", pp_custom_text.replace(hex_str("u*cos(v)"), hex_str("++u"), 1),
-         b"increment/decrement operators are not supported in plot formulas"),
-        ("unknown-fn", pp_custom_text.replace(hex_str("u*cos(v)"), hex_str("abs(u)"), 1),
-         b"unsupported plot formula function: abs"),
-        ("scene-ops", unscaled_text.replace("</flame>", pp_heavy_final * 3 + "</flame>", 1),
-         b"unsupported scene plot formula operation budget"),
-        ("missing-preset-bounds", unscaled_text.replace(
+             b"unsupported solid shadow type"),
+            ("weighted", pp_preset_text.replace('parplot2d_wf="0.65"', 'wfield_type="VALUE_NOISE" parplot2d_wf="0.65"', 1),
+             b"parplot2d_wf does not support weighting fields"),
+            ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" parplot2d_wf_preset_id="12"', 1),
+             b"parplot2d_wf parameters require a parplot2d_wf variation"),
+        ):
+            source = work / f"solid-pp2d-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-pp2d-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"parplot2d_wf must reject unsupported {tag} before writing output")
+        print("solid parplot2d_wf: Rust matches Java across 4 positive controls "
+              "(preset 12+legacy override, explicit OFF, custom formula+param_a+pow, solid=0 breather+final preset 35); "
+              "14 invalid/non-canonical controls rejected", flush=True)
+
+    def _solid_sec_21():
+        # polarplot3d_wf (10 presets, spherical + cylindrical) and yplot3d_wf (7 presets) in shadow-free solids.
+        polar_sph_text = unscaled_text.replace(
             'linear3D="1"',
-            f'linear3D="0.35" parplot2d_wf="0.65" parplot2d_wf_xformula="{hex_str("u")}" '
-            f'parplot2d_wf_yformula="{hex_str("v")}" parplot2d_wf_zformula="{hex_str("0.0")}"', 1),
-         b"parplot2d_wf without preset_id requires explicit u/v bounds"),
-        ("missing-used-param", pp_custom_text.replace(' parplot2d_wf_param_a="1.75"', '', 1),
-         b"parplot2d_wf without preset_id requires explicit referenced params"),
-        ("bad-hex", pp_preset_text.replace(hex_str("legacy^ignored"), "F", 1),
-         b"invalid parplot2d_wf_xformula hex"),
-        ("nonempty-cmap", pp_preset_text.replace('parplot2d_wf="0.65"', 'parplot2d_wf="0.65" parplot2d_wf_colormap_filename="612E706E67"', 1),
-         b"unsupported non-empty parplot2d_wf_colormap_filename"),
-        ("nonempty-dmap", pp_preset_text.replace('parplot2d_wf="0.65"', 'parplot2d_wf="0.65" parplot2d_wf_displ_map_filename="612E706E67"', 1),
-         b"unsupported non-empty parplot2d_wf_displ_map_filename"),
-        ("prio", pp_explicit_off.replace('parplot2d_wf_fx_priority="0"', 'parplot2d_wf_fx_priority="1"', 1),
-         b"unsupported parplot2d_wf priority override"),
-        ("bad-shadow", pp_preset_text.replace('sld_render_enabled="1"',
-                                        'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("weighted", pp_preset_text.replace('parplot2d_wf="0.65"', 'wfield_type="VALUE_NOISE" parplot2d_wf="0.65"', 1),
-         b"parplot2d_wf does not support weighting fields"),
-        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" parplot2d_wf_preset_id="12"', 1),
-         b"parplot2d_wf parameters require a parplot2d_wf variation"),
-        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'linear3D="0.75" parplot2d_wf="0.65" parplot2d_wf_preset_id="12"', 1),
-         b"parplot2d_wf requires a supported solid xform"),
-    ):
-        source = work / f"solid-pp2d-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-pp2d-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"parplot2d_wf must reject unsupported {tag} before writing output")
-    print("solid parplot2d_wf: Rust matches Java across 4 positive controls "
-          "(preset 12+legacy override, explicit OFF, custom formula+param_a+pow, solid=0 breather+final preset 35); "
-          "14 invalid/non-canonical controls rejected", flush=True)
-    # polarplot3d_wf (10 presets, spherical + cylindrical) and yplot3d_wf (7 presets) in shadow-free solids.
-    polar_sph_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.35" polarplot3d_wf="0.65" polarplot3d_wf_preset_id="9" polarplot3d_wf_color_mode="4"',
-        1,
-    )
-    polar_cyl_off = explicit_off_text.replace(
-        'linear3D="1"',
-        'linear3D="0.35" polarplot3d_wf="0.65" polarplot3d_wf_fx_priority="0" '
-        'polarplot3d_wf_preset_id="6" polarplot3d_wf_cylindrical="1" polarplot3d_wf_color_mode="3" '
-        'polarplot3d_wf_rmin="-2.0" polarplot3d_wf_rmax="2.0" '
-        'polarplot3d_wf_colormap_filename="" polarplot3d_wf_displ_map_filename=""',
-        1,
-    )
-    yplot_preset_off = explicit_off_text.replace(
-        'linear3D="1"',
-        'linear3D="0.35" yplot3d_wf="0.65" yplot3d_wf_fx_priority="0" '
-        'yplot3d_wf_preset_id="3" yplot3d_wf_color_mode="4" yplot3d_wf_preset_id_reference="FF" '
-        'yplot3d_wf_colormap_filename="" yplot3d_wf_displ_map_filename=""',
-        1,
-    )
-    yplot_custom_final = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.35" yplot3d_wf="0.65" yplot3d_wf_xmin="-3.0" yplot3d_wf_xmax="2.0" '
-        'yplot3d_wf_ymin="-4.0" yplot3d_wf_ymax="4.0" yplot3d_wf_zmin="-2.0" yplot3d_wf_zmax="2.0" '
-        f'yplot3d_wf_direct_color="1" yplot3d_wf_color_mode="2" yplot3d_wf_formula="{hex_str("sin(z+7)*sin(x*5)")}"',
-        1,
-    ).replace(
-        "</flame>",
-        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.6" linear3D_fx_priority="0" '
-        'polarplot3d_wf="0.25" polarplot3d_wf_preset_id="7" polarplot3d_wf_param_a="1.4" '
-        'coefs="1 0 0 1 0 0" />\n</flame>',
-        1,
-    )
-    if (polar_sph_text == unscaled_text or polar_cyl_off == explicit_off_text
-            or yplot_preset_off == explicit_off_text or yplot_custom_final == unscaled_text):
-        raise oracle.OracleError("missing synthetic polarplot3d_wf/yplot3d_wf fixture anchor")
-    py_captures = {}
-    for py_tag, py_xml in (
-        ("polar-sph", polar_sph_text),
-        ("polar-cyl-off", polar_cyl_off),
-        ("yplot-preset-off", yplot_preset_off),
-        ("yplot-custom-final", yplot_custom_final),
-    ):
-        src = work / f"solid-{py_tag}.flame"
-        src.write_text(py_xml, encoding="utf-8")
-        exp = run(f"{py_tag}-a", src)
-        if exp != run(f"{py_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
-            raise oracle.OracleError(f"{py_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
-        prefix = work / f"solid-{py_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{py_tag}: Rust solid raster or RGB differs from pinned Java")
-        py_captures[py_tag] = exp
-    for left, right, reason in (
-        ("polar-sph", "polar-cyl-off", "polar spherical vs cylindrical"),
-        ("yplot-preset-off", "yplot-custom-final", "yplot preset 3 vs custom + final polar"),
-    ):
-        if any(a == b for a, b in zip(py_captures[left], py_captures[right])):
-            raise oracle.OracleError(f"polarplot3d_wf/yplot3d_wf {reason} must change raster and RGB")
-    for tag, invalid, diagnostic in (
-        ("polar-missing-cyl", unscaled_text.replace(
+            'linear3D="0.35" polarplot3d_wf="0.65" polarplot3d_wf_preset_id="9" polarplot3d_wf_color_mode="4"',
+            1,
+        )
+        polar_cyl_off = explicit_off_text.replace(
             'linear3D="1"',
-            f'linear3D="0.35" polarplot3d_wf="0.65" polarplot3d_wf_tmin="-1" polarplot3d_wf_tmax="1" '
-            f'polarplot3d_wf_umin="-1" polarplot3d_wf_umax="1" polarplot3d_wf_formula="{hex_str("t+u")}"', 1),
-         b"polarplot3d_wf without preset_id requires explicit bounds and cylindrical"),
-        ("polar-cmap", polar_sph_text.replace('polarplot3d_wf="0.65"', 'polarplot3d_wf="0.65" polarplot3d_wf_colormap_filename="612E706E67"', 1),
-         b"unsupported non-empty polarplot3d_wf_colormap_filename"),
-        ("polar-prio", polar_cyl_off.replace('polarplot3d_wf_fx_priority="0"', 'polarplot3d_wf_fx_priority="1"', 1),
-         b"unsupported polarplot3d_wf priority override"),
-        ("polar-bad-shadow", polar_sph_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("polar-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" polarplot3d_wf_preset_id="6"', 1),
-         b"polarplot3d_wf parameters require a polarplot3d_wf variation"),
-        ("yplot-missing-bounds", unscaled_text.replace(
+            'linear3D="0.35" polarplot3d_wf="0.65" polarplot3d_wf_fx_priority="0" '
+            'polarplot3d_wf_preset_id="6" polarplot3d_wf_cylindrical="1" polarplot3d_wf_color_mode="3" '
+            'polarplot3d_wf_rmin="-2.0" polarplot3d_wf_rmax="2.0" '
+            'polarplot3d_wf_colormap_filename="" polarplot3d_wf_displ_map_filename=""',
+            1,
+        )
+        yplot_preset_off = explicit_off_text.replace(
             'linear3D="1"',
-            f'linear3D="0.35" yplot3d_wf="0.65" yplot3d_wf_formula="{hex_str("x+z")}"', 1),
-         b"yplot3d_wf without preset_id requires explicit x/y bounds"),
-        ("yplot-dmap", yplot_preset_off.replace('yplot3d_wf_displ_map_filename=""', 'yplot3d_wf_displ_map_filename="612E706E67"', 1),
-         b"unsupported non-empty yplot3d_wf_displ_map_filename"),
-        ("yplot-prio", yplot_preset_off.replace('yplot3d_wf_fx_priority="0"', 'yplot3d_wf_fx_priority="1"', 1),
-         b"unsupported yplot3d_wf priority override"),
-        ("yplot-weighted", yplot_preset_off.replace('yplot3d_wf="0.65"', 'wfield_type="VALUE_NOISE" yplot3d_wf="0.65"', 1),
-         b"yplot3d_wf does not support weighting fields"),
-        ("yplot-non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'linear3D="0.75" yplot3d_wf="0.65" yplot3d_wf_preset_id="3"', 1),
-         b"yplot3d_wf requires a supported solid xform"),
-    ):
-        source = work / f"solid-py-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-py-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"polarplot3d_wf/yplot3d_wf must reject unsupported {tag} before writing output")
-    print("solid polarplot3d_wf/yplot3d_wf: Rust matches Java across 4 positive controls "
-          "(polar spherical, polar cylindrical OFF, yplot preset OFF, yplot custom+final polar); "
-          "10 invalid/non-canonical controls rejected", flush=True)
-    # waves2b (normal |pw| >= 1e-4, priority 0 and enforced post priority 1) in shadow-free solids.
-    w2b_default_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.35" waves2b="0.65"',
-        1,
-    )
-    w2b_explicit_off = explicit_off_text.replace(
-        'linear3D="1"',
-        'linear3D="0.35" waves2b="0.65" waves2b_fx_priority="0" waves2b_freqx="1.5" waves2b_freqy="2.5" '
-        'waves2b_pwx="1.0" waves2b_pwy="1.5" waves2b_scalex="2.0" waves2b_scaleinfx="1.0" '
-        'waves2b_scaley="0.75" waves2b_scaleinfy="1.5" waves2b_unity="1.0" waves2b_jacok="0.25" '
-        'waves2b_description="FF"',
-        1,
-    )
-    w2b_post_text = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.7" waves2b="0.35" waves2b_fx_priority="1" waves2b_pwx="1.0" waves2b_pwy="1.0" '
-        'waves2b_freqx="2.0" waves2b_freqy="1.5" waves2b_unity="1.0"',
-        1,
-    )
-    w2b_final_custom = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.4" waves2b="0.6" waves2b_pwx="1.25" waves2b_pwy="-0.75" waves2b_unity="10.5"',
-        1,
-    ).replace(
-        "</flame>",
-        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.5" linear3D_fx_priority="0" '
-        'waves2b="0.4" waves2b_fx_priority="0" waves2b_pwx="1.0" waves2b_pwy="1.0" '
-        'coefs="1 0 0 1 0 0" />\n</flame>',
-        1,
-    )
-    if (w2b_default_text == unscaled_text or w2b_explicit_off == explicit_off_text
-            or w2b_post_text == unscaled_text or w2b_final_custom == unscaled_text
-            or "<finalxform " not in w2b_final_custom):
-        raise oracle.OracleError("missing synthetic waves2b fixture anchor")
-    w2b_captures = {}
-    for w2b_tag, w2b_xml in (
-        ("w2b-default", w2b_default_text),
-        ("w2b-explicit-off", w2b_explicit_off),
-        ("w2b-post", w2b_post_text),
-        ("w2b-final-custom", w2b_final_custom),
-    ):
-        src = work / f"solid-{w2b_tag}.flame"
-        src.write_text(w2b_xml, encoding="utf-8")
-        exp = run(f"{w2b_tag}-a", src)
-        if exp != run(f"{w2b_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
-            raise oracle.OracleError(f"{w2b_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
-        prefix = work / f"solid-{w2b_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{w2b_tag}: Rust solid raster or RGB differs from pinned Java")
-        w2b_captures[w2b_tag] = exp
-    if w2b_captures["w2b-default"] != w2b_captures["w2b-explicit-off"]:
-        raise oracle.OracleError("waves2b omitted vs explicit OFF must match identically")
-    for left, right, reason in (
-        ("w2b-default", "w2b-post", "normal vs enforced post priority 1"),
-        ("w2b-default", "w2b-final-custom", "default vs custom negative pwy + final"),
-    ):
-        if any(a == b for a, b in zip(w2b_captures[left], w2b_captures[right])):
-            raise oracle.OracleError(f"waves2b {reason} must change raster and RGB")
-    for tag, invalid, diagnostic in (
-        ("jacobi-x", w2b_default_text.replace('waves2b="0.65"', 'waves2b="0.65" waves2b_pwx="0"', 1),
-         b"waves2b jacobi/bessel branches (|pw| < 1e-4) are unsupported"),
-        ("bessel-x", w2b_default_text.replace('waves2b="0.65"', 'waves2b="0.65" waves2b_pwx="-1e-5"', 1),
-         b"waves2b jacobi/bessel branches (|pw| < 1e-4) are unsupported"),
-        ("jacobi-y", w2b_default_text.replace('waves2b="0.65"', 'waves2b="0.65" waves2b_pwy="5e-5"', 1),
-         b"waves2b jacobi/bessel branches (|pw| < 1e-4) are unsupported"),
-        ("bessel-y", w2b_default_text.replace('waves2b="0.65"', 'waves2b="0.65" waves2b_pwy="-5e-5"', 1),
-         b"waves2b jacobi/bessel branches (|pw| < 1e-4) are unsupported"),
-        ("bad-desc", w2b_explicit_off.replace('waves2b_description="FF"', 'waves2b_description="F"', 1),
-         b"invalid waves2b_description hex"),
-        ("bad-prio", w2b_explicit_off.replace('waves2b_fx_priority="0"', 'waves2b_fx_priority="-1"', 1),
-         b"unsupported waves2b priority override"),
-        ("bad-shadow", w2b_default_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("weighted", w2b_default_text.replace('waves2b="0.65"', 'wfield_type="VALUE_NOISE" waves2b="0.65"', 1),
-         b"waves2b does not support weighting fields"),
-        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" waves2b_freqx="2"', 1),
-         b"waves2b parameters require a waves2b variation"),
-        ("unknown-param", w2b_default_text.replace('waves2b="0.65"', 'waves2b="0.65" waves2b_bogus="1"', 1),
-         b"unsupported xform attribute: waves2b_bogus"),
-        ("non-canonical", w2b_default_text.replace('waves2b="0.65"', "waves2b='0.65'", 1),
-         b"waves2b requires canonical double-quoted attributes"),
-        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'linear3D="0.75" waves2b="0.65"', 1),
-         b"waves2b requires a supported solid xform"),
-    ):
-        source = work / f"solid-w2b-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-w2b-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"waves2b must reject unsupported {tag} before writing output")
-    print("solid waves2b: Rust matches Java across 4 positive controls "
-          "(default, explicit OFF, enforced post priority 1, custom negative pwy+final); "
-          "12 invalid/non-canonical controls rejected", flush=True)
-    # Small shadow-free solid variation batch: ztranslate, pre_blur3D, waves2_3D (prio 0 & 1),
-    # spherical3D_wf, waves3_wf, post_curl3D.
-    sb_default_text = unscaled_text.replace(
-        'linear3D="1"',
-        'pre_blur3D="0.12" linear3D="0.5" spherical3D_wf="0.45" ztranslate="0.25"',
-        1,
-    )
-    sb_explicit_off = explicit_off_text.replace(
-        'linear3D="1"',
-        'pre_blur3D="0.12" pre_blur3D_fx_priority="-1" linear3D="0.5" '
-        'spherical3D_wf="0.45" spherical3D_wf_fx_priority="0" spherical3D_wf_invert="0" '
-        'spherical3D_wf_exponent="2.0" ztranslate="0.25" ztranslate_fx_priority="0"',
-        1,
-    )
-    sb_waves3_postcurl = unscaled_text.replace(
-        'preserve_z="1"',
-        'preserve_z="0"',
-        1,
-    ).replace(
-        'linear3D="1"',
-        'linear3D="0.35" waves3_wf="0.65" waves3_wf_fx_priority="0" waves3_wf_scalex="0.4" '
-        'waves3_wf_scaley="-0.3" waves3_wf_freqx="2.2" waves3_wf_freqy="-1.8" '
-        'waves3_wf_use_cos_x="2" waves3_wf_use_cos_y="0.6" waves3_wf_dampx="0.25" waves3_wf_dampy="-0.15" '
-        'post_curl3D="0.6" post_curl3D_fx_priority="1" post_curl3D_cx="0.2" post_curl3D_cy="-0.35" post_curl3D_cz="0.45"',
-        1,
-    ).replace(
-        "</flame>",
-        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.5" linear3D_fx_priority="0" '
-        'waves3_wf="0.35" waves3_wf_fx_priority="0" post_curl3D="0.4" post_curl3D_fx_priority="1" '
-        'post_curl3D_cz="-0.5" coefs="1 0 0 1 0 0" />\n</flame>',
-        1,
-    )
-    sb_waves23d_sph_inv = unscaled_text.replace(
-        'linear3D="1"',
-        'spherical3D_wf="0.55" spherical3D_wf_invert="-1.6" spherical3D_wf_exponent="3.0" '
-        'waves2_3D="0.45" waves2_3D_fx_priority="0" waves2_3D_freq="2.8" waves2_3D_scale="0.75"',
-        1,
-    ).replace(
-        'bubble="0.25"',
-        'bubble="0.25" waves2_3D="0.35" waves2_3D_fx_priority="1" waves2_3D_freq="3.4" waves2_3D_scale="0.8" '
-        'post_curl3D="0.45" post_curl3D_fx_priority="1" post_curl3D_cz="-0.35"',
-        1,
-    )
-    sb_single_ztrans = unscaled_text.replace('linear3D="1"', 'linear3D="0.5" ztranslate="0.25"', 1)
-    if (sb_default_text == unscaled_text or sb_explicit_off == explicit_off_text
-            or sb_waves3_postcurl == unscaled_text or 'preserve_z="0"' not in sb_waves3_postcurl
-            or "<finalxform " not in sb_waves3_postcurl
-            or sb_waves23d_sph_inv == unscaled_text or sb_waves23d_sph_inv.count("waves2_3D=") != 2
-            or sb_single_ztrans == unscaled_text):
-        raise oracle.OracleError("missing synthetic small-batch fixture anchor")
-    sb_captures = {}
-    for sb_tag, sb_xml in (
-        ("sb-default", sb_default_text),
-        ("sb-explicit-off", sb_explicit_off),
-        ("sb-waves3-postcurl", sb_waves3_postcurl),
-        ("sb-waves23d-sph-inv", sb_waves23d_sph_inv),
-    ):
-        src = work / f"solid-{sb_tag}.flame"
-        src.write_text(sb_xml, encoding="utf-8")
-        exp = run(f"{sb_tag}-a", src)
-        if exp != run(f"{sb_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
-            raise oracle.OracleError(f"{sb_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
-        prefix = work / f"solid-{sb_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{sb_tag}: Rust solid raster or RGB differs from pinned Java")
-        sb_captures[sb_tag] = exp
-    if sb_captures["sb-default"] != sb_captures["sb-explicit-off"]:
-        raise oracle.OracleError("small-batch omitted vs explicit OFF must match identically")
-    for left, right, reason in (
-        ("sb-default", "sb-waves3-postcurl", "pre_blur3D+ztranslate+spherical3D_wf vs waves3_wf+post_curl3D"),
-        ("sb-default", "sb-waves23d-sph-inv", "default vs inverted spherical3D_wf + waves2_3D prio 0/1"),
-    ):
-        if any(a == b for a, b in zip(sb_captures[left], sb_captures[right])):
-            raise oracle.OracleError(f"small-batch {reason} must change raster and RGB")
-    for tag, invalid, diagnostic in (
-        ("preblur3d-prio", sb_explicit_off.replace('pre_blur3D_fx_priority="-1"', 'pre_blur3D_fx_priority="0"', 1),
-         b"unsupported pre_blur3D priority override"),
-        ("postcurl3d-prio", sb_waves3_postcurl.replace('post_curl3D_fx_priority="1"', 'post_curl3D_fx_priority="0"', 1),
-         b"unsupported post_curl3D priority override"),
-        ("waves23d-prio", sb_waves23d_sph_inv.replace('waves2_3D_fx_priority="0"', 'waves2_3D_fx_priority="-1"', 1),
-         b"unsupported waves2_3D priority override"),
-        ("ztranslate-prio", sb_explicit_off.replace('ztranslate_fx_priority="0"', 'ztranslate_fx_priority="1"', 1),
-         b"unsupported ztranslate priority override"),
-        ("spherical3dwf-prio", sb_explicit_off.replace('spherical3D_wf_fx_priority="0"', 'spherical3D_wf_fx_priority="1"', 1),
-         b"unsupported spherical3D_wf priority override"),
-        ("waves3wf-prio", sb_waves3_postcurl.replace('waves3_wf_fx_priority="0"', 'waves3_wf_fx_priority="1"', 1),
-         b"unsupported waves3_wf priority override"),
-        ("bad-shadow", sb_single_ztrans.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("weighted", sb_waves3_postcurl.replace('waves3_wf="0.65"', 'wfield_type="VALUE_NOISE" waves3_wf="0.65"', 1),
-         b"waves3_wf does not support weighting fields"),
-        ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" post_curl3D_cz="0.5"', 1),
-         b"post_curl3D parameters require a post_curl3D variation"),
-        ("unknown-param", sb_waves23d_sph_inv.replace('waves2_3D="0.45"', 'waves2_3D="0.45" waves2_3D_bogus="1"', 1),
-         b"unsupported xform attribute: waves2_3D_bogus"),
-        ("non-canonical", sb_single_ztrans.replace('ztranslate="0.25"', "ztranslate='0.25'", 1),
-         b"ztranslate requires canonical double-quoted attributes"),
-        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'linear3D="0.75" ztranslate="0.25"', 1),
-         b"ztranslate requires a supported solid xform"),
-    ):
-        source = work / f"solid-sb-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-sb-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"small-batch must reject unsupported {tag} before writing output")
-    print("solid small-batch (ztranslate, pre_blur3D, waves2_3D, spherical3D_wf, waves3_wf, post_curl3D): "
-          "Rust matches Java across 4 positive controls; 12 invalid/non-canonical controls rejected", flush=True)
-    # subflame_wf (inline hex recursive sub-flames, CM_OFF / CM_DIRECT, scale/angle/offset/colorscale_z)
-    # in shadow-free solids.
-    sf_pal = "000000" * 256
-    sf_leaf_xml = (
-        '<flame name="sf-leaf" version="JWildfire 9.20" size="64 64" center="0 0" scale="20" '
-        'preserve_z="1" oversample="1" filter="0.4" quality="1" background="0 0 0" '
-        'brightness="4" gamma="4" gamma_threshold="0.01">\n'
-        '  <xform weight="0.6" color="0.2" symmetry="0.2" opacity="0.7" linear3D="0.55" obj_mesh_wf="0.45" '
-        'coefs="0.8 -0.2 0.2 0.8 0.1 -0.1" />\n'
-        '  <xform weight="0.4" color="0.8" symmetry="-0.2" linear3D="0.7" spherical3D="0.3" '
-        'coefs="0.6 0.1 -0.1 0.6 -0.15 0.15" />\n'
-        '  <finalxform weight="0.0" color="0.9" symmetry="0.0" linear3D="0.85" coefs="1 0 0 1 0.05 -0.05" />\n'
-        f'  <palette count="256" format="RGB">{sf_pal}</palette>\n'
-        '</flame>'
-    )
-    sf_leaf_hex = sf_leaf_xml.encode("utf-8").hex().upper()
-    sf_mid_xml = (
-        '<flame name="sf-mid" version="JWildfire 9.20" size="64 64" center="0 0" scale="20" '
-        'new_linear="1" oversample="1" filter="0.4" quality="1" background="0 0 0" '
-        'brightness="4" gamma="4" gamma_threshold="0.01">\n'
-        f'  <xform weight="0.7" color="0.3" symmetry="0.1" subflame_wf="1.0" subflame_wf_scale="0.75" '
-        f'subflame_wf_angle="25.0" subflame_wf_offset_x="0.1" subflame_wf_offset_y="-0.15" '
-        f'subflame_wf_offset_z="0.05" subflame_wf_colorscale_z="0.25" subflame_wf_color_mode="0" '
-        f'subflame_wf_flame="{sf_leaf_hex}" coefs="1 0 0 1 0 0" />\n'
-        '  <xform weight="0.3" color="0.7" symmetry="0.0" linear3D="0.65" coefs="0.7 0.1 -0.1 0.7 0.0 0.1" />\n'
-        f'  <palette count="256" format="RGB">{sf_pal}</palette>\n'
-        '</flame>'
-    )
-    sf_mid_hex = sf_mid_xml.encode("utf-8").hex().upper()
-    sf_default_text = unscaled_text.replace(
-        'linear3D="1"',
-        f'subflame_wf="1.0" subflame_wf_flame="{sf_leaf_hex}"',
-        1,
-    )
-    sf_explicit_off = explicit_off_text.replace(
-        'linear3D="1"',
-        f'subflame_wf="1.0" subflame_wf_fx_priority="0" subflame_wf_scale="1.0" subflame_wf_angle="0.0" '
-        f'subflame_wf_offset_x="0.0" subflame_wf_offset_y="0.0" subflame_wf_offset_z="0.0" '
-        f'subflame_wf_colorscale_z="0.0" subflame_wf_color_mode="-1" subflame_wf_flame_is_sequence="0" '
-        f'subflame_wf_flame_sequence_start="1" subflame_wf_flame_sequence_end="0" '
-        f'subflame_wf_flame_sequence_repeat="1" subflame_wf_flame_sequence_digits="4" '
-        f'subflame_wf_flame="{sf_leaf_hex}" subflame_wf_flame_filename=""',
-        1,
-    )
-    sf_direct_transform = unscaled_text.replace(
-        'linear3D="1"',
-        f'subflame_wf="2.0" subflame_wf_fx_priority="0" subflame_wf_scale="0.85" subflame_wf_angle="35.0" '
-        f'subflame_wf_offset_x="0.2" subflame_wf_offset_y="-0.15" subflame_wf_offset_z="0.1" '
-        f'subflame_wf_colorscale_z="0.45" subflame_wf_color_mode="0" subflame_wf_flame="{sf_leaf_hex}"',
-        1,
-    ).replace(
-        "</flame>",
-        f'  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.5" linear3D_fx_priority="0" '
-        f'subflame_wf="1.0" subflame_wf_fx_priority="0" subflame_wf_scale="0.5" subflame_wf_color_mode="0" '
-        f'subflame_wf_flame="{sf_leaf_hex}" coefs="1 0 0 1 0 0" />\n</flame>',
-        1,
-    )
-    sf_nested_text = unscaled_text.replace(
-        'linear3D="1"',
-        f'subflame_wf="1.0" subflame_wf_fx_priority="0" subflame_wf_scale="0.9" subflame_wf_angle="-20.0" '
-        f'subflame_wf_color_mode="0" subflame_wf_flame="{sf_mid_hex}"',
-        1,
-    )
-    if (sf_default_text == unscaled_text or sf_explicit_off == explicit_off_text
-            or sf_direct_transform == unscaled_text or "<finalxform " not in sf_direct_transform
-            or sf_nested_text == unscaled_text):
-        raise oracle.OracleError("missing synthetic subflame_wf fixture anchor")
-    sf_captures = {}
-    for sf_tag, sf_xml in (
-        ("sf-default", sf_default_text),
-        ("sf-explicit-off", sf_explicit_off),
-        ("sf-direct-transform", sf_direct_transform),
-        ("sf-nested", sf_nested_text),
-    ):
-        src = work / f"solid-{sf_tag}.flame"
-        src.write_text(sf_xml, encoding="utf-8")
-        exp = run(f"{sf_tag}-a", src)
-        if exp != run(f"{sf_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
-            raise oracle.OracleError(f"{sf_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
-        prefix = work / f"solid-{sf_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{sf_tag}: Rust solid raster or RGB differs from pinned Java")
-        sf_captures[sf_tag] = exp
-    if sf_captures["sf-default"] != sf_captures["sf-explicit-off"]:
-        raise oracle.OracleError("subflame_wf omitted vs explicit OFF must match identically")
-    for left, right, reason in (
-        ("sf-default", "sf-direct-transform", "default CM_OFF vs transformed CM_DIRECT + final subflame"),
-        ("sf-default", "sf-nested", "single-level vs depth-2 nested subflame"),
-    ):
-        if any(a == b for a, b in zip(sf_captures[left], sf_captures[right])):
-            raise oracle.OracleError(f"subflame_wf {reason} must change raster and RGB")
-    for tag, invalid, diagnostic in (
-        ("missing-flame", unscaled_text.replace('linear3D="1"', 'subflame_wf="1.0"', 1),
-         b"subflame_wf requires non-empty inline subflame_wf_flame XML"),
-        ("empty-flame", sf_default_text.replace(f'subflame_wf_flame="{sf_leaf_hex}"', 'subflame_wf_flame=""', 1),
-         b"subflame_wf requires non-empty inline subflame_wf_flame XML"),
-        ("bad-flame-hex", sf_default_text.replace(f'subflame_wf_flame="{sf_leaf_hex}"', 'subflame_wf_flame="ABC"', 1),
-         b"invalid subflame_wf_flame hex"),
-        ("non-empty-filename", sf_explicit_off.replace('subflame_wf_flame_filename=""', 'subflame_wf_flame_filename="612E666C616D65"', 1),
-         b"unsupported non-empty subflame_wf_flame_filename"),
-        ("bad-filename-hex", sf_explicit_off.replace('subflame_wf_flame_filename=""', 'subflame_wf_flame_filename="F"', 1),
-         b"invalid subflame_wf_flame_filename hex"),
-        ("seq-mode", sf_explicit_off.replace('subflame_wf_flame_is_sequence="0"', 'subflame_wf_flame_is_sequence="1"', 1),
-         b"unsupported subflame_wf_flame_is_sequence mode"),
-        ("color-mode-flame", sf_explicit_off.replace('subflame_wf_color_mode="-1"', 'subflame_wf_color_mode="-2"', 1),
-         b"unsupported subflame_wf_color_mode: -2"),
-        ("color-mode-red", sf_explicit_off.replace('subflame_wf_color_mode="-1"', 'subflame_wf_color_mode="1"', 1),
-         b"unsupported subflame_wf_color_mode: 1"),
-        ("bad-prio", sf_explicit_off.replace('subflame_wf_fx_priority="0"', 'subflame_wf_fx_priority="1"', 1),
-         b"unsupported subflame_wf priority override"),
-        ("bad-shadow", sf_default_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("weighted", sf_default_text.replace('subflame_wf="1.0"', 'wfield_type="VALUE_NOISE" subflame_wf="1.0"', 1),
-         b"subflame_wf does not support weighting fields"),
-        ("non-canonical", sf_default_text.replace('subflame_wf="1.0"', "subflame_wf='1.0'", 1),
-         b"subflame_wf requires canonical double-quoted attributes"),
-        ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', f'linear3D="0.75" subflame_wf="1.0" subflame_wf_flame="{sf_leaf_hex}"', 1),
-         b"subflame_wf requires a supported solid xform"),
-    ):
-        source = work / f"solid-sf-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-sf-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"subflame_wf must reject unsupported {tag} before writing output")
-    print("solid subflame_wf: Rust matches Java across 4 positive controls "
-          "(default, explicit OFF, transformed CM_DIRECT+final, depth-2 nested); "
-          "13 invalid/non-canonical controls rejected", flush=True)
-    # mod_* color-effect no-op in solid renders + enforced post-priority overrides
-    # (waves2, mobius, linear3D, blob3D, hypertile3D2, splits at fx_priority="1").
-    mod_solid_text = unscaled_text.replace(
-        'linear3D="1"',
-        'mod_gamma="0.65" mod_gamma_speed="-0.3" mod_contrast="-0.4" mod_contrast_speed="0.2" '
-        'mod_saturation="0.5" mod_saturation_speed="-0.25" mod_hue="0.3" mod_hue_speed="-0.15" linear3D="1"',
-        1,
-    )
-    post_prio_a = unscaled_text.replace(
-        'linear3D="1"',
-        'linear3D="0.7" waves2="0.45" waves2_fx_priority="1" waves2_scalex="0.25" waves2_scaley="-0.2" '
-        'waves2_freqx="2.2" waves2_freqy="1.8" mobius="0.35" mobius_fx_priority="1" '
-        'mobius_re_a="1.1" mobius_im_a="-0.2" mobius_re_b="0.15" mobius_im_b="0.1" '
-        'mobius_re_c="-0.1" mobius_im_c="0.2" mobius_re_d="0.9" mobius_im_d="-0.05"',
-        1,
-    )
-    post_prio_b = explicit_off_text.replace(
-        'linear3D="1"',
-        'spherical3D="0.8" linear3D="0.4" linear3D_fx_priority="1" blob3D="0.35" blob3D_fx_priority="1" '
-        'blob3D_low="0.2" blob3D_high="1.2" blob3D_waves="4.0" hypertile3D2="0.3" '
-        'hypertile3D2_fx_priority="1" hypertile3D2_p="3" hypertile3D2_q="7" splits="0.25" '
-        'splits_fx_priority="1" splits_x="0.2" splits_y="-0.15" splits_lshear="0.1" '
-        'splits_rshear="-0.1" splits_ushear="0.08" splits_dshear="-0.08"',
-        1,
-    )
-    if mod_solid_text == unscaled_text or post_prio_a == unscaled_text or post_prio_b == explicit_off_text:
-        raise oracle.OracleError("missing synthetic mod_gamma/post-priority fixture anchor")
-    for mp_tag, mp_xml, expect_same_as_baseline in (
-        ("mod-effects", mod_solid_text, True),
-        ("post-prio-a", post_prio_a, False),
-        ("post-prio-b", post_prio_b, False),
-    ):
-        src = work / f"solid-{mp_tag}.flame"
-        src.write_text(mp_xml, encoding="utf-8")
-        exp = run(f"{mp_tag}-a", src)
-        if exp != run(f"{mp_tag}-b", src):
-            raise oracle.OracleError(f"{mp_tag}: must repeat across JVMs")
-        if expect_same_as_baseline:
-            if exp != native_off:
-                raise oracle.OracleError(f"{mp_tag}: solid render must ignore mod_* color effects")
-        elif any(a == b for a, b in zip(exp, native_off)):
-            raise oracle.OracleError(f"{mp_tag}: post-priority overrides must change raster and RGB")
-        prefix = work / f"solid-{mp_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{mp_tag}: Rust solid raster or RGB differs from pinned Java")
-    for tag, invalid, diagnostic in (
-        ("mod-bad-shadow", mod_solid_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("mod-non-canonical", mod_solid_text.replace('mod_gamma="0.65"', "mod_gamma='0.65'", 1),
-         b"mod_gamma requires canonical double-quoted attributes"),
-        ("mod-ordinary", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'mod_gamma="0.5" linear3D="0.75"', 1),
-         b"unsupported non-default mod_gamma"),
-        ("post-waves2-bad-shadow", post_prio_a.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("post-waves2-weighted", post_prio_a.replace('waves2="0.45"', 'wfield_type="VALUE_NOISE" waves2="0.45"', 1),
-         b"post waves2 does not support weighting fields"),
-        ("post-waves2-non-canonical", post_prio_a.replace('waves2_fx_priority="1"', "waves2_fx_priority='1'", 1),
-         b"post waves2 requires canonical double-quoted attributes"),
-        ("post-waves2-bad-prio", post_prio_a.replace('waves2_fx_priority="1"', 'waves2_fx_priority="-1"', 1),
-         b"unsupported waves2 priority override"),
-        ("post-mobius-bad-prio", post_prio_a.replace('mobius_fx_priority="1"', 'mobius_fx_priority="2"', 1),
-         b"unsupported mobius priority override"),
-        ("post-linear3D-ordinary", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'linear3D="0.75" linear3D_fx_priority="1"', 1),
-         b"post linear3D requires a supported solid xform"),
-    ):
-        source = work / f"solid-mp-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-mp-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"mod/post-prio must reject unsupported {tag} before writing output")
-    print("solid mod_* + post-priority (waves2, mobius, linear3D, blob3D, hypertile3D2, splits): "
-          "Rust matches Java across 3 positive controls; 9 invalid/non-canonical controls rejected", flush=True)
-    # OFF-shadow active camera DOF (legacy + new BUBBLE/RECT/CLOVERLEAF/SINEBLUR + cam_dof_param1)
-    # plus crackle and linear variations.
-    off_dof_legacy = unscaled_text.replace(
-        'sld_render_enabled="1"',
-        'sld_render_enabled="1" cam_dof="0.12" cam_zpos="3.5" cam_dof_shape="BUBBLE"',
-        1,
-    )
-    off_dof_rect_crackle = unscaled_text.replace(
-        'sld_render_enabled="1"',
-        'sld_render_enabled="1" cam_dof="0.22" new_dof="1" cam_dof_area="0.45" cam_dof_exponent="2.0" '
-        'cam_dof_shape="RECT" cam_dof_param1="0.6" cam_dof_rotate="10.0" cam_dof_scale="2.5" cam_dof_fade="0.0"',
-        1,
-    ).replace(
-        'linear3D="1"',
-        'crackle="0.85" crackle_cellsize="0.45" crackle_power="0.25" crackle_distort="0.6" '
-        'crackle_scale="1.0" crackle_z="0.15" linear="0.25"',
-        1,
-    )
-    off_dof_clover_sine = explicit_off_text.replace(
-        'sld_render_enabled="1"',
-        'sld_render_enabled="1" cam_dof="0.18" new_dof="1" cam_dof_area="0.5" cam_dof_exponent="2.0" '
-        'cam_dof_shape="SINEBLUR" cam_dof_param1="1.8" cam_xfocus="0.1" cam_yfocus="-0.05" cam_zfocus="0.05"',
-        1,
-    ).replace(
-        'linear3D="1"',
-        'crackle="0.5" crackle_cellsize="0.5" crackle_distort="0.4" linear="0.6"',
-        1,
-    )
-    off_dof_clover = explicit_off_text.replace(
-        'sld_render_enabled="1"',
-        'sld_render_enabled="1" cam_dof="0.2" new_dof="1" cam_dof_area="0.4" cam_dof_exponent="2.0" '
-        'cam_dof_shape="CLOVERLEAF"',
-        1,
-    )
-    if (off_dof_legacy == unscaled_text or off_dof_rect_crackle == unscaled_text
-            or off_dof_clover_sine == explicit_off_text or off_dof_clover == explicit_off_text):
-        raise oracle.OracleError("missing synthetic OFF-DOF/crackle/linear fixture anchor")
-    for dc_tag, dc_xml in (
-        ("off-dof-legacy", off_dof_legacy),
-        ("off-dof-rect-crackle", off_dof_rect_crackle),
-        ("off-dof-sineblur-linear", off_dof_clover_sine),
-        ("off-dof-cloverleaf", off_dof_clover),
-    ):
-        src = work / f"solid-{dc_tag}.flame"
-        src.write_text(dc_xml, encoding="utf-8")
-        exp = run(f"{dc_tag}-a", src)
-        if exp != run(f"{dc_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
-            raise oracle.OracleError(f"{dc_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
-        prefix = work / f"solid-{dc_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{dc_tag}: Rust solid raster or RGB differs from pinned Java")
-    for tag, invalid, diagnostic in (
-        ("bad-dof-shape", off_dof_clover.replace('cam_dof_shape="CLOVERLEAF"', 'cam_dof_shape="STARBLUR"', 1),
-         b"unsupported cam_dof_shape"),
-        ("param1-bubble", off_dof_legacy.replace('cam_dof_shape="BUBBLE"', 'cam_dof_shape="BUBBLE" cam_dof_param1="0.5"', 1),
-         b"unsupported flame attribute: cam_dof_param1"),
-        ("param1-cloverleaf", off_dof_clover.replace('cam_dof_shape="CLOVERLEAF"', 'cam_dof_shape="CLOVERLEAF" cam_dof_param1="0.5"', 1),
-         b"unsupported flame attribute: cam_dof_param1"),
-        ("rect-bad-shadow", off_dof_rect_crackle.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type"),
-        ("dof-non-canonical", off_dof_clover.replace('cam_dof_shape="CLOVERLEAF"', "cam_dof_shape='CLOVERLEAF'", 1),
-         b"solid DOF settings require canonical double-quoted attributes"),
-        ("dof-out-of-range", off_dof_legacy.replace('cam_dof="0.12"', 'cam_dof="1.5"', 1),
-         b"active camera depth of field requires cam_dof in (1e-8, 1.0]"),
-        ("dof-epsilon-boundary", off_dof_legacy.replace('cam_dof="0.12"', 'cam_dof="1e-8"', 1),
-         b"active camera depth of field requires cam_dof in (1e-8, 1.0]"),
-        ("crackle-bad-shadow", unscaled_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1).replace('linear3D="1"', 'crackle="0.8"', 1),
-         b"unsupported solid shadow type"),
-        ("crackle-weighted", off_dof_rect_crackle.replace('crackle="0.85"', 'wfield_type="VALUE_NOISE" crackle="0.85"', 1),
-         b"crackle does not support weighting fields"),
-        ("crackle-bad-prio", off_dof_rect_crackle.replace('crackle="0.85"', 'crackle="0.85" crackle_fx_priority="1"', 1),
-         b"unsupported crackle priority override"),
-        ("linear-bad-prio", off_dof_rect_crackle.replace('linear="0.25"', 'linear="0.25" linear_fx_priority="1"', 1),
-         b"unsupported linear priority override"),
-    ):
-        source = work / f"solid-dc-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-dc-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"OFF-DOF/crackle/linear must reject unsupported {tag} before writing output")
-    print("solid OFF-DOF (legacy+BUBBLE/RECT/CLOVERLEAF/SINEBLUR) + crackle + linear: "
-          "Rust matches Java across 4 positive controls; 11 invalid/non-canonical controls rejected", flush=True)
-    # Long-tail shadow-free solid batch: bwrands (prio 0/1), juliascope, voron (prio 0/1),
-    # dc_cube, split, hypertile3D1, bubble2, pre_wave3D_wf (pre & prio-1 noop), curl_sp, post_zscale_wf (prio 0/1).
-    lt_bwrands_julia_voron = unscaled_text.replace(
-        'linear3D="1"',
-        'bwrands="0.65" bwrands_cellsize="0.8" bwrands_loonie_chance="0.35" bwrands_petals_chance="0.35" '
-        'bwrands_inner_twist="0.2" bwrands_outer_twist="-0.15" '
-        'juliascope="0.4" juliascope_power="3" juliascope_dist="1.1" '
-        'voron="0.2" voron_fx_priority="1" voron_k="2.1" voron_step="0.45" voron_num="3" voron_xseed="5" voron_yseed="7"',
-        1,
-    ).replace(
-        'xerf="0.2"',
-        'xerf="0.2" voron="0.25" voron_fx_priority="0" voron_k="1.6" voron_step="0.4" voron_num="2"',
-        1,
-    )
-    lt_cube_split_ht1_bubble2 = unscaled_text.replace(
-        'linear3D="1"',
-        'dc_cube="0.45" dc_cube_c1="0.1" dc_cube_c2="0.25" dc_cube_c3="0.4" dc_cube_c4="0.55" '
-        'dc_cube_c5="0.7" dc_cube_c6="0.85" dc_cube_x="1.1" dc_cube_y="0.9" dc_cube_z="1.2" '
-        'split="0.3" split_xsize="0.35" split_ysize="0.45" '
-        'hypertile3D1="0.35" hypertile3D1_p="4" hypertile3D1_q="5" '
-        'bubble2="-0.25" bubble2_x="1.1" bubble2_y="0.9" bubble2_z="0.3" '
-        'bwrands="0.2" bwrands_fx_priority="1" bwrands_cellsize="1.2"',
-        1,
-    )
-    lt_prewave_curlsp_zscale = explicit_off_text.replace(
-        'linear3D="1"',
-        'linear3D="0.55" pre_wave3D_wf="0.35" pre_wave3D_wf_fx_priority="-1" pre_wave3D_wf_axis="3" '
-        'pre_wave3D_wf_wavelen="0.7" pre_wave3D_wf_phase="0.2" pre_wave3D_wf_damping="0.04" '
-        'curl_sp="0.45" curl_sp_pow="0.92" curl_sp_c1="-0.02" curl_sp_c2="0.04" curl_sp_sx="0.08" curl_sp_sy="-0.05" curl_sp_dc="0.3" '
-        'post_zscale_wf="0.85" post_zscale_wf_fx_priority="0" post_zscale_wf_ztranslate="0.15"',
-        1,
-    ).replace(
-        'xerf="0.2"',
-        'xerf="0.2" pre_wave3D_wf="0.6" pre_wave3D_wf_fx_priority="1" '
-        'post_zscale_wf="0.9" post_zscale_wf_fx_priority="1" post_zscale_wf_ztranslate="-0.1"',
-        1,
-    ).replace(
-        '</flame>',
-        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" '
-        'post_zscale_wf="0.95" post_zscale_wf_fx_priority="1" post_zscale_wf_ztranslate="0.05" coefs="1 0 0 1 0 0" />\n</flame>',
-        1,
-    )
-    if (lt_bwrands_julia_voron == unscaled_text or lt_cube_split_ht1_bubble2 == unscaled_text
-            or lt_prewave_curlsp_zscale == explicit_off_text):
-        raise oracle.OracleError("missing synthetic long-tail solid batch fixture anchor")
-    for lt_tag, lt_xml in (
-        ("lt-bwrands-julia-voron", lt_bwrands_julia_voron),
-        ("lt-cube-split-ht1-bubble2", lt_cube_split_ht1_bubble2),
-        ("lt-prewave-curlsp-zscale", lt_prewave_curlsp_zscale),
-    ):
-        src = work / f"solid-{lt_tag}.flame"
-        src.write_text(lt_xml, encoding="utf-8")
-        exp = run(f"{lt_tag}-a", src)
-        if exp != run(f"{lt_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
-            raise oracle.OracleError(f"{lt_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
-        prefix = work / f"solid-{lt_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{lt_tag}: Rust solid raster or RGB differs from pinned Java")
-    for tag, invalid, diagnostic in (
-        ("julia-no-power", unscaled_text.replace('linear3D="1"', 'juliascope="0.5"', 1),
-         b"missing juliascope_power"),
-        ("julia-zero-power", unscaled_text.replace('linear3D="1"', 'juliascope="0.5" juliascope_power="0"', 1),
-         b"juliascope_power must round to a nonzero power"),
-        ("prewave-prio0", unscaled_text.replace('linear3D="1"', 'linear3D="0.5" pre_wave3D_wf="0.5" pre_wave3D_wf_fx_priority="0"', 1),
-         b"unsupported pre_wave3D_wf priority override"),
-        ("bwrands-bad-shadow", unscaled_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1).replace('linear3D="1"', 'bwrands="0.65"', 1),
-         b"unsupported solid shadow type"),
-        ("voron-weighted", lt_bwrands_julia_voron.replace('voron="0.2"', 'wfield_type="VALUE_NOISE" voron="0.2"', 1),
-         b"does not support weighting fields"),
-        ("dccube-non-canonical", lt_cube_split_ht1_bubble2.replace('dc_cube="0.45"', "dc_cube='0.45'", 1),
-         b"dc_cube requires canonical double-quoted attributes"),
-        ("split-bad-prio", lt_cube_split_ht1_bubble2.replace('split="0.3"', 'split="0.3" split_fx_priority="1"', 1),
-         b"unsupported split priority override"),
-        ("ht1-bad-prio", lt_cube_split_ht1_bubble2.replace('hypertile3D1="0.35"', 'hypertile3D1="0.35" hypertile3D1_fx_priority="1"', 1),
-         b"unsupported hypertile3D1 priority override"),
-        ("bubble2-bad-prio", lt_cube_split_ht1_bubble2.replace('bubble2="-0.25"', 'bubble2="-0.25" bubble2_fx_priority="1"', 1),
-         b"unsupported bubble2 priority override"),
-        ("curlsp-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" curl_sp_pow="1.2"', 1),
-         b"curl_sp parameters require a curl_sp variation"),
-        ("zscale-bad-prio", unscaled_text.replace('linear3D="1"', 'linear3D="0.5" post_zscale_wf="0.5" post_zscale_wf_fx_priority="-1"', 1),
-         b"unsupported post_zscale_wf priority override"),
-        ("non-solid-curlsp", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
-            'linear3D="0.75"', 'linear3D="0.75" curl_sp="0.5"', 1),
-         b"curl_sp requires a supported solid xform"),
-    ):
-        source = work / f"solid-lt-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-lt-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"long-tail solid batch must reject unsupported {tag} before writing output")
-    print("solid long-tail batch (bwrands, juliascope, voron, dc_cube, split, hypertile3D1, bubble2, pre_wave3D_wf, curl_sp, post_zscale_wf): "
-          "Rust matches Java across 3 positive controls; 12 invalid/non-canonical controls rejected", flush=True)
-    # FAST shadow generalization: multi-light (1-light, 2-casting, 0-casting), omitted light angles,
-    # scaled shadowmap_size, 3+ materials, oversample=3 MITCHELL, non-COSA light_diff_func,
-    # FAST active DOF (RECT+param1 & legacy), mod_*, post-priority, and #222 solid variations.
-    fast_gen_multi = text.replace(
-        'oversample="1" filter="1.0"',
-        'oversample="3" filter="1.0" filter_kernel="MITCHELL" '
-        'sld_render_material_count="1" sld_render_material_light_diif_func0="COSA_SQUARE"',
-        1,
-    ).replace(
-        'linear3D="1"',
-        'hypertile3D2="0.6" mod_gamma="0.5" waves2="0.25" waves2_fx_priority="1" waves2_scalex="0.2" waves2_scaley="-0.15"',
-        1,
-    )
-    fast_gen_two_cast = text.replace(
-        'size="160 120" center="0 0" scale="50"',
-        'size="1920 1080" center="0 0" scale="500"',
-        1,
-    ).replace(
-        'sld_render_shadowmap_size="256"',
-        'sld_render_shadowmap_size="5120"',
-        1,
-    ).replace(
-        'sld_render_light_altitude1="55" sld_render_light_azimuth1="-15" sld_render_light_shadows1="0"',
-        'sld_render_light_shadows1="1"',
-        1,
-    )
-    fast_gen_one_light_dof = text.replace(
-        'sld_render_ligtht_count="2"',
-        'sld_render_ligtht_count="1" cam_dof="0.12" new_dof="1" cam_dof_area="0.45" cam_dof_exponent="2.0" '
-        'cam_dof_shape="RECT" cam_dof_param1="0.6"',
-        1,
-    ).replace(
-        ' sld_render_light_altitude1="55" sld_render_light_azimuth1="-15" sld_render_light_shadows1="0"',
-        '',
-        1,
-    ).replace(
-        'linear3D="1"',
-        'crackle="0.6" crackle_cellsize="0.5" crackle_distort="0.4" bwrands="0.4" bwrands_cellsize="1.0"',
-        1,
-    )
-    fast_gen_zero_cast_legacy = text.replace(
-        'sld_render_light_shadows0="1"',
-        'sld_render_light_shadows0="0" cam_dof="0.12" cam_zpos="3.5" '
-        'sld_render_material_count="2" sld_render_material_diffuse0="0.8" sld_render_material_light_diif_func0="COSA_HALVE"',
-        1,
-    )
-    if (fast_gen_multi == text or fast_gen_two_cast == text
-            or fast_gen_one_light_dof == text or fast_gen_zero_cast_legacy == text):
-        raise oracle.OracleError("missing synthetic FAST generalization fixture anchor")
-    for fg_tag, fg_xml, fg_dims, fg_lights in (
-        ("fast-gen-multi", fast_gen_multi, (490, 370), 2),
-        ("fast-gen-two-cast", fast_gen_two_cast, (164, 124), 2),
-        ("fast-gen-one-light-dof", fast_gen_one_light_dof, (164, 124), 1),
-        ("fast-gen-zero-cast-legacy", fast_gen_zero_cast_legacy, (164, 124), 2),
-    ):
-        src = work / f"solid-{fg_tag}.flame"
-        src.write_text(fg_xml, encoding="utf-8")
-        exp = run(f"{fg_tag}-a", src, expected_dims=fg_dims, expected_lights=fg_lights)
-        if exp != run(f"{fg_tag}-b", src, expected_dims=fg_dims, expected_lights=fg_lights) or any(a == b for a, b in zip(exp, (raster, rgb))):
-            raise oracle.OracleError(f"{fg_tag}: must repeat across JVMs and differ from FAST baseline in raster and RGB")
-        prefix = work / f"solid-{fg_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{fg_tag}: Rust solid raster or RGB differs from pinned Java")
-    for tag, invalid, diagnostic in (
-        ("bogus", text.replace('sld_render_shadow_type="FAST"', 'sld_render_shadow_type="BOGUS"', 1),
-         b"unsupported solid shadow type: BOGUS"),
-        ("light-count-cap", text.replace('sld_render_ligtht_count="2"', 'sld_render_ligtht_count="17"', 1),
-         b"unsupported sld_render_ligtht_count"),
-        ("mat-count-zero", text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_material_count="0"', 1),
-         b"unsupported material count"),
-        ("mat-count-cap", text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_material_count="17"', 1),
-         b"unsupported material count"),
-        ("leading-zero-light", text.replace('sld_render_light_altitude0="34"', 'sld_render_light_altitude00="34"', 1),
-         b"unsupported flame attribute"),
-        ("entity-count", text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_material_count="&#49;"', 1),
-         b"non-canonical entity"),
-        ("orphan-light", text.replace('sld_render_ligtht_count="2"', 'sld_render_ligtht_count="1"', 1),
-         b"orphan light attribute exceeds sld_render_ligtht_count"),
-        ("omitted-light-count", text.replace(' sld_render_ligtht_count="2"', '', 1),
-         b"orphan light attribute requires sld_render_ligtht_count"),
-        ("shadowmap-zero", text.replace('sld_render_shadowmap_size="256"', 'sld_render_shadowmap_size="0"', 1),
-         b"unsupported sld_render_shadowmap_size"),
-        ("shadowmap-huge", text.replace('sld_render_shadowmap_size="256"', 'sld_render_shadowmap_size="4096"', 1),
-         b"unsupported effective shadowmap size"),
-        ("bad-cast-flag", text.replace('sld_render_light_shadows0="1"', 'sld_render_light_shadows0="2"', 1),
-         b"invalid cast-shadow flag"),
-        ("bad-dof", text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" cam_dof="1.5"', 1),
-         b"active camera depth of field requires cam_dof in (1e-8, 1.0]"),
-    ):
-        source = work / f"solid-fg-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-fg-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"FAST generalization must reject unsupported {tag} before writing output")
-    print("solid FAST generalization (multi-light, scaled shadowmap, oversample=3 MITCHELL, non-COSA, FAST DOF, #222 variations): "
-          "Rust matches Java across 4 positive controls; 12 invalid controls rejected", flush=True)
-    smooth_r2 = text.replace(
-        'sld_render_shadow_type="FAST"',
-        'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="2.0"',
-        1,
-    )
-    smooth_os2 = text.replace(
-        'sld_render_shadow_type="FAST"',
-        'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="1.5"',
-        1,
-    ).replace(
-        'oversample="1" filter="1.0"',
-        'oversample="2" filter="1.0" filter_kernel="MITCHELL"',
-        1,
-    )
-    smooth_zero = text.replace(
-        'sld_render_shadow_type="FAST"',
-        'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="0"',
-        1,
-    )
-    smooth_two_casters = text.replace(
-        'sld_render_shadow_type="FAST"',
-        'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="8.0"',
-        1,
-    ).replace('sld_render_light_shadows1="0"', 'sld_render_light_shadows1="1"', 1)
-    smooth_zero_caster = smooth_r2.replace('sld_render_light_shadows0="1"', 'sld_render_light_shadows0="0"', 1)
-    if (smooth_r2 == text or smooth_os2 == text or smooth_zero == text
-            or smooth_two_casters == text or smooth_zero_caster == smooth_r2):
-        raise oracle.OracleError("missing synthetic SMOOTH shadow fixture anchor")
-    smooth_captured = {}
-    for sm_tag, sm_xml, sm_dims in (
-        ("smooth-r2", smooth_r2, (164, 124)),
-        ("smooth-os2-mitchell", smooth_os2, (326, 246)),
-        ("smooth-zero", smooth_zero, (164, 124)),
-        ("smooth-two-casters-strided", smooth_two_casters, (164, 124)),
-        ("smooth-zero-caster", smooth_zero_caster, (164, 124)),
-    ):
-        src = work / f"solid-{sm_tag}.flame"
-        src.write_text(sm_xml, encoding="utf-8")
-        exp = run(f"{sm_tag}-a", src, expected_dims=sm_dims, expected_lights=2)
-        if exp != run(f"{sm_tag}-b", src, expected_dims=sm_dims, expected_lights=2):
-            raise oracle.OracleError(f"{sm_tag}: did not repeat across JVMs")
-        prefix = work / f"solid-{sm_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{sm_tag}: Rust solid raster or RGB differs from pinned Java")
-        smooth_captured[sm_tag] = exp
-    if any(a == b for a, b in zip(smooth_captured["smooth-r2"], (raster, rgb))):
-        raise oracle.OracleError("smooth-r2 must differ from FAST baseline in both raster and RGB")
-    if any(a == b for a, b in zip(smooth_captured["smooth-r2"], native_off)):
-        raise oracle.OracleError("smooth-r2 must differ from OFF baseline in both raster and RGB")
-    if any(a == b for a, b in zip(smooth_captured["smooth-two-casters-strided"], smooth_captured["smooth-r2"])):
-        raise oracle.OracleError("smooth-two-casters-strided must differ from single-caster smooth-r2 in both raster and RGB")
-    if smooth_captured["smooth-zero"] != (raster, rgb):
-        raise oracle.OracleError("smooth-zero must match FAST baseline in both raster and RGB")
-    if smooth_captured["smooth-zero-caster"] != native_off:
-        raise oracle.OracleError("smooth-zero-caster must match OFF baseline in both raster and RGB")
-    for tag, invalid, diagnostic in (
-        ("neg-radius", text.replace('sld_render_shadow_type="FAST"',
-                                    'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="-0.1"', 1),
-         b"unsupported negative sld_render_shadow_smooth_radius"),
-        ("nan-radius", text.replace('sld_render_shadow_type="FAST"',
-                                    'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="NaN"', 1),
-         b"missing or nonfinite sld_render_shadow_smooth_radius"),
-        ("entity-radius", text.replace('sld_render_shadow_type="FAST"',
-                                       'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="&#49;"', 1),
-         b"non-canonical entity"),
-        ("single-quote-radius", text.replace('sld_render_shadow_type="FAST"',
-                                             "sld_render_shadow_type=\"SMOOTH\" sld_render_shadow_smooth_radius='2.0'", 1),
-         b"non-canonical entity"),
-        ("spaced-radius", text.replace('sld_render_shadow_type="FAST"',
-                                       'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius = "2.0"', 1),
-         b"non-canonical entity"),
-    ):
-        source = work / f"solid-sm-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-sm-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"SMOOTH shadows must reject unsupported {tag} before writing output")
-    print("solid SMOOTH shadows (r=2.0, oversample=2 MITCHELL, r=0 FAST fallback, 2-caster strided, 0-caster OFF): "
-          "Rust matches Java across 5 positive controls; 5 invalid controls rejected", flush=True)
-    s3d_carpet_mobiq = text.replace(
-        'linear3D="1"',
-        'dc_carpet3D="0.55" dc_carpet3D_origin="0.7" dc_carpet3D_scale_z="0.4" dc_carpet3D_sides="1" '
-        'mobiq="0.45" mobiq_qat="1.1" mobiq_qax="0.2" mobiq_qay="-0.3" mobiq_qdt="0.9"',
-        1,
-    )
-    s3d_mobius3d_sq = smooth_r2.replace(
-        'linear3D="1"',
-        'mobius3D_with_inverse="0.55" mobius3D_with_inverse_a_re="1.8" mobius3D_with_inverse_b_im="-0.9" '
-        'mobius3D_with_inverse_c_im="-0.8" mobius3D_with_inverse_d_re="0.4" mobius3D_with_inverse_normalize="1" '
-        'square3D="0.45"',
-        1,
-    )
-    s3d_mobiusn_post = text.replace(
-        'linear3D="1"',
-        'mobiusN="0.6" mobiusN_power="2.4" mobiusN_dist="1.25" '
-        'linear3D="0.4" linear3D_fx_priority="1"',
-        1,
-    ).replace(
-        'xerf="0.2"',
-        'xerf="0.2" mobiusN="0.35" mobiusN_fx_priority="1" mobiusN_power="2.0" mobiusN_dist="1.1"',
-        1,
-    )
-    s3d_truchet = unscaled_text.replace(
-        'linear3D="1"',
-        'truchet_ae="0.7" truchet_ae_seed="7" truchet_ae_step="0.45" truchet_ae_width="0.3" '
-        'truchet_ae_angle="0.25" truchet_ae_layout="2" truchet_ae_style="3"',
-        1,
-    ).replace(
-        'xerf="0.2"',
-        'xerf="0.2" truchet_ae="0.3" truchet_ae_step="0.8" truchet_ae_seed="67"',
-        1,
-    )
-    if (s3d_carpet_mobiq == text or s3d_mobius3d_sq == smooth_r2
-            or 'mobiusN_fx_priority="1"' not in s3d_mobiusn_post
-            or 'truchet_ae_seed="67"' not in s3d_truchet):
-        raise oracle.OracleError("missing synthetic shadowed 3D variation fixture anchor")
-    for s3d_tag, s3d_xml, s3d_baseline in (
-        ("s3d-carpet-mobiq", s3d_carpet_mobiq, (raster, rgb)),
-        ("s3d-mobius3d-sq", s3d_mobius3d_sq, smooth_captured["smooth-r2"]),
-        ("s3d-mobiusn-post", s3d_mobiusn_post, (raster, rgb)),
-        ("s3d-truchet", s3d_truchet, native_off),
-    ):
-        src = work / f"solid-{s3d_tag}.flame"
-        src.write_text(s3d_xml, encoding="utf-8")
-        exp = run(f"{s3d_tag}-a", src, expected_dims=(164, 124), expected_lights=2)
-        if exp != run(f"{s3d_tag}-b", src, expected_dims=(164, 124), expected_lights=2):
-            raise oracle.OracleError(f"{s3d_tag}: did not repeat across JVMs")
-        if any(a == b for a, b in zip(exp, s3d_baseline)):
-            raise oracle.OracleError(f"{s3d_tag}: must differ from baseline in both raster and RGB")
-        prefix = work / f"solid-{s3d_tag}-rust"
-        rust_capture(src, prefix, check=True)
-        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
-            raise oracle.OracleError(f"{s3d_tag}: Rust solid raster or RGB differs from pinned Java")
-    for tag, invalid, diagnostic in (
-        ("carpet-prio", text.replace('linear3D="1"', 'dc_carpet3D="0.5" dc_carpet3D_fx_priority="1"', 1),
-         b"unsupported dc_carpet3D priority override"),
-        ("mobiq-prio", text.replace('linear3D="1"', 'mobiq="0.5" mobiq_fx_priority="1"', 1),
-         b"unsupported mobiq priority override"),
-        ("m3d-prio", text.replace('linear3D="1"', 'mobius3D_with_inverse="0.5" mobius3D_with_inverse_fx_priority="1"', 1),
-         b"unsupported mobius3D_with_inverse priority override"),
-        ("mobiusn-pre", text.replace('linear3D="1"', 'mobiusN="0.5" mobiusN_fx_priority="-1"', 1),
-         b"unsupported mobiusN priority override"),
-        ("square3d-prio", text.replace('linear3D="1"', 'square3D="0.5" square3D_fx_priority="1"', 1),
-         b"unsupported square3D priority override"),
-        ("truchet-prio", text.replace('linear3D="1"', 'truchet_ae="0.5" truchet_ae_fx_priority="1"', 1),
-         b"unsupported truchet_ae priority override"),
-        ("carpet-orphan", text.replace('linear3D="1"', 'linear3D="1" dc_carpet3D_origin="0.5"', 1),
-         b"dc_carpet3D parameters require a dc_carpet3D variation"),
-        ("square3d-quote", text.replace('linear3D="1"', "square3D='0.5'", 1),
-         b"square3D requires canonical double-quoted attributes"),
-    ):
-        source = work / f"solid-s3d-bad-{tag}.flame"
-        source.write_text(invalid, encoding="utf-8")
-        rejected = work / f"solid-s3d-bad-{tag}-rust"
-        refusal = rust_capture(source, rejected, capture_output=True)
-        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
-            raise oracle.OracleError(f"shadowed 3D cluster must reject unsupported {tag} before writing output")
-    print("solid 3D cluster (dc_carpet3D, mobiq, mobius3D_with_inverse, mobiusN/post, square3D, truchet_ae): "
-          "Rust matches Java across 4 positive controls (OFF/FAST/SMOOTH); 8 invalid controls rejected", flush=True)
+            'linear3D="0.35" yplot3d_wf="0.65" yplot3d_wf_fx_priority="0" '
+            'yplot3d_wf_preset_id="3" yplot3d_wf_color_mode="4" yplot3d_wf_preset_id_reference="FF" '
+            'yplot3d_wf_colormap_filename="" yplot3d_wf_displ_map_filename=""',
+            1,
+        )
+        yplot_custom_final = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.35" yplot3d_wf="0.65" yplot3d_wf_xmin="-3.0" yplot3d_wf_xmax="2.0" '
+            'yplot3d_wf_ymin="-4.0" yplot3d_wf_ymax="4.0" yplot3d_wf_zmin="-2.0" yplot3d_wf_zmax="2.0" '
+            f'yplot3d_wf_direct_color="1" yplot3d_wf_color_mode="2" yplot3d_wf_formula="{hex_str("sin(z+7)*sin(x*5)")}"',
+            1,
+        ).replace(
+            "</flame>",
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.6" linear3D_fx_priority="0" '
+            'polarplot3d_wf="0.25" polarplot3d_wf_preset_id="7" polarplot3d_wf_param_a="1.4" '
+            'coefs="1 0 0 1 0 0" />\n</flame>',
+            1,
+        )
+        if (polar_sph_text == unscaled_text or polar_cyl_off == explicit_off_text
+                or yplot_preset_off == explicit_off_text or yplot_custom_final == unscaled_text):
+            raise oracle.OracleError("missing synthetic polarplot3d_wf/yplot3d_wf fixture anchor")
+        py_captures = {}
+        for py_tag, py_xml in (
+            ("polar-sph", polar_sph_text),
+            ("polar-cyl-off", polar_cyl_off),
+            ("yplot-preset-off", yplot_preset_off),
+            ("yplot-custom-final", yplot_custom_final),
+        ):
+            src = work / f"solid-{py_tag}.flame"
+            src.write_text(py_xml, encoding="utf-8")
+            exp = run(f"{py_tag}-a", src)
+            if exp != run(f"{py_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+                raise oracle.OracleError(f"{py_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+            prefix = work / f"solid-{py_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{py_tag}: Rust solid raster or RGB differs from pinned Java")
+            py_captures[py_tag] = exp
+        for left, right, reason in (
+            ("polar-sph", "polar-cyl-off", "polar spherical vs cylindrical"),
+            ("yplot-preset-off", "yplot-custom-final", "yplot preset 3 vs custom + final polar"),
+        ):
+            if any(a == b for a, b in zip(py_captures[left], py_captures[right])):
+                raise oracle.OracleError(f"polarplot3d_wf/yplot3d_wf {reason} must change raster and RGB")
+        for tag, invalid, diagnostic in (
+            ("polar-missing-cyl", unscaled_text.replace(
+                'linear3D="1"',
+                f'linear3D="0.35" polarplot3d_wf="0.65" polarplot3d_wf_tmin="-1" polarplot3d_wf_tmax="1" '
+                f'polarplot3d_wf_umin="-1" polarplot3d_wf_umax="1" polarplot3d_wf_formula="{hex_str("t+u")}"', 1),
+             b"polarplot3d_wf without preset_id requires explicit bounds and cylindrical"),
+            ("polar-cmap", polar_sph_text.replace('polarplot3d_wf="0.65"', 'polarplot3d_wf="0.65" polarplot3d_wf_colormap_filename="612E706E67"', 1),
+             b"unsupported non-empty polarplot3d_wf_colormap_filename"),
+            ("polar-prio", polar_cyl_off.replace('polarplot3d_wf_fx_priority="0"', 'polarplot3d_wf_fx_priority="1"', 1),
+             b"unsupported polarplot3d_wf priority override"),
+            ("polar-bad-shadow", polar_sph_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("polar-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" polarplot3d_wf_preset_id="6"', 1),
+             b"polarplot3d_wf parameters require a polarplot3d_wf variation"),
+            ("yplot-missing-bounds", unscaled_text.replace(
+                'linear3D="1"',
+                f'linear3D="0.35" yplot3d_wf="0.65" yplot3d_wf_formula="{hex_str("x+z")}"', 1),
+             b"yplot3d_wf without preset_id requires explicit x/y bounds"),
+            ("yplot-dmap", yplot_preset_off.replace('yplot3d_wf_displ_map_filename=""', 'yplot3d_wf_displ_map_filename="612E706E67"', 1),
+             b"unsupported non-empty yplot3d_wf_displ_map_filename"),
+            ("yplot-prio", yplot_preset_off.replace('yplot3d_wf_fx_priority="0"', 'yplot3d_wf_fx_priority="1"', 1),
+             b"unsupported yplot3d_wf priority override"),
+            ("yplot-weighted", yplot_preset_off.replace('yplot3d_wf="0.65"', 'wfield_type="VALUE_NOISE" yplot3d_wf="0.65"', 1),
+             b"yplot3d_wf does not support weighting fields"),
+        ):
+            source = work / f"solid-py-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-py-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"polarplot3d_wf/yplot3d_wf must reject unsupported {tag} before writing output")
+        print("solid polarplot3d_wf/yplot3d_wf: Rust matches Java across 4 positive controls "
+              "(polar spherical, polar cylindrical OFF, yplot preset OFF, yplot custom+final polar); "
+              "10 invalid/non-canonical controls rejected", flush=True)
+
+    def _solid_sec_22():
+        # waves2b (normal |pw| >= 1e-4, priority 0 and enforced post priority 1) in shadow-free solids.
+        w2b_default_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.35" waves2b="0.65"',
+            1,
+        )
+        w2b_explicit_off = explicit_off_text.replace(
+            'linear3D="1"',
+            'linear3D="0.35" waves2b="0.65" waves2b_fx_priority="0" waves2b_freqx="1.5" waves2b_freqy="2.5" '
+            'waves2b_pwx="1.0" waves2b_pwy="1.5" waves2b_scalex="2.0" waves2b_scaleinfx="1.0" '
+            'waves2b_scaley="0.75" waves2b_scaleinfy="1.5" waves2b_unity="1.0" waves2b_jacok="0.25" '
+            'waves2b_description="FF"',
+            1,
+        )
+        w2b_post_text = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.7" waves2b="0.35" waves2b_fx_priority="1" waves2b_pwx="1.0" waves2b_pwy="1.0" '
+            'waves2b_freqx="2.0" waves2b_freqy="1.5" waves2b_unity="1.0"',
+            1,
+        )
+        w2b_final_custom = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.4" waves2b="0.6" waves2b_pwx="1.25" waves2b_pwy="-0.75" waves2b_unity="10.5"',
+            1,
+        ).replace(
+            "</flame>",
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.5" linear3D_fx_priority="0" '
+            'waves2b="0.4" waves2b_fx_priority="0" waves2b_pwx="1.0" waves2b_pwy="1.0" '
+            'coefs="1 0 0 1 0 0" />\n</flame>',
+            1,
+        )
+        if (w2b_default_text == unscaled_text or w2b_explicit_off == explicit_off_text
+                or w2b_post_text == unscaled_text or w2b_final_custom == unscaled_text
+                or "<finalxform " not in w2b_final_custom):
+            raise oracle.OracleError("missing synthetic waves2b fixture anchor")
+        w2b_captures = {}
+        for w2b_tag, w2b_xml in (
+            ("w2b-default", w2b_default_text),
+            ("w2b-explicit-off", w2b_explicit_off),
+            ("w2b-post", w2b_post_text),
+            ("w2b-final-custom", w2b_final_custom),
+        ):
+            src = work / f"solid-{w2b_tag}.flame"
+            src.write_text(w2b_xml, encoding="utf-8")
+            exp = run(f"{w2b_tag}-a", src)
+            if exp != run(f"{w2b_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+                raise oracle.OracleError(f"{w2b_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+            prefix = work / f"solid-{w2b_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{w2b_tag}: Rust solid raster or RGB differs from pinned Java")
+            w2b_captures[w2b_tag] = exp
+        if w2b_captures["w2b-default"] != w2b_captures["w2b-explicit-off"]:
+            raise oracle.OracleError("waves2b omitted vs explicit OFF must match identically")
+        for left, right, reason in (
+            ("w2b-default", "w2b-post", "normal vs enforced post priority 1"),
+            ("w2b-default", "w2b-final-custom", "default vs custom negative pwy + final"),
+        ):
+            if any(a == b for a, b in zip(w2b_captures[left], w2b_captures[right])):
+                raise oracle.OracleError(f"waves2b {reason} must change raster and RGB")
+        for tag, invalid, diagnostic in (
+            ("jacobi-x", w2b_default_text.replace('waves2b="0.65"', 'waves2b="0.65" waves2b_pwx="0"', 1),
+             b"waves2b jacobi/bessel branches (|pw| < 1e-4) are unsupported"),
+            ("bessel-x", w2b_default_text.replace('waves2b="0.65"', 'waves2b="0.65" waves2b_pwx="-1e-5"', 1),
+             b"waves2b jacobi/bessel branches (|pw| < 1e-4) are unsupported"),
+            ("jacobi-y", w2b_default_text.replace('waves2b="0.65"', 'waves2b="0.65" waves2b_pwy="5e-5"', 1),
+             b"waves2b jacobi/bessel branches (|pw| < 1e-4) are unsupported"),
+            ("bessel-y", w2b_default_text.replace('waves2b="0.65"', 'waves2b="0.65" waves2b_pwy="-5e-5"', 1),
+             b"waves2b jacobi/bessel branches (|pw| < 1e-4) are unsupported"),
+            ("bad-desc", w2b_explicit_off.replace('waves2b_description="FF"', 'waves2b_description="F"', 1),
+             b"invalid waves2b_description hex"),
+            ("bad-prio", w2b_explicit_off.replace('waves2b_fx_priority="0"', 'waves2b_fx_priority="-1"', 1),
+             b"unsupported waves2b priority override"),
+            ("bad-shadow", w2b_default_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("weighted", w2b_default_text.replace('waves2b="0.65"', 'wfield_type="VALUE_NOISE" waves2b="0.65"', 1),
+             b"waves2b does not support weighting fields"),
+            ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" waves2b_freqx="2"', 1),
+             b"waves2b parameters require a waves2b variation"),
+            ("unknown-param", w2b_default_text.replace('waves2b="0.65"', 'waves2b="0.65" waves2b_bogus="1"', 1),
+             b"unsupported xform attribute: waves2b_bogus"),
+            ("non-canonical", w2b_default_text.replace('waves2b="0.65"', "waves2b='0.65'", 1),
+             b"waves2b requires canonical double-quoted attributes"),
+        ):
+            source = work / f"solid-w2b-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-w2b-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"waves2b must reject unsupported {tag} before writing output")
+        print("solid waves2b: Rust matches Java across 4 positive controls "
+              "(default, explicit OFF, enforced post priority 1, custom negative pwy+final); "
+              "12 invalid/non-canonical controls rejected", flush=True)
+
+    def _solid_sec_23():
+        # Small shadow-free solid variation batch: ztranslate, pre_blur3D, waves2_3D (prio 0 & 1),
+        # spherical3D_wf, waves3_wf, post_curl3D.
+        sb_default_text = unscaled_text.replace(
+            'linear3D="1"',
+            'pre_blur3D="0.12" linear3D="0.5" spherical3D_wf="0.45" ztranslate="0.25"',
+            1,
+        )
+        sb_explicit_off = explicit_off_text.replace(
+            'linear3D="1"',
+            'pre_blur3D="0.12" pre_blur3D_fx_priority="-1" linear3D="0.5" '
+            'spherical3D_wf="0.45" spherical3D_wf_fx_priority="0" spherical3D_wf_invert="0" '
+            'spherical3D_wf_exponent="2.0" ztranslate="0.25" ztranslate_fx_priority="0"',
+            1,
+        )
+        sb_waves3_postcurl = unscaled_text.replace(
+            'preserve_z="1"',
+            'preserve_z="0"',
+            1,
+        ).replace(
+            'linear3D="1"',
+            'linear3D="0.35" waves3_wf="0.65" waves3_wf_fx_priority="0" waves3_wf_scalex="0.4" '
+            'waves3_wf_scaley="-0.3" waves3_wf_freqx="2.2" waves3_wf_freqy="-1.8" '
+            'waves3_wf_use_cos_x="2" waves3_wf_use_cos_y="0.6" waves3_wf_dampx="0.25" waves3_wf_dampy="-0.15" '
+            'post_curl3D="0.6" post_curl3D_fx_priority="1" post_curl3D_cx="0.2" post_curl3D_cy="-0.35" post_curl3D_cz="0.45"',
+            1,
+        ).replace(
+            "</flame>",
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.5" linear3D_fx_priority="0" '
+            'waves3_wf="0.35" waves3_wf_fx_priority="0" post_curl3D="0.4" post_curl3D_fx_priority="1" '
+            'post_curl3D_cz="-0.5" coefs="1 0 0 1 0 0" />\n</flame>',
+            1,
+        )
+        sb_waves23d_sph_inv = unscaled_text.replace(
+            'linear3D="1"',
+            'spherical3D_wf="0.55" spherical3D_wf_invert="-1.6" spherical3D_wf_exponent="3.0" '
+            'waves2_3D="0.45" waves2_3D_fx_priority="0" waves2_3D_freq="2.8" waves2_3D_scale="0.75"',
+            1,
+        ).replace(
+            'bubble="0.25"',
+            'bubble="0.25" waves2_3D="0.35" waves2_3D_fx_priority="1" waves2_3D_freq="3.4" waves2_3D_scale="0.8" '
+            'post_curl3D="0.45" post_curl3D_fx_priority="1" post_curl3D_cz="-0.35"',
+            1,
+        )
+        sb_single_ztrans = unscaled_text.replace('linear3D="1"', 'linear3D="0.5" ztranslate="0.25"', 1)
+        if (sb_default_text == unscaled_text or sb_explicit_off == explicit_off_text
+                or sb_waves3_postcurl == unscaled_text or 'preserve_z="0"' not in sb_waves3_postcurl
+                or "<finalxform " not in sb_waves3_postcurl
+                or sb_waves23d_sph_inv == unscaled_text or sb_waves23d_sph_inv.count("waves2_3D=") != 2
+                or sb_single_ztrans == unscaled_text):
+            raise oracle.OracleError("missing synthetic small-batch fixture anchor")
+        sb_captures = {}
+        for sb_tag, sb_xml in (
+            ("sb-default", sb_default_text),
+            ("sb-explicit-off", sb_explicit_off),
+            ("sb-waves3-postcurl", sb_waves3_postcurl),
+            ("sb-waves23d-sph-inv", sb_waves23d_sph_inv),
+        ):
+            src = work / f"solid-{sb_tag}.flame"
+            src.write_text(sb_xml, encoding="utf-8")
+            exp = run(f"{sb_tag}-a", src)
+            if exp != run(f"{sb_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+                raise oracle.OracleError(f"{sb_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+            prefix = work / f"solid-{sb_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{sb_tag}: Rust solid raster or RGB differs from pinned Java")
+            sb_captures[sb_tag] = exp
+        if sb_captures["sb-default"] != sb_captures["sb-explicit-off"]:
+            raise oracle.OracleError("small-batch omitted vs explicit OFF must match identically")
+        for left, right, reason in (
+            ("sb-default", "sb-waves3-postcurl", "pre_blur3D+ztranslate+spherical3D_wf vs waves3_wf+post_curl3D"),
+            ("sb-default", "sb-waves23d-sph-inv", "default vs inverted spherical3D_wf + waves2_3D prio 0/1"),
+        ):
+            if any(a == b for a, b in zip(sb_captures[left], sb_captures[right])):
+                raise oracle.OracleError(f"small-batch {reason} must change raster and RGB")
+        for tag, invalid, diagnostic in (
+            ("preblur3d-prio", sb_explicit_off.replace('pre_blur3D_fx_priority="-1"', 'pre_blur3D_fx_priority="0"', 1),
+             b"unsupported pre_blur3D priority override"),
+            ("postcurl3d-prio", sb_waves3_postcurl.replace('post_curl3D_fx_priority="1"', 'post_curl3D_fx_priority="0"', 1),
+             b"unsupported post_curl3D priority override"),
+            ("waves23d-prio", sb_waves23d_sph_inv.replace('waves2_3D_fx_priority="0"', 'waves2_3D_fx_priority="-1"', 1),
+             b"unsupported waves2_3D priority override"),
+            ("ztranslate-prio", sb_explicit_off.replace('ztranslate_fx_priority="0"', 'ztranslate_fx_priority="1"', 1),
+             b"unsupported ztranslate priority override"),
+            ("spherical3dwf-prio", sb_explicit_off.replace('spherical3D_wf_fx_priority="0"', 'spherical3D_wf_fx_priority="1"', 1),
+             b"unsupported spherical3D_wf priority override"),
+            ("waves3wf-prio", sb_waves3_postcurl.replace('waves3_wf_fx_priority="0"', 'waves3_wf_fx_priority="1"', 1),
+             b"unsupported waves3_wf priority override"),
+            ("bad-shadow", sb_single_ztrans.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("weighted", sb_waves3_postcurl.replace('waves3_wf="0.65"', 'wfield_type="VALUE_NOISE" waves3_wf="0.65"', 1),
+             b"waves3_wf does not support weighting fields"),
+            ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" post_curl3D_cz="0.5"', 1),
+             b"post_curl3D parameters require a post_curl3D variation"),
+            ("unknown-param", sb_waves23d_sph_inv.replace('waves2_3D="0.45"', 'waves2_3D="0.45" waves2_3D_bogus="1"', 1),
+             b"unsupported xform attribute: waves2_3D_bogus"),
+            ("non-canonical", sb_single_ztrans.replace('ztranslate="0.25"', "ztranslate='0.25'", 1),
+             b"ztranslate requires canonical double-quoted attributes"),
+        ):
+            source = work / f"solid-sb-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-sb-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"small-batch must reject unsupported {tag} before writing output")
+        print("solid small-batch (ztranslate, pre_blur3D, waves2_3D, spherical3D_wf, waves3_wf, post_curl3D): "
+              "Rust matches Java across 4 positive controls; 12 invalid/non-canonical controls rejected", flush=True)
+
+    def _solid_sec_24():
+        # subflame_wf (inline hex recursive sub-flames, CM_OFF / CM_DIRECT, scale/angle/offset/colorscale_z)
+        # in shadow-free solids.
+        sf_pal = "000000" * 256
+        sf_leaf_xml = (
+            '<flame name="sf-leaf" version="JWildfire 9.20" size="64 64" center="0 0" scale="20" '
+            'preserve_z="1" oversample="1" filter="0.4" quality="1" background="0 0 0" '
+            'brightness="4" gamma="4" gamma_threshold="0.01">\n'
+            '  <xform weight="0.6" color="0.2" symmetry="0.2" opacity="0.7" linear3D="0.55" obj_mesh_wf="0.45" '
+            'coefs="0.8 -0.2 0.2 0.8 0.1 -0.1" />\n'
+            '  <xform weight="0.4" color="0.8" symmetry="-0.2" linear3D="0.7" spherical3D="0.3" '
+            'coefs="0.6 0.1 -0.1 0.6 -0.15 0.15" />\n'
+            '  <finalxform weight="0.0" color="0.9" symmetry="0.0" linear3D="0.85" coefs="1 0 0 1 0.05 -0.05" />\n'
+            f'  <palette count="256" format="RGB">{sf_pal}</palette>\n'
+            '</flame>'
+        )
+        sf_leaf_hex = sf_leaf_xml.encode("utf-8").hex().upper()
+        sf_mid_xml = (
+            '<flame name="sf-mid" version="JWildfire 9.20" size="64 64" center="0 0" scale="20" '
+            'new_linear="1" oversample="1" filter="0.4" quality="1" background="0 0 0" '
+            'brightness="4" gamma="4" gamma_threshold="0.01">\n'
+            f'  <xform weight="0.7" color="0.3" symmetry="0.1" subflame_wf="1.0" subflame_wf_scale="0.75" '
+            f'subflame_wf_angle="25.0" subflame_wf_offset_x="0.1" subflame_wf_offset_y="-0.15" '
+            f'subflame_wf_offset_z="0.05" subflame_wf_colorscale_z="0.25" subflame_wf_color_mode="0" '
+            f'subflame_wf_flame="{sf_leaf_hex}" coefs="1 0 0 1 0 0" />\n'
+            '  <xform weight="0.3" color="0.7" symmetry="0.0" linear3D="0.65" coefs="0.7 0.1 -0.1 0.7 0.0 0.1" />\n'
+            f'  <palette count="256" format="RGB">{sf_pal}</palette>\n'
+            '</flame>'
+        )
+        sf_mid_hex = sf_mid_xml.encode("utf-8").hex().upper()
+        sf_default_text = unscaled_text.replace(
+            'linear3D="1"',
+            f'subflame_wf="1.0" subflame_wf_flame="{sf_leaf_hex}"',
+            1,
+        )
+        sf_explicit_off = explicit_off_text.replace(
+            'linear3D="1"',
+            f'subflame_wf="1.0" subflame_wf_fx_priority="0" subflame_wf_scale="1.0" subflame_wf_angle="0.0" '
+            f'subflame_wf_offset_x="0.0" subflame_wf_offset_y="0.0" subflame_wf_offset_z="0.0" '
+            f'subflame_wf_colorscale_z="0.0" subflame_wf_color_mode="-1" subflame_wf_flame_is_sequence="0" '
+            f'subflame_wf_flame_sequence_start="1" subflame_wf_flame_sequence_end="0" '
+            f'subflame_wf_flame_sequence_repeat="1" subflame_wf_flame_sequence_digits="4" '
+            f'subflame_wf_flame="{sf_leaf_hex}" subflame_wf_flame_filename=""',
+            1,
+        )
+        sf_direct_transform = unscaled_text.replace(
+            'linear3D="1"',
+            f'subflame_wf="2.0" subflame_wf_fx_priority="0" subflame_wf_scale="0.85" subflame_wf_angle="35.0" '
+            f'subflame_wf_offset_x="0.2" subflame_wf_offset_y="-0.15" subflame_wf_offset_z="0.1" '
+            f'subflame_wf_colorscale_z="0.45" subflame_wf_color_mode="0" subflame_wf_flame="{sf_leaf_hex}"',
+            1,
+        ).replace(
+            "</flame>",
+            f'  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="0.5" linear3D_fx_priority="0" '
+            f'subflame_wf="1.0" subflame_wf_fx_priority="0" subflame_wf_scale="0.5" subflame_wf_color_mode="0" '
+            f'subflame_wf_flame="{sf_leaf_hex}" coefs="1 0 0 1 0 0" />\n</flame>',
+            1,
+        )
+        sf_nested_text = unscaled_text.replace(
+            'linear3D="1"',
+            f'subflame_wf="1.0" subflame_wf_fx_priority="0" subflame_wf_scale="0.9" subflame_wf_angle="-20.0" '
+            f'subflame_wf_color_mode="0" subflame_wf_flame="{sf_mid_hex}"',
+            1,
+        )
+        if (sf_default_text == unscaled_text or sf_explicit_off == explicit_off_text
+                or sf_direct_transform == unscaled_text or "<finalxform " not in sf_direct_transform
+                or sf_nested_text == unscaled_text):
+            raise oracle.OracleError("missing synthetic subflame_wf fixture anchor")
+        sf_captures = {}
+        for sf_tag, sf_xml in (
+            ("sf-default", sf_default_text),
+            ("sf-explicit-off", sf_explicit_off),
+            ("sf-direct-transform", sf_direct_transform),
+            ("sf-nested", sf_nested_text),
+        ):
+            src = work / f"solid-{sf_tag}.flame"
+            src.write_text(sf_xml, encoding="utf-8")
+            exp = run(f"{sf_tag}-a", src)
+            if exp != run(f"{sf_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+                raise oracle.OracleError(f"{sf_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+            prefix = work / f"solid-{sf_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{sf_tag}: Rust solid raster or RGB differs from pinned Java")
+            sf_captures[sf_tag] = exp
+        if sf_captures["sf-default"] != sf_captures["sf-explicit-off"]:
+            raise oracle.OracleError("subflame_wf omitted vs explicit OFF must match identically")
+        for left, right, reason in (
+            ("sf-default", "sf-direct-transform", "default CM_OFF vs transformed CM_DIRECT + final subflame"),
+            ("sf-default", "sf-nested", "single-level vs depth-2 nested subflame"),
+        ):
+            if any(a == b for a, b in zip(sf_captures[left], sf_captures[right])):
+                raise oracle.OracleError(f"subflame_wf {reason} must change raster and RGB")
+        for tag, invalid, diagnostic in (
+            ("missing-flame", unscaled_text.replace('linear3D="1"', 'subflame_wf="1.0"', 1),
+             b"subflame_wf requires non-empty inline subflame_wf_flame XML"),
+            ("empty-flame", sf_default_text.replace(f'subflame_wf_flame="{sf_leaf_hex}"', 'subflame_wf_flame=""', 1),
+             b"subflame_wf requires non-empty inline subflame_wf_flame XML"),
+            ("bad-flame-hex", sf_default_text.replace(f'subflame_wf_flame="{sf_leaf_hex}"', 'subflame_wf_flame="ABC"', 1),
+             b"invalid subflame_wf_flame hex"),
+            ("non-empty-filename", sf_explicit_off.replace('subflame_wf_flame_filename=""', 'subflame_wf_flame_filename="612E666C616D65"', 1),
+             b"unsupported non-empty subflame_wf_flame_filename"),
+            ("bad-filename-hex", sf_explicit_off.replace('subflame_wf_flame_filename=""', 'subflame_wf_flame_filename="F"', 1),
+             b"invalid subflame_wf_flame_filename hex"),
+            ("seq-mode", sf_explicit_off.replace('subflame_wf_flame_is_sequence="0"', 'subflame_wf_flame_is_sequence="1"', 1),
+             b"unsupported subflame_wf_flame_is_sequence mode"),
+            ("color-mode-flame", sf_explicit_off.replace('subflame_wf_color_mode="-1"', 'subflame_wf_color_mode="-2"', 1),
+             b"unsupported subflame_wf_color_mode: -2"),
+            ("color-mode-red", sf_explicit_off.replace('subflame_wf_color_mode="-1"', 'subflame_wf_color_mode="1"', 1),
+             b"unsupported subflame_wf_color_mode: 1"),
+            ("bad-prio", sf_explicit_off.replace('subflame_wf_fx_priority="0"', 'subflame_wf_fx_priority="1"', 1),
+             b"unsupported subflame_wf priority override"),
+            ("bad-shadow", sf_default_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("weighted", sf_default_text.replace('subflame_wf="1.0"', 'wfield_type="VALUE_NOISE" subflame_wf="1.0"', 1),
+             b"subflame_wf does not support weighting fields"),
+            ("non-canonical", sf_default_text.replace('subflame_wf="1.0"', "subflame_wf='1.0'", 1),
+             b"subflame_wf requires canonical double-quoted attributes"),
+        ):
+            source = work / f"solid-sf-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-sf-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"subflame_wf must reject unsupported {tag} before writing output")
+        print("solid subflame_wf: Rust matches Java across 4 positive controls "
+              "(default, explicit OFF, transformed CM_DIRECT+final, depth-2 nested); "
+              "13 invalid/non-canonical controls rejected", flush=True)
+
+    def _solid_sec_25():
+        # mod_* color-effect no-op in solid renders + enforced post-priority overrides
+        # (waves2, mobius, linear3D, blob3D, hypertile3D2, splits at fx_priority="1").
+        mod_solid_text = unscaled_text.replace(
+            'linear3D="1"',
+            'mod_gamma="0.65" mod_gamma_speed="-0.3" mod_contrast="-0.4" mod_contrast_speed="0.2" '
+            'mod_saturation="0.5" mod_saturation_speed="-0.25" mod_hue="0.3" mod_hue_speed="-0.15" linear3D="1"',
+            1,
+        )
+        post_prio_a = unscaled_text.replace(
+            'linear3D="1"',
+            'linear3D="0.7" waves2="0.45" waves2_fx_priority="1" waves2_scalex="0.25" waves2_scaley="-0.2" '
+            'waves2_freqx="2.2" waves2_freqy="1.8" mobius="0.35" mobius_fx_priority="1" '
+            'mobius_re_a="1.1" mobius_im_a="-0.2" mobius_re_b="0.15" mobius_im_b="0.1" '
+            'mobius_re_c="-0.1" mobius_im_c="0.2" mobius_re_d="0.9" mobius_im_d="-0.05"',
+            1,
+        )
+        post_prio_b = explicit_off_text.replace(
+            'linear3D="1"',
+            'spherical3D="0.8" linear3D="0.4" linear3D_fx_priority="1" blob3D="0.35" blob3D_fx_priority="1" '
+            'blob3D_low="0.2" blob3D_high="1.2" blob3D_waves="4.0" hypertile3D2="0.3" '
+            'hypertile3D2_fx_priority="1" hypertile3D2_p="3" hypertile3D2_q="7" splits="0.25" '
+            'splits_fx_priority="1" splits_x="0.2" splits_y="-0.15" splits_lshear="0.1" '
+            'splits_rshear="-0.1" splits_ushear="0.08" splits_dshear="-0.08"',
+            1,
+        )
+        if mod_solid_text == unscaled_text or post_prio_a == unscaled_text or post_prio_b == explicit_off_text:
+            raise oracle.OracleError("missing synthetic mod_gamma/post-priority fixture anchor")
+        for mp_tag, mp_xml, expect_same_as_baseline in (
+            ("mod-effects", mod_solid_text, True),
+            ("post-prio-a", post_prio_a, False),
+            ("post-prio-b", post_prio_b, False),
+        ):
+            src = work / f"solid-{mp_tag}.flame"
+            src.write_text(mp_xml, encoding="utf-8")
+            exp = run(f"{mp_tag}-a", src)
+            if exp != run(f"{mp_tag}-b", src):
+                raise oracle.OracleError(f"{mp_tag}: must repeat across JVMs")
+            if expect_same_as_baseline:
+                if exp != native_off:
+                    raise oracle.OracleError(f"{mp_tag}: solid render must ignore mod_* color effects")
+            elif any(a == b for a, b in zip(exp, native_off)):
+                raise oracle.OracleError(f"{mp_tag}: post-priority overrides must change raster and RGB")
+            prefix = work / f"solid-{mp_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{mp_tag}: Rust solid raster or RGB differs from pinned Java")
+        for tag, invalid, diagnostic in (
+            ("mod-bad-shadow", mod_solid_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("mod-non-canonical", mod_solid_text.replace('mod_gamma="0.65"', "mod_gamma='0.65'", 1),
+             b"mod_gamma requires canonical double-quoted attributes"),
+            ("post-waves2-bad-shadow", post_prio_a.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("post-waves2-weighted", post_prio_a.replace('waves2="0.45"', 'wfield_type="VALUE_NOISE" waves2="0.45"', 1),
+             b"post waves2 does not support weighting fields"),
+            ("post-waves2-non-canonical", post_prio_a.replace('waves2_fx_priority="1"', "waves2_fx_priority='1'", 1),
+             b"post waves2 requires canonical double-quoted attributes"),
+            ("post-waves2-bad-prio", post_prio_a.replace('waves2_fx_priority="1"', 'waves2_fx_priority="-1"', 1),
+             b"unsupported waves2 priority override"),
+            ("post-mobius-bad-prio", post_prio_a.replace('mobius_fx_priority="1"', 'mobius_fx_priority="2"', 1),
+             b"unsupported mobius priority override"),
+        ):
+            source = work / f"solid-mp-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-mp-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"mod/post-prio must reject unsupported {tag} before writing output")
+        print("solid mod_* + post-priority (waves2, mobius, linear3D, blob3D, hypertile3D2, splits): "
+              "Rust matches Java across 3 positive controls; 7 invalid/non-canonical controls rejected", flush=True)
+
+    def _solid_sec_26():
+        # OFF-shadow active camera DOF (legacy + new BUBBLE/RECT/CLOVERLEAF/SINEBLUR + cam_dof_param1)
+        # plus crackle and linear variations.
+        off_dof_legacy = unscaled_text.replace(
+            'sld_render_enabled="1"',
+            'sld_render_enabled="1" cam_dof="0.12" cam_zpos="3.5" cam_dof_shape="BUBBLE"',
+            1,
+        )
+        off_dof_rect_crackle = unscaled_text.replace(
+            'sld_render_enabled="1"',
+            'sld_render_enabled="1" cam_dof="0.22" new_dof="1" cam_dof_area="0.45" cam_dof_exponent="2.0" '
+            'cam_dof_shape="RECT" cam_dof_param1="0.6" cam_dof_rotate="10.0" cam_dof_scale="2.5" cam_dof_fade="0.0"',
+            1,
+        ).replace(
+            'linear3D="1"',
+            'crackle="0.85" crackle_cellsize="0.45" crackle_power="0.25" crackle_distort="0.6" '
+            'crackle_scale="1.0" crackle_z="0.15" linear="0.25"',
+            1,
+        )
+        off_dof_clover_sine = explicit_off_text.replace(
+            'sld_render_enabled="1"',
+            'sld_render_enabled="1" cam_dof="0.18" new_dof="1" cam_dof_area="0.5" cam_dof_exponent="2.0" '
+            'cam_dof_shape="SINEBLUR" cam_dof_param1="1.8" cam_xfocus="0.1" cam_yfocus="-0.05" cam_zfocus="0.05"',
+            1,
+        ).replace(
+            'linear3D="1"',
+            'crackle="0.5" crackle_cellsize="0.5" crackle_distort="0.4" linear="0.6"',
+            1,
+        )
+        off_dof_clover = explicit_off_text.replace(
+            'sld_render_enabled="1"',
+            'sld_render_enabled="1" cam_dof="0.2" new_dof="1" cam_dof_area="0.4" cam_dof_exponent="2.0" '
+            'cam_dof_shape="CLOVERLEAF"',
+            1,
+        )
+        if (off_dof_legacy == unscaled_text or off_dof_rect_crackle == unscaled_text
+                or off_dof_clover_sine == explicit_off_text or off_dof_clover == explicit_off_text):
+            raise oracle.OracleError("missing synthetic OFF-DOF/crackle/linear fixture anchor")
+        for dc_tag, dc_xml in (
+            ("off-dof-legacy", off_dof_legacy),
+            ("off-dof-rect-crackle", off_dof_rect_crackle),
+            ("off-dof-sineblur-linear", off_dof_clover_sine),
+            ("off-dof-cloverleaf", off_dof_clover),
+        ):
+            src = work / f"solid-{dc_tag}.flame"
+            src.write_text(dc_xml, encoding="utf-8")
+            exp = run(f"{dc_tag}-a", src)
+            if exp != run(f"{dc_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+                raise oracle.OracleError(f"{dc_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+            prefix = work / f"solid-{dc_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{dc_tag}: Rust solid raster or RGB differs from pinned Java")
+        for tag, invalid, diagnostic in (
+            ("bad-dof-shape", off_dof_clover.replace('cam_dof_shape="CLOVERLEAF"', 'cam_dof_shape="STARBLUR"', 1),
+             b"unsupported cam_dof_shape"),
+            ("param1-bubble", off_dof_legacy.replace('cam_dof_shape="BUBBLE"', 'cam_dof_shape="BUBBLE" cam_dof_param1="0.5"', 1),
+             b"unsupported flame attribute: cam_dof_param1"),
+            ("param1-cloverleaf", off_dof_clover.replace('cam_dof_shape="CLOVERLEAF"', 'cam_dof_shape="CLOVERLEAF" cam_dof_param1="0.5"', 1),
+             b"unsupported flame attribute: cam_dof_param1"),
+            ("rect-bad-shadow", off_dof_rect_crackle.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("dof-non-canonical", off_dof_clover.replace('cam_dof_shape="CLOVERLEAF"', "cam_dof_shape='CLOVERLEAF'", 1),
+             b"solid DOF settings require canonical double-quoted attributes"),
+            ("dof-out-of-range", off_dof_legacy.replace('cam_dof="0.12"', 'cam_dof="1.5"', 1),
+             b"active camera depth of field requires cam_dof in (1e-8, 1.0]"),
+            ("dof-epsilon-boundary", off_dof_legacy.replace('cam_dof="0.12"', 'cam_dof="1e-8"', 1),
+             b"active camera depth of field requires cam_dof in (1e-8, 1.0]"),
+            ("crackle-bad-shadow", unscaled_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1).replace('linear3D="1"', 'crackle="0.8"', 1),
+             b"unsupported solid shadow type"),
+            ("crackle-weighted", off_dof_rect_crackle.replace('crackle="0.85"', 'wfield_type="VALUE_NOISE" crackle="0.85"', 1),
+             b"crackle does not support weighting fields"),
+            ("crackle-bad-prio", off_dof_rect_crackle.replace('crackle="0.85"', 'crackle="0.85" crackle_fx_priority="1"', 1),
+             b"unsupported crackle priority override"),
+            ("linear-bad-prio", off_dof_rect_crackle.replace('linear="0.25"', 'linear="0.25" linear_fx_priority="1"', 1),
+             b"unsupported linear priority override"),
+        ):
+            source = work / f"solid-dc-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-dc-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"OFF-DOF/crackle/linear must reject unsupported {tag} before writing output")
+        print("solid OFF-DOF (legacy+BUBBLE/RECT/CLOVERLEAF/SINEBLUR) + crackle + linear: "
+              "Rust matches Java across 4 positive controls; 11 invalid/non-canonical controls rejected", flush=True)
+
+    def _solid_sec_27():
+        # Long-tail shadow-free solid batch: bwrands (prio 0/1), juliascope, voron (prio 0/1),
+        # dc_cube, split, hypertile3D1, bubble2, pre_wave3D_wf (pre & prio-1 noop), curl_sp, post_zscale_wf (prio 0/1).
+        lt_bwrands_julia_voron = unscaled_text.replace(
+            'linear3D="1"',
+            'bwrands="0.65" bwrands_cellsize="0.8" bwrands_loonie_chance="0.35" bwrands_petals_chance="0.35" '
+            'bwrands_inner_twist="0.2" bwrands_outer_twist="-0.15" '
+            'juliascope="0.4" juliascope_power="3" juliascope_dist="1.1" '
+            'voron="0.2" voron_fx_priority="1" voron_k="2.1" voron_step="0.45" voron_num="3" voron_xseed="5" voron_yseed="7"',
+            1,
+        ).replace(
+            'xerf="0.2"',
+            'xerf="0.2" voron="0.25" voron_fx_priority="0" voron_k="1.6" voron_step="0.4" voron_num="2"',
+            1,
+        )
+        lt_cube_split_ht1_bubble2 = unscaled_text.replace(
+            'linear3D="1"',
+            'dc_cube="0.45" dc_cube_c1="0.1" dc_cube_c2="0.25" dc_cube_c3="0.4" dc_cube_c4="0.55" '
+            'dc_cube_c5="0.7" dc_cube_c6="0.85" dc_cube_x="1.1" dc_cube_y="0.9" dc_cube_z="1.2" '
+            'split="0.3" split_xsize="0.35" split_ysize="0.45" '
+            'hypertile3D1="0.35" hypertile3D1_p="4" hypertile3D1_q="5" '
+            'bubble2="-0.25" bubble2_x="1.1" bubble2_y="0.9" bubble2_z="0.3" '
+            'bwrands="0.2" bwrands_fx_priority="1" bwrands_cellsize="1.2"',
+            1,
+        )
+        lt_prewave_curlsp_zscale = explicit_off_text.replace(
+            'linear3D="1"',
+            'linear3D="0.55" pre_wave3D_wf="0.35" pre_wave3D_wf_fx_priority="-1" pre_wave3D_wf_axis="3" '
+            'pre_wave3D_wf_wavelen="0.7" pre_wave3D_wf_phase="0.2" pre_wave3D_wf_damping="0.04" '
+            'curl_sp="0.45" curl_sp_pow="0.92" curl_sp_c1="-0.02" curl_sp_c2="0.04" curl_sp_sx="0.08" curl_sp_sy="-0.05" curl_sp_dc="0.3" '
+            'post_zscale_wf="0.85" post_zscale_wf_fx_priority="0" post_zscale_wf_ztranslate="0.15"',
+            1,
+        ).replace(
+            'xerf="0.2"',
+            'xerf="0.2" pre_wave3D_wf="0.6" pre_wave3D_wf_fx_priority="1" '
+            'post_zscale_wf="0.9" post_zscale_wf_fx_priority="1" post_zscale_wf_ztranslate="-0.1"',
+            1,
+        ).replace(
+            '</flame>',
+            '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" '
+            'post_zscale_wf="0.95" post_zscale_wf_fx_priority="1" post_zscale_wf_ztranslate="0.05" coefs="1 0 0 1 0 0" />\n</flame>',
+            1,
+        )
+        if (lt_bwrands_julia_voron == unscaled_text or lt_cube_split_ht1_bubble2 == unscaled_text
+                or lt_prewave_curlsp_zscale == explicit_off_text):
+            raise oracle.OracleError("missing synthetic long-tail solid batch fixture anchor")
+        for lt_tag, lt_xml in (
+            ("lt-bwrands-julia-voron", lt_bwrands_julia_voron),
+            ("lt-cube-split-ht1-bubble2", lt_cube_split_ht1_bubble2),
+            ("lt-prewave-curlsp-zscale", lt_prewave_curlsp_zscale),
+        ):
+            src = work / f"solid-{lt_tag}.flame"
+            src.write_text(lt_xml, encoding="utf-8")
+            exp = run(f"{lt_tag}-a", src)
+            if exp != run(f"{lt_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+                raise oracle.OracleError(f"{lt_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+            prefix = work / f"solid-{lt_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{lt_tag}: Rust solid raster or RGB differs from pinned Java")
+        for tag, invalid, diagnostic in (
+            ("julia-no-power", unscaled_text.replace('linear3D="1"', 'juliascope="0.5"', 1),
+             b"missing juliascope_power"),
+            ("julia-zero-power", unscaled_text.replace('linear3D="1"', 'juliascope="0.5" juliascope_power="0"', 1),
+             b"juliascope_power must round to a nonzero power"),
+            ("prewave-prio0", unscaled_text.replace('linear3D="1"', 'linear3D="0.5" pre_wave3D_wf="0.5" pre_wave3D_wf_fx_priority="0"', 1),
+             b"unsupported pre_wave3D_wf priority override"),
+            ("bwrands-bad-shadow", unscaled_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1).replace('linear3D="1"', 'bwrands="0.65"', 1),
+             b"unsupported solid shadow type"),
+            ("voron-weighted", lt_bwrands_julia_voron.replace('voron="0.2"', 'wfield_type="VALUE_NOISE" voron="0.2"', 1),
+             b"does not support weighting fields"),
+            ("dccube-non-canonical", lt_cube_split_ht1_bubble2.replace('dc_cube="0.45"', "dc_cube='0.45'", 1),
+             b"dc_cube requires canonical double-quoted attributes"),
+            ("split-bad-prio", lt_cube_split_ht1_bubble2.replace('split="0.3"', 'split="0.3" split_fx_priority="1"', 1),
+             b"unsupported split priority override"),
+            ("ht1-bad-prio", lt_cube_split_ht1_bubble2.replace('hypertile3D1="0.35"', 'hypertile3D1="0.35" hypertile3D1_fx_priority="1"', 1),
+             b"unsupported hypertile3D1 priority override"),
+            ("bubble2-bad-prio", lt_cube_split_ht1_bubble2.replace('bubble2="-0.25"', 'bubble2="-0.25" bubble2_fx_priority="1"', 1),
+             b"unsupported bubble2 priority override"),
+            ("curlsp-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" curl_sp_pow="1.2"', 1),
+             b"curl_sp parameters require a curl_sp variation"),
+            ("zscale-bad-prio", unscaled_text.replace('linear3D="1"', 'linear3D="0.5" post_zscale_wf="0.5" post_zscale_wf_fx_priority="-1"', 1),
+             b"unsupported post_zscale_wf priority override"),
+        ):
+            source = work / f"solid-lt-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-lt-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"long-tail solid batch must reject unsupported {tag} before writing output")
+        print("solid long-tail batch (bwrands, juliascope, voron, dc_cube, split, hypertile3D1, bubble2, pre_wave3D_wf, curl_sp, post_zscale_wf): "
+              "Rust matches Java across 3 positive controls; 12 invalid/non-canonical controls rejected", flush=True)
+
+    def _solid_sec_28():
+        # FAST shadow generalization: multi-light (1-light, 2-casting, 0-casting), omitted light angles,
+        # scaled shadowmap_size, 3+ materials, oversample=3 MITCHELL, non-COSA light_diff_func,
+        # FAST active DOF (RECT+param1 & legacy), mod_*, post-priority, and #222 solid variations.
+        fast_gen_multi = text.replace(
+            'oversample="1" filter="1.0"',
+            'oversample="3" filter="1.0" filter_kernel="MITCHELL" '
+            'sld_render_material_count="1" sld_render_material_light_diif_func0="COSA_SQUARE"',
+            1,
+        ).replace(
+            'linear3D="1"',
+            'hypertile3D2="0.6" mod_gamma="0.5" waves2="0.25" waves2_fx_priority="1" waves2_scalex="0.2" waves2_scaley="-0.15"',
+            1,
+        )
+        fast_gen_two_cast = text.replace(
+            'size="160 120" center="0 0" scale="50"',
+            'size="1920 1080" center="0 0" scale="500"',
+            1,
+        ).replace(
+            'sld_render_shadowmap_size="256"',
+            'sld_render_shadowmap_size="5120"',
+            1,
+        ).replace(
+            'sld_render_light_altitude1="55" sld_render_light_azimuth1="-15" sld_render_light_shadows1="0"',
+            'sld_render_light_shadows1="1"',
+            1,
+        )
+        fast_gen_one_light_dof = text.replace(
+            'sld_render_ligtht_count="2"',
+            'sld_render_ligtht_count="1" cam_dof="0.12" new_dof="1" cam_dof_area="0.45" cam_dof_exponent="2.0" '
+            'cam_dof_shape="RECT" cam_dof_param1="0.6"',
+            1,
+        ).replace(
+            ' sld_render_light_altitude1="55" sld_render_light_azimuth1="-15" sld_render_light_shadows1="0"',
+            '',
+            1,
+        ).replace(
+            'linear3D="1"',
+            'crackle="0.6" crackle_cellsize="0.5" crackle_distort="0.4" bwrands="0.4" bwrands_cellsize="1.0"',
+            1,
+        )
+        fast_gen_zero_cast_legacy = text.replace(
+            'sld_render_light_shadows0="1"',
+            'sld_render_light_shadows0="0" cam_dof="0.12" cam_zpos="3.5" '
+            'sld_render_material_count="2" sld_render_material_diffuse0="0.8" sld_render_material_light_diif_func0="COSA_HALVE"',
+            1,
+        )
+        if (fast_gen_multi == text or fast_gen_two_cast == text
+                or fast_gen_one_light_dof == text or fast_gen_zero_cast_legacy == text):
+            raise oracle.OracleError("missing synthetic FAST generalization fixture anchor")
+        for fg_tag, fg_xml, fg_dims, fg_lights in (
+            ("fast-gen-multi", fast_gen_multi, (490, 370), 2),
+            ("fast-gen-two-cast", fast_gen_two_cast, (164, 124), 2),
+            ("fast-gen-one-light-dof", fast_gen_one_light_dof, (164, 124), 1),
+            ("fast-gen-zero-cast-legacy", fast_gen_zero_cast_legacy, (164, 124), 2),
+        ):
+            src = work / f"solid-{fg_tag}.flame"
+            src.write_text(fg_xml, encoding="utf-8")
+            exp = run(f"{fg_tag}-a", src, expected_dims=fg_dims, expected_lights=fg_lights)
+            if exp != run(f"{fg_tag}-b", src, expected_dims=fg_dims, expected_lights=fg_lights) or any(a == b for a, b in zip(exp, (raster, rgb))):
+                raise oracle.OracleError(f"{fg_tag}: must repeat across JVMs and differ from FAST baseline in raster and RGB")
+            prefix = work / f"solid-{fg_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{fg_tag}: Rust solid raster or RGB differs from pinned Java")
+        for tag, invalid, diagnostic in (
+            ("bogus", text.replace('sld_render_shadow_type="FAST"', 'sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type: BOGUS"),
+            ("light-count-cap", text.replace('sld_render_ligtht_count="2"', 'sld_render_ligtht_count="17"', 1),
+             b"unsupported sld_render_ligtht_count"),
+            ("mat-count-zero", text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_material_count="0"', 1),
+             b"unsupported material count"),
+            ("mat-count-cap", text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_material_count="17"', 1),
+             b"unsupported material count"),
+            ("leading-zero-light", text.replace('sld_render_light_altitude0="34"', 'sld_render_light_altitude00="34"', 1),
+             b"unsupported flame attribute"),
+            ("entity-count", text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_material_count="&#49;"', 1),
+             b"non-canonical entity"),
+            ("orphan-light", text.replace('sld_render_ligtht_count="2"', 'sld_render_ligtht_count="1"', 1),
+             b"orphan light attribute exceeds sld_render_ligtht_count"),
+            ("omitted-light-count", text.replace(' sld_render_ligtht_count="2"', '', 1),
+             b"orphan light attribute requires sld_render_ligtht_count"),
+            ("shadowmap-zero", text.replace('sld_render_shadowmap_size="256"', 'sld_render_shadowmap_size="0"', 1),
+             b"unsupported sld_render_shadowmap_size"),
+            ("shadowmap-huge", text.replace('sld_render_shadowmap_size="256"', 'sld_render_shadowmap_size="4096"', 1),
+             b"unsupported effective shadowmap size"),
+            ("bad-cast-flag", text.replace('sld_render_light_shadows0="1"', 'sld_render_light_shadows0="2"', 1),
+             b"invalid cast-shadow flag"),
+            ("bad-dof", text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" cam_dof="1.5"', 1),
+             b"active camera depth of field requires cam_dof in (1e-8, 1.0]"),
+        ):
+            source = work / f"solid-fg-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-fg-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"FAST generalization must reject unsupported {tag} before writing output")
+        print("solid FAST generalization (multi-light, scaled shadowmap, oversample=3 MITCHELL, non-COSA, FAST DOF, #222 variations): "
+              "Rust matches Java across 4 positive controls; 12 invalid controls rejected", flush=True)
+
+    def _solid_sec_29():
+        smooth_r2 = text.replace(
+            'sld_render_shadow_type="FAST"',
+            'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="2.0"',
+            1,
+        )
+        smooth_os2 = text.replace(
+            'sld_render_shadow_type="FAST"',
+            'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="1.5"',
+            1,
+        ).replace(
+            'oversample="1" filter="1.0"',
+            'oversample="2" filter="1.0" filter_kernel="MITCHELL"',
+            1,
+        )
+        smooth_zero = text.replace(
+            'sld_render_shadow_type="FAST"',
+            'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="0"',
+            1,
+        )
+        smooth_two_casters = text.replace(
+            'sld_render_shadow_type="FAST"',
+            'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="8.0"',
+            1,
+        ).replace('sld_render_light_shadows1="0"', 'sld_render_light_shadows1="1"', 1)
+        smooth_zero_caster = smooth_r2.replace('sld_render_light_shadows0="1"', 'sld_render_light_shadows0="0"', 1)
+        if (smooth_r2 == text or smooth_os2 == text or smooth_zero == text
+                or smooth_two_casters == text or smooth_zero_caster == smooth_r2):
+            raise oracle.OracleError("missing synthetic SMOOTH shadow fixture anchor")
+        smooth_captured = {}
+        for sm_tag, sm_xml, sm_dims in (
+            ("smooth-r2", smooth_r2, (164, 124)),
+            ("smooth-os2-mitchell", smooth_os2, (326, 246)),
+            ("smooth-zero", smooth_zero, (164, 124)),
+            ("smooth-two-casters-strided", smooth_two_casters, (164, 124)),
+            ("smooth-zero-caster", smooth_zero_caster, (164, 124)),
+        ):
+            src = work / f"solid-{sm_tag}.flame"
+            src.write_text(sm_xml, encoding="utf-8")
+            exp = run(f"{sm_tag}-a", src, expected_dims=sm_dims, expected_lights=2)
+            if exp != run(f"{sm_tag}-b", src, expected_dims=sm_dims, expected_lights=2):
+                raise oracle.OracleError(f"{sm_tag}: did not repeat across JVMs")
+            prefix = work / f"solid-{sm_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{sm_tag}: Rust solid raster or RGB differs from pinned Java")
+            smooth_captured[sm_tag] = exp
+        if any(a == b for a, b in zip(smooth_captured["smooth-r2"], (raster, rgb))):
+            raise oracle.OracleError("smooth-r2 must differ from FAST baseline in both raster and RGB")
+        if any(a == b for a, b in zip(smooth_captured["smooth-r2"], native_off)):
+            raise oracle.OracleError("smooth-r2 must differ from OFF baseline in both raster and RGB")
+        if any(a == b for a, b in zip(smooth_captured["smooth-two-casters-strided"], smooth_captured["smooth-r2"])):
+            raise oracle.OracleError("smooth-two-casters-strided must differ from single-caster smooth-r2 in both raster and RGB")
+        if smooth_captured["smooth-zero"] != (raster, rgb):
+            raise oracle.OracleError("smooth-zero must match FAST baseline in both raster and RGB")
+        if smooth_captured["smooth-zero-caster"] != native_off:
+            raise oracle.OracleError("smooth-zero-caster must match OFF baseline in both raster and RGB")
+        for tag, invalid, diagnostic in (
+            ("neg-radius", text.replace('sld_render_shadow_type="FAST"',
+                                        'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="-0.1"', 1),
+             b"unsupported negative sld_render_shadow_smooth_radius"),
+            ("nan-radius", text.replace('sld_render_shadow_type="FAST"',
+                                        'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="NaN"', 1),
+             b"missing or nonfinite sld_render_shadow_smooth_radius"),
+            ("entity-radius", text.replace('sld_render_shadow_type="FAST"',
+                                           'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="&#49;"', 1),
+             b"non-canonical entity"),
+            ("single-quote-radius", text.replace('sld_render_shadow_type="FAST"',
+                                                 "sld_render_shadow_type=\"SMOOTH\" sld_render_shadow_smooth_radius='2.0'", 1),
+             b"non-canonical entity"),
+            ("spaced-radius", text.replace('sld_render_shadow_type="FAST"',
+                                           'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius = "2.0"', 1),
+             b"non-canonical entity"),
+        ):
+            source = work / f"solid-sm-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-sm-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"SMOOTH shadows must reject unsupported {tag} before writing output")
+        print("solid SMOOTH shadows (r=2.0, oversample=2 MITCHELL, r=0 FAST fallback, 2-caster strided, 0-caster OFF): "
+              "Rust matches Java across 5 positive controls; 5 invalid controls rejected", flush=True)
+        s3d_carpet_mobiq = text.replace(
+            'linear3D="1"',
+            'dc_carpet3D="0.55" dc_carpet3D_origin="0.7" dc_carpet3D_scale_z="0.4" dc_carpet3D_sides="1" '
+            'mobiq="0.45" mobiq_qat="1.1" mobiq_qax="0.2" mobiq_qay="-0.3" mobiq_qdt="0.9"',
+            1,
+        )
+        s3d_mobius3d_sq = smooth_r2.replace(
+            'linear3D="1"',
+            'mobius3D_with_inverse="0.55" mobius3D_with_inverse_a_re="1.8" mobius3D_with_inverse_b_im="-0.9" '
+            'mobius3D_with_inverse_c_im="-0.8" mobius3D_with_inverse_d_re="0.4" mobius3D_with_inverse_normalize="1" '
+            'square3D="0.45"',
+            1,
+        )
+        s3d_mobiusn_post = text.replace(
+            'linear3D="1"',
+            'mobiusN="0.6" mobiusN_power="2.4" mobiusN_dist="1.25" '
+            'linear3D="0.4" linear3D_fx_priority="1"',
+            1,
+        ).replace(
+            'xerf="0.2"',
+            'xerf="0.2" mobiusN="0.35" mobiusN_fx_priority="1" mobiusN_power="2.0" mobiusN_dist="1.1"',
+            1,
+        )
+        s3d_truchet = unscaled_text.replace(
+            'linear3D="1"',
+            'truchet_ae="0.7" truchet_ae_seed="7" truchet_ae_step="0.45" truchet_ae_width="0.3" '
+            'truchet_ae_angle="0.25" truchet_ae_layout="2" truchet_ae_style="3"',
+            1,
+        ).replace(
+            'xerf="0.2"',
+            'xerf="0.2" truchet_ae="0.3" truchet_ae_step="0.8" truchet_ae_seed="67"',
+            1,
+        )
+        if (s3d_carpet_mobiq == text or s3d_mobius3d_sq == smooth_r2
+                or 'mobiusN_fx_priority="1"' not in s3d_mobiusn_post
+                or 'truchet_ae_seed="67"' not in s3d_truchet):
+            raise oracle.OracleError("missing synthetic shadowed 3D variation fixture anchor")
+        for s3d_tag, s3d_xml, s3d_baseline in (
+            ("s3d-carpet-mobiq", s3d_carpet_mobiq, (raster, rgb)),
+            ("s3d-mobius3d-sq", s3d_mobius3d_sq, smooth_captured["smooth-r2"]),
+            ("s3d-mobiusn-post", s3d_mobiusn_post, (raster, rgb)),
+            ("s3d-truchet", s3d_truchet, native_off),
+        ):
+            src = work / f"solid-{s3d_tag}.flame"
+            src.write_text(s3d_xml, encoding="utf-8")
+            exp = run(f"{s3d_tag}-a", src, expected_dims=(164, 124), expected_lights=2)
+            if exp != run(f"{s3d_tag}-b", src, expected_dims=(164, 124), expected_lights=2):
+                raise oracle.OracleError(f"{s3d_tag}: did not repeat across JVMs")
+            if any(a == b for a, b in zip(exp, s3d_baseline)):
+                raise oracle.OracleError(f"{s3d_tag}: must differ from baseline in both raster and RGB")
+            prefix = work / f"solid-{s3d_tag}-rust"
+            rust_capture(src, prefix, check=True)
+            if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+                raise oracle.OracleError(f"{s3d_tag}: Rust solid raster or RGB differs from pinned Java")
+        for tag, invalid, diagnostic in (
+            ("carpet-prio", text.replace('linear3D="1"', 'dc_carpet3D="0.5" dc_carpet3D_fx_priority="1"', 1),
+             b"unsupported dc_carpet3D priority override"),
+            ("mobiq-prio", text.replace('linear3D="1"', 'mobiq="0.5" mobiq_fx_priority="1"', 1),
+             b"unsupported mobiq priority override"),
+            ("m3d-prio", text.replace('linear3D="1"', 'mobius3D_with_inverse="0.5" mobius3D_with_inverse_fx_priority="1"', 1),
+             b"unsupported mobius3D_with_inverse priority override"),
+            ("mobiusn-pre", text.replace('linear3D="1"', 'mobiusN="0.5" mobiusN_fx_priority="-1"', 1),
+             b"unsupported mobiusN priority override"),
+            ("square3d-prio", text.replace('linear3D="1"', 'square3D="0.5" square3D_fx_priority="1"', 1),
+             b"unsupported square3D priority override"),
+            ("truchet-prio", text.replace('linear3D="1"', 'truchet_ae="0.5" truchet_ae_fx_priority="1"', 1),
+             b"unsupported truchet_ae priority override"),
+            ("carpet-orphan", text.replace('linear3D="1"', 'linear3D="1" dc_carpet3D_origin="0.5"', 1),
+             b"dc_carpet3D parameters require a dc_carpet3D variation"),
+            ("square3d-quote", text.replace('linear3D="1"', "square3D='0.5'", 1),
+             b"square3D requires canonical double-quoted attributes"),
+        ):
+            source = work / f"solid-s3d-bad-{tag}.flame"
+            source.write_text(invalid, encoding="utf-8")
+            rejected = work / f"solid-s3d-bad-{tag}-rust"
+            refusal = rust_capture(source, rejected, capture_output=True)
+            if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+                raise oracle.OracleError(f"shadowed 3D cluster must reject unsupported {tag} before writing output")
+        print("solid 3D cluster (dc_carpet3D, mobiq, mobius3D_with_inverse, mobiusN/post, square3D, truchet_ae): "
+              "Rust matches Java across 4 positive controls (OFF/FAST/SMOOTH); 8 invalid controls rejected", flush=True)
+
+    _solid_sections = [
+        _solid_sec_0,
+        _solid_sec_1,
+        _solid_sec_2,
+        _solid_sec_3,
+        _solid_sec_4,
+        _solid_sec_5,
+        _solid_sec_6,
+        _solid_sec_7,
+        _solid_sec_8,
+        _solid_sec_9,
+        _solid_sec_10,
+        _solid_sec_11,
+        _solid_sec_12,
+        _solid_sec_13,
+        _solid_sec_14,
+        _solid_sec_15,
+        _solid_sec_16,
+        _solid_sec_17,
+        _solid_sec_18,
+        _solid_sec_19,
+        _solid_sec_20,
+        _solid_sec_21,
+        _solid_sec_22,
+        _solid_sec_23,
+        _solid_sec_24,
+        _solid_sec_25,
+        _solid_sec_26,
+        _solid_sec_27,
+        _solid_sec_28,
+        _solid_sec_29,
+    ]
+    _run_pool([(i, fn) for i, fn in enumerate(_solid_sections)], workers)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):
@@ -3816,14 +4028,14 @@ def check_solid(jdk, runtime_cp, work, export):
             raise oracle.OracleError(f"{variant}: solid settings, raster or decoded RGB differs across JVMs")
         stem = work / f"solid-pixels-{variant}-a"
         output = work / f"solid-pixels-{variant}-rust.rgb"
-        subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example", "replay_solid_pixels", "--",
+        subprocess.run([str(replay_bin),
                         str(stem.with_suffix(".settings")), str(source or stem.with_suffix(".solid")), str(output)],
                        cwd=oracle.ROOT, check=True, timeout=120)
         if output.read_bytes() != captures[0][2]:
             raise oracle.OracleError(f"{variant}: Rust solid pixel replay differs from decoded Java RGB")
         if variant in ("fixture", "gaussian"):
             xml_output = work / f"solid-pixels-{variant}-xml.rgb"
-            subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example", "replay_solid_pixels", "--",
+            subprocess.run([str(replay_bin),
                             "--flame", str(flame), str(source or stem.with_suffix(".solid")), str(xml_output)],
                            cwd=oracle.ROOT, check=True, timeout=120)
             if xml_output.read_bytes() != captures[0][2]:
@@ -3843,7 +4055,7 @@ def check_solid(jdk, runtime_cp, work, export):
         pixel_proof[variant] = {"settings_sha256": oracle.sha256_file(stem.with_suffix(".settings")),
                                 "rgb_sha256": oracle.sha256_file(output)}
         print(f"solid-waves22 {variant}: Rust pixel replay matches decoded Java RGB byte-for-byte", flush=True)
-    return {"status": "rust_pixel_replay", "runs": results, "batches": trace_provenance, "shading": shading,
+    return {"status": "rust_pixel_replay", "runs": dict(sorted(results.items())), "batches": trace_provenance, "shading": shading,
             "pixels": pixel_proof}
 
 
@@ -3869,7 +4081,7 @@ def check_document_interop(jdk, runtime_cp, work):
     return report
 
 
-def check_cpu_no_denoising(jdk, runtime_cp, work):
+def check_cpu_no_denoising(jdk, runtime_cp, work, capture_bin):
     # The reference without an OPTiX request must match both explicit CPU
     # captures of the same public scene with the request present in its XML.
     source = oracle.ROOT / "fixtures" / "translation-only.flame"
@@ -3890,8 +4102,7 @@ def check_cpu_no_denoising(jdk, runtime_cp, work):
         subprocess.run([jdk["java"], "-Djava.awt.headless=true", f"-Duser.home={home}",
                         "-cp", runtime_cp, "WholeRenderProbe", str(flame),
                         str(work / f"cpu-java-{tag}"), *args, mode], check=True, timeout=60)
-    subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
-                    "capture_whole_render", "--", str(active), str(work / "cpu-rust-explicit"),
+    subprocess.run([str(capture_bin), str(active), str(work / "cpu-rust-explicit"),
                     *args, "--cpu-no-denoising"], cwd=oracle.ROOT, check=True, timeout=120)
     baseline = read_capture(work / "cpu-java-baseline", QUALITY, oversample=3, radius=0)
     for tag in ("java-explicit", "java-repeat", "rust-explicit"):
@@ -3977,8 +4188,7 @@ def check_cpu_no_denoising(jdk, runtime_cp, work):
             if java_runs[0] != java_runs[1]:
                 raise oracle.OracleError(f"explicit solid CPU {name}: Java did not repeat across JVMs")
             rust_prefix = work / f"cpu-{name}-rust"
-            subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
-                            "capture_whole_render", "--", str(flame_path), str(rust_prefix),
+            subprocess.run([str(capture_bin), str(flame_path), str(rust_prefix),
                             *args, "--solid-no-denoising"], cwd=oracle.ROOT, check=True, timeout=120)
             rust_out = read_solid_capture(rust_prefix, f"{name}-rust")
             if rust_out != java_runs[0]:
@@ -4014,8 +4224,7 @@ def check_cpu_no_denoising(jdk, runtime_cp, work):
             source = work / f"cpu-solid-bad-{tag}.flame"
             source.write_text(invalid, encoding="utf-8")
             rejected = work / f"cpu-solid-bad-{tag}-rust"
-            refusal = subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
-                                      "capture_whole_render", "--", str(source), str(rejected),
+            refusal = subprocess.run([str(capture_bin), str(source), str(rejected),
                                       *args, "--solid-no-denoising"], cwd=oracle.ROOT, capture_output=True, timeout=120)
             if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
                 raise oracle.OracleError(f"explicit solid CPU must reject {tag} before writing output")
@@ -4047,6 +4256,7 @@ def check(source, *, cpu_only=False):
     runtime_cp = os.pathsep.join((str(classes), str(export / "src"), str(export / "resources"), cp))
     host = {"system": platform.system(), "machine": platform.machine()}
     linux_x86_64 = (host["system"], host["machine"]) == ("Linux", "x86_64")
+    capture_bin, replay_bin = _build_rust_examples(work, include_replay=not cpu_only and linux_x86_64)
     provenance = {
         "platform": host, "conditional_checks": {},
         "suite": "whole-render-v84", "upstream_commit": info["upstream_commit"],
@@ -4057,11 +4267,13 @@ def check(source, *, cpu_only=False):
     }
     if cpu_only:
         print(f"explicit CPU oracle: upstream {info['upstream_commit']}, Java {jdk['java_version']}", flush=True)
-        check_cpu_no_denoising(jdk, runtime_cp, work)
+        check_cpu_no_denoising(jdk, runtime_cp, work, capture_bin)
         return
+    workers = _worker_count()
+    provenance["parallel_workers"] = workers
     provenance["document_interop"] = check_document_interop(jdk, runtime_cp, work)
     if host["system"] == "Linux":
-        provenance["explicit_cpu_capture"] = check_cpu_no_denoising(jdk, runtime_cp, work)
+        provenance["explicit_cpu_capture"] = check_cpu_no_denoising(jdk, runtime_cp, work, capture_bin)
     scenes = {name: export / "resources/flames" / (name + ".flame") for name in SCENES}
     for name in ("chaos-transitions", "post-affine", "final-chain", "transform-opacity", "layer-rounds", "oversample-2", "oversample-3", "oversample-3-filtered", "legacy-mitchell", "legacy-mitchell-smooth", "legacy-gaussian", "adaptive-mitchell", "tone-controls", "transparent-alpha", "solid-background", "solid-background-rgba", "gradient-corners", "gradient-center", "zero-radius-gaussian", "zero-radius-sinepow", "neutral-fields", "white-level", "perspective-alias", "inactive-dof", "camera-translation", "translation-only", "camera-bank", "preserve-z", "elliptic", "pre-blur", "mobius-dragon", "smooth-palette", "post-stages", "hole-shapes", "w-boundary", "orbit-recovery", "complex-branches", "crop-hide-carry", "background-swirl", "waves22", "dc-carpet", "dc-cylinder2", "waves2-radial", "bwraps7", "pre-waves22", "bipolar-ejulia", "waveblur", "lazysusan", "weighted-rhodonea", "circlize-modulus", "cellular-color", "cubic-color"):
         if name in ("complex-branches", "pre-waves22", "bipolar-ejulia") and not linux_x86_64:
@@ -4171,7 +4383,7 @@ def check(source, *, cpu_only=False):
             raise oracle.OracleError(f"{name}: control did not modify the fixture")
         scenes[name] = work / f"{name}.flame"
         scenes[name].write_text(modified, encoding="utf-8")
-    for name, scene in scenes.items():
+    def _run_scene(name, scene):
         layers = {"layer-rounds": 3, "orbit-recovery": 2, "motion-packets": 7}.get(name, 1)
         oversample, radius = {"background-swirl": (2, 1), "oversample-2": (2, 1), "oversample-3": (3, 0), "neutral-fields": (3, 0), "white-level": (3, 0), "perspective-alias": (3, 0), "inactive-dof": (3, 0), "camera-translation": (3, 0), "translation-only": (3, 0), "camera-bank": (3, 0), "preserve-z": (3, 0), "crop-hide-carry": (3, 0), "elliptic": (3, 0), "pre-blur": (3, 0), "zero-radius-gaussian": (3, 0), "zero-radius-sinepow": (3, 0), "oversample-3-filtered": (3, 1), "adaptive-mitchell": (2, 1), "tone-controls": (2, 1), "hole-shapes": (1, 0), "w-boundary": (1, 0), "orbit-recovery": (1, 0), "complex-branches": (1, 0)}.get(name, (1, 1))
         legacy_filter = {"legacy-mitchell": (0.75, "MITCHELL", 4),
@@ -4181,6 +4393,7 @@ def check(source, *, cpu_only=False):
         if legacy_filter:
             radius, _, expected_border = legacy_filter
             oversample = 3
+        extra_conditionals = {}
         record = {"input_sha256": oracle.sha256_file(scene), "layer_count": layers,
                   "oversample": oversample, "filter_radius": radius, "runs": {}}
 
@@ -4319,8 +4532,7 @@ def check(source, *, cpu_only=False):
                     raise oracle.OracleError("crop hide and scatter must differ in raster and RGB")
                 prefix = work / f"{name}-rust-{label}"
                 subprocess.run([
-                    "cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu",
-                    "--example", "capture_whole_render", "--", str(path), str(prefix),
+                    str(capture_bin), str(path), str(prefix),
                     str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS),
                 ], check=True, timeout=120)
                 compare(scattered, read_capture(prefix, QUALITY, layers, oversample, radius, channels), label, channels)
@@ -4373,8 +4585,7 @@ def check(source, *, cpu_only=False):
                 record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
                 prefix = work / f"final-chain-rust-{label}"
                 subprocess.run([
-                    "cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu",
-                    "--example", "capture_whole_render", "--", str(path), str(prefix),
+                    str(capture_bin), str(path), str(prefix),
                     str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS),
                 ], check=True, timeout=120)
                 compare(reference, read_capture(prefix, QUALITY, layers, oversample, radius, channels), label, channels)
@@ -4411,8 +4622,7 @@ def check(source, *, cpu_only=False):
             compare(a, active_ref, "Java density radius override", channels)
             prefix = work / "zero-radius-sinepow-density-request-rust"
             subprocess.run([
-                "cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu",
-                "--example", "capture_whole_render", "--", str(active_path), str(prefix),
+                str(capture_bin), str(active_path), str(prefix),
                 str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--corpus",
             ], check=True, timeout=120)
             compare(active_ref, read_capture(prefix, QUALITY, layers, oversample, radius, channels,
@@ -4550,8 +4760,7 @@ def check(source, *, cpu_only=False):
                 record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
                 compare(a, control, label, channels)
                 prefix = work / f"{name}-{label}-rust"
-                subprocess.run(["cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu",
-                                "--example", "capture_whole_render", "--", str(path), str(prefix),
+                subprocess.run([str(capture_bin), str(path), str(prefix),
                                 str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS)],
                                check=True, timeout=600)
                 compare(control, read_capture(prefix, QUALITY, layers, oversample, radius, channels), label, channels)
@@ -4684,16 +4893,15 @@ def check(source, *, cpu_only=False):
                     compare(a, reference, label + " Java fallback", channels)
                     prefix = work / f"{name}-rust-{label}"
                     subprocess.run([
-                        "cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu",
-                        "--example", "capture_whole_render", "--", str(path), str(prefix),
+                        str(capture_bin), str(path), str(prefix),
                         str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--corpus",
                     ], check=True, timeout=120)
                     compare(reference, read_capture(prefix, QUALITY, layers, oversample, radius, channels), label, channels)
                     record["runs"][label]["input_sha256"] = oracle.sha256_file(path)
                     print(f"{name}: {label} matches Java NONE raster and RGB", flush=True)
-                provenance["conditional_checks"]["linux-denoiser-fallbacks"] = "passed"
+                extra_conditionals["linux-denoiser-fallbacks"] = "passed"
             else:
-                provenance["conditional_checks"]["linux-denoiser-fallbacks"] = "not_applicable"
+                extra_conditionals["linux-denoiser-fallbacks"] = "not_applicable"
                 print(f"{name}: denoiser fallback controls not applicable outside Linux", flush=True)
             omitted = field_control("omitted-defaults", text.replace(
                 ' smooth_gradient="0" saturation="1.0" estimator_enabled="0"', ""))
@@ -4704,8 +4912,7 @@ def check(source, *, cpu_only=False):
                 raise oracle.OracleError(f"{name}: active saturation must change only RGB")
             prefix = work / "neutral-fields-rust-low-saturation"
             subprocess.run([
-                "cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu",
-                "--example", "capture_whole_render", "--", str(work / "neutral-fields-active-saturation.flame"),
+                str(capture_bin), str(work / "neutral-fields-active-saturation.flame"),
                 str(prefix), str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS),
             ], check=True, timeout=120)
             compare(saturated, read_capture(prefix, QUALITY, layers, oversample, radius, channels,
@@ -4842,8 +5049,7 @@ def check(source, *, cpu_only=False):
                 outputs.append(reference[1])
                 prefix = work / f"{name}-rust-{label}"
                 subprocess.run([
-                    "cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu",
-                    "--example", "capture_whole_render", "--", str(path), str(prefix),
+                    str(capture_bin), str(path), str(prefix),
                     str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS),
                 ], check=True, timeout=120)
                 compare(reference, read_capture(prefix, QUALITY, layers, oversample, radius, channels), label, channels)
@@ -4902,8 +5108,7 @@ def check(source, *, cpu_only=False):
         for mode, amount, request_radius, reference in aa_modes:
             prefix = work / f"{name}-rust-{mode}"
             subprocess.run([
-                "cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu",
-                "--example", "capture_whole_render", "--", str(scene), str(prefix),
+                str(capture_bin), str(scene), str(prefix),
                 str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(amount), str(request_radius),
                 *(["--corpus"] if name.startswith("fallback-gradient-map") or name in ("point-symmetry", "motion-packets") else []),
             ], check=True, timeout=120)
@@ -4917,15 +5122,30 @@ def check(source, *, cpu_only=False):
                    for suffix in ("raster", pixel_format)},
             }
             print(f"{name} {mode}: Rust matches Java in {bins:,} bins and {WIDTH * HEIGHT:,} {pixel_format.upper()} pixels", flush=True)
-        provenance["scenes"][name] = record
-        if name in ("complex-branches", "pre-waves22", "bipolar-ejulia", "fallback-gradient-map"):
-            provenance["conditional_checks"][name] = "passed"
+        return name, record, extra_conditionals
+
+    _scene_results = _run_pool(
+        [(n, lambda n=n, s=s: _run_scene(n, s)) for n, s in scenes.items()],
+        workers,
+    )
+    for n in scenes:
+        _, record, extra_conditionals = _scene_results[n]
+        provenance["scenes"][n] = record
+        provenance["conditional_checks"].update(extra_conditionals)
+        if n in ("complex-branches", "pre-waves22", "bipolar-ejulia", "fallback-gradient-map"):
+            provenance["conditional_checks"][n] = "passed"
     if linux_x86_64:
-        provenance["background_cellular"] = check_background_cellular(jdk["java"], runtime_cp, work)
-        provenance["background_spacefold"] = check_background_cellular(jdk["java"], runtime_cp, work, spacefold=True)
-        provenance["null_chaos"] = check_null_chaos(jdk["java"], runtime_cp, work)
-        provenance["layered_null_chaos"] = check_null_chaos(jdk["java"], runtime_cp, work, layered=True)
-        provenance["solid_waves22"] = check_solid(jdk, runtime_cp, work, export)
+        _aux_tasks = [
+            ("background_cellular", lambda: check_background_cellular(jdk["java"], runtime_cp, work, capture_bin)),
+            ("background_spacefold", lambda: check_background_cellular(jdk["java"], runtime_cp, work, capture_bin, spacefold=True)),
+            ("null_chaos", lambda: check_null_chaos(jdk["java"], runtime_cp, work, capture_bin)),
+            ("layered_null_chaos", lambda: check_null_chaos(jdk["java"], runtime_cp, work, capture_bin, layered=True)),
+            ("ordinary_generalization", lambda: check_ordinary_generalization(jdk["java"], runtime_cp, work, capture_bin)),
+        ]
+        _aux_results = _run_pool(_aux_tasks, workers)
+        for _k, _ in _aux_tasks:
+            provenance[_k] = _aux_results[_k]
+        provenance["solid_waves22"] = check_solid(jdk, runtime_cp, work, export, capture_bin, replay_bin, workers)
     else:
         provenance["solid_waves22"] = {"status": "not_applicable"}
         print("solid-waves22: Java-only check scoped to Linux x86-64", flush=True)
