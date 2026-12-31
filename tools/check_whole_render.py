@@ -154,7 +154,7 @@ def check_solid(jdk, runtime_cp, work, export):
     header = struct.pack(">III", 164, 124, 2)
     results = {}
 
-    def run(tag, source):
+    def run(tag, source, expected_dims=(164, 124), expected_lights=2):
         prefix = work / f"solid-{tag}"
         home = prefix.with_suffix(".home")
         home.mkdir()
@@ -165,16 +165,19 @@ def check_solid(jdk, runtime_cp, work, export):
         ], cwd=oracle.ROOT, check=True, timeout=120)
         solid_path, rgb_path = prefix.with_suffix(".solid"), prefix.with_suffix(".rgb")
         solid, rgb = solid_path.read_bytes(), rgb_path.read_bytes()
-        if solid[:12] != header or len(solid) != 12 + 164 * 124 * bindings.size:
+        exp_w, exp_h = expected_dims
+        exp_header = struct.pack(">III", exp_w, exp_h, expected_lights)
+        row_struct = struct.Struct(f">5B{10 + expected_lights}d")
+        if solid[:12] != exp_header or len(solid) != 12 + exp_w * exp_h * row_struct.size:
             raise oracle.OracleError(f"{tag}: unexpected solid raster layout")
         if len(rgb) != 3 * WIDTH * HEIGHT or not any(rgb):
             raise oracle.OracleError(f"{tag}: missing solid RGB")
         occupied = 0
-        for row in bindings.iter_unpack(memoryview(solid)[12:]):
+        for row in row_struct.iter_unpack(memoryview(solid)[12:]):
             if any(flag > 1 for flag in row[:5]) or not all(map(math.isfinite, row[5:])):
                 raise oracle.OracleError(f"{tag}: invalid solid bin")
             occupied += row[0]
-        if not 0 < occupied < 164 * 124:
+        if not 0 < occupied < exp_w * exp_h:
             raise oracle.OracleError(f"{tag}: expected occupied and empty solid bins")
         results[tag] = {"input_sha256": oracle.sha256_file(source),
                         "solid_sha256": oracle.sha256_file(solid_path),
@@ -266,9 +269,9 @@ def check_solid(jdk, runtime_cp, work, export):
     for tag, invalid, diagnostic in (
         ("priority", scaled_text.replace('pre_zscale_fx_priority="-1"', 'pre_zscale_fx_priority="0"'),
          b"unsupported pre_zscale priority override"),
-        ("fast", scaled_text.replace('sld_render_enabled="1"',
-                                    'sld_render_enabled="1" sld_render_shadow_type="FAST"'),
-         b"pre_zscale requires a shadow-free solid xform"),
+        ("bad-shadow", scaled_text.replace('sld_render_enabled="1"',
+                                    'sld_render_enabled="1" sld_render_shadow_type="BOGUS"'),
+         b"unsupported solid shadow type"),
     ):
         source = work / f"solid-pre-zscale-bad-{tag}.flame"
         source.write_text(invalid, encoding="utf-8")
@@ -294,9 +297,9 @@ def check_solid(jdk, runtime_cp, work, export):
     for tag, invalid, diagnostic in (
         ("priority", inflate_text.replace('inflateZ_1_fx_priority="1"', 'inflateZ_1_fx_priority="0"'),
          b"inflateZ_1 requires explicit post priority 1"),
-        ("fast", inflate_text.replace('sld_render_enabled="1"',
-                                     'sld_render_enabled="1" sld_render_shadow_type="FAST"'),
-         b"inflateZ_1 requires a shadow-free solid xform"),
+        ("bad-shadow", inflate_text.replace('sld_render_enabled="1"',
+                                     'sld_render_enabled="1" sld_render_shadow_type="BOGUS"'),
+         b"unsupported solid shadow type"),
         ("weighted", inflate_text.replace('inflateZ_1="0.125"',
                                          'wfield_type="VALUE_NOISE" inflateZ_1="0.125"'),
          b"inflateZ_1 does not support weighting fields"),
@@ -340,9 +343,9 @@ def check_solid(jdk, runtime_cp, work, export):
     for tag, invalid, diagnostic in (
         ("priority", blob3d_text.replace('blob3D_fx_priority="0"', 'blob3D_fx_priority="-1"'),
          b"unsupported blob3D priority override"),
-        ("fast", blob3d_text.replace('sld_render_enabled="1"',
-                                     'sld_render_enabled="1" sld_render_shadow_type="FAST"'),
-         b"blob3D requires a shadow-free solid xform"),
+        ("bad-shadow", blob3d_text.replace('sld_render_enabled="1"',
+                                     'sld_render_enabled="1" sld_render_shadow_type="BOGUS"'),
+         b"unsupported solid shadow type"),
         ("weighted", blob3d_text.replace('blob3D="0.25"',
                                          'wfield_type="VALUE_NOISE" blob3D="0.25"'),
          b"blob3D does not support weighting fields"),
@@ -351,10 +354,10 @@ def check_solid(jdk, runtime_cp, work, export):
          b"blob3D parameters require a blob3D variation"),
         ("final", unscaled_text.replace('</flame>',
                                         '  <finalxform color="0" symmetry="1" blob3D="0.25" coefs="1 0 0 1 0 0"/>\n</flame>', 1),
-         b"blob3D requires a shadow-free solid xform"),
+         b"blob3D requires a supported solid xform"),
         ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'linear3D="0.75" blob3D="0.25"', 1),
-         b"blob3D requires a shadow-free solid xform"),
+         b"blob3D requires a supported solid xform"),
     ):
         source = work / f"solid-blob3d-bad-{tag}.flame"
         source.write_text(invalid, encoding="utf-8")
@@ -442,18 +445,18 @@ def check_solid(jdk, runtime_cp, work, export):
             or shadowed_replay_out.exists()):
         raise oracle.OracleError("OFF XML replay must reject shadowed raster bins before writing output")
     for tag, invalid, diagnostic in (
-        ("fast-square",
+        ("bad-shadow-square",
          mat_template.format(func0="COSA_SQUARE", func1="COSA").replace(
-             'sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"non-COSA material light_diff_func requires OFF shadows"),
-        ("fast-halve",
+             'sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
+        ("bad-shadow-halve",
          mat_template.format(func0="COSA_HALVE", func1="COSA").replace(
-             'sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"non-COSA material light_diff_func requires OFF shadows"),
-        ("fast-halve-square",
+             'sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
+        ("bad-shadow-halve-square",
          mat_template.format(func0="COSA_HALVE_SQUARE", func1="COSA").replace(
-             'sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"non-COSA material light_diff_func requires OFF shadows"),
+             'sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("unknown",
          mat_template.format(func0="BOGUS", func1="COSA"),
          b"unsupported material light_diff_func"),
@@ -545,9 +548,9 @@ def check_solid(jdk, runtime_cp, work, export):
          b"auger requires canonical double-quoted attributes"),
         ("single-quoted-peer", auger_text.replace('auger="0.236" ', "auger=\"0.236\" name='fixture' "),
          b"auger requires canonical double-quoted attributes"),
-        ("fast", auger_text.replace('sld_render_enabled="1"',
-                                    'sld_render_enabled="1" sld_render_shadow_type="FAST"'),
-         b"auger requires a shadow-free solid xform"),
+        ("bad-shadow", auger_text.replace('sld_render_enabled="1"',
+                                    'sld_render_enabled="1" sld_render_shadow_type="BOGUS"'),
+         b"unsupported solid shadow type"),
         ("weighted", auger_text.replace('auger="0.236"',
                                         'wfield_type="VALUE_NOISE" auger="0.236"'),
          b"auger does not support weighting fields"),
@@ -556,10 +559,10 @@ def check_solid(jdk, runtime_cp, work, export):
          b"auger parameters require an auger variation"),
         ("final", unscaled_text.replace('</flame>',
                                         '  <finalxform color="0" symmetry="1" auger="0.236" auger_fx_priority="-1" coefs="1 0 0 1 0 0"/>\n</flame>', 1),
-         b"auger requires a shadow-free solid xform"),
+         b"auger requires a supported solid xform"),
         ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'linear3D="0.75" auger="0.236" auger_fx_priority="-1"', 1),
-         b"auger requires a shadow-free solid xform"),
+         b"auger requires a supported solid xform"),
     ):
         source = work / f"solid-auger-bad-{tag}.flame"
         source.write_text(invalid, encoding="utf-8")
@@ -670,12 +673,9 @@ def check_solid(jdk, runtime_cp, work, export):
     ordinary_os4 = (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
         'oversample="3"', 'oversample="4"', 1)
     for tag, invalid, diagnostic in (
-        ("fast-os3",
-         text.replace('oversample="1"', 'oversample="3"', 1),
-         b"solid oversample > 2 requires OFF shadows"),
-        ("fast-mitchell",
-         text.replace('oversample="1" filter="1.0"', 'oversample="1" filter="1.0" filter_kernel="MITCHELL"', 1),
-         b"MITCHELL solid filter kernel requires OFF shadows"),
+        ("fast-os7",
+         text.replace('oversample="1"', 'oversample="7"', 1),
+         b"oversample must be in 1..=6"),
         ("off-os7",
          unscaled_text.replace('oversample="1"', 'oversample="7"', 1),
          b"oversample must be in 1..=6"),
@@ -751,9 +751,9 @@ def check_solid(jdk, runtime_cp, work, export):
         raise oracle.OracleError("zero-weight blur3D index-0 chaos steering must isolate distinct targets in raster and RGB")
     all_zero_weights = re.sub(r'weight="[^"]*"', 'weight="0.0"', zw_first_text)
     for tag, invalid, diagnostic in (
-        ("fast", zw_first_text.replace('sld_render_enabled="1"',
-                                       'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"invalid xform weight, color or variation amounts"),
+        ("bad-shadow", zw_first_text.replace('sld_render_enabled="1"',
+                                       'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("positive-weight", zw_first_text.replace('weight="0.0"', 'weight="0.5"', 1),
          b"invalid xform weight, color or variation amounts"),
         ("negative-weight", zw_first_text.replace('weight="0.0"', 'weight="-0.1"', 1),
@@ -925,9 +925,9 @@ def check_solid(jdk, runtime_cp, work, export):
         ("priority-pre", pps_final_text.replace('post_point_symmetry_wf_fx_priority="1"',
                                                 'post_point_symmetry_wf_fx_priority="-1"', 1),
          b"unsupported post_point_symmetry_wf priority override"),
-        ("fast", pps_final_text.replace('sld_render_enabled="1"',
-                                        'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"post_point_symmetry_wf requires a shadow-free solid xform"),
+        ("bad-shadow", pps_final_text.replace('sld_render_enabled="1"',
+                                        'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("weighted", pps_ordinary_color_text.replace('post_point_symmetry_wf="0.85"',
                                                      'wfield_type="VALUE_NOISE" post_point_symmetry_wf="0.85"', 1),
          b"post_point_symmetry_wf does not support weighting fields"),
@@ -956,7 +956,7 @@ def check_solid(jdk, runtime_cp, work, export):
          b"post_point_symmetry_wf requires canonical double-quoted attributes"),
         ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'linear3D="0.75" post_point_symmetry_wf="1.0"', 1),
-         b"post_point_symmetry_wf requires a shadow-free solid xform"),
+         b"post_point_symmetry_wf requires a supported solid xform"),
     ):
         source = work / f"solid-pps-bad-{tag}.flame"
         source.write_text(invalid, encoding="utf-8")
@@ -1075,9 +1075,9 @@ def check_solid(jdk, runtime_cp, work, export):
          b"unsupported extrude priority override"),
         ("priority-post", ext_pos_text.replace('extrude_fx_priority="0"', 'extrude_fx_priority="1"', 1),
          b"unsupported extrude priority override"),
-        ("fast", ext_pos_text.replace('sld_render_enabled="1"',
-                                      'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"extrude requires a shadow-free solid xform"),
+        ("bad-shadow", ext_pos_text.replace('sld_render_enabled="1"',
+                                      'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("weighted", ext_pos_text.replace('extrude="0.504"', 'wfield_type="VALUE_NOISE" extrude="0.504"', 1),
          b"extrude does not support weighting fields"),
         ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" extrude_root_face="0.5"', 1),
@@ -1118,7 +1118,7 @@ def check_solid(jdk, runtime_cp, work, export):
          b"extrude requires canonical double-quoted attributes"),
         ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'linear3D="0.75" extrude="0.5"', 1),
-         b"extrude requires a shadow-free solid xform"),
+         b"extrude requires a supported solid xform"),
     ):
         source = work / f"solid-ext-bad-{tag}.flame"
         source.write_text(invalid, encoding="utf-8")
@@ -1231,9 +1231,9 @@ def check_solid(jdk, runtime_cp, work, export):
          b"unsupported flower_db priority override"),
         ("priority-post", fdb_default_text.replace('flower_db_fx_priority="0"', 'flower_db_fx_priority="1"', 1),
          b"unsupported flower_db priority override"),
-        ("fast", fdb_default_text.replace('sld_render_enabled="1"',
-                                          'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"flower_db requires a shadow-free solid xform"),
+        ("bad-shadow", fdb_default_text.replace('sld_render_enabled="1"',
+                                          'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("weighted", fdb_default_text.replace('flower_db="0.26"', 'wfield_type="VALUE_NOISE" flower_db="0.26"', 1),
          b"flower_db does not support weighting fields"),
         ("orphan-petals", unscaled_text.replace('linear3D="1"', 'linear3D="1" flower_db_petals="6.0"', 1),
@@ -1250,7 +1250,7 @@ def check_solid(jdk, runtime_cp, work, export):
          b"flower_db requires canonical double-quoted attributes"),
         ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'linear3D="0.75" flower_db="0.26"', 1),
-         b"flower_db requires a shadow-free solid xform"),
+         b"flower_db requires a supported solid xform"),
     ):
         source = work / f"solid-fdb-bad-{tag}.flame"
         source.write_text(invalid, encoding="utf-8")
@@ -1370,9 +1370,9 @@ def check_solid(jdk, runtime_cp, work, export):
          b"unsupported glynnSim2 priority override"),
         ("priority-post", gs2_default_text.replace('glynnSim2_fx_priority="0"', 'glynnSim2_fx_priority="1"', 1),
          b"unsupported glynnSim2 priority override"),
-        ("fast", gs2_default_text.replace('sld_render_enabled="1"',
-                                          'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"glynnSim2 requires a shadow-free solid xform"),
+        ("bad-shadow", gs2_default_text.replace('sld_render_enabled="1"',
+                                          'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("weighted", gs2_default_text.replace('glynnSim2="0.75"', 'wfield_type="VALUE_NOISE" glynnSim2="0.75"', 1),
          b"glynnSim2 does not support weighting fields"),
         ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" glynnSim2_radius="1.0"', 1),
@@ -1389,7 +1389,7 @@ def check_solid(jdk, runtime_cp, work, export):
          b"glynnSim2 requires canonical double-quoted attributes"),
         ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'linear3D="0.75" glynnSim2="0.75"', 1),
-         b"glynnSim2 requires a shadow-free solid xform"),
+         b"glynnSim2 requires a supported solid xform"),
     ):
         source = work / f"solid-gs2-bad-{tag}.flame"
         source.write_text(invalid, encoding="utf-8")
@@ -1495,9 +1495,9 @@ def check_solid(jdk, runtime_cp, work, export):
          b"unsupported lazyjess priority override"),
         ("priority-post", lj_default_text.replace('lazyjess_fx_priority="0"', 'lazyjess_fx_priority="1"', 1),
          b"unsupported lazyjess priority override"),
-        ("fast", lj_default_text.replace('sld_render_enabled="1"',
-                                         'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"lazyjess requires a shadow-free solid xform"),
+        ("bad-shadow", lj_default_text.replace('sld_render_enabled="1"',
+                                         'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("weighted", lj_default_text.replace('lazyjess="0.55"', 'wfield_type="VALUE_NOISE" lazyjess="0.55"', 1),
          b"lazyjess does not support weighting fields"),
         ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" lazyjess_n="2"', 1),
@@ -1512,7 +1512,7 @@ def check_solid(jdk, runtime_cp, work, export):
          b"lazyjess requires canonical double-quoted attributes"),
         ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'linear3D="0.75" lazyjess="0.8956"', 1),
-         b"lazyjess requires a shadow-free solid xform"),
+         b"lazyjess requires a supported solid xform"),
     ):
         source = work / f"solid-lj-bad-{tag}.flame"
         source.write_text(invalid, encoding="utf-8")
@@ -1627,9 +1627,9 @@ def check_solid(jdk, runtime_cp, work, export):
          b"unsupported fract_julia_wf priority override"),
         ("priority-post", fj_default_text.replace('fract_julia_wf_fx_priority="0"', 'fract_julia_wf_fx_priority="1"', 1),
          b"unsupported fract_julia_wf priority override"),
-        ("fast", fj_default_text.replace('sld_render_enabled="1"',
-                                         'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"fract_julia_wf requires a shadow-free solid xform"),
+        ("bad-shadow", fj_default_text.replace('sld_render_enabled="1"',
+                                         'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("weighted", fj_default_text.replace('fract_julia_wf="0.5"', 'wfield_type="VALUE_NOISE" fract_julia_wf="0.5"', 1),
          b"fract_julia_wf does not support weighting fields"),
         ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" fract_julia_wf_power="3"', 1),
@@ -1656,7 +1656,7 @@ def check_solid(jdk, runtime_cp, work, export):
          b"fract_julia_wf requires canonical double-quoted attributes"),
         ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'linear3D="0.75" fract_julia_wf="0.5"', 1),
-         b"fract_julia_wf requires a shadow-free solid xform"),
+         b"fract_julia_wf requires a supported solid xform"),
     ):
         source = work / f"solid-fj-bad-{tag}.flame"
         source.write_text(invalid, encoding="utf-8")
@@ -1750,9 +1750,9 @@ def check_solid(jdk, runtime_cp, work, export):
          b"unsupported fract_dragon_wf priority override"),
         ("priority-post", fd_default_text.replace('fract_dragon_wf_fx_priority="0"', 'fract_dragon_wf_fx_priority="1"', 1),
          b"unsupported fract_dragon_wf priority override"),
-        ("fast", fd_default_text.replace('sld_render_enabled="1"',
-                                         'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"fract_dragon_wf requires a shadow-free solid xform"),
+        ("bad-shadow", fd_default_text.replace('sld_render_enabled="1"',
+                                         'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("weighted", fd_default_text.replace('fract_dragon_wf="0.5"', 'wfield_type="VALUE_NOISE" fract_dragon_wf="0.5"', 1),
          b"fract_dragon_wf does not support weighting fields"),
         ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" fract_dragon_wf_xseed="1.4"', 1),
@@ -1786,7 +1786,7 @@ def check_solid(jdk, runtime_cp, work, export):
          b"fract_dragon_wf requires canonical double-quoted attributes"),
         ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'linear3D="0.75" fract_dragon_wf="0.5"', 1),
-         b"fract_dragon_wf requires a shadow-free solid xform"),
+         b"fract_dragon_wf requires a supported solid xform"),
     ):
         source = work / f"solid-fd-bad-{tag}.flame"
         source.write_text(invalid, encoding="utf-8")
@@ -1880,9 +1880,9 @@ def check_solid(jdk, runtime_cp, work, export):
          b"unsupported fract_pearls_wf priority override"),
         ("priority-post", fp_default_text.replace('fract_pearls_wf_fx_priority="0"', 'fract_pearls_wf_fx_priority="1"', 1),
          b"unsupported fract_pearls_wf priority override"),
-        ("fast", fp_default_text.replace('sld_render_enabled="1"',
-                                         'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"fract_pearls_wf requires a shadow-free solid xform"),
+        ("bad-shadow", fp_default_text.replace('sld_render_enabled="1"',
+                                         'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("weighted", fp_default_text.replace('fract_pearls_wf="0.5"', 'wfield_type="VALUE_NOISE" fract_pearls_wf="0.5"', 1),
          b"fract_pearls_wf does not support weighting fields"),
         ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" fract_pearls_wf_xseed="0.0"', 1),
@@ -1927,10 +1927,10 @@ def check_solid(jdk, runtime_cp, work, export):
          b"unsupported scene escape fractal iteration budget"),
         ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'linear3D="0.75" fract_pearls_wf="0.5"', 1),
-         b"fract_pearls_wf requires a shadow-free solid xform"),
-        ("post-curl3d-fast", fp_post_curl_linear.replace('sld_render_enabled="1"',
-                                                         'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"post curl3D requires a shadow-free solid xform"),
+         b"fract_pearls_wf requires a supported solid xform"),
+        ("post-curl3d-bad-shadow", fp_post_curl_linear.replace('sld_render_enabled="1"',
+                                                         'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("post-curl3d-weighted", fp_post_curl_linear.replace('curl3D="0.25"', 'wfield_type="VALUE_NOISE" curl3D="0.25"', 1),
          b"post curl3D does not support weighting fields"),
         ("post-curl3d-pre", fp_post_curl_linear.replace('curl3D_fx_priority="1"', 'curl3D_fx_priority="-1"', 1),
@@ -1939,7 +1939,7 @@ def check_solid(jdk, runtime_cp, work, export):
          b"invalid xform weight, color or variation amounts"),
         ("post-curl3d-non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'linear3D="0.75" curl3D="0.25" curl3D_fx_priority="1"', 1),
-         b"post curl3D requires a shadow-free solid xform"),
+         b"post curl3D requires a supported solid xform"),
     ):
         source = work / f"solid-fp-bad-{tag}.flame"
         source.write_text(invalid, encoding="utf-8")
@@ -2080,9 +2080,9 @@ def check_solid(jdk, runtime_cp, work, export):
     for tag, invalid, diagnostic in (
         ("ht-prio", ht_explicit_off.replace('hypertile3D2_fx_priority="0"', 'hypertile3D2_fx_priority="-1"', 1),
          b"unsupported hypertile3D2 priority override"),
-        ("ht-fast", ht_default_text.replace('sld_render_enabled="1"',
-                                            'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"hypertile3D2 requires a shadow-free solid xform"),
+        ("ht-bad-shadow", ht_default_text.replace('sld_render_enabled="1"',
+                                            'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("ht-weighted", ht_default_text.replace('hypertile3D2="0.6"', 'wfield_type="VALUE_NOISE" hypertile3D2="0.6"', 1),
          b"hypertile3D2 does not support weighting fields"),
         ("ht-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" hypertile3D2_p="4"', 1),
@@ -2095,21 +2095,21 @@ def check_solid(jdk, runtime_cp, work, export):
          b"hypertile3D2 requires canonical double-quoted attributes"),
         ("ht-non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'linear3D="0.75" hypertile3D2="0.6"', 1),
-         b"hypertile3D2 requires a shadow-free solid xform"),
+         b"hypertile3D2 requires a supported solid xform"),
         ("pc-prio", ht_poincare_text.replace('poincare3D_fx_priority="0"', 'poincare3D_fx_priority="-1"', 1),
          b"unsupported poincare3D priority override"),
         ("pc-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" poincare3D_r="0.1"', 1),
          b"poincare3D parameters require a poincare3D variation"),
-        ("pc-fast", ht_poincare_text.replace('sld_render_enabled="1"',
-                                             'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"requires a shadow-free solid xform"),
+        ("pc-bad-shadow", ht_poincare_text.replace('sld_render_enabled="1"',
+                                             'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("ov-prio", ht_ovoid_text.replace('ovoid3d_fx_priority="0"', 'ovoid3d_fx_priority="1"', 1),
          b"unsupported ovoid3d priority override"),
         ("ov-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" ovoid3d_x="0.92"', 1),
          b"ovoid3d parameters require an ovoid3d variation"),
         ("ov-non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'linear3D="0.75" ovoid3d="0.2"', 1),
-         b"ovoid3d requires a shadow-free solid xform"),
+         b"ovoid3d requires a supported solid xform"),
         ("ta-prio", ht_taurus_text.replace('taurus_fx_priority="0"', 'taurus_fx_priority="1"', 1),
          b"unsupported taurus priority override"),
         ("ta-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" taurus_r="3.0"', 1),
@@ -2118,7 +2118,7 @@ def check_solid(jdk, runtime_cp, work, export):
          b"invalid xform weight, color or variation amounts"),
         ("ta-non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'linear3D="0.75" taurus="0.05"', 1),
-         b"taurus requires a shadow-free solid xform"),
+         b"taurus requires a supported solid xform"),
     ):
         source = work / f"solid-ht-bad-{tag}.flame"
         source.write_text(invalid, encoding="utf-8")
@@ -2234,9 +2234,9 @@ def check_solid(jdk, runtime_cp, work, export):
     for tag, invalid, diagnostic in (
         ("prio", bt_explicit_off.replace('bubbleT3D_fx_priority="0"', 'bubbleT3D_fx_priority="1"', 1),
          b"unsupported bubbleT3D priority override"),
-        ("fast", bt_default_text.replace('sld_render_enabled="1"',
-                                         'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"bubbleT3D requires a shadow-free solid xform"),
+        ("bad-shadow", bt_default_text.replace('sld_render_enabled="1"',
+                                         'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("weighted", bt_default_text.replace('bubbleT3D="0.7"', 'wfield_type="VALUE_NOISE" bubbleT3D="0.7"', 1),
          b"bubbleT3D does not support weighting fields"),
         ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" bubbleT3D_exponent_z="2.0"', 1),
@@ -2255,7 +2255,7 @@ def check_solid(jdk, runtime_cp, work, export):
          b"bubbleT3D requires canonical double-quoted attributes"),
         ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'linear3D="0.75" bubbleT3D="0.7"', 1),
-         b"bubbleT3D requires a shadow-free solid xform"),
+         b"bubbleT3D requires a supported solid xform"),
     ):
         source = work / f"solid-bt-bad-{tag}.flame"
         source.write_text(invalid, encoding="utf-8")
@@ -2385,9 +2385,9 @@ def check_solid(jdk, runtime_cp, work, export):
          b"brownian_js requires an explicit nonzero brownian_js_seed"),
         ("prio", br_explicit_off.replace('brownian_js_fx_priority="0"', 'brownian_js_fx_priority="1"', 1),
          b"unsupported brownian_js priority override"),
-        ("fast", br_default_text.replace('sld_render_enabled="1"',
-                                         'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"brownian_js requires a shadow-free solid xform"),
+        ("bad-shadow", br_default_text.replace('sld_render_enabled="1"',
+                                         'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("weighted", br_default_text.replace('brownian_js="0.6"', 'wfield_type="VALUE_NOISE" brownian_js="0.6"', 1),
          b"brownian_js does not support weighting fields"),
         ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" brownian_js_seed="644"', 1),
@@ -2400,7 +2400,7 @@ def check_solid(jdk, runtime_cp, work, export):
          b"brownian_js requires canonical double-quoted attributes"),
         ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'linear3D="0.75" brownian_js="0.6" brownian_js_seed="644"', 1),
-         b"brownian_js requires a shadow-free solid xform"),
+         b"brownian_js requires a supported solid xform"),
         ("segment-budget", br_budget_xml,
          b"unsupported scene brownian_js segment budget"),
         ("segment-budget-final", br_budget_final_xml,
@@ -2478,9 +2478,9 @@ def check_solid(jdk, runtime_cp, work, export):
          b"unsupported obj_mesh_wf_receive_only_shadows"),
         ("prio", om_explicit_off.replace('obj_mesh_wf_fx_priority="0"', 'obj_mesh_wf_fx_priority="1"', 1),
          b"unsupported obj_mesh_wf priority override"),
-        ("fast", om_default_text.replace('sld_render_enabled="1"',
-                                         'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"obj_mesh_wf requires a shadow-free solid xform"),
+        ("bad-shadow", om_default_text.replace('sld_render_enabled="1"',
+                                         'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("weighted", om_default_text.replace('obj_mesh_wf="0.65"', 'wfield_type="VALUE_NOISE" obj_mesh_wf="0.65"', 1),
          b"obj_mesh_wf does not support weighting fields"),
         ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" obj_mesh_wf_scale_x="1.2"', 1),
@@ -2493,7 +2493,7 @@ def check_solid(jdk, runtime_cp, work, export):
          b"obj_mesh_wf requires canonical double-quoted attributes"),
         ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'linear3D="0.75" obj_mesh_wf="0.65"', 1),
-         b"obj_mesh_wf requires a shadow-free solid xform"),
+         b"obj_mesh_wf requires a supported solid xform"),
     ):
         source = work / f"solid-om-bad-{tag}.flame"
         source.write_text(invalid, encoding="utf-8")
@@ -2606,9 +2606,9 @@ def check_solid(jdk, runtime_cp, work, export):
          b"unsupported obj_mesh_primitive_wf_receive_only_shadows"),
         ("prio", omp_explicit_off.replace('obj_mesh_primitive_wf_fx_priority="0"', 'obj_mesh_primitive_wf_fx_priority="1"', 1),
          b"unsupported obj_mesh_primitive_wf priority override"),
-        ("fast", omp_default_text.replace('sld_render_enabled="1"',
-                                          'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"obj_mesh_primitive_wf requires a shadow-free solid xform"),
+        ("bad-shadow", omp_default_text.replace('sld_render_enabled="1"',
+                                          'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("weighted", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'wfield_type="VALUE_NOISE" obj_mesh_primitive_wf="0.65"', 1),
          b"obj_mesh_primitive_wf does not support weighting fields"),
         ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" obj_mesh_primitive_wf_primitive="5"', 1),
@@ -2617,7 +2617,7 @@ def check_solid(jdk, runtime_cp, work, export):
          b"unsupported xform attribute: obj_mesh_primitive_wf_bogus"),
         ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'linear3D="0.75" obj_mesh_primitive_wf="0.65"', 1),
-         b"obj_mesh_primitive_wf requires a shadow-free solid xform"),
+         b"obj_mesh_primitive_wf requires a supported solid xform"),
     ):
         source = work / f"solid-omp-bad-{tag}.flame"
         source.write_text(invalid, encoding="utf-8")
@@ -2726,16 +2726,16 @@ def check_solid(jdk, runtime_cp, work, export):
          b"unsupported non-empty parplot2d_wf_displ_map_filename"),
         ("prio", pp_explicit_off.replace('parplot2d_wf_fx_priority="0"', 'parplot2d_wf_fx_priority="1"', 1),
          b"unsupported parplot2d_wf priority override"),
-        ("fast", pp_preset_text.replace('sld_render_enabled="1"',
-                                        'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"parplot2d_wf requires a shadow-free solid xform"),
+        ("bad-shadow", pp_preset_text.replace('sld_render_enabled="1"',
+                                        'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("weighted", pp_preset_text.replace('parplot2d_wf="0.65"', 'wfield_type="VALUE_NOISE" parplot2d_wf="0.65"', 1),
          b"parplot2d_wf does not support weighting fields"),
         ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" parplot2d_wf_preset_id="12"', 1),
          b"parplot2d_wf parameters require a parplot2d_wf variation"),
         ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'linear3D="0.75" parplot2d_wf="0.65" parplot2d_wf_preset_id="12"', 1),
-         b"parplot2d_wf requires a shadow-free solid xform"),
+         b"parplot2d_wf requires a supported solid xform"),
     ):
         source = work / f"solid-pp2d-bad-{tag}.flame"
         source.write_text(invalid, encoding="utf-8")
@@ -2816,8 +2816,8 @@ def check_solid(jdk, runtime_cp, work, export):
          b"unsupported non-empty polarplot3d_wf_colormap_filename"),
         ("polar-prio", polar_cyl_off.replace('polarplot3d_wf_fx_priority="0"', 'polarplot3d_wf_fx_priority="1"', 1),
          b"unsupported polarplot3d_wf priority override"),
-        ("polar-fast", polar_sph_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"polarplot3d_wf requires a shadow-free solid xform"),
+        ("polar-bad-shadow", polar_sph_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("polar-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" polarplot3d_wf_preset_id="6"', 1),
          b"polarplot3d_wf parameters require a polarplot3d_wf variation"),
         ("yplot-missing-bounds", unscaled_text.replace(
@@ -2832,7 +2832,7 @@ def check_solid(jdk, runtime_cp, work, export):
          b"yplot3d_wf does not support weighting fields"),
         ("yplot-non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'linear3D="0.75" yplot3d_wf="0.65" yplot3d_wf_preset_id="3"', 1),
-         b"yplot3d_wf requires a shadow-free solid xform"),
+         b"yplot3d_wf requires a supported solid xform"),
     ):
         source = work / f"solid-py-bad-{tag}.flame"
         source.write_text(invalid, encoding="utf-8")
@@ -2916,8 +2916,8 @@ def check_solid(jdk, runtime_cp, work, export):
          b"invalid waves2b_description hex"),
         ("bad-prio", w2b_explicit_off.replace('waves2b_fx_priority="0"', 'waves2b_fx_priority="-1"', 1),
          b"unsupported waves2b priority override"),
-        ("fast", w2b_default_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"waves2b requires a shadow-free solid xform"),
+        ("bad-shadow", w2b_default_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("weighted", w2b_default_text.replace('waves2b="0.65"', 'wfield_type="VALUE_NOISE" waves2b="0.65"', 1),
          b"waves2b does not support weighting fields"),
         ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" waves2b_freqx="2"', 1),
@@ -2928,7 +2928,7 @@ def check_solid(jdk, runtime_cp, work, export):
          b"waves2b requires canonical double-quoted attributes"),
         ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'linear3D="0.75" waves2b="0.65"', 1),
-         b"waves2b requires a shadow-free solid xform"),
+         b"waves2b requires a supported solid xform"),
     ):
         source = work / f"solid-w2b-bad-{tag}.flame"
         source.write_text(invalid, encoding="utf-8")
@@ -3027,8 +3027,8 @@ def check_solid(jdk, runtime_cp, work, export):
          b"unsupported spherical3D_wf priority override"),
         ("waves3wf-prio", sb_waves3_postcurl.replace('waves3_wf_fx_priority="0"', 'waves3_wf_fx_priority="1"', 1),
          b"unsupported waves3_wf priority override"),
-        ("fast", sb_single_ztrans.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"ztranslate requires a shadow-free solid xform"),
+        ("bad-shadow", sb_single_ztrans.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("weighted", sb_waves3_postcurl.replace('waves3_wf="0.65"', 'wfield_type="VALUE_NOISE" waves3_wf="0.65"', 1),
          b"waves3_wf does not support weighting fields"),
         ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" post_curl3D_cz="0.5"', 1),
@@ -3039,7 +3039,7 @@ def check_solid(jdk, runtime_cp, work, export):
          b"ztranslate requires canonical double-quoted attributes"),
         ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'linear3D="0.75" ztranslate="0.25"', 1),
-         b"ztranslate requires a shadow-free solid xform"),
+         b"ztranslate requires a supported solid xform"),
     ):
         source = work / f"solid-sb-bad-{tag}.flame"
         source.write_text(invalid, encoding="utf-8")
@@ -3160,15 +3160,15 @@ def check_solid(jdk, runtime_cp, work, export):
          b"unsupported subflame_wf_color_mode: 1"),
         ("bad-prio", sf_explicit_off.replace('subflame_wf_fx_priority="0"', 'subflame_wf_fx_priority="1"', 1),
          b"unsupported subflame_wf priority override"),
-        ("fast", sf_default_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"subflame_wf requires a shadow-free solid xform"),
+        ("bad-shadow", sf_default_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("weighted", sf_default_text.replace('subflame_wf="1.0"', 'wfield_type="VALUE_NOISE" subflame_wf="1.0"', 1),
          b"subflame_wf does not support weighting fields"),
         ("non-canonical", sf_default_text.replace('subflame_wf="1.0"', "subflame_wf='1.0'", 1),
          b"subflame_wf requires canonical double-quoted attributes"),
         ("non-solid", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', f'linear3D="0.75" subflame_wf="1.0" subflame_wf_flame="{sf_leaf_hex}"', 1),
-         b"subflame_wf requires a shadow-free solid xform"),
+         b"subflame_wf requires a supported solid xform"),
     ):
         source = work / f"solid-sf-bad-{tag}.flame"
         source.write_text(invalid, encoding="utf-8")
@@ -3226,15 +3226,15 @@ def check_solid(jdk, runtime_cp, work, export):
         if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
             raise oracle.OracleError(f"{mp_tag}: Rust solid raster or RGB differs from pinned Java")
     for tag, invalid, diagnostic in (
-        ("mod-fast", mod_solid_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"unsupported non-default mod_gamma"),
+        ("mod-bad-shadow", mod_solid_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("mod-non-canonical", mod_solid_text.replace('mod_gamma="0.65"', "mod_gamma='0.65'", 1),
          b"mod_gamma requires canonical double-quoted attributes"),
         ("mod-ordinary", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'mod_gamma="0.5" linear3D="0.75"', 1),
          b"unsupported non-default mod_gamma"),
-        ("post-waves2-fast", post_prio_a.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"post waves2 requires a shadow-free solid xform"),
+        ("post-waves2-bad-shadow", post_prio_a.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("post-waves2-weighted", post_prio_a.replace('waves2="0.45"', 'wfield_type="VALUE_NOISE" waves2="0.45"', 1),
          b"post waves2 does not support weighting fields"),
         ("post-waves2-non-canonical", post_prio_a.replace('waves2_fx_priority="1"', "waves2_fx_priority='1'", 1),
@@ -3245,7 +3245,7 @@ def check_solid(jdk, runtime_cp, work, export):
          b"unsupported mobius priority override"),
         ("post-linear3D-ordinary", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'linear3D="0.75" linear3D_fx_priority="1"', 1),
-         b"post linear3D requires a shadow-free solid xform"),
+         b"post linear3D requires a supported solid xform"),
     ):
         source = work / f"solid-mp-bad-{tag}.flame"
         source.write_text(invalid, encoding="utf-8")
@@ -3314,16 +3314,16 @@ def check_solid(jdk, runtime_cp, work, export):
          b"unsupported flame attribute: cam_dof_param1"),
         ("param1-cloverleaf", off_dof_clover.replace('cam_dof_shape="CLOVERLEAF"', 'cam_dof_shape="CLOVERLEAF" cam_dof_param1="0.5"', 1),
          b"unsupported flame attribute: cam_dof_param1"),
-        ("rect-fast", off_dof_rect_crackle.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-         b"unsupported cam_dof_shape"),
+        ("rect-bad-shadow", off_dof_rect_crackle.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+         b"unsupported solid shadow type"),
         ("dof-non-canonical", off_dof_clover.replace('cam_dof_shape="CLOVERLEAF"', "cam_dof_shape='CLOVERLEAF'", 1),
-         b"shadow-free solid DOF settings require canonical double-quoted attributes"),
+         b"solid DOF settings require canonical double-quoted attributes"),
         ("dof-out-of-range", off_dof_legacy.replace('cam_dof="0.12"', 'cam_dof="1.5"', 1),
          b"active camera depth of field requires cam_dof in (1e-8, 1.0]"),
         ("dof-epsilon-boundary", off_dof_legacy.replace('cam_dof="0.12"', 'cam_dof="1e-8"', 1),
          b"active camera depth of field requires cam_dof in (1e-8, 1.0]"),
-        ("crackle-fast", unscaled_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1).replace('linear3D="1"', 'crackle="0.8"', 1),
-         b"crackle requires a shadow-free solid xform"),
+        ("crackle-bad-shadow", unscaled_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1).replace('linear3D="1"', 'crackle="0.8"', 1),
+         b"unsupported solid shadow type"),
         ("crackle-weighted", off_dof_rect_crackle.replace('crackle="0.85"', 'wfield_type="VALUE_NOISE" crackle="0.85"', 1),
          b"crackle does not support weighting fields"),
         ("crackle-bad-prio", off_dof_rect_crackle.replace('crackle="0.85"', 'crackle="0.85" crackle_fx_priority="1"', 1),
@@ -3405,8 +3405,8 @@ def check_solid(jdk, runtime_cp, work, export):
          b"juliascope_power must round to a nonzero power"),
         ("prewave-prio0", unscaled_text.replace('linear3D="1"', 'linear3D="0.5" pre_wave3D_wf="0.5" pre_wave3D_wf_fx_priority="0"', 1),
          b"unsupported pre_wave3D_wf priority override"),
-        ("bwrands-fast", unscaled_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1).replace('linear3D="1"', 'bwrands="0.65"', 1),
-         b"bwrands requires a shadow-free solid xform"),
+        ("bwrands-bad-shadow", unscaled_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1).replace('linear3D="1"', 'bwrands="0.65"', 1),
+         b"unsupported solid shadow type"),
         ("voron-weighted", lt_bwrands_julia_voron.replace('voron="0.2"', 'wfield_type="VALUE_NOISE" voron="0.2"', 1),
          b"does not support weighting fields"),
         ("dccube-non-canonical", lt_cube_split_ht1_bubble2.replace('dc_cube="0.45"', "dc_cube='0.45'", 1),
@@ -3423,7 +3423,7 @@ def check_solid(jdk, runtime_cp, work, export):
          b"unsupported post_zscale_wf priority override"),
         ("non-solid-curlsp", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
             'linear3D="0.75"', 'linear3D="0.75" curl_sp="0.5"', 1),
-         b"curl_sp requires a shadow-free solid xform"),
+         b"curl_sp requires a supported solid xform"),
     ):
         source = work / f"solid-lt-bad-{tag}.flame"
         source.write_text(invalid, encoding="utf-8")
@@ -3433,6 +3433,104 @@ def check_solid(jdk, runtime_cp, work, export):
             raise oracle.OracleError(f"long-tail solid batch must reject unsupported {tag} before writing output")
     print("solid long-tail batch (bwrands, juliascope, voron, dc_cube, split, hypertile3D1, bubble2, pre_wave3D_wf, curl_sp, post_zscale_wf): "
           "Rust matches Java across 3 positive controls; 12 invalid/non-canonical controls rejected", flush=True)
+    # FAST shadow generalization: multi-light (1-light, 2-casting, 0-casting), omitted light angles,
+    # scaled shadowmap_size, 3+ materials, oversample=3 MITCHELL, non-COSA light_diff_func,
+    # FAST active DOF (RECT+param1 & legacy), mod_*, post-priority, and #222 solid variations.
+    fast_gen_multi = text.replace(
+        'oversample="1" filter="1.0"',
+        'oversample="3" filter="1.0" filter_kernel="MITCHELL" '
+        'sld_render_material_count="1" sld_render_material_light_diif_func0="COSA_SQUARE"',
+        1,
+    ).replace(
+        'linear3D="1"',
+        'hypertile3D2="0.6" mod_gamma="0.5" waves2="0.25" waves2_fx_priority="1" waves2_scalex="0.2" waves2_scaley="-0.15"',
+        1,
+    )
+    fast_gen_two_cast = text.replace(
+        'size="160 120" center="0 0" scale="50"',
+        'size="1920 1080" center="0 0" scale="500"',
+        1,
+    ).replace(
+        'sld_render_shadowmap_size="256"',
+        'sld_render_shadowmap_size="5120"',
+        1,
+    ).replace(
+        'sld_render_light_altitude1="55" sld_render_light_azimuth1="-15" sld_render_light_shadows1="0"',
+        'sld_render_light_shadows1="1"',
+        1,
+    )
+    fast_gen_one_light_dof = text.replace(
+        'sld_render_ligtht_count="2"',
+        'sld_render_ligtht_count="1" cam_dof="0.12" new_dof="1" cam_dof_area="0.45" cam_dof_exponent="2.0" '
+        'cam_dof_shape="RECT" cam_dof_param1="0.6"',
+        1,
+    ).replace(
+        ' sld_render_light_altitude1="55" sld_render_light_azimuth1="-15" sld_render_light_shadows1="0"',
+        '',
+        1,
+    ).replace(
+        'linear3D="1"',
+        'crackle="0.6" crackle_cellsize="0.5" crackle_distort="0.4" bwrands="0.4" bwrands_cellsize="1.0"',
+        1,
+    )
+    fast_gen_zero_cast_legacy = text.replace(
+        'sld_render_light_shadows0="1"',
+        'sld_render_light_shadows0="0" cam_dof="0.12" cam_zpos="3.5" '
+        'sld_render_material_count="2" sld_render_material_diffuse0="0.8" sld_render_material_light_diif_func0="COSA_HALVE"',
+        1,
+    )
+    if (fast_gen_multi == text or fast_gen_two_cast == text
+            or fast_gen_one_light_dof == text or fast_gen_zero_cast_legacy == text):
+        raise oracle.OracleError("missing synthetic FAST generalization fixture anchor")
+    for fg_tag, fg_xml, fg_dims, fg_lights in (
+        ("fast-gen-multi", fast_gen_multi, (490, 370), 2),
+        ("fast-gen-two-cast", fast_gen_two_cast, (164, 124), 2),
+        ("fast-gen-one-light-dof", fast_gen_one_light_dof, (164, 124), 1),
+        ("fast-gen-zero-cast-legacy", fast_gen_zero_cast_legacy, (164, 124), 2),
+    ):
+        src = work / f"solid-{fg_tag}.flame"
+        src.write_text(fg_xml, encoding="utf-8")
+        exp = run(f"{fg_tag}-a", src, expected_dims=fg_dims, expected_lights=fg_lights)
+        if exp != run(f"{fg_tag}-b", src, expected_dims=fg_dims, expected_lights=fg_lights) or any(a == b for a, b in zip(exp, (raster, rgb))):
+            raise oracle.OracleError(f"{fg_tag}: must repeat across JVMs and differ from FAST baseline in raster and RGB")
+        prefix = work / f"solid-{fg_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{fg_tag}: Rust solid raster or RGB differs from pinned Java")
+    for tag, invalid, diagnostic in (
+        ("smooth", text.replace('sld_render_shadow_type="FAST"', 'sld_render_shadow_type="SMOOTH"', 1),
+         b"unsupported solid shadow type: SMOOTH"),
+        ("light-count-cap", text.replace('sld_render_ligtht_count="2"', 'sld_render_ligtht_count="17"', 1),
+         b"unsupported sld_render_ligtht_count"),
+        ("mat-count-zero", text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_material_count="0"', 1),
+         b"unsupported material count"),
+        ("mat-count-cap", text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_material_count="17"', 1),
+         b"unsupported material count"),
+        ("leading-zero-light", text.replace('sld_render_light_altitude0="34"', 'sld_render_light_altitude00="34"', 1),
+         b"unsupported flame attribute"),
+        ("entity-count", text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_material_count="&#49;"', 1),
+         b"non-canonical entity"),
+        ("orphan-light", text.replace('sld_render_ligtht_count="2"', 'sld_render_ligtht_count="1"', 1),
+         b"orphan light attribute exceeds sld_render_ligtht_count"),
+        ("omitted-light-count", text.replace(' sld_render_ligtht_count="2"', '', 1),
+         b"orphan light attribute requires sld_render_ligtht_count"),
+        ("shadowmap-zero", text.replace('sld_render_shadowmap_size="256"', 'sld_render_shadowmap_size="0"', 1),
+         b"unsupported sld_render_shadowmap_size"),
+        ("shadowmap-huge", text.replace('sld_render_shadowmap_size="256"', 'sld_render_shadowmap_size="4096"', 1),
+         b"unsupported effective shadowmap size"),
+        ("bad-cast-flag", text.replace('sld_render_light_shadows0="1"', 'sld_render_light_shadows0="2"', 1),
+         b"invalid cast-shadow flag"),
+        ("bad-dof", text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" cam_dof="1.5"', 1),
+         b"active camera depth of field requires cam_dof in (1e-8, 1.0]"),
+    ):
+        source = work / f"solid-fg-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-fg-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"FAST generalization must reject unsupported {tag} before writing output")
+    print("solid FAST generalization (multi-light, scaled shadowmap, oversample=3 MITCHELL, non-COSA, FAST DOF, #222 variations): "
+          "Rust matches Java across 4 positive controls; 12 invalid controls rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):
@@ -3735,14 +3833,13 @@ def check_cpu_no_denoising(jdk, runtime_cp, work):
              b"unsupported solid shadow type: SMOOTH"),
             ("oidn", solid_base.replace("<flame ", '<flame ai_post_denoiser="OIDN" ', 1),
              b"unsupported ai_post_denoiser"),
-            ("fast-non-cosa", solid_off_diff.replace('sld_render_enabled="1"',
-                                                     'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
-             b"non-COSA material light_diff_func requires OFF shadows"),
-            ("fast-os3", solid_base.replace('oversample="1"', 'oversample="3"', 1),
-             b"solid oversample > 2 requires OFF shadows"),
-            ("fast-mitchell", solid_base.replace('oversample="1" filter="1.0"',
-                                                 'oversample="1" filter="1.0" filter_kernel="MITCHELL"', 1),
-             b"MITCHELL solid filter kernel requires OFF shadows"),
+            ("bad-shadow-non-cosa", solid_off_diff.replace('sld_render_enabled="1"',
+                                                     'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
+             b"unsupported solid shadow type"),
+            ("fast-os7", solid_base.replace('oversample="1"', 'oversample="7"', 1),
+             b"oversample must be in 1..=6"),
+            ("bad-light-count", solid_base.replace('sld_render_ligtht_count="2"', 'sld_render_ligtht_count="17"', 1),
+             b"unsupported sld_render_ligtht_count"),
         ):
             source = work / f"cpu-solid-bad-{tag}.flame"
             source.write_text(invalid, encoding="utf-8")

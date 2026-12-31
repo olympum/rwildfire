@@ -46,7 +46,7 @@ proptest! {
             1,
         );
         let err = scene::parse(&with_extrude).err().unwrap();
-        prop_assert!(err.contains("shadow-free solid"), "{err}");
+        prop_assert!(err.contains("supported solid"), "{err}");
         prop_assert!(scene::parse_linux_corpus_still(&with_extrude).is_err());
     }
 

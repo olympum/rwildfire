@@ -4224,10 +4224,15 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
             &format!("spherical3D=\"1\" {extra}"),
         );
         assert!(parse_solid(&ok_xml).is_ok(), "expected ok for post {var}");
-        // FAST shadows, weighted xform, non-canonical quotes, priority -1 / 2, and ordinary scenes must reject.
+        // FAST shadows are admitted; SMOOTH shadows, weighted xform, non-canonical quotes, priority -1 / 2, and ordinary scenes must reject.
         assert!(parse_solid(&ok_xml.replace(
             "sld_render_enabled=\"1\"",
             "sld_render_enabled=\"1\" sld_render_shadow_type=\"FAST\""
+        ))
+        .is_ok());
+        assert!(parse_solid(&ok_xml.replace(
+            "sld_render_enabled=\"1\"",
+            "sld_render_enabled=\"1\" sld_render_shadow_type=\"SMOOTH\""
         ))
         .is_err());
         assert!(parse_solid(&ok_xml.replace(
@@ -4248,10 +4253,15 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
         };
         assert!(parse_ordinary(&ord_xml).is_err());
     }
-    // Non-zero mod_gamma fails on FAST, non-canonical (including signed zero), non-finite, and ordinary scenes.
+    // Non-zero mod_gamma succeeds on FAST and fails on SMOOTH, non-canonical (including signed zero), non-finite, and ordinary scenes.
     assert!(parse_solid(&valid_mod.replace(
         "sld_render_enabled=\"1\"",
         "sld_render_enabled=\"1\" sld_render_shadow_type=\"FAST\""
+    ))
+    .is_ok());
+    assert!(parse_solid(&valid_mod.replace(
+        "sld_render_enabled=\"1\"",
+        "sld_render_enabled=\"1\" sld_render_shadow_type=\"SMOOTH\""
     ))
     .is_err());
     assert!(parse_solid(&valid_mod.replace("mod_gamma=\"0.5\"", "mod_gamma='0.5'")).is_err());
@@ -4438,7 +4448,7 @@ fn off_dof_crackle_and_linear_pin_java_bits_and_guards() {
         ),
         rect_xml.replace(
             "sld_render_enabled=\"1\"",
-            "sld_render_enabled=\"1\" sld_render_shadow_type=\"FAST\"",
+            "sld_render_enabled=\"1\" sld_render_shadow_type=\"SMOOTH\"",
         ),
         rect_xml.replace("cam_dof_shape=\"RECT\"", "cam_dof_shape='RECT'"),
         base.replace(
@@ -4451,7 +4461,7 @@ fn off_dof_crackle_and_linear_pin_java_bits_and_guards() {
         ),
         crackle_xml.replace(
             "sld_render_enabled=\"1\"",
-            "sld_render_enabled=\"1\" sld_render_shadow_type=\"FAST\"",
+            "sld_render_enabled=\"1\" sld_render_shadow_type=\"SMOOTH\"",
         ),
         crackle_xml.replace(
             "crackle=\"0.8\"",
@@ -4810,7 +4820,7 @@ fn longtail_solid_batch_pins_java_bits_and_guards() {
         ),
         base.replace(
             "sld_render_enabled=\"1\"",
-            "sld_render_enabled=\"1\" sld_render_shadow_type=\"FAST\"",
+            "sld_render_enabled=\"1\" sld_render_shadow_type=\"SMOOTH\"",
         )
         .replacen("linear3D=\"1\"", "bwrands=\"0.5\"", 1),
         base.replacen(
@@ -8041,7 +8051,7 @@ fn resolve(scene: &Scene, request: RenderRequest, cap: usize) -> Result<Resolved
         );
     }
     let oversample = scene.oversample;
-    let max_oversample = if scene.solid_shadow_free { 6 } else { 3 };
+    let max_oversample = if scene.solid_supported { 6 } else { 3 };
     if !(1..=max_oversample).contains(&oversample) {
         return Err(format!("oversample must be in 1..={max_oversample}"));
     }
@@ -8457,7 +8467,7 @@ pub(crate) fn sample_solid(
     ))]
     focus: Option<crate::solid_camera::Focus>,
     mut camera_batch: impl FnMut(&[crate::solid_raster::CameraHit]),
-    mut light_batch: impl FnMut(&[[f64; 3]]),
+    mut light_batch: impl FnMut(usize, &[[f64; 3]]),
     cancelled: impl Fn() -> bool,
 ) -> Result<StillSettings, String> {
     use crate::solid_camera::{Camera, View as SolidView};
@@ -8503,7 +8513,7 @@ pub(crate) fn sample_solid(
     let mut orbit = Orbit::new(layer, &mut rng, scene.preserve_z, &cancelled)?;
     orbit.warm_up(&mut rng);
     let mut camera = Vec::new();
-    let mut light = Vec::new();
+    let mut light_buffers: Vec<Vec<[f64; 3]>> = vec![Vec::new(); lights.len()];
 
     for iteration in 0..settings.sample_budget {
         if iteration % 4096 == 0 {
@@ -8529,10 +8539,10 @@ pub(crate) fn sample_solid(
                 },
                 &mut rng,
                 |i, p| {
-                    assert_eq!(i, 0);
+                    let light = &mut light_buffers[i];
                     light.push(p);
                     if light.len() == PLOT_BUFFER_SIZE {
-                        light_batch(&light);
+                        light_batch(i, light);
                         light.clear();
                     }
                 },

@@ -608,25 +608,27 @@ proptest! {
     }
 
     #[test]
-    fn pixel_xml_rejects_fast_oversample_and_non_cosa_under_fast_but_accepts_under_off(
+    fn pixel_xml_accepts_oversample_and_non_cosa_under_off_and_fast_and_rejects_smooth(
         os in prop_oneof![Just(3usize), Just(6usize), 3usize..=6usize],
         preset in prop_oneof![Just("COSA_SQUARE"), Just("COSA_HALVE"), Just("COSA_HALVE_SQUARE")],
     ) {
         let fast_os = SOLID_BASE.replacen("oversample=\"1\"", &format!("oversample=\"{os}\""), 1);
-        let err = pixel_xml::resolve(&fast_os, false).err().unwrap().to_string();
-        prop_assert!(err.contains("OFF shadows"), "{err}");
+        let resolved_fast = pixel_xml::resolve(&fast_os, false).unwrap();
+        prop_assert_eq!(resolved_fast.oversample, os);
 
         let off_os = fast_os.replacen(" sld_render_shadow_type=\"FAST\"", "", 1);
         let resolved = pixel_xml::resolve(&off_os, false).unwrap();
         prop_assert_eq!(resolved.oversample, os);
+
+        let smooth_os = fast_os.replacen("sld_render_shadow_type=\"FAST\"", "sld_render_shadow_type=\"SMOOTH\"", 1);
+        prop_assert!(pixel_xml::resolve(&smooth_os, false).is_err());
 
         let fast_diff = SOLID_BASE.replacen(
             "sld_render_enabled=\"1\"",
             &format!("sld_render_enabled=\"1\" sld_render_material_count=\"1\" sld_render_material_light_diif_func0=\"{preset}\""),
             1,
         );
-        let diff_err = pixel_xml::resolve(&fast_diff, false).err().unwrap().to_string();
-        prop_assert!(diff_err.contains("OFF shadows"), "{diff_err}");
+        prop_assert!(pixel_xml::resolve(&fast_diff, false).is_ok());
 
         let off_diff = fast_diff.replacen(" sld_render_shadow_type=\"FAST\"", "", 1);
         prop_assert!(pixel_xml::resolve(&off_diff, false).is_ok());
@@ -735,8 +737,15 @@ proptest! {
             "sld_render_enabled=\"1\" sld_render_shadow_type=\"FAST\"",
             1,
         );
-        let fast_err = solid_still::prepare(&fast, StillContract::LINUX_CORPUS).err().unwrap().to_string();
-        prop_assert!(fast_err.contains("shadow-free solid"), "{fast_err}");
+        prop_assert!(solid_still::prepare(&fast, StillContract::LINUX_CORPUS).is_ok());
+
+        let smooth = valid.replacen(
+            "sld_render_enabled=\"1\"",
+            "sld_render_enabled=\"1\" sld_render_shadow_type=\"SMOOTH\"",
+            1,
+        );
+        let smooth_err = solid_still::prepare(&smooth, StillContract::LINUX_CORPUS).err().unwrap().to_string();
+        prop_assert!(smooth_err.contains("unsupported solid shadow type"), "{smooth_err}");
 
         let non_solid = ORDINARY_BASE.replacen(
             "linear3D=\"0.75\"",
@@ -744,7 +753,7 @@ proptest! {
             1,
         );
         let non_solid_err = scene::parse(&non_solid).err().unwrap();
-        prop_assert!(non_solid_err.contains("shadow-free solid"), "{non_solid_err}");
+        prop_assert!(non_solid_err.contains("supported solid"), "{non_solid_err}");
     }
 
     #[test]
@@ -803,21 +812,19 @@ proptest! {
 
     #[test]
     fn solid_oversample_bounds_fail_closed(
-        good_off_os in prop_oneof![Just(1usize), Just(6usize), 1usize..=6usize],
-        bad_off_os in prop_oneof![Just(0usize), Just(7usize), 7usize..=32usize],
-        good_fast_os in prop_oneof![Just(1usize), Just(2usize)],
-        bad_fast_os in prop_oneof![Just(3usize), 3usize..=16usize],
+        good_os in prop_oneof![Just(1usize), Just(6usize), 1usize..=6usize],
+        bad_os in prop_oneof![Just(0usize), Just(7usize), 7usize..=32usize],
     ) {
-        let ok_off = solid_off_base().replacen("oversample=\"1\"", &format!("oversample=\"{good_off_os}\""), 1);
+        let ok_off = solid_off_base().replacen("oversample=\"1\"", &format!("oversample=\"{good_os}\""), 1);
         prop_assert!(solid_still::prepare(&ok_off, StillContract::LINUX_CORPUS).and_then(|_| pixel_xml::resolve(&ok_off, true)).is_ok());
 
-        let off = solid_off_base().replacen("oversample=\"1\"", &format!("oversample=\"{bad_off_os}\""), 1);
+        let off = solid_off_base().replacen("oversample=\"1\"", &format!("oversample=\"{bad_os}\""), 1);
         prop_assert!(solid_still::prepare(&off, StillContract::LINUX_CORPUS).is_err());
 
-        let ok_fast = SOLID_BASE.replacen("oversample=\"1\"", &format!("oversample=\"{good_fast_os}\""), 1);
+        let ok_fast = SOLID_BASE.replacen("oversample=\"1\"", &format!("oversample=\"{good_os}\""), 1);
         prop_assert!(solid_still::prepare(&ok_fast, StillContract::LINUX_CORPUS).and_then(|_| pixel_xml::resolve(&ok_fast, true)).is_ok());
 
-        let fast = SOLID_BASE.replacen("oversample=\"1\"", &format!("oversample=\"{bad_fast_os}\""), 1);
+        let fast = SOLID_BASE.replacen("oversample=\"1\"", &format!("oversample=\"{bad_os}\""), 1);
         let fast_admitted = solid_still::prepare(&fast, StillContract::LINUX_CORPUS)
             .and_then(|_| pixel_xml::resolve(&fast, true));
         prop_assert!(fast_admitted.is_err());
