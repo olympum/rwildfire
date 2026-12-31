@@ -45,6 +45,7 @@ struct Point {
     z: f64,
     color: f64,
     material: f64,
+    color_mods: [f64; 4],
 }
 struct BlurState<const N: usize> {
     draws: [f64; N],
@@ -316,6 +317,7 @@ impl SubFlameState {
             z: 0.0,
             color: 0.0,
             material: 0.0,
+            color_mods: [0.0; 4],
         };
         let mut state = Self {
             variations,
@@ -325,36 +327,66 @@ impl SubFlameState {
             p: zero,
             q: zero,
         };
-        state.warm_up_after_init(plan, rng);
+        state.warm_up_after_init(plan, rng, cancelled);
+        if cancelled() {
+            return Err("render cancelled".into());
+        }
         Ok(state)
     }
 
-    fn prefuse(&mut self, plan: &crate::scene::SubFlamePlan, rng: &mut Marsaglia) {
+    fn prefuse(
+        &mut self,
+        plan: &crate::scene::SubFlamePlan,
+        rng: &mut Marsaglia,
+        cancelled: &impl Fn() -> bool,
+    ) {
         // Direct layer refresh keeps existing BrownianJs / PostPointCrop state (Java
         // Layer.refreshModWeightTables), while immediate child SubFlameWFFunc.init keeps
         // its own q and reparses fresh grandchildren.
         for (t, st) in plan.transforms.iter().zip(&mut self.variations) {
-            st.reinit(t, rng, false);
+            st.reinit(t, rng, false, cancelled);
+            if cancelled() {
+                return;
+            }
         }
         for (t, st) in plan.final_transforms.iter().zip(&mut self.final_variations) {
-            st.reinit(t, rng, false);
+            st.reinit(t, rng, false, cancelled);
+            if cancelled() {
+                return;
+            }
         }
-        self.warm_up_after_init(plan, rng);
+        self.warm_up_after_init(plan, rng, cancelled);
     }
 
-    fn reinit_from_init(&mut self, plan: &crate::scene::SubFlamePlan, rng: &mut Marsaglia) {
+    fn reinit_from_init(
+        &mut self,
+        plan: &crate::scene::SubFlamePlan,
+        rng: &mut Marsaglia,
+        cancelled: &impl Fn() -> bool,
+    ) {
         // Existing immediate child SubFlameWFFunc: init() preserves its own `q`, while
         // parseFlame() allocates fresh layer transforms and fresh grandchild SubFlameWFFunc.
         for (t, st) in plan.transforms.iter().zip(&mut self.variations) {
-            st.reinit(t, rng, true);
+            st.reinit(t, rng, true, cancelled);
+            if cancelled() {
+                return;
+            }
         }
         for (t, st) in plan.final_transforms.iter().zip(&mut self.final_variations) {
-            st.reinit(t, rng, true);
+            st.reinit(t, rng, true, cancelled);
+            if cancelled() {
+                return;
+            }
         }
-        self.warm_up_after_init(plan, rng);
+        self.warm_up_after_init(plan, rng, cancelled);
     }
 
-    fn reset_fresh(&mut self, plan: &crate::scene::SubFlamePlan, rng: &mut Marsaglia) {
+    fn reset_fresh(
+        &mut self,
+        plan: &crate::scene::SubFlamePlan,
+        rng: &mut Marsaglia,
+        cancelled: &impl Fn() -> bool,
+    ) {
         self.q = Point {
             hidden: false,
             palette_color: None,
@@ -363,12 +395,18 @@ impl SubFlameState {
             z: 0.0,
             color: 0.0,
             material: 0.0,
+            color_mods: [0.0; 4],
         };
-        self.reinit_from_init(plan, rng);
+        self.reinit_from_init(plan, rng, cancelled);
     }
 
-    fn warm_up_after_init(&mut self, plan: &crate::scene::SubFlamePlan, rng: &mut Marsaglia) {
-        if plan.transforms.is_empty() {
+    fn warm_up_after_init(
+        &mut self,
+        plan: &crate::scene::SubFlamePlan,
+        rng: &mut Marsaglia,
+        cancelled: &impl Fn() -> bool,
+    ) {
+        if plan.transforms.is_empty() || cancelled() {
             self.xf = None;
             return;
         }
@@ -381,8 +419,12 @@ impl SubFlameState {
             z: 0.0,
             color: rng.next(),
             material: 0.0,
+            color_mods: [0.0; 4],
         };
         for _ in 0..42 {
+            if cancelled() {
+                return;
+            }
             let Some(cur) = self.xf else {
                 return;
             };
@@ -391,11 +433,12 @@ impl SubFlameState {
                 return;
             };
             self.xf = Some(next);
-            self.p.apply(
+            self.p.apply_inner(
                 &plan.transforms[next],
                 rng,
                 &mut self.variations[next],
                 plan.preserve_z,
+                cancelled,
             );
         }
     }
@@ -410,14 +453,21 @@ impl SubFlameState {
         offset: [f64; 3],
         colorscale_z: f64,
         rng: &mut Marsaglia,
+        cancelled: &impl Fn() -> bool,
     ) {
+        if cancelled() {
+            return;
+        }
         if !self.p.x.is_finite() || !self.p.y.is_finite() || !self.p.z.is_finite() {
-            self.prefuse(plan, rng);
+            self.prefuse(plan, rng, cancelled);
+            if cancelled() {
+                return;
+            }
         }
         let mut iter = 0;
         while let Some(cur) = self.xf {
             iter += 1;
-            if iter > 1000 {
+            if iter > 1000 || (iter & 63 == 0 && cancelled()) {
                 return;
             }
             let Some(next) = select(rng, self.tables[cur].as_ref()) else {
@@ -425,11 +475,12 @@ impl SubFlameState {
                 return;
             };
             self.xf = Some(next);
-            self.p.apply(
+            self.p.apply_inner(
                 &plan.transforms[next],
                 rng,
                 &mut self.variations[next],
                 plan.preserve_z,
+                cancelled,
             );
             match plan.transforms[next].draw_mode {
                 DrawMode::Hidden => continue,
@@ -441,7 +492,10 @@ impl SubFlameState {
                 for (final_xform, state) in
                     plan.final_transforms.iter().zip(&mut self.final_variations)
                 {
-                    q.apply(final_xform, rng, state, plan.preserve_z);
+                    if cancelled() {
+                        return;
+                    }
+                    q.apply_inner(final_xform, rng, state, plan.preserve_z, cancelled);
                 }
                 self.q = q;
             } else {
@@ -589,7 +643,13 @@ impl VariationState {
         Ok(state)
     }
 
-    fn reinit(&mut self, transform: &Transform, rng: &mut Marsaglia, fresh_subflame: bool) {
+    fn reinit(
+        &mut self,
+        transform: &Transform,
+        rng: &mut Marsaglia,
+        fresh_subflame: bool,
+        cancelled: &impl Fn() -> bool,
+    ) {
         if fresh_subflame {
             self.point_crop_previous = [0.0; 4];
         }
@@ -621,9 +681,9 @@ impl VariationState {
                 VariationKind::SubFlameWf { plan, .. } => {
                     if let Some((_, sub)) = self.subflames.iter_mut().find(|(i, _)| *i == index) {
                         if fresh_subflame {
-                            sub.reset_fresh(&transform.subflames[plan], rng);
+                            sub.reset_fresh(&transform.subflames[plan], rng, cancelled);
                         } else {
-                            sub.reinit_from_init(&transform.subflames[plan], rng);
+                            sub.reinit_from_init(&transform.subflames[plan], rng, cancelled);
                         }
                     }
                 }
@@ -1541,6 +1601,7 @@ fn extrude_pins_strict_root_face_boundary_signed_zero_and_preserve_z() {
         cubic_color: None,
         attractor: None,
         plot_formulas: Vec::new(),
+        color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
     };
     let extrude_draw = |rng: &mut Marsaglia| {
@@ -1567,6 +1628,7 @@ fn extrude_pins_strict_root_face_boundary_signed_zero_and_preserve_z() {
         color: 0.5,
         palette_color: None,
         material: 0.0,
+        color_mods: [0.0; 4],
         hidden: false,
     };
     p_eq.apply(&xform_eq, &mut rng_eq, &mut state_eq, true);
@@ -1584,6 +1646,7 @@ fn extrude_pins_strict_root_face_boundary_signed_zero_and_preserve_z() {
         color: 0.5,
         palette_color: None,
         material: 0.0,
+        color_mods: [0.0; 4],
         hidden: false,
     };
     p_gt.apply(&xform_gt, &mut rng_gt, &mut state_gt, true);
@@ -1605,6 +1668,7 @@ fn extrude_pins_strict_root_face_boundary_signed_zero_and_preserve_z() {
             color: 0.5,
             palette_color: None,
             material: 0.0,
+            color_mods: [0.0; 4],
             hidden: false,
         };
         p_sign.apply(&xform_sign, &mut rng_sign, &mut state_sign, true);
@@ -1633,6 +1697,7 @@ fn flower_db_pins_fold_radius_stem_clamp_and_preserve_z() {
         cubic_color: None,
         attractor: None,
         plot_formulas: Vec::new(),
+        color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
     };
     let run = |variations, input: [f64; 3], preserve_z| {
@@ -1646,6 +1711,7 @@ fn flower_db_pins_fold_radius_stem_clamp_and_preserve_z() {
             color: 0.5,
             palette_color: None,
             material: 0.0,
+            color_mods: [0.0; 4],
             hidden: false,
         };
         p.apply(&xform, &mut rng, &mut state, preserve_z);
@@ -1851,6 +1917,7 @@ fn glynn_sim2_pins_radius_threshold_rng_draws_and_preserve_z() {
         cubic_color: None,
         attractor: None,
         plot_formulas: Vec::new(),
+        color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
     };
     let run = |seed, amount, kind, input: [f64; 3], preserve_z| {
@@ -1864,6 +1931,7 @@ fn glynn_sim2_pins_radius_threshold_rng_draws_and_preserve_z() {
             color: 0.5,
             palette_color: None,
             material: 0.0,
+            color_mods: [0.0; 4],
             hidden: false,
         };
         p.apply(&xform, &mut rng, &mut state, preserve_z);
@@ -1983,6 +2051,7 @@ fn lazy_jess_pins_n2_polygon_corner_flip_and_preserve_z() {
             cubic_color: None,
             attractor: None,
             plot_formulas: Vec::new(),
+            color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
@@ -1994,6 +2063,7 @@ fn lazy_jess_pins_n2_polygon_corner_flip_and_preserve_z() {
             color: 0.5,
             palette_color: None,
             material: 0.0,
+            color_mods: [0.0; 4],
             hidden: false,
         };
         p.apply(&xform, &mut rng, &mut state, preserve_z);
@@ -2114,6 +2184,7 @@ fn fract_julia_pins_iterate_clip_z_fill_direct_color_and_powers() {
             cubic_color: None,
             attractor: None,
             plot_formulas: Vec::new(),
+            color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(seed);
@@ -2125,6 +2196,7 @@ fn fract_julia_pins_iterate_clip_z_fill_direct_color_and_powers() {
             color: start_color,
             palette_color: None,
             material: 0.0,
+            color_mods: [0.0; 4],
             hidden: false,
         };
         p.apply(&xform, &mut rng, &mut state, preserve_z);
@@ -2270,6 +2342,7 @@ fn fract_dragon_pins_iterate_z_logscale_clip_and_direct_color() {
             cubic_color: None,
             attractor: None,
             plot_formulas: Vec::new(),
+            color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(seed);
@@ -2281,6 +2354,7 @@ fn fract_dragon_pins_iterate_z_logscale_clip_and_direct_color() {
             color: 0.0,
             palette_color: None,
             material: 0.0,
+            color_mods: [0.0; 4],
             hidden: false,
         };
         p.apply(&xform, &mut rng, &mut state, preserve_z);
@@ -2355,6 +2429,7 @@ fn fract_pearls_and_post_curl3d_pin_iterate_singular_origin_and_additive_post() 
             cubic_color: None,
             attractor: None,
             plot_formulas: Vec::new(),
+            color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
@@ -2366,6 +2441,7 @@ fn fract_pearls_and_post_curl3d_pin_iterate_singular_origin_and_additive_post() 
             color: 0.0,
             palette_color: None,
             material: 0.0,
+            color_mods: [0.0; 4],
             hidden: false,
         };
         p.apply(&xform, &mut rng, &mut state, preserve_z);
@@ -2494,6 +2570,7 @@ fn hypertile3d2_poincare3d_ovoid3d_taurus_pin_formulas_rng_and_preserve_z() {
             cubic_color: None,
             attractor: None,
             plot_formulas: Vec::new(),
+            color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(seed);
@@ -2505,6 +2582,7 @@ fn hypertile3d2_poincare3d_ovoid3d_taurus_pin_formulas_rng_and_preserve_z() {
             color: 0.5,
             palette_color: None,
             material: 0.0,
+            color_mods: [0.0; 4],
             hidden: false,
         };
         p.apply(&xform, &mut rng, &mut state, preserve_z);
@@ -2653,6 +2731,7 @@ fn bubble_t3d_pins_stripes_holes_blur_exponent_and_preserve_z() {
             cubic_color: None,
             attractor: None,
             plot_formulas: Vec::new(),
+            color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
@@ -2665,6 +2744,7 @@ fn bubble_t3d_pins_stripes_holes_blur_exponent_and_preserve_z() {
             z: input[2],
             color: 0.5,
             material: 0.0,
+            color_mods: [0.0; 4],
         };
         point.apply(&xform, &mut rng, &mut state, preserve_z);
         (point.x, point.y, point.z, rng.next())
@@ -2806,6 +2886,7 @@ fn brownian_js_pins_canvas_cycling_line_dot_rng_and_preserve_z() {
         cubic_color: None,
         attractor: None,
         plot_formulas: Vec::new(),
+        color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
     };
 
@@ -2839,6 +2920,7 @@ fn brownian_js_pins_canvas_cycling_line_dot_rng_and_preserve_z() {
         color: 0.5,
         palette_color: None,
         material: 0.0,
+        color_mods: [0.0; 4],
         hidden: false,
     };
     p0.apply(&xform, &mut rng0, &mut state0, false);
@@ -2852,6 +2934,7 @@ fn brownian_js_pins_canvas_cycling_line_dot_rng_and_preserve_z() {
         color: 0.5,
         palette_color: None,
         material: 0.0,
+        color_mods: [0.0; 4],
         hidden: false,
     };
     p1.apply(&xform, &mut rng1, &mut state1, true);
@@ -2887,6 +2970,7 @@ fn brownian_js_pins_canvas_cycling_line_dot_rng_and_preserve_z() {
         color: 0.5,
         palette_color: None,
         material: 0.0,
+        color_mods: [0.0; 4],
         hidden: false,
     };
     pd.apply(&xform_dot, &mut rng_d, &mut state_d, false);
@@ -2924,6 +3008,7 @@ fn brownian_js_pins_canvas_cycling_line_dot_rng_and_preserve_z() {
         color: 0.5,
         palette_color: None,
         material: 0.0,
+        color_mods: [0.0; 4],
         hidden: false,
     };
     pm.apply(&xform_min, &mut rng_m, &mut state_m, false);
@@ -2959,6 +3044,7 @@ fn brownian_js_pins_canvas_cycling_line_dot_rng_and_preserve_z() {
         color: 0.5,
         palette_color: None,
         material: 0.0,
+        color_mods: [0.0; 4],
         hidden: false,
     };
     pz.apply(&xform_z, &mut rng_z, &mut state_z, false);
@@ -2992,6 +3078,7 @@ fn obj_mesh_wf_default_cube_pins_scale_offset_rng_and_ignores_preserve_z() {
             cubic_color: None,
             attractor: None,
             plot_formulas: Vec::new(),
+            color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
@@ -3003,6 +3090,7 @@ fn obj_mesh_wf_default_cube_pins_scale_offset_rng_and_ignores_preserve_z() {
             color: 0.5,
             palette_color: None,
             material: 0.0,
+            color_mods: [0.0; 4],
             hidden: false,
         };
         point.apply(&xform, &mut rng, &mut state, preserve_z);
@@ -3068,6 +3156,7 @@ fn obj_mesh_primitive_wf_propagates_errors_cancellation_and_selector_bounds() {
         cubic_color: None,
         attractor: None,
         plot_formulas: Vec::new(),
+        color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
     };
     let mut rng = Marsaglia::seeded(741103597);
@@ -3184,6 +3273,7 @@ fn parplot2d_wf_pins_solid_modes_color_modes_preserve_z_and_error_bounds() {
         cubic_color: None,
         attractor: None,
         plot_formulas: formulas.clone(),
+        color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
     };
     let mut rng = Marsaglia::seeded(741103597);
@@ -3201,6 +3291,7 @@ fn parplot2d_wf_pins_solid_modes_color_modes_preserve_z_and_error_bounds() {
             color: 0.25,
             palette_color: None,
             material: 0.0,
+            color_mods: [0.0; 4],
             hidden: false,
         };
         pt.apply(&xf, &mut r, &mut st, preserve_z);
@@ -3259,6 +3350,7 @@ fn parplot2d_wf_pins_solid_modes_color_modes_preserve_z_and_error_bounds() {
         color: 0.25,
         palette_color: None,
         material: 0.0,
+        color_mods: [0.0; 4],
         hidden: false,
     };
     pt_nan.apply(&zero_xf, &mut r_nan, &mut st_nan, false);
@@ -3305,6 +3397,7 @@ fn polarplot3d_and_yplot3d_pin_empty_formula_modes_and_bounds() {
         cubic_color: None,
         attractor: None,
         plot_formulas: formulas,
+        color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
     };
     let mut rng = Marsaglia::seeded(741103597);
@@ -3389,6 +3482,7 @@ fn polarplot3d_and_yplot3d_pin_empty_formula_modes_and_bounds() {
             color: 0.25,
             palette_color: None,
             material: 0.0,
+            color_mods: [0.0; 4],
             hidden: false,
         };
         pt.apply(&xf, &mut r, &mut st, true);
@@ -3425,6 +3519,7 @@ fn polarplot3d_and_yplot3d_pin_empty_formula_modes_and_bounds() {
         color: 0.3,
         palette_color: None,
         material: 0.0,
+        color_mods: [0.0; 4],
         hidden: false,
     };
     pt.apply(&xf_polar, &mut r, &mut st, true);
@@ -3457,6 +3552,7 @@ fn polarplot3d_and_yplot3d_pin_empty_formula_modes_and_bounds() {
             color: 0.3,
             palette_color: None,
             material: 0.0,
+            color_mods: [0.0; 4],
             hidden: false,
         };
         p.apply(&xf, &mut r, &mut st, false);
@@ -3528,6 +3624,7 @@ fn waves2b_pins_normal_post_safediv_sgn_and_preserve_z() {
             cubic_color: None,
             attractor: None,
             plot_formulas: Vec::new(),
+            color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
@@ -3539,6 +3636,7 @@ fn waves2b_pins_normal_post_safediv_sgn_and_preserve_z() {
             color: 0.5,
             palette_color: None,
             material: 0.0,
+            color_mods: [0.0; 4],
             hidden: false,
         };
         pt.apply(&xform, &mut rng, &mut st, preserve_z);
@@ -3639,6 +3737,7 @@ fn small_solid_batch_pins_java_reference_bits() {
         cubic_color: None,
         attractor: None,
         plot_formulas: Vec::new(),
+        color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
     };
     let run_once = |variations, input: [f64; 3], preserve_z| {
@@ -3652,6 +3751,7 @@ fn small_solid_batch_pins_java_reference_bits() {
             color: 0.5,
             palette_color: None,
             material: 0.0,
+            color_mods: [0.0; 4],
             hidden: false,
         };
         pt.apply(&xform, &mut rng, &mut st, preserve_z);
@@ -3784,6 +3884,7 @@ fn small_solid_batch_pins_java_reference_bits() {
         color: 0.5,
         palette_color: None,
         material: 0.0,
+        color_mods: [0.0; 4],
         hidden: false,
     };
     for _ in 0..4 {
@@ -3947,6 +4048,7 @@ fn subflame_wf_pins_java_bits_nested_color_modes_refuse_and_guards() {
             color: 0.25,
             palette_color: None,
             material: 0.0,
+            color_mods: [0.0; 4],
             hidden: false,
         };
         pt.apply(xf_single, &mut rng, &mut st, false);
@@ -3990,6 +4092,7 @@ fn subflame_wf_pins_java_bits_nested_color_modes_refuse_and_guards() {
         color: 0.25,
         palette_color: None,
         material: 0.0,
+        color_mods: [0.0; 4],
         hidden: true,
     };
     for _ in 0..5 {
@@ -4042,6 +4145,7 @@ fn subflame_wf_pins_java_bits_nested_color_modes_refuse_and_guards() {
             color: 0.5,
             palette_color: None,
             material: 0.0,
+            color_mods: [0.0; 4],
             hidden: false,
         };
         pt.apply(xf_nested, &mut rng_n, &mut st_n, false);
@@ -4087,6 +4191,7 @@ fn subflame_wf_pins_java_bits_nested_color_modes_refuse_and_guards() {
         color: 0.25,
         palette_color: None,
         material: 0.0,
+        color_mods: [0.0; 4],
         hidden: false,
     };
     for _ in 0..5 {
@@ -4111,6 +4216,7 @@ fn subflame_wf_pins_java_bits_nested_color_modes_refuse_and_guards() {
         color: 0.5,
         palette_color: None,
         material: 0.0,
+        color_mods: [0.0; 4],
         hidden: false,
     };
     pt_rec.apply(xf_nested, &mut rng_n, &mut st_n, false);
@@ -4342,6 +4448,7 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
             cubic_color: None,
             attractor: None,
             plot_formulas: Vec::new(),
+            color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
@@ -4353,6 +4460,7 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
             color: 0.25,
             palette_color: None,
             material: 0.0,
+            color_mods: [0.0; 4],
             hidden: false,
         };
         pt.apply(&xf, &mut rng, &mut st, preserve_z);
@@ -4464,6 +4572,7 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
             cubic_color: None,
             attractor: None,
             plot_formulas: Vec::new(),
+            color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
@@ -4475,6 +4584,7 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
             color: 0.25,
             palette_color: None,
             material: 0.0,
+            color_mods: [0.0; 4],
             hidden: false,
         };
         pt.apply(&xf, &mut rng, &mut st, false);
@@ -4590,9 +4700,10 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
         } else {
             ordinary.replace("linear3D=\"0.75\"", &format!("linear3D=\"0.75\" {extra}"))
         };
-        assert!(parse_ordinary(&ord_xml).is_err());
+        assert!(parse_ordinary(&ord_xml).is_ok());
+        assert!(parse_ordinary(&ord_xml.replace("_fx_priority=\"1\"", "_fx_priority=\"2\"")).is_err());
     }
-    // Non-zero mod_gamma succeeds on FAST and SMOOTH and fails on BOGUS, non-canonical (including signed zero), non-finite, and ordinary scenes.
+    // Non-zero mod_gamma succeeds on FAST, SMOOTH, and ordinary scenes, and fails on BOGUS, non-canonical solid (including signed zero), and non-finite.
     assert!(parse_solid(&valid_mod.replace(
         "sld_render_enabled=\"1\"",
         "sld_render_enabled=\"1\" sld_render_shadow_type=\"FAST\""
@@ -4616,7 +4727,160 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
     assert!(parse_ordinary(
         &ordinary.replace("linear3D=\"0.75\"", "mod_gamma=\"0.5\" linear3D=\"0.75\"")
     )
+    .is_ok());
+    assert!(parse_ordinary(
+        &ordinary.replace("linear3D=\"0.75\"", "mod_gamma=\"NaN\" linear3D=\"0.75\"")
+    )
     .is_err());
+}
+
+#[test]
+fn ordinary_color_mods_pin_java_bits_and_prefinal_semantics() {
+    let base = [
+        210.0 * 200.0 / 256.0,
+        95.0 * 200.0 / 256.0,
+        40.0 * 200.0 / 256.0,
+    ];
+    let bits = |rgb: [f64; 3]| [rgb[0].to_bits(), rgb[1].to_bits(), rgb[2].to_bits()];
+    // Independent JWildfire 9.20 (Temurin 8u512-b09) reference bits for DefaultRenderIterationState.transformPlotColor.
+    let g = transform_plot_color(base, [0.85, 0.0, 0.0, 0.0]);
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    assert_eq!(
+        bits(g),
+        [0x4080556a93989ecf, 0x406d8e5f5438bdd8, 0x4058e3ae97c3fe2f]
+    );
+    assert!((g[0] - 522.6770393298592).abs() < 1e-10);
+    assert_eq!(
+        bits(transform_plot_color(base, [0.0, -0.6, 0.0, 0.0])),
+        [0x4063980000000000, 0x4055380000000000, 0x4049400000000000]
+    );
+    assert_eq!(
+        bits(transform_plot_color(base, [0.0, 0.0, 0.75, 0.0])),
+        [0x406ade1000000000, 0x404cdb4000000000, 0xc0317b8000000000]
+    );
+    assert_eq!(
+        bits(transform_plot_color(base, [0.0, 0.0, 0.0, 0.35])),
+        [0x403f000000000000, 0x4064800000000000, 0x4055c00000000000]
+    );
+    assert_eq!(
+        bits(transform_plot_color(base, [0.0, 0.0, 0.0, -0.8])),
+        [0x4064800000000000, 0x403f000000000000, 0x403f000000000000]
+    );
+    assert_eq!(
+        bits(transform_plot_color(base, [0.65, 0.4, -0.35, 0.25])),
+        [0x405f000000000000, 0x406fe00000000000, 0x4061000000000000]
+    );
+    assert_eq!(
+        bits(transform_plot_color([0.0; 3], [0.85, 0.0, 0.0, 0.0])),
+        [0, 0, 0]
+    );
+    // Exact Java Math.pow (fdlibm + 1^inf == NaN) and HSL early-return saturation parity:
+    let c1 = transform_plot_color(
+        [
+            106.0 * 200.0 / 256.0,
+            194.0 * 200.0 / 256.0,
+            46.0 * 200.0 / 256.0,
+        ],
+        [0.65, -9.151_391_432_205_003e-6, 0.0, 0.0],
+    );
+    assert_eq!(
+        bits(c1),
+        [0x4068caeeefffffff, 0x4076b0094c8ef9dc, 0x405584ad3f343f49]
+    );
+    assert_eq!((c1[0] as f32).to_bits(), 0x43465777);
+    let c2 = transform_plot_color(
+        [
+            4.0 * 200.0 / 256.0,
+            244.0 * 200.0 / 256.0,
+            164.0 * 200.0 / 256.0,
+        ],
+        [0.0, 0.0, -0.999_999_995, -0.8],
+    );
+    assert_eq!(c2, [128.0, 128.0, 127.0]);
+    let c3 = transform_plot_color([1.0, 1.0, 1.0], [4.2, 0.0, 0.0, 0.0]);
+    assert!(c3.iter().all(|v| v.is_nan()));
+
+    // Ordinary fail-closed XML spelling, chaos spacing, and subflame embedded-root checks.
+    let tr = include_str!("../../../fixtures/translation-only.flame");
+    assert!(crate::scene::parse(
+        &tr.replace("linear3D=\"0.75\"", "linear3D=\"0.75\" extrude='0.4'")
+    )
+    .is_err());
+    assert!(crate::scene::parse(
+        &tr.replace("linear3D=\"0.75\"", "linear3D=\"0.75\" extrude=\"&#48;.4\"")
+    )
+    .is_err());
+    let pal = "FF402020FF402040FF".repeat(85) + "FF4020";
+    let bad_sf_root = format!(
+        "<flame name=\"bad\" version=\"JWildfire 9.20\" size=\"64 64\" center=\"0 0\" scale=\"20\" sld_render_enabled=\"1\" sld_render_shadowmap_size=\"bad\">\n  <xform weight=\"1\" color=\"0\" symmetry=\"0\" linear3D=\"1\" coefs=\"1 0 0 1 0 0\" />\n  <palette count=\"256\" format=\"RGB\">{pal}</palette>\n</flame>"
+    );
+    let bad_sf_hex: String = bad_sf_root.bytes().map(|b| format!("{b:02X}")).collect();
+    assert!(crate::scene::parse(&tr.replace(
+        "linear3D=\"0.75\"",
+        &format!("linear3D=\"0.5\" subflame_wf=\"0.5\" subflame_wf_flame=\"{bad_sf_hex}\"")
+    ))
+    .is_err());
+    let gm_sf_root = format!(
+        "<flame name=\"gm\" version=\"JWildfire 9.20\" size=\"64 64\" center=\"0 0\" scale=\"20\" gradient_map=\"C:\\missing.png\">\n  <xform weight=\"1\" color=\"0\" symmetry=\"0\" linear3D=\"1\" coefs=\"1 0 0 1 0 0\" />\n  <palette count=\"256\" format=\"RGB\">{pal}</palette>\n</flame>"
+    );
+    let gm_sf_hex: String = gm_sf_root.bytes().map(|b| format!("{b:02X}")).collect();
+    assert!(crate::scene::parse(&tr.replace(
+        "linear3D=\"0.75\"",
+        &format!("linear3D=\"0.5\" subflame_wf=\"0.5\" subflame_wf_flame=\"{gm_sf_hex}\"")
+    ))
+    .is_err());
+    // Hidden-subflame retry cancellation completes promptly.
+    let hidden_sf = format!(
+        "<flame name=\"hid\" version=\"JWildfire 9.20\" size=\"16 16\" center=\"0 0\" scale=\"4\">\n  <xform weight=\"1\" color=\"0\" symmetry=\"0\" opacity=\"0\" linear3D=\"1\" coefs=\"1 0 0 1 0 0\" />\n  <palette count=\"256\" format=\"RGB\">{pal}</palette>\n</flame>"
+    );
+    let hidden_hex: String = hidden_sf.bytes().map(|b| format!("{b:02X}")).collect();
+    let hidden_scene = crate::scene::parse(&tr.replace(
+        "linear3D=\"0.75\"",
+        &format!("linear3D=\"0.5\" subflame_wf=\"0.5\" subflame_wf_flame=\"{hidden_hex}\""),
+    ))
+    .expect("hidden subflame parses");
+    let calls = std::cell::Cell::new(0usize);
+    let res = RenderRequest::from_scene(&hidden_scene, 32, 32, 10, PREVIEW_SEED)
+        .resolve(&hidden_scene)
+        .unwrap()
+        .render_cancellable(|| {
+            let n = calls.get() + 1;
+            calls.set(n);
+            n >= 4
+        });
+    assert_eq!(res.err().as_deref(), Some("render cancelled"));
+    assert!(
+        calls.get() <= 32,
+        "cancellation stalled: {} checks",
+        calls.get()
+    );
+
+    // Final xform color modifiers must NOT alter transformPlotColor(p), which reads pre-final `p`.
+    let base_xml = include_str!("../../../fixtures/white-level.flame");
+    let with_final_plain = base_xml.replace(
+        "</flame>",
+        "  <finalxform weight=\"0.0\" color=\"0.0\" symmetry=\"1.0\" linear3D=\"1.0\" coefs=\"1 0 0 1 0 0\" />\n</flame>",
+    );
+    let with_final_mod = base_xml.replace(
+        "</flame>",
+        "  <finalxform weight=\"0.0\" color=\"0.0\" symmetry=\"1.0\" mod_gamma=\"1.5\" mod_contrast=\"0.8\" mod_saturation=\"0.8\" mod_hue=\"0.4\" linear3D=\"1.0\" coefs=\"1 0 0 1 0 0\" />\n</flame>",
+    );
+    let s1 = crate::scene::parse(&with_final_plain).expect("plain final");
+    let s2 = crate::scene::parse(&with_final_mod).expect("mod final");
+    let r1 = RenderRequest::from_scene(&s1, 48, 36, 4, PREVIEW_SEED)
+        .resolve(&s1)
+        .unwrap()
+        .render()
+        .unwrap();
+    let r2 = RenderRequest::from_scene(&s2, 48, 36, 4, PREVIEW_SEED)
+        .resolve(&s2)
+        .unwrap()
+        .render()
+        .unwrap();
+    assert_eq!(
+        r1, r2,
+        "finalxform mod_* must not alter transformPlotColor(p)"
+    );
 }
 
 #[test]
@@ -4640,6 +4904,7 @@ fn off_dof_crackle_and_linear_pin_java_bits_and_guards() {
             cubic_color: None,
             attractor: None,
             plot_formulas: Vec::new(),
+            color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
@@ -4651,6 +4916,7 @@ fn off_dof_crackle_and_linear_pin_java_bits_and_guards() {
             color: 0.25,
             palette_color: None,
             material: 0.0,
+            color_mods: [0.0; 4],
             hidden: false,
         };
         pt.apply(&xf, &mut rng, &mut st, preserve_z);
@@ -4824,10 +5090,15 @@ fn off_dof_crackle_and_linear_pin_java_bits_and_guards() {
     assert!(parse_ordinary(
         &ordinary.replace("linear3D=\"0.75\"", "crackle=\"0.5\" linear3D=\"0.75\"")
     )
-    .is_err());
+    .is_ok());
     assert!(parse_ordinary(
         &ordinary.replace("linear3D=\"0.75\"", "linear=\"0.5\" linear3D=\"0.75\"")
     )
+    .is_ok());
+    assert!(parse_ordinary(&ordinary.replace(
+        "linear3D=\"0.75\"",
+        "crackle=\"0.5\" crackle_fx_priority=\"1\" linear3D=\"0.75\""
+    ))
     .is_err());
     assert!(
         parse_ordinary(&ordinary.replace("size=\"", "cam_dof_shape=\"RECT\" size=\"")).is_err()
@@ -4886,6 +5157,7 @@ fn longtail_solid_batch_pins_java_bits_and_guards() {
             color: 0.25,
             palette_color: None,
             material: 0.0,
+            color_mods: [0.0; 4],
             hidden: false,
         };
         pt.apply(&xf, &mut rng, &mut st, preserve_z);
@@ -5177,7 +5449,7 @@ fn longtail_solid_batch_pins_java_bits_and_guards() {
     ] {
         assert!(parse_solid(&bad).is_err(), "expected err for: {bad}");
     }
-    for ordinary_bad in [
+    for ordinary_ok in [
         "bwrands=\"0.5\"",
         "juliascope=\"0.5\" juliascope_power=\"2\"",
         "voron=\"0.5\"",
@@ -5192,10 +5464,10 @@ fn longtail_solid_batch_pins_java_bits_and_guards() {
         assert!(
             parse_ordinary(&ordinary.replace(
                 "linear3D=\"0.75\"",
-                &format!("{ordinary_bad} linear3D=\"0.75\"")
+                &format!("{ordinary_ok} linear3D=\"0.75\"")
             ))
-            .is_err(),
-            "expected ordinary err for: {ordinary_bad}"
+            .is_ok(),
+            "expected ordinary ok for: {ordinary_ok}"
         );
     }
 }
@@ -5260,6 +5532,7 @@ fn shadowed_3d_cluster_pins_java_bits_and_guards() {
                 z: 0.5,
                 color: init_col,
                 material: 0.0,
+                color_mods: [0.0; 4],
             };
             pt.apply(&t, &mut rng, &mut state, pz);
             let next = rng.next().to_bits();
@@ -5406,6 +5679,7 @@ fn shadowed_3d_cluster_pins_java_bits_and_guards() {
             z: 0.0,
             color: 0.0,
             material: 0.0,
+            color_mods: [0.0; 4],
         };
         pt.apply(&xf, &mut rng, &mut st, false);
         assert_eq!(
@@ -5497,9 +5771,9 @@ fn shadowed_3d_cluster_pins_java_bits_and_guards() {
         let mut rng = Marsaglia::seeded(109);
         let mut st = VariationState::new(xf, &mut rng);
         st.truchet_ae[0].1 = [1.0, 2.0, 0.3, 0.4];
-        st.reinit(xf, &mut rng, false);
+        st.reinit(xf, &mut rng, false, &|| false);
         assert_eq!(st.truchet_ae[0].1, [1.0, 2.0, 0.3, 0.4]);
-        st.reinit(xf, &mut rng, true);
+        st.reinit(xf, &mut rng, true, &|| false);
         assert_eq!(st.truchet_ae[0].1, [0.0; 4]);
     }
 
@@ -5555,12 +5829,14 @@ fn shadowed_3d_cluster_pins_java_bits_and_guards() {
                 .replacen(r#"linear3D="1""#, v, 1);
             assert!(parse_solid(&ok).is_ok(), "expected ok for {sh} {v}");
         }
+        let ord_attr = if v.contains("linear3D=") {
+            v.to_string()
+        } else {
+            format!("{v} linear3D=\"0.75\"")
+        };
         assert!(
-            parse_ordinary(
-                &ordinary.replace("linear3D=\"0.75\"", &format!("{v} linear3D=\"0.75\""))
-            )
-            .is_err(),
-            "ordinary must reject {v}"
+            parse_ordinary(&ordinary.replace("linear3D=\"0.75\"", &ord_attr)).is_ok(),
+            "ordinary must accept {v}"
         );
     }
     for bad in [
@@ -5610,12 +5886,24 @@ impl Point {
         [radius * cos(angle), radius * sin(angle)]
     }
 
+    #[cfg(test)]
     fn apply(
         &mut self,
         t: &Transform,
         rng: &mut Marsaglia,
         variation_state: &mut VariationState,
         preserve_z: bool,
+    ) {
+        self.apply_inner(t, rng, variation_state, preserve_z, &|| false);
+    }
+
+    fn apply_inner(
+        &mut self,
+        t: &Transform,
+        rng: &mut Marsaglia,
+        variation_state: &mut VariationState,
+        preserve_z: bool,
+        cancelled: &impl Fn() -> bool,
     ) {
         let [_, _, d, e, tx, ty] = t.affine;
         let [yz, zx] = t.affine_yz_zx.each_ref();
@@ -7782,6 +8070,7 @@ impl Point {
                         offset,
                         colorscale_z,
                         rng,
+                        cancelled,
                     );
                     x += sub.q.x;
                     y += sub.q.y;
@@ -8141,6 +8430,9 @@ impl Point {
         }
         // The current scene parser only admits default material and speed.
         self.material *= 0.5;
+        for (dst, &[m1, m2]) in self.color_mods.iter_mut().zip(&t.color_mods) {
+            *dst = *dst * m1 + m2;
+        }
         if t.diffuse_color {
             self.palette_color = Some(self.color);
         }
@@ -8249,6 +8541,7 @@ impl<'a> Orbit<'a> {
                 z: 0.0,
                 color: 0.0,
                 material: 0.0,
+                color_mods: [0.0; 4],
             },
             variations,
             final_variations,
@@ -8259,6 +8552,10 @@ impl<'a> Orbit<'a> {
     }
 
     fn warm_up(&mut self, rng: &mut Marsaglia) {
+        self.warm_up_cancellable(rng, &|| false);
+    }
+
+    fn warm_up_cancellable(&mut self, rng: &mut Marsaglia, cancelled: &impl Fn() -> bool) {
         let mut state = Point {
             hidden: false,
             palette_color: None,
@@ -8267,25 +8564,31 @@ impl<'a> Orbit<'a> {
             z: 0.0,
             color: rng.next(),
             material: rng.next(),
+            color_mods: [0.0; 4],
         };
         let mut previous = 0;
-        state.apply(
+        state.apply_inner(
             &self.layer.transforms[0],
             rng,
             &mut self.variations[0],
             self.preserve_z,
+            cancelled,
         );
         for _ in 0..=42 {
+            if cancelled() {
+                break;
+            }
             let Some(index) = select(rng, self.tables[previous].as_ref()) else {
                 previous = 0;
                 break;
             };
             previous = index;
-            state.apply(
+            state.apply_inner(
                 &self.layer.transforms[index],
                 rng,
                 &mut self.variations[index],
                 self.preserve_z,
+                cancelled,
             );
         }
         self.state = state;
@@ -8293,19 +8596,31 @@ impl<'a> Orbit<'a> {
     }
 
     fn advance(&mut self, rng: &mut Marsaglia) -> (usize, Option<Point>) {
+        self.advance_cancellable(rng, &|| false)
+    }
+
+    fn advance_cancellable(
+        &mut self,
+        rng: &mut Marsaglia,
+        cancelled: &impl Fn() -> bool,
+    ) -> (usize, Option<Point>) {
         let Some(transform) = select(rng, self.tables[self.previous].as_ref()) else {
             // Null selection raises an iteration error in Java, which immediately re-fuses.
             self.null_transitions += 1;
-            self.warm_up(rng);
+            self.warm_up_cancellable(rng, cancelled);
             return (self.previous, None);
         };
         self.previous = transform;
-        self.state.apply(
+        self.state.apply_inner(
             &self.layer.transforms[transform],
             rng,
             &mut self.variations[transform],
             self.preserve_z,
+            cancelled,
         );
+        if cancelled() {
+            return (transform, None);
+        }
         // The orbit advances even when this sample is not drawn. Only a
         // stochastic draw consumes RNG here, before finals and projection.
         let draw = match self.layer.transforms[transform].draw_mode {
@@ -8321,7 +8636,10 @@ impl<'a> Orbit<'a> {
                 .iter()
                 .zip(&mut self.final_variations)
             {
-                plot.apply(final_xform, rng, state, self.preserve_z);
+                if cancelled() {
+                    break;
+                }
+                plot.apply_inner(final_xform, rng, state, self.preserve_z, cancelled);
             }
             plot
         });
@@ -8329,7 +8647,16 @@ impl<'a> Orbit<'a> {
     }
 
     fn step(&mut self, view: &View, rng: &mut Marsaglia) -> Sample {
-        let (transform, plot) = self.advance(rng);
+        self.step_cancellable(view, rng, &|| false)
+    }
+
+    fn step_cancellable(
+        &mut self,
+        view: &View,
+        rng: &mut Marsaglia,
+        cancelled: &impl Fn() -> bool,
+    ) -> Sample {
+        let (transform, plot) = self.advance_cancellable(rng, cancelled);
         let palette_color = plot.map_or(self.state.palette_color, |p| p.palette_color);
         let plot_position = plot.filter(|p| !p.hidden).map(|p| [p.x, p.y, p.z]);
         let pixel = plot_position.and_then(|p| view.plot_pixel(p, rng));
@@ -8344,6 +8671,7 @@ impl<'a> Orbit<'a> {
             palette_color,
             pixel,
             plot_position,
+            color_mods: self.state.color_mods,
         }
     }
 }
@@ -8455,6 +8783,7 @@ pub struct Sample {
     palette_color: Option<f64>,
     pub pixel: Option<[usize; 2]>,
     plot_position: Option<[f64; 3]>,
+    color_mods: [f64; 4],
 }
 
 fn select(rng: &mut Marsaglia, table: Option<&[usize; TABLE_SIZE]>) -> Option<usize> {
@@ -8528,6 +8857,132 @@ fn mapped_color(map: &crate::scene::FallbackGradientMap, sample: &Sample) -> [f6
             ty,
         )
     })
+}
+
+fn java_max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a > b {
+        a
+    } else {
+        b
+    }
+}
+
+fn java_min(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+fn apply_mod_hue([r, g, b]: [f64; 3], mod_hue: f64) -> [f64; 3] {
+    const EPSILON: f64 = 1.0e-8;
+    let red = (r / 255.0).clamp(0.0, 1.0);
+    let green = (g / 255.0).clamp(0.0, 1.0);
+    let blue = (b / 255.0).clamp(0.0, 1.0);
+    let max = java_max(red, java_max(green, blue));
+    let min = java_min(red, java_min(green, blue));
+    let luminosity = (min + max) / 2.0;
+    let mut hue = 1.0;
+    let mut saturation = 0.0;
+    if luminosity.abs() > EPSILON {
+        saturation = max - min;
+        if saturation.abs() > EPSILON {
+            let delta = saturation;
+            saturation = delta
+                / if luminosity <= 0.5 {
+                    min + max
+                } else {
+                    2.0 - max - min
+                };
+            hue = if (red - max).abs() < EPSILON {
+                if green == min {
+                    5.0 + (max - blue) / delta
+                } else {
+                    1.0 - (max - green) / delta
+                }
+            } else if (green - max).abs() < EPSILON {
+                if blue == min {
+                    1.0 + (max - red) / delta
+                } else {
+                    3.0 - (max - blue) / delta
+                }
+            } else if red == min {
+                3.0 + (max - green) / delta
+            } else {
+                5.0 - (max - red) / delta
+            };
+            hue /= 6.0;
+        }
+    }
+    let h = (hue + mod_hue).clamp(0.0, 1.0);
+    let s = saturation.clamp(0.0, 1.0);
+    let l = luminosity.clamp(0.0, 1.0);
+    let v = if l <= 0.5 {
+        l * (1.0 + s)
+    } else {
+        l + s - l * s
+    };
+    let rgb = if v <= 0.0 {
+        [0.0, 0.0, 0.0]
+    } else {
+        let h = (h * 6.0).clamp(0.0, 6.0);
+        let sector = h as i32;
+        let y = l + l - v;
+        let frac = h - f64::from(sector);
+        let x = y + (v - y) * frac;
+        let z = v - (v - y) * frac;
+        match sector {
+            0 => [v, x, y],
+            1 => [z, v, y],
+            2 => [y, v, x],
+            3 => [y, z, v],
+            4 => [x, y, v],
+            5 => [v, y, z],
+            _ => [v, x, y],
+        }
+    };
+    rgb.map(|c| {
+        let res = (c * 255.0 + 0.5) as i32;
+        f64::from(res.clamp(0, 255))
+    })
+}
+
+fn transform_plot_color(
+    [mut r, mut g, mut b]: [f64; 3],
+    [mod_gamma, mod_contrast, mod_saturation, mod_hue]: [f64; 4],
+) -> [f64; 3] {
+    const EPSILON: f64 = 1.0e-8;
+    if mod_gamma.abs() > EPSILON {
+        let gamma = 4.2 / (4.2 - mod_gamma);
+        let alpha = r * 0.299 + g * 0.588 + b * 0.113;
+        if alpha > EPSILON {
+            let mod_alpha = crate::java_half_power::java_pow(alpha, gamma);
+            r *= mod_alpha / alpha;
+            g *= mod_alpha / alpha;
+            b *= mod_alpha / alpha;
+        }
+    }
+    if mod_contrast.abs() > EPSILON {
+        let gamma = 1.2 / (1.2 - mod_contrast * 0.5);
+        r = (r - 127.5) * gamma + 127.5;
+        g = (g - 127.5) * gamma + 127.5;
+        b = (b - 127.5) * gamma + 127.5;
+    }
+    if mod_saturation.abs() > EPSILON {
+        let avg = r * 0.299 + g * 0.588 + b * 0.113;
+        r += (r - avg) * mod_saturation;
+        g += (g - avg) * mod_saturation;
+        b += (b - avg) * mod_saturation;
+    }
+    if mod_hue.abs() > EPSILON {
+        [r, g, b] = apply_mod_hue([r, g, b], mod_hue);
+    }
+    [r, g, b]
 }
 
 fn plotted_color(layer: &Layer, sample: &Sample) -> [f64; 3] {
@@ -8715,8 +9170,18 @@ impl ResolvedStill<'_> {
             .map(|layer| Orbit::new(layer, &mut rng, self.scene.preserve_z, &cancelled))
             .collect::<Result<Vec<_>, _>>()?;
         for orbit in &mut orbits {
-            orbit.warm_up(&mut rng);
+            orbit.warm_up_cancellable(&mut rng, &cancelled);
+            check_cancelled(&cancelled)?;
         }
+        let max_fanout = self
+            .scene
+            .layers
+            .iter()
+            .map(|l| l.max_subflame_fanout)
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let cancel_stride = (4096 / max_fanout).max(1);
         let mut raster = vec![Bin::default(); raster_width * raster_height];
         let orbits_count = orbits.len();
         let mut buffers = vec![Vec::new(); orbits_count];
@@ -8737,7 +9202,7 @@ impl ResolvedStill<'_> {
         'render: for iteration in (0..sample_budget).step_by(orbits.len()) {
             if iteration >= next_cancel_check {
                 check_cancelled(&cancelled)?;
-                next_cancel_check = iteration + 4096;
+                next_cancel_check = iteration + cancel_stride;
             }
             // Java checks the shared sample counter, not the layer-round count,
             // and finishes every recovery before drawing from any layer.
@@ -8745,7 +9210,8 @@ impl ResolvedStill<'_> {
                 for orbit in &mut orbits {
                     let Point { x, y, z, .. } = orbit.state;
                     if !x.is_finite() || !y.is_finite() || !z.is_finite() {
-                        orbit.warm_up(&mut rng);
+                        orbit.warm_up_cancellable(&mut rng, &cancelled);
+                        check_cancelled(&cancelled)?;
                     }
                 }
             }
@@ -8756,7 +9222,10 @@ impl ResolvedStill<'_> {
                     continue;
                 }
                 let prior_errors = orbit.null_transitions;
-                let sample = orbit.step(view, &mut rng);
+                let sample = orbit.step_cancellable(view, &mut rng, &cancelled);
+                if max_fanout > 1 {
+                    check_cancelled(&cancelled)?;
+                }
                 errors += orbit.null_transitions - prior_errors;
                 if errors > MAX_ITERATION_ERRORS {
                     break 'render;
@@ -8775,7 +9244,8 @@ impl ResolvedStill<'_> {
                     .chain(copies.filter_map(|p| view.plot_pixel(p, &mut rng)));
                 for [x, y] in pixels {
                     let index = y * raster_width + x;
-                    let color = plotted_color(layer, &sample);
+                    let color =
+                        transform_plot_color(plotted_color(layer, &sample), sample.color_mods);
                     let weight = layer.weight * weight_scale;
                     if orbits_count == 1 {
                         raster[index].add_weighted(color, weight);
@@ -9389,6 +9859,7 @@ pub(crate) fn sample_solid(
                         palette_color: point.palette_color,
                         pixel: Some(sample.pixel),
                         plot_position: None,
+                        color_mods: [0.0; 4],
                     },
                 )
                 .map(|channel| channel * layer.weight);

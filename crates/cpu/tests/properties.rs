@@ -37,7 +37,7 @@ proptest! {
     }
 
     #[test]
-    fn ordinary_parsers_reject_solid_only_extrude(
+    fn ordinary_parsers_accept_extrude_and_reject_bad_priority(
         amount in (-100i32..=100i32).prop_filter("nonzero", |&n| n != 0).prop_map(|n| f64::from(n) / 16.0),
     ) {
         let with_extrude = ORDINARY_BASE.replacen(
@@ -45,9 +45,20 @@ proptest! {
             &format!("linear3D=\"0.75\" extrude=\"{amount}\""),
             1,
         );
-        let err = scene::parse(&with_extrude).err().unwrap();
-        prop_assert!(err.contains("supported solid"), "{err}");
-        prop_assert!(scene::parse_linux_corpus_still(&with_extrude).is_err());
+        prop_assert!(scene::parse(&with_extrude).is_ok());
+        prop_assert!(scene::parse_explicit_no_denoising_still(&with_extrude).is_ok());
+        #[cfg(target_os = "linux")]
+        prop_assert!(scene::parse_linux_corpus_still(&with_extrude).is_ok());
+        let bad_prio = with_extrude.replacen(
+            &format!("extrude=\"{amount}\""),
+            &format!("extrude=\"{amount}\" extrude_fx_priority=\"1\""),
+            1,
+        );
+        let err = scene::parse(&bad_prio).err().unwrap();
+        prop_assert!(err.contains("priority override"), "{err}");
+        prop_assert!(scene::parse_explicit_no_denoising_still(&bad_prio).is_err());
+        #[cfg(target_os = "linux")]
+        prop_assert!(scene::parse_linux_corpus_still(&bad_prio).is_err());
     }
 
     #[test]

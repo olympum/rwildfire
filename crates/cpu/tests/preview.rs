@@ -742,7 +742,7 @@ fn explicit_priorities_require_present_variations_and_native_values() {
     for (old, new, diagnostic) in [
         (
             "linear3D_fx_priority=\"0\"",
-            "linear3D_fx_priority=\"1\"",
+            "linear3D_fx_priority=\"-1\"",
             "linear3D priority override",
         ),
         (
@@ -1126,9 +1126,24 @@ fn explicit_no_denoising_contract_accepts_java_writer_defaults_without_linux_fal
 }
 
 #[test]
-fn nonzero_transform_color_modifiers_are_rejected() {
+fn transform_color_modifiers_parse_and_reject_nonfinite() {
     let fixture = include_str!("../../../fixtures/white-level.flame");
-    assert!(parse(fixture).is_ok());
+    let baseline = parse(fixture).expect("baseline scene");
+    let baseline_rgb = RenderRequest::from_scene(&baseline, 48, 36, 4, PREVIEW_SEED)
+        .resolve(&baseline)
+        .unwrap()
+        .render()
+        .unwrap();
+    for key in ["mod_gamma", "mod_contrast", "mod_saturation", "mod_hue"] {
+        let active = fixture.replace(&format!("{key}=\"0.0\""), &format!("{key}=\"0.5\""));
+        let scene = parse(&active).expect(key);
+        let rgb = RenderRequest::from_scene(&scene, 48, 36, 4, PREVIEW_SEED)
+            .resolve(&scene)
+            .unwrap()
+            .render()
+            .unwrap();
+        assert_ne!(rgb, baseline_rgb, "{key} must change ordinary RGB");
+    }
     for key in [
         "mod_gamma",
         "mod_gamma_speed",
@@ -1139,11 +1154,8 @@ fn nonzero_transform_color_modifiers_are_rejected() {
         "mod_hue",
         "mod_hue_speed",
     ] {
-        let active = fixture.replace(&format!("{key}=\"0.0\""), &format!("{key}=\"0.5\""));
-        assert!(
-            matches!(parse(&active), Err(message) if message == format!("unsupported non-default {key}")),
-            "{key}"
-        );
+        let invalid = fixture.replace(&format!("{key}=\"0.0\""), &format!("{key}=\"NaN\""));
+        assert!(parse(&invalid).is_err(), "{key} NaN must fail closed");
     }
 }
 

@@ -64,6 +64,7 @@ pub struct Layer {
     pub transforms: Vec<Transform>,
     pub(crate) final_transforms: Vec<Transform>,
     pub(crate) background_transforms: Vec<BackgroundTransform>,
+    pub(crate) max_subflame_fanout: usize,
     pub palette: [[u8; 3]; 256],
 }
 pub(crate) struct FallbackGradientMap {
@@ -325,6 +326,7 @@ pub struct Transform {
     pub(crate) cubic_color: Option<CubicColor>,
     pub(crate) attractor: Option<crate::strange_attractor::Attractor>,
     pub(crate) plot_formulas: Vec<crate::formula::CompiledFormula>,
+    pub(crate) color_mods: [[f64; 2]; 4],
     pub(crate) subflames: Vec<SubFlamePlan>,
 }
 pub(crate) struct AffineWeight {
@@ -2486,6 +2488,203 @@ struct SubFlameBudget {
     total_xml_bytes: usize,
 }
 
+fn canonical_elem_attrs(elem: Element<'_, '_>) -> bool {
+    let text = elem.document().input_text();
+    elem.attributes().all(|a| {
+        let raw = &text[a.range()];
+        let k = a.name();
+        if !raw.starts_with(k)
+            || raw.len() < k.len() + 3
+            || raw.as_bytes()[k.len()..k.len() + 2] != *b"=\""
+            || !raw.ends_with('"')
+        {
+            return false;
+        }
+        let inner = &raw[k.len() + 2..raw.len() - 1];
+        k == "name" || inner == a.value()
+    })
+}
+
+fn validate_subflame_root_attrs(root: Element<'_, '_>) -> Result<(), String> {
+    let parse_bool_int = |k: &str, v: &str| -> Result<(), String> {
+        match v {
+            "0" | "1" => Ok(()),
+            _ => Err(format!("invalid subflame {k}: {v}")),
+        }
+    };
+    let parse_i32 = |k: &str, v: &str| -> Result<(), String> {
+        v.parse::<i32>()
+            .map(|_| ())
+            .map_err(|_| format!("invalid subflame {k}: {v}"))
+    };
+    let parse_vec = |k: &str, v: &str, n: usize| -> Result<(), String> {
+        let parts: Vec<&str> = v.split_whitespace().collect();
+        if parts.len() != n {
+            return Err(format!("invalid subflame {k}: {v}"));
+        }
+        for part in parts {
+            finite(part, k)?;
+        }
+        Ok(())
+    };
+    for attr in root.attributes() {
+        let k = attr.name();
+        let v = attr.value();
+        if k.starts_with("gradient_map") || k == "background_image" {
+            return Err(format!("unsupported subflame root attribute: {k}"));
+        }
+        if k.starts_with("grad_edit_") {
+            continue;
+        }
+        if k.to_ascii_lowercase().contains("curve") && k != "estimator_curve" {
+            return Err(format!("unsupported subflame motion curve attribute: {k}"));
+        }
+        if let Some(rest) = k.strip_prefix("sld_render_") {
+            if rest.starts_with("material_refl_map_filename") {
+                if !v.is_empty() {
+                    return Err(format!("unsupported subflame {k}"));
+                }
+            } else if rest.starts_with("material_light_diif_func")
+                || rest.starts_with("material_refl_mappping")
+                || rest == "shadow_type"
+            {
+                if v.is_empty() {
+                    return Err(format!("invalid subflame {k}"));
+                }
+            } else if matches!(
+                rest,
+                "enabled"
+                    | "ao_enabled"
+                    | "shadows_enabled"
+                    | "ssao_enabled"
+                    | "shadowmap_size"
+                    | "material_count"
+                    | "ligtht_count"
+                    | "light_count"
+                    | "ao_azimuth_samples"
+                    | "ao_radius_samples"
+            ) || rest.starts_with("light_shadows")
+            {
+                parse_i32(k, v)?;
+            } else {
+                finite(v, k)?;
+            }
+            continue;
+        }
+        match k {
+            "name"
+            | "version"
+            | "resolution_profile"
+            | "quality_profile"
+            | "meta_info_uuid"
+            | "shading_shading"
+            | "filter_kernel"
+            | "filter_type"
+            | "estimator_kernel"
+            | "background_type"
+            | "cam_dof_shape"
+            | "post_symmetry_type"
+            | "post_bokeh_filter_kernel"
+            | "ai_post_denoiser"
+            | "zbuffer_filename" => {}
+            "mixer_mode" => {
+                if v != "OFF" {
+                    return Err(format!("unsupported subflame mixer_mode: {v}"));
+                }
+            }
+            "preserve_z"
+            | "new_linear"
+            | "new_dof"
+            | "smooth_gradient"
+            | "bg_transparency"
+            | "sample_jittering"
+            | "estimator_enabled"
+            | "filter_indicator"
+            | "post_noise_filter"
+            | "ai_post_denoiser_only_for_cpu" => parse_bool_int(k, v)?,
+            "size" | "center" => parse_vec(k, v, 2)?,
+            "background" | "background_ul" | "background_ur" | "background_ll"
+            | "background_lr" | "background_cc" => parse_vec(k, v, 3)?,
+            "oversample"
+            | "color_oversample"
+            | "batches"
+            | "frame"
+            | "frame_count"
+            | "post_symmetry_order" => parse_i32(k, v)?,
+            "estimator_radius"
+            | "estimator_minimum"
+            | "scale"
+            | "rotate"
+            | "zoom"
+            | "filter"
+            | "filter_low_density"
+            | "filter_sharpness"
+            | "quality"
+            | "brightness"
+            | "low_density_brightness"
+            | "contrast"
+            | "gamma"
+            | "gamma_threshold"
+            | "vibrancy"
+            | "saturation"
+            | "white_level"
+            | "fg_opacity"
+            | "balancing_red"
+            | "balancing_green"
+            | "balancing_blue"
+            | "temporal_samples"
+            | "time"
+            | "fps"
+            | "antialias_amount"
+            | "antialias_radius"
+            | "estimator_curve"
+            | "de_filter_radius"
+            | "de_filter_amount"
+            | "de_filter_curve"
+            | "cam_zoom"
+            | "cam_pitch"
+            | "cam_yaw"
+            | "cam_roll"
+            | "cam_bank"
+            | "cam_persp"
+            | "cam_zpos"
+            | "cam_pos_x"
+            | "cam_pos_y"
+            | "cam_pos_z"
+            | "cam_xfocus"
+            | "cam_yfocus"
+            | "cam_zfocus"
+            | "cam_dof"
+            | "cam_dof_area"
+            | "cam_dof_exponent"
+            | "cam_dof_fade"
+            | "cam_dof_rotate"
+            | "cam_dof_scale"
+            | "cam_dof_param1"
+            | "post_blur_radius"
+            | "post_blur_fade"
+            | "post_blur_falloff"
+            | "post_bokeh_activation"
+            | "post_bokeh_brightness"
+            | "post_bokeh_intensity"
+            | "post_bokeh_size"
+            | "post_noise_filter_threshold"
+            | "post_optix_denoiser_blend"
+            | "post_symmetry_distance"
+            | "post_symmetry_centre_x"
+            | "post_symmetry_centre_y"
+            | "post_symmetry_rotation"
+            | "zbuffer_scale"
+            | "zbuffer_bias"
+            | "zbuffer_shift" => {
+                finite(v, k)?;
+            }
+            _ => return Err(format!("unsupported subflame root attribute: {k}")),
+        }
+    }
+    Ok(())
+}
+
 fn parse_subflame_xml(raw_hex: &str, budget: &mut SubFlameBudget) -> Result<SubFlamePlan, String> {
     if raw_hex.is_empty() {
         return Err("subflame_wf requires non-empty inline subflame_wf_flame XML".into());
@@ -2529,15 +2728,7 @@ fn parse_subflame_xml(raw_hex: &str, budget: &mut SubFlameBudget) -> Result<SubF
     if !canonical_solid_xml(root) {
         return Err("subflame_wf_flame requires canonical double-quoted XML".into());
     }
-    for attr in root.attributes() {
-        let k = attr.name();
-        if k.to_ascii_lowercase().contains("curve")
-            && !k.starts_with("grad_edit_")
-            && k != "estimator_curve"
-        {
-            return Err(format!("unsupported subflame motion curve attribute: {k}"));
-        }
-    }
+    validate_subflame_root_attrs(root)?;
     let mut preserve_z = match root.attribute("preserve_z") {
         None | Some("0") => false,
         Some("1") => true,
@@ -2592,9 +2783,10 @@ fn read_layer_inner(
     budget: &mut SubFlameBudget,
 ) -> Result<Layer, String> {
     let in_subflame = budget.depth > 0;
-    let shadow_free_solid = in_subflame || is_supported_solid_root(n, allow_solid_focus);
+    let is_solid_root = is_supported_solid_root(n, allow_solid_focus);
+    let shadow_free_solid = in_subflame || !allow_solid_focus || is_solid_root;
     let canonical_solid = std::cell::OnceCell::new();
-    let is_canonical_solid = || *canonical_solid.get_or_init(|| canonical_solid_xml(n));
+    let is_canonical_root = || *canonical_solid.get_or_init(|| canonical_solid_xml(n));
     let mut transforms = Vec::new();
     let mut final_transforms = Vec::new();
     let mut finals = Vec::new();
@@ -2621,6 +2813,16 @@ fn read_layer_inner(
         .map(|&c| (c, false))
         .chain(finals.into_iter().map(|c| (c, true)))
     {
+        let canonical_xform = std::cell::OnceCell::new();
+        let is_canonical_solid = || {
+            if in_subflame {
+                true
+            } else if is_solid_root {
+                is_canonical_root()
+            } else {
+                *canonical_xform.get_or_init(|| canonical_elem_attrs(c))
+            }
+        };
         allowed_with(
             c,
             &[
@@ -4364,26 +4566,31 @@ fn read_layer_inner(
         if !child_elements(c)?.is_empty() {
             return Err("xform children are unsupported".into());
         }
-        for key in [
-            "mod_gamma",
-            "mod_gamma_speed",
-            "mod_contrast",
-            "mod_contrast_speed",
-            "mod_saturation",
-            "mod_saturation_speed",
-            "mod_hue",
-            "mod_hue_speed",
-        ] {
-            if number(c, key, 0.0)? != 0.0 {
-                if !shadow_free_solid {
-                    return Err(format!("unsupported non-default {key}"));
-                }
-                if !is_canonical_solid() {
+        let mut color_mods = [[0.5, 0.0]; 4];
+        for (slot, (val_key, speed_key)) in [
+            ("mod_gamma", "mod_gamma_speed"),
+            ("mod_contrast", "mod_contrast_speed"),
+            ("mod_saturation", "mod_saturation_speed"),
+            ("mod_hue", "mod_hue_speed"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let val = number(c, val_key, 0.0)?;
+            let speed = number(c, speed_key, 0.0)?;
+            for (key, num) in [(val_key, val), (speed_key, speed)] {
+                if num != 0.0 {
+                    if !shadow_free_solid {
+                        return Err(format!("unsupported non-default {key}"));
+                    }
+                    if !is_canonical_solid() {
+                        return Err(format!("{key} requires canonical double-quoted attributes"));
+                    }
+                } else if c.attribute(key).is_some() && !is_canonical_solid() {
                     return Err(format!("{key} requires canonical double-quoted attributes"));
                 }
-            } else if shadow_free_solid && c.attribute(key).is_some() && !is_canonical_solid() {
-                return Err(format!("{key} requires canonical double-quoted attributes"));
             }
+            color_mods[slot] = [(1.0 + speed) * 0.5, val * (1.0 - speed) * 0.5];
         }
         let chaos = if let Some(chaos) = c.attribute("chaos") {
             let values = chaos
@@ -7179,6 +7386,7 @@ fn read_layer_inner(
                 .map(|_| read_attractor(c))
                 .transpose()?,
             plot_formulas,
+            color_mods,
             subflames,
         });
     }
@@ -7239,7 +7447,8 @@ fn read_layer_inner(
         .iter()
         .map(step_fanout)
         .fold(0usize, usize::saturating_add);
-    if worst_ordinary_fanout.saturating_add(total_final_fanout) > MAX_SUBFLAME_STEP_FANOUT {
+    let max_subflame_fanout = worst_ordinary_fanout.saturating_add(total_final_fanout);
+    if max_subflame_fanout > MAX_SUBFLAME_STEP_FANOUT {
         return Err("unsupported scene subflame_wf step fanout budget".into());
     }
     fn subflame_reinit_escape(sf: &SubFlamePlan) -> i64 {
@@ -7562,6 +7771,7 @@ fn read_layer_inner(
         transforms,
         final_transforms,
         background_transforms,
+        max_subflame_fanout,
         palette: if in_subflame {
             palette.unwrap_or([[0; 3]; 256])
         } else {
