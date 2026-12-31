@@ -3791,6 +3791,293 @@ fn subflame_wf_pins_java_bits_nested_color_modes_refuse_and_guards() {
     }
 }
 
+#[test]
+fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
+    let run_post = |post_kind: VariationKind, amount: f64, preserve_z: bool| -> [u64; 3] {
+        let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let xf = Transform {
+            draw_mode: crate::scene::DrawMode::Normal,
+            diffuse_color: false,
+            weight: 1.0,
+            chaos: None,
+            color: 0.0,
+            symmetry: 0.0,
+            affine: identity,
+            affine_yz_zx: [identity, identity],
+            post: [identity, identity, identity],
+            variations: vec![
+                crate::scene::Variation {
+                    kind: VariationKind::Linear3D,
+                    amount: 0.5,
+                },
+                crate::scene::Variation {
+                    kind: post_kind,
+                    amount,
+                },
+            ],
+            affine_weight: None,
+            simplex_amount: None,
+            cellular_color: None,
+            cubic_color: None,
+            attractor: None,
+            plot_formulas: Vec::new(),
+            subflames: Vec::new(),
+        };
+        let mut rng = Marsaglia::seeded(741103597);
+        let mut st = VariationState::new(&xf, &mut rng);
+        let mut pt = Point {
+            x: 0.4,
+            y: -0.6,
+            z: 0.8,
+            color: 0.25,
+            palette_color: None,
+            material: 0.0,
+            hidden: false,
+        };
+        pt.apply(&xf, &mut rng, &mut st, preserve_z);
+        [pt.x.to_bits(), pt.y.to_bits(), pt.z.to_bits()]
+    };
+
+    // 1. Pin all 6 enforced post-priority variations against Temurin 8 / JWildfire 9.20 bits.
+    let w2 = VariationKind::PostWaves2 {
+        sx: 0.3,
+        sy: -0.2,
+        fx: 2.5,
+        fy: 1.7,
+    };
+    assert_eq!(
+        run_post(w2, 0.7, true),
+        [0x3fc93292a5362170, 0xbfe1d063c1d25b06, 0x3fe5c28f5c28f5c2]
+    );
+    assert_eq!(
+        run_post(w2, 0.7, false),
+        [0x3fc93292a5362170, 0xbfe1d063c1d25b06, 0x3fd999999999999a]
+    );
+
+    let mob = VariationKind::PostMobius {
+        coeffs: [1.2, -0.3, 0.4, 0.25, -0.2, 0.5, 0.9, -0.15],
+    };
+    assert_eq!(
+        run_post(mob, 0.65, true),
+        [0x3fe1b0e2ec0e554c, 0xbfda6cf1bcb0b21a, 0x3fe51eb851eb851f]
+    );
+    assert_eq!(
+        run_post(mob, 0.65, false),
+        [0x3fe1b0e2ec0e554c, 0xbfda6cf1bcb0b21a, 0x3fd999999999999a]
+    );
+    // Zero denominator in PostMobius returns early without applying preserve_z.
+    let mob_zero = VariationKind::PostMobius {
+        coeffs: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    };
+    assert_eq!(
+        run_post(mob_zero, 0.65, true),
+        [
+            (0.2_f64).to_bits(),
+            (-0.3_f64).to_bits(),
+            (0.4_f64).to_bits()
+        ]
+    );
+
+    assert_eq!(
+        run_post(VariationKind::PostLinear3D, 0.75, false),
+        [0x3fd6666666666667, 0xbfe0cccccccccccc, 0x3fe6666666666667]
+    );
+    assert_eq!(
+        run_post(
+            VariationKind::PostBlob3D {
+                low: 0.25,
+                high: 1.35,
+                waves: 5.0,
+            },
+            0.6,
+            false
+        ),
+        [0x3fd3ca2aee73d251, 0xbfddaf4065adbb7a, 0x3fdc1f776927af4b]
+    );
+
+    let pa = 2.0 * std::f64::consts::PI / 3.0;
+    let qa = 2.0 * std::f64::consts::PI / 7.0;
+    let r =
+        -(crate::fast_sin::cos(pa) - 1.0) / (crate::fast_sin::cos(pa) + crate::fast_sin::cos(qa));
+    let cx = 1.0 / crate::fast_sqrt::sqrt(1.0 + r);
+    let c2 = cx * cx;
+    let ht_post = VariationKind::PostHypertile3D2 {
+        pa,
+        cx,
+        c2,
+        c2x: 2.0 * cx,
+        s2x: 1.0 + c2,
+        s2y: 1.0 - c2,
+        s2z: 1.0 - c2,
+    };
+    assert_eq!(
+        run_post(ht_post, 0.8, false),
+        [0x3fc57d6c116f4819, 0x3fc2d9693e2c4810, 0x3fe527b2f0213b10]
+    );
+    // Verify PostHypertile3D2 consumes exactly 1 RNG draw (no trailing draw).
+    {
+        let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let xf = Transform {
+            draw_mode: crate::scene::DrawMode::Normal,
+            diffuse_color: false,
+            weight: 1.0,
+            chaos: None,
+            color: 0.0,
+            symmetry: 0.0,
+            affine: identity,
+            affine_yz_zx: [identity, identity],
+            post: [identity, identity, identity],
+            variations: vec![
+                crate::scene::Variation {
+                    kind: VariationKind::Linear3D,
+                    amount: 0.5,
+                },
+                crate::scene::Variation {
+                    kind: ht_post,
+                    amount: 0.8,
+                },
+            ],
+            affine_weight: None,
+            simplex_amount: None,
+            cellular_color: None,
+            cubic_color: None,
+            attractor: None,
+            plot_formulas: Vec::new(),
+            subflames: Vec::new(),
+        };
+        let mut rng = Marsaglia::seeded(741103597);
+        let mut st = VariationState::new(&xf, &mut rng);
+        let mut pt = Point {
+            x: 0.4,
+            y: -0.6,
+            z: 0.8,
+            color: 0.25,
+            palette_color: None,
+            material: 0.0,
+            hidden: false,
+        };
+        pt.apply(&xf, &mut rng, &mut st, false);
+        let mut ref_rng = Marsaglia::seeded(741103597);
+        let _draw0 = ref_rng.next();
+        assert_eq!(rng.next().to_bits(), ref_rng.next().to_bits());
+    }
+
+    let sp = VariationKind::PostSplits {
+        x: 0.35,
+        y: -0.25,
+        lshear: 0.12,
+        rshear: -0.18,
+        ushear: 0.22,
+        dshear: -0.09,
+    };
+    assert_eq!(
+        run_post(sp, 0.55, true),
+        [0x3fe1a9fbe76c8b44, 0xbfdb4bc6a7ef9db2, 0x3fe3d70a3d70a3d8]
+    );
+    assert_eq!(
+        run_post(sp, 0.55, false),
+        [0x3fe1a9fbe76c8b44, 0xbfdb4bc6a7ef9db2, 0x3fd999999999999a]
+    );
+
+    // 2. Parser & fail-closed guards for mod_* color effects and enforced post-priority overrides.
+    let base = include_str!("../../../fixtures/solid-waves22.flame")
+        .replace(" sld_render_shadow_type=\"FAST\"", "");
+    let parse_solid = |xml: &str| {
+        let doc = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
+        crate::scene::parse_still_root(
+            doc.root_element(),
+            crate::scene::StillContract::LINUX_CORPUS,
+            true,
+            |k, _| k.starts_with("sld_"),
+        )
+    };
+    let ordinary = include_str!("../../../fixtures/translation-only.flame");
+    let parse_ordinary = |xml: &str| {
+        let doc = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
+        crate::scene::parse_still_root(
+            doc.root_element(),
+            crate::scene::StillContract::LINUX_CORPUS,
+            false,
+            |_, _| false,
+        )
+    };
+
+    // Valid shadow-free solid with all 8 mod_* attributes + all 6 post-priority overrides.
+    let valid_mod = base.replace(
+        "linear3D=\"1\"",
+        "mod_gamma=\"0.5\" mod_gamma_speed=\"-0.2\" mod_contrast=\"0.3\" mod_contrast_speed=\"0.1\" mod_saturation=\"-0.4\" mod_saturation_speed=\"0.2\" mod_hue=\"0.15\" mod_hue_speed=\"-0.1\" linear3D=\"1\"",
+    );
+    assert!(parse_solid(&valid_mod).is_ok());
+
+    for (var, extra) in [
+        (
+            "waves2",
+            "waves2=\"0.5\" waves2_fx_priority=\"1\" waves2_scalex=\"0.2\" waves2_freqx=\"2.0\"",
+        ),
+        (
+            "mobius",
+            "mobius=\"0.5\" mobius_fx_priority=\"1\" mobius_re_a=\"1.0\" mobius_re_d=\"1.0\"",
+        ),
+        ("linear3D", "linear3D=\"0.5\" linear3D_fx_priority=\"1\""),
+        (
+            "blob3D",
+            "blob3D=\"0.5\" blob3D_fx_priority=\"1\" blob3D_low=\"0.2\" blob3D_high=\"1.0\" blob3D_waves=\"4.0\"",
+        ),
+        (
+            "hypertile3D2",
+            "hypertile3D2=\"0.5\" hypertile3D2_fx_priority=\"1\" hypertile3D2_p=\"3\" hypertile3D2_q=\"7\"",
+        ),
+        (
+            "splits",
+            "splits=\"0.5\" splits_fx_priority=\"1\" splits_x=\"0.2\" splits_y=\"0.1\"",
+        ),
+    ] {
+        let ok_xml = base.replace(
+            "linear3D=\"1\"",
+            &format!("spherical3D=\"1\" {extra}"),
+        );
+        assert!(parse_solid(&ok_xml).is_ok(), "expected ok for post {var}");
+        // FAST shadows, weighted xform, non-canonical quotes, priority -1 / 2, and ordinary scenes must reject.
+        assert!(parse_solid(&ok_xml.replace(
+            "sld_render_enabled=\"1\"",
+            "sld_render_enabled=\"1\" sld_render_shadow_type=\"FAST\""
+        ))
+        .is_err());
+        assert!(parse_solid(&ok_xml.replace(
+            "spherical3D=\"1\"",
+            "wfield_type=\"VALUE_NOISE\" spherical3D=\"1\""
+        ))
+        .is_err());
+        assert!(parse_solid(&ok_xml.replace("_fx_priority=\"1\"", "_fx_priority='1'")).is_err());
+        assert!(parse_solid(&ok_xml.replace("_fx_priority=\"1\"", "_fx_priority=\"-1\"")).is_err());
+        assert!(parse_solid(&ok_xml.replace("_fx_priority=\"1\"", "_fx_priority=\"2\"")).is_err());
+        let ord_xml = if var == "linear3D" {
+            ordinary.replace(
+                "linear3D=\"0.75\"",
+                "linear3D=\"0.75\" linear3D_fx_priority=\"1\"",
+            )
+        } else {
+            ordinary.replace("linear3D=\"0.75\"", &format!("linear3D=\"0.75\" {extra}"))
+        };
+        assert!(parse_ordinary(&ord_xml).is_err());
+    }
+    // Non-zero mod_gamma fails on FAST, non-canonical (including signed zero), non-finite, and ordinary scenes.
+    assert!(parse_solid(&valid_mod.replace(
+        "sld_render_enabled=\"1\"",
+        "sld_render_enabled=\"1\" sld_render_shadow_type=\"FAST\""
+    ))
+    .is_err());
+    assert!(parse_solid(&valid_mod.replace("mod_gamma=\"0.5\"", "mod_gamma='0.5'")).is_err());
+    assert!(
+        parse_solid(&base.replace("linear3D=\"1\"", "mod_gamma='-0.0' linear3D=\"1\"")).is_err()
+    );
+    assert!(parse_solid(&valid_mod.replace("mod_gamma=\"0.5\"", "mod_gamma=\"NaN\"")).is_err());
+    assert!(parse_ordinary(
+        &ordinary.replace("linear3D=\"0.75\"", "mod_gamma=\"0.5\" linear3D=\"0.75\"")
+    )
+    .is_err());
+}
+
 impl Point {
     fn circlize(
         [x, y]: [f64; 2],
@@ -4012,6 +4299,12 @@ impl Point {
                 | VariationKind::NativePostCurl3D { .. }
                 | VariationKind::PostWaves2B(_)
                 | VariationKind::PostWaves23D { .. }
+                | VariationKind::PostWaves2 { .. }
+                | VariationKind::PostMobius { .. }
+                | VariationKind::PostLinear3D
+                | VariationKind::PostBlob3D { .. }
+                | VariationKind::PostHypertile3D2 { .. }
+                | VariationKind::PostSplits { .. }
                 | VariationKind::PostPointSymmetry { .. } => continue,
                 VariationKind::StrangeAttractor => {
                     let [u, v, w] = t
@@ -5761,6 +6054,99 @@ impl Point {
                     x += v.amount * (tx + scale * crate::fast_sin::sin(ty * freq));
                     y += v.amount * (ty + scale * crate::fast_sin::sin(tx * freq));
                     z += v.amount * (tz + scale * crate::fast_sin::sin(avgxy * freq));
+                }
+                VariationKind::PostWaves2 { sx, sy, fx, fy } => {
+                    let (tx, ty, tz) = (x, y, z);
+                    x += v.amount * (tx + sx * crate::fast_sin::sin(ty * fx));
+                    y += v.amount * (ty + sy * crate::fast_sin::sin(tx * fy));
+                    if preserve_z {
+                        z += v.amount * tz;
+                    }
+                }
+                VariationKind::PostMobius {
+                    coeffs: [ar, ai, br, bi, cr, ci, dr, di],
+                } => {
+                    let (tx, ty, tz) = (x, y, z);
+                    let ur = ar * tx - ai * ty + br;
+                    let ui = ar * ty + ai * tx + bi;
+                    let vr = cr * tx - ci * ty + dr;
+                    let vi = cr * ty + ci * tx + di;
+                    let denominator = vr * vr + vi * vi;
+                    if denominator != 0.0 {
+                        let scale = v.amount / denominator;
+                        x += scale * (ur * vr + ui * vi);
+                        y += scale * (ui * vr - ur * vi);
+                        if preserve_z {
+                            z += v.amount * tz;
+                        }
+                    }
+                }
+                VariationKind::PostLinear3D => {
+                    let (tx, ty, tz) = (x, y, z);
+                    x += v.amount * tx;
+                    y += v.amount * ty;
+                    z += v.amount * tz;
+                }
+                VariationKind::PostBlob3D { low, high, waves } => {
+                    use crate::fast_sin::{cos, sin};
+                    let (tx, ty) = (x, y);
+                    let angle = crate::fast_atan::atan2(tx, ty);
+                    let wave_sin = sin(waves * angle);
+                    let radius = crate::fast_sqrt::sqrt(tx * tx + ty * ty)
+                        * (low + (high - low) * (0.5 + 0.5 * wave_sin));
+                    x += v.amount * (sin(angle) * radius);
+                    y += v.amount * (cos(angle) * radius);
+                    z += v.amount * (wave_sin * radius);
+                }
+                VariationKind::PostHypertile3D2 {
+                    pa,
+                    cx,
+                    c2,
+                    c2x,
+                    s2x,
+                    s2y,
+                    s2z,
+                } => {
+                    let (tx, ty, tz) = (x, y, z);
+                    let r2 = tx * tx + ty * ty + tz * tz;
+                    let x2cx = c2x * tx;
+                    let lx = tx * s2x - cx * (-r2 - 1.0);
+                    let ly = ty * s2y;
+                    let vr = v.amount / (c2 * r2 + x2cx + 1.0);
+                    let rint = ((rng.next() * f64::from(i32::MAX)) as i32).min(i32::MAX - 1);
+                    let a = f64::from(rint) * pa;
+                    let sina = crate::fast_sin::sin(a);
+                    let cosa = crate::fast_sin::cos(a);
+                    x += vr * (lx * cosa + ly * sina);
+                    y += vr * (ly * cosa - lx * sina);
+                    z += vr * (tz * s2z);
+                }
+                VariationKind::PostSplits {
+                    x: split_x,
+                    y: split_y,
+                    lshear,
+                    rshear,
+                    ushear,
+                    dshear,
+                } => {
+                    let (tx, ty, tz) = (x, y, z);
+                    if tx >= 0.0 {
+                        x += v.amount * (tx + split_x);
+                        y += v.amount * rshear;
+                    } else {
+                        x += v.amount * (tx - split_x);
+                        y -= v.amount * lshear;
+                    }
+                    if ty >= 0.0 {
+                        y += v.amount * (ty + split_y);
+                        x += v.amount * ushear;
+                    } else {
+                        y += v.amount * (ty - split_y);
+                        x -= v.amount * dshear;
+                    }
+                    if preserve_z {
+                        z += v.amount * tz;
+                    }
                 }
                 VariationKind::NativePostCurl3D { cx, cy, cz } => {
                     let c_x = v.amount * cx;

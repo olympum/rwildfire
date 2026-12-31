@@ -525,6 +525,38 @@ pub enum VariationKind {
         freq: f64,
         scale: f64,
     },
+    PostWaves2 {
+        sx: f64,
+        sy: f64,
+        fx: f64,
+        fy: f64,
+    },
+    PostMobius {
+        coeffs: [f64; 8],
+    },
+    PostLinear3D,
+    PostBlob3D {
+        low: f64,
+        high: f64,
+        waves: f64,
+    },
+    PostHypertile3D2 {
+        pa: f64,
+        cx: f64,
+        c2: f64,
+        c2x: f64,
+        s2x: f64,
+        s2y: f64,
+        s2z: f64,
+    },
+    PostSplits {
+        x: f64,
+        y: f64,
+        lshear: f64,
+        rshear: f64,
+        ushear: f64,
+        dshear: f64,
+    },
     PostPointSymmetry {
         centre: [f64; 2],
         order: usize,
@@ -766,6 +798,12 @@ impl VariationKind {
                 | Self::NativePostCurl3D { .. }
                 | Self::PostWaves2B(_)
                 | Self::PostWaves23D { .. }
+                | Self::PostWaves2 { .. }
+                | Self::PostMobius { .. }
+                | Self::PostLinear3D
+                | Self::PostBlob3D { .. }
+                | Self::PostHypertile3D2 { .. }
+                | Self::PostSplits { .. }
                 | Self::PostSpherical
                 | Self::PostPointSymmetry { .. }
         )
@@ -843,6 +881,12 @@ impl VariationKind {
             | Self::NativePostCurl3D { .. }
             | Self::PostWaves2B(_)
             | Self::PostWaves23D { .. }
+            | Self::PostWaves2 { .. }
+            | Self::PostMobius { .. }
+            | Self::PostLinear3D
+            | Self::PostBlob3D { .. }
+            | Self::PostHypertile3D2 { .. }
+            | Self::PostSplits { .. }
             | Self::PostSpherical
             | Self::PostPointSymmetry { .. }
             | Self::Blob3D { .. }
@@ -949,6 +993,12 @@ impl VariationKind {
             Self::NativePostCurl3D { .. } => "post_curl3D",
             Self::Waves2B(_) | Self::PostWaves2B(_) => "waves2b",
             Self::Waves23D { .. } | Self::PostWaves23D { .. } => "waves2_3D",
+            Self::PostWaves2 { .. } => "waves2",
+            Self::PostMobius { .. } => "mobius",
+            Self::PostLinear3D => "linear3D",
+            Self::PostBlob3D { .. } => "blob3D",
+            Self::PostHypertile3D2 { .. } => "hypertile3D2",
+            Self::PostSplits { .. } => "splits",
             Self::Waves3Wf(_) => "waves3_wf",
             Self::Spherical3DWf { .. } => "spherical3D_wf",
             Self::ZTranslate => "ztranslate",
@@ -3589,7 +3639,14 @@ fn read_layer_inner(
             "mod_hue_speed",
         ] {
             if number(c, key, 0.0)? != 0.0 {
-                return Err(format!("unsupported non-default {key}"));
+                if !shadow_free_solid {
+                    return Err(format!("unsupported non-default {key}"));
+                }
+                if !is_canonical_solid() {
+                    return Err(format!("{key} requires canonical double-quoted attributes"));
+                }
+            } else if shadow_free_solid && c.attribute(key).is_some() && !is_canonical_solid() {
+                return Err(format!("{key} requires canonical double-quoted attributes"));
             }
         }
         let chaos = if let Some(chaos) = c.attribute("chaos") {
@@ -5679,19 +5736,77 @@ fn read_layer_inner(
                     (VariationKind::Waves23D { freq, scale }, Some(1)) => {
                         kind = VariationKind::PostWaves23D { freq, scale };
                     }
-                    (VariationKind::Curl3D { cx, cy, cz }, Some(1)) => {
+                    (
+                        VariationKind::Curl3D { .. }
+                        | VariationKind::Waves2 { .. }
+                        | VariationKind::Mobius { .. }
+                        | VariationKind::Linear3D
+                        | VariationKind::Blob3D { .. }
+                        | VariationKind::Hypertile3D2 { .. }
+                        | VariationKind::Splits { .. },
+                        Some(1),
+                    ) => {
                         if !shadow_free_solid {
-                            return Err("post curl3D requires a shadow-free solid xform".into());
+                            return Err(format!(
+                                "unsupported {name} priority override: post {name} requires a shadow-free solid xform"
+                            ));
                         }
                         if !is_canonical_solid() {
-                            return Err(
-                                "post curl3D requires canonical double-quoted attributes".into()
-                            );
+                            return Err(format!(
+                                "post {name} requires canonical double-quoted attributes"
+                            ));
                         }
                         if c.attribute("wfield_type").is_some() {
-                            return Err("post curl3D does not support weighting fields".into());
+                            return Err(format!("post {name} does not support weighting fields"));
                         }
-                        kind = VariationKind::PostCurl3D { cx, cy, cz };
+                        kind = match kind {
+                            VariationKind::Curl3D { cx, cy, cz } => {
+                                VariationKind::PostCurl3D { cx, cy, cz }
+                            }
+                            VariationKind::Waves2 { sx, sy, fx, fy } => {
+                                VariationKind::PostWaves2 { sx, sy, fx, fy }
+                            }
+                            VariationKind::Mobius { coeffs } => {
+                                VariationKind::PostMobius { coeffs }
+                            }
+                            VariationKind::Linear3D => VariationKind::PostLinear3D,
+                            VariationKind::Blob3D { low, high, waves } => {
+                                VariationKind::PostBlob3D { low, high, waves }
+                            }
+                            VariationKind::Hypertile3D2 {
+                                pa,
+                                cx,
+                                c2,
+                                c2x,
+                                s2x,
+                                s2y,
+                                s2z,
+                            } => VariationKind::PostHypertile3D2 {
+                                pa,
+                                cx,
+                                c2,
+                                c2x,
+                                s2x,
+                                s2y,
+                                s2z,
+                            },
+                            VariationKind::Splits {
+                                x,
+                                y,
+                                lshear,
+                                rshear,
+                                ushear,
+                                dshear,
+                            } => VariationKind::PostSplits {
+                                x,
+                                y,
+                                lshear,
+                                rshear,
+                                ushear,
+                                dshear,
+                            },
+                            _ => unreachable!("matched post-override variation kind"),
+                        };
                     }
                     (_, Some(priority)) if priority == native => {}
                     _ => return Err(format!("unsupported {name} priority override")),
@@ -5718,37 +5833,7 @@ fn read_layer_inner(
         if variations
             .iter()
             .any(|v| matches!(v.kind, VariationKind::MobiusDragon { .. }))
-            && variations
-                .iter()
-                .filter(|v| {
-                    !matches!(
-                        v.kind,
-                        VariationKind::PreWaves22(_)
-                            | VariationKind::PreBlur
-                            | VariationKind::PreBlur3D
-                            | VariationKind::PreCurl { .. }
-                            | VariationKind::PreSpherical
-                            | VariationKind::PreZScale
-                            | VariationKind::PreAuger { .. }
-                            | VariationKind::Crop { .. }
-                            | VariationKind::Flatten
-                            | VariationKind::PrePostCirclize { .. }
-                            | VariationKind::PrePostMobius { .. }
-                            | VariationKind::PostSmartCrop { .. }
-                            | VariationKind::PostPointCrop { .. }
-                            | VariationKind::PostCircleCrop { .. }
-                            | VariationKind::PostMirror { .. }
-                            | VariationKind::PostInflateZ
-                            | VariationKind::PostCurl3D { .. }
-                            | VariationKind::NativePostCurl3D { .. }
-                            | VariationKind::PostWaves2B(_)
-                            | VariationKind::PostWaves23D { .. }
-                            | VariationKind::PostSpherical
-                            | VariationKind::PostPointSymmetry { .. }
-                    )
-                })
-                .count()
-                != 1
+            && variations.iter().filter(|v| v.kind.is_ordinary()).count() != 1
         {
             return Err(
                 "mobius_dragon_3D must be the sole ordinary variation on its transform".into(),
@@ -5784,34 +5869,9 @@ fn read_layer_inner(
             || !(0.0..=1.0).contains(&color)
             || !(-1.0..=1.0).contains(&symmetry)
             || (!zero_weight_blur3d
-                && variations.iter().all(|v| {
-                    v.amount == 0.0
-                        || matches!(
-                            v.kind,
-                            VariationKind::PreWaves22(_)
-                                | VariationKind::PreBlur
-                                | VariationKind::PreBlur3D
-                                | VariationKind::PreCurl { .. }
-                                | VariationKind::PreSpherical
-                                | VariationKind::PreZScale
-                                | VariationKind::PreAuger { .. }
-                                | VariationKind::Crop { .. }
-                                | VariationKind::Flatten
-                                | VariationKind::PrePostCirclize { .. }
-                                | VariationKind::PrePostMobius { .. }
-                                | VariationKind::PostSmartCrop { .. }
-                                | VariationKind::PostPointCrop { .. }
-                                | VariationKind::PostCircleCrop { .. }
-                                | VariationKind::PostMirror { .. }
-                                | VariationKind::PostInflateZ
-                                | VariationKind::PostCurl3D { .. }
-                                | VariationKind::NativePostCurl3D { .. }
-                                | VariationKind::PostWaves2B(_)
-                                | VariationKind::PostWaves23D { .. }
-                                | VariationKind::PostSpherical
-                                | VariationKind::PostPointSymmetry { .. }
-                        )
-                }))
+                && variations
+                    .iter()
+                    .all(|v| v.amount == 0.0 || !v.kind.is_ordinary()))
         {
             return Err("invalid xform weight, color or variation amounts".into());
         }

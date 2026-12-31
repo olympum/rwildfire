@@ -331,7 +331,7 @@ def check_solid(jdk, runtime_cp, work, export):
     if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != expected_default:
         raise oracle.OracleError("blob3D defaults: Rust solid raster or RGB differs from pinned Java")
     for tag, invalid, diagnostic in (
-        ("priority", blob3d_text.replace('blob3D_fx_priority="0"', 'blob3D_fx_priority="1"'),
+        ("priority", blob3d_text.replace('blob3D_fx_priority="0"', 'blob3D_fx_priority="-1"'),
          b"unsupported blob3D priority override"),
         ("fast", blob3d_text.replace('sld_render_enabled="1"',
                                      'sld_render_enabled="1" sld_render_shadow_type="FAST"'),
@@ -2071,7 +2071,7 @@ def check_solid(jdk, runtime_cp, work, export):
         if any(a == b for a, b in zip(ht_captures[left], ht_captures[right])):
             raise oracle.OracleError(f"hypertile3D2 cluster {reason} must change raster and RGB")
     for tag, invalid, diagnostic in (
-        ("ht-prio", ht_explicit_off.replace('hypertile3D2_fx_priority="0"', 'hypertile3D2_fx_priority="1"', 1),
+        ("ht-prio", ht_explicit_off.replace('hypertile3D2_fx_priority="0"', 'hypertile3D2_fx_priority="-1"', 1),
          b"unsupported hypertile3D2 priority override"),
         ("ht-fast", ht_default_text.replace('sld_render_enabled="1"',
                                             'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
@@ -3172,6 +3172,82 @@ def check_solid(jdk, runtime_cp, work, export):
     print("solid subflame_wf: Rust matches Java across 4 positive controls "
           "(default, explicit OFF, transformed CM_DIRECT+final, depth-2 nested); "
           "13 invalid/non-canonical controls rejected", flush=True)
+    # mod_* color-effect no-op in solid renders + enforced post-priority overrides
+    # (waves2, mobius, linear3D, blob3D, hypertile3D2, splits at fx_priority="1").
+    mod_solid_text = unscaled_text.replace(
+        'linear3D="1"',
+        'mod_gamma="0.65" mod_gamma_speed="-0.3" mod_contrast="-0.4" mod_contrast_speed="0.2" '
+        'mod_saturation="0.5" mod_saturation_speed="-0.25" mod_hue="0.3" mod_hue_speed="-0.15" linear3D="1"',
+        1,
+    )
+    post_prio_a = unscaled_text.replace(
+        'linear3D="1"',
+        'linear3D="0.7" waves2="0.45" waves2_fx_priority="1" waves2_scalex="0.25" waves2_scaley="-0.2" '
+        'waves2_freqx="2.2" waves2_freqy="1.8" mobius="0.35" mobius_fx_priority="1" '
+        'mobius_re_a="1.1" mobius_im_a="-0.2" mobius_re_b="0.15" mobius_im_b="0.1" '
+        'mobius_re_c="-0.1" mobius_im_c="0.2" mobius_re_d="0.9" mobius_im_d="-0.05"',
+        1,
+    )
+    post_prio_b = explicit_off_text.replace(
+        'linear3D="1"',
+        'spherical3D="0.8" linear3D="0.4" linear3D_fx_priority="1" blob3D="0.35" blob3D_fx_priority="1" '
+        'blob3D_low="0.2" blob3D_high="1.2" blob3D_waves="4.0" hypertile3D2="0.3" '
+        'hypertile3D2_fx_priority="1" hypertile3D2_p="3" hypertile3D2_q="7" splits="0.25" '
+        'splits_fx_priority="1" splits_x="0.2" splits_y="-0.15" splits_lshear="0.1" '
+        'splits_rshear="-0.1" splits_ushear="0.08" splits_dshear="-0.08"',
+        1,
+    )
+    if mod_solid_text == unscaled_text or post_prio_a == unscaled_text or post_prio_b == explicit_off_text:
+        raise oracle.OracleError("missing synthetic mod_gamma/post-priority fixture anchor")
+    for mp_tag, mp_xml, expect_same_as_baseline in (
+        ("mod-effects", mod_solid_text, True),
+        ("post-prio-a", post_prio_a, False),
+        ("post-prio-b", post_prio_b, False),
+    ):
+        src = work / f"solid-{mp_tag}.flame"
+        src.write_text(mp_xml, encoding="utf-8")
+        exp = run(f"{mp_tag}-a", src)
+        if exp != run(f"{mp_tag}-b", src):
+            raise oracle.OracleError(f"{mp_tag}: must repeat across JVMs")
+        if expect_same_as_baseline:
+            if exp != native_off:
+                raise oracle.OracleError(f"{mp_tag}: solid render must ignore mod_* color effects")
+        elif any(a == b for a, b in zip(exp, native_off)):
+            raise oracle.OracleError(f"{mp_tag}: post-priority overrides must change raster and RGB")
+        prefix = work / f"solid-{mp_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{mp_tag}: Rust solid raster or RGB differs from pinned Java")
+    for tag, invalid, diagnostic in (
+        ("mod-fast", mod_solid_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"unsupported non-default mod_gamma"),
+        ("mod-non-canonical", mod_solid_text.replace('mod_gamma="0.65"', "mod_gamma='0.65'", 1),
+         b"mod_gamma requires canonical double-quoted attributes"),
+        ("mod-ordinary", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'mod_gamma="0.5" linear3D="0.75"', 1),
+         b"unsupported non-default mod_gamma"),
+        ("post-waves2-fast", post_prio_a.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"post waves2 requires a shadow-free solid xform"),
+        ("post-waves2-weighted", post_prio_a.replace('waves2="0.45"', 'wfield_type="VALUE_NOISE" waves2="0.45"', 1),
+         b"post waves2 does not support weighting fields"),
+        ("post-waves2-non-canonical", post_prio_a.replace('waves2_fx_priority="1"', "waves2_fx_priority='1'", 1),
+         b"post waves2 requires canonical double-quoted attributes"),
+        ("post-waves2-bad-prio", post_prio_a.replace('waves2_fx_priority="1"', 'waves2_fx_priority="-1"', 1),
+         b"unsupported waves2 priority override"),
+        ("post-mobius-bad-prio", post_prio_a.replace('mobius_fx_priority="1"', 'mobius_fx_priority="2"', 1),
+         b"unsupported mobius priority override"),
+        ("post-linear3D-ordinary", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'linear3D="0.75" linear3D_fx_priority="1"', 1),
+         b"post linear3D requires a shadow-free solid xform"),
+    ):
+        source = work / f"solid-mp-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-mp-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"mod/post-prio must reject unsupported {tag} before writing output")
+    print("solid mod_* + post-priority (waves2, mobius, linear3D, blob3D, hypertile3D2, splits): "
+          "Rust matches Java across 3 positive controls; 9 invalid/non-canonical controls rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):
