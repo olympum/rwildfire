@@ -220,7 +220,7 @@ def check_solid(jdk, runtime_cp, work, export):
         raise oracle.OracleError("unexpected shadow data for OFF")
 
     def rust_capture(source, prefix, **kwargs):
-        return subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
+        return subprocess.run(["cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu", "--example",
                                "capture_whole_render", "--", str(source), str(prefix),
                                *map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS)), "--corpus"],
                               cwd=oracle.ROOT, timeout=120, **kwargs)
@@ -3248,6 +3248,90 @@ def check_solid(jdk, runtime_cp, work, export):
             raise oracle.OracleError(f"mod/post-prio must reject unsupported {tag} before writing output")
     print("solid mod_* + post-priority (waves2, mobius, linear3D, blob3D, hypertile3D2, splits): "
           "Rust matches Java across 3 positive controls; 9 invalid/non-canonical controls rejected", flush=True)
+    # OFF-shadow active camera DOF (legacy + new BUBBLE/RECT/CLOVERLEAF/SINEBLUR + cam_dof_param1)
+    # plus crackle and linear variations.
+    off_dof_legacy = unscaled_text.replace(
+        'sld_render_enabled="1"',
+        'sld_render_enabled="1" cam_dof="0.12" cam_zpos="3.5" cam_dof_shape="BUBBLE"',
+        1,
+    )
+    off_dof_rect_crackle = unscaled_text.replace(
+        'sld_render_enabled="1"',
+        'sld_render_enabled="1" cam_dof="0.22" new_dof="1" cam_dof_area="0.45" cam_dof_exponent="2.0" '
+        'cam_dof_shape="RECT" cam_dof_param1="0.6" cam_dof_rotate="10.0" cam_dof_scale="2.5" cam_dof_fade="0.0"',
+        1,
+    ).replace(
+        'linear3D="1"',
+        'crackle="0.85" crackle_cellsize="0.45" crackle_power="0.25" crackle_distort="0.6" '
+        'crackle_scale="1.0" crackle_z="0.15" linear="0.25"',
+        1,
+    )
+    off_dof_clover_sine = explicit_off_text.replace(
+        'sld_render_enabled="1"',
+        'sld_render_enabled="1" cam_dof="0.18" new_dof="1" cam_dof_area="0.5" cam_dof_exponent="2.0" '
+        'cam_dof_shape="SINEBLUR" cam_dof_param1="1.8" cam_xfocus="0.1" cam_yfocus="-0.05" cam_zfocus="0.05"',
+        1,
+    ).replace(
+        'linear3D="1"',
+        'crackle="0.5" crackle_cellsize="0.5" crackle_distort="0.4" linear="0.6"',
+        1,
+    )
+    off_dof_clover = explicit_off_text.replace(
+        'sld_render_enabled="1"',
+        'sld_render_enabled="1" cam_dof="0.2" new_dof="1" cam_dof_area="0.4" cam_dof_exponent="2.0" '
+        'cam_dof_shape="CLOVERLEAF"',
+        1,
+    )
+    if (off_dof_legacy == unscaled_text or off_dof_rect_crackle == unscaled_text
+            or off_dof_clover_sine == explicit_off_text or off_dof_clover == explicit_off_text):
+        raise oracle.OracleError("missing synthetic OFF-DOF/crackle/linear fixture anchor")
+    for dc_tag, dc_xml in (
+        ("off-dof-legacy", off_dof_legacy),
+        ("off-dof-rect-crackle", off_dof_rect_crackle),
+        ("off-dof-sineblur-linear", off_dof_clover_sine),
+        ("off-dof-cloverleaf", off_dof_clover),
+    ):
+        src = work / f"solid-{dc_tag}.flame"
+        src.write_text(dc_xml, encoding="utf-8")
+        exp = run(f"{dc_tag}-a", src)
+        if exp != run(f"{dc_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+            raise oracle.OracleError(f"{dc_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+        prefix = work / f"solid-{dc_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{dc_tag}: Rust solid raster or RGB differs from pinned Java")
+    for tag, invalid, diagnostic in (
+        ("bad-dof-shape", off_dof_clover.replace('cam_dof_shape="CLOVERLEAF"', 'cam_dof_shape="STARBLUR"', 1),
+         b"unsupported cam_dof_shape"),
+        ("param1-bubble", off_dof_legacy.replace('cam_dof_shape="BUBBLE"', 'cam_dof_shape="BUBBLE" cam_dof_param1="0.5"', 1),
+         b"unsupported flame attribute: cam_dof_param1"),
+        ("param1-cloverleaf", off_dof_clover.replace('cam_dof_shape="CLOVERLEAF"', 'cam_dof_shape="CLOVERLEAF" cam_dof_param1="0.5"', 1),
+         b"unsupported flame attribute: cam_dof_param1"),
+        ("rect-fast", off_dof_rect_crackle.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
+         b"unsupported cam_dof_shape"),
+        ("dof-non-canonical", off_dof_clover.replace('cam_dof_shape="CLOVERLEAF"', "cam_dof_shape='CLOVERLEAF'", 1),
+         b"shadow-free solid DOF settings require canonical double-quoted attributes"),
+        ("dof-out-of-range", off_dof_legacy.replace('cam_dof="0.12"', 'cam_dof="1.5"', 1),
+         b"active camera depth of field requires cam_dof in (1e-8, 1.0]"),
+        ("dof-epsilon-boundary", off_dof_legacy.replace('cam_dof="0.12"', 'cam_dof="1e-8"', 1),
+         b"active camera depth of field requires cam_dof in (1e-8, 1.0]"),
+        ("crackle-fast", unscaled_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1).replace('linear3D="1"', 'crackle="0.8"', 1),
+         b"crackle requires a shadow-free solid xform"),
+        ("crackle-weighted", off_dof_rect_crackle.replace('crackle="0.85"', 'wfield_type="VALUE_NOISE" crackle="0.85"', 1),
+         b"crackle does not support weighting fields"),
+        ("crackle-bad-prio", off_dof_rect_crackle.replace('crackle="0.85"', 'crackle="0.85" crackle_fx_priority="1"', 1),
+         b"unsupported crackle priority override"),
+        ("linear-bad-prio", off_dof_rect_crackle.replace('linear="0.25"', 'linear="0.25" linear_fx_priority="1"', 1),
+         b"unsupported linear priority override"),
+    ):
+        source = work / f"solid-dc-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-dc-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"OFF-DOF/crackle/linear must reject unsupported {tag} before writing output")
+    print("solid OFF-DOF (legacy+BUBBLE/RECT/CLOVERLEAF/SINEBLUR) + crackle + linear: "
+          "Rust matches Java across 4 positive controls; 11 invalid/non-canonical controls rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):

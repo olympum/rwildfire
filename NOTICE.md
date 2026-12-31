@@ -33,6 +33,8 @@ Embedded sub-flame evaluation in [scene.rs](crates/cpu/src/scene.rs) and [render
 
 [Zero-amount direct Perlin color](crates/cpu/src/direct_perlin.rs) adapts `DCPerlinFunc` (which credits slobo777) and `NoiseTools` from pinned JWildfire, including the numeric permutation and gradient tables (LGPL-2.1-or-later, distributed here under GPL-3.0-or-later).
 
+[Crackle Voronoi noise](crates/cpu/src/crackle.rs) adapts pinned JWildfire `CrackleFunc`, `NoiseTools`, and `VoronoiTools` (slobo777 / Andreas Maschke, LGPL-2.1-or-later, distributed here under GPL-3.0-or-later). `LinearFunc` and the solid-mode camera DOF shape admission (`BubbleDOFBlurShape`, `RectDOFBlurShape`, `CloverleafDOFBlurShape`, `SineBlurDOFBlurShape`) follow pinned JWildfire 9.20 (Andreas Maschke, LGPL-2.1-or-later).
+
 [Solid plot routing](crates/cpu/src/solid_plot.rs) follows the sample routing in JWildfire 9.20 `DefaultRenderIterationState` (Andreas Maschke, LGPL-2.1-or-later).
 
 The Java reference, its sample flames, and all upstream libraries and binaries stay external. Dependencies fetched by Cargo retain their own licenses. The Git tree does not bundle third-party build artifacts. The Windows source companion separately includes Cargo dependency inputs, including the x64 MSVC import library needed to link; see [Windows package notices](docs/windows-notices.md).

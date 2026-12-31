@@ -7,9 +7,10 @@ use crate::camera_matrix::matrix;
     any(target_os = "linux", target_os = "windows"),
     target_arch = "x86_64"
 ))]
-pub(crate) struct Focus {
-    pub(crate) center: [f64; 3],
-    pub(crate) area: f64,
+#[allow(dead_code)]
+pub(crate) enum Focus {
+    New { center: [f64; 3], area: f64 },
+    Legacy { cam_z: f64 },
 }
 
 pub(crate) struct Camera {
@@ -77,19 +78,29 @@ impl View {
             any(target_os = "linux", target_os = "windows"),
             target_arch = "x86_64"
         ))]
-        let distance = self.camera.focus.as_ref().map_or(0.0, |f| {
-            let [fx, fy, fz] = f.center;
-            let (dx, dy, dz) = (cx - fx, cy - fy, cz - fz);
-            let dist = crate::java_half_power::half_power(dx * dx + dy * dy + dz * dz);
-            let fade = f.area / 2.25;
-            let near = f.area - fade;
-            if dist > f.area {
-                dist
-            } else if dist > near {
-                let t = ((dist - near) / fade).clamp(0.0, 1.0);
-                t * t * t * (t * (t * 6.0 - 15.0) + 10.0) * dist
-            } else {
-                0.0
+        let distance = self.camera.focus.as_ref().map_or(0.0, |f| match *f {
+            Focus::New { center, area } => {
+                let [fx, fy, fz] = center;
+                let (dx, dy, dz) = (cx - fx, cy - fy, cz - fz);
+                let dist = crate::java_half_power::half_power(dx * dx + dy * dy + dz * dz);
+                let fade = area / 2.25;
+                let near = area - fade;
+                if dist > area {
+                    dist
+                } else if dist > near {
+                    let t = ((dist - near) / fade).clamp(0.0, 1.0);
+                    t * t * t * (t * (t * 6.0 - 15.0) + 10.0) * dist
+                } else {
+                    0.0
+                }
+            }
+            Focus::Legacy { cam_z } => {
+                let zdist = cam_z - cz;
+                if zdist > 0.0 {
+                    zdist
+                } else {
+                    0.0
+                }
             }
         });
         #[cfg(not(all(
