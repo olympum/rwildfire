@@ -1,0 +1,3110 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::variation_kernels::*;
+use super::*;
+
+impl Point {
+    fn circlize(
+        [x, y]: [f64; 2],
+        sides: f64,
+        rotation: f64,
+        amount: f64,
+        to_circle: bool,
+    ) -> [f64; 2] {
+        use crate::fast_sin::{cos, sin};
+        use std::f64::consts::{PI, TAU};
+        let angle = crate::fast_atan::atan2(y, x);
+        let radius = crate::fast_sqrt::sqrt(x * x + y * y) + 1e-300;
+        let delta = angle - rotation;
+        let sector = PI / sides;
+        let factor =
+            cos(sector) / cos(delta - sector * (2.0 * ((sides * delta) / TAU).floor() + 1.0));
+        let target = if to_circle {
+            radius / factor
+        } else {
+            radius * factor
+        };
+        let radius = (1.0 - amount) * radius + amount * target;
+        [radius * cos(angle), radius * sin(angle)]
+    }
+
+    #[cfg(test)]
+    pub(super) fn apply(
+        &mut self,
+        t: &Transform,
+        rng: &mut Marsaglia,
+        variation_state: &mut VariationState,
+        preserve_z: bool,
+    ) {
+        self.apply_inner(t, rng, variation_state, preserve_z, &|| false);
+    }
+
+    pub(super) fn apply_inner(
+        &mut self,
+        t: &Transform,
+        rng: &mut Marsaglia,
+        variation_state: &mut VariationState,
+        preserve_z: bool,
+        cancelled: &impl Fn() -> bool,
+    ) {
+        let [_, _, d, e, tx, ty] = t.affine;
+        let [yz, zx] = t.affine_yz_zx.each_ref();
+        let [mut ax, mut ay, mut az] = variation_state
+            .affine
+            .apply([self.x, self.y, self.z], [&t.affine, yz, zx]);
+        let affine_weight = t
+            .affine_weight
+            .as_ref()
+            .map(|field| (field, field.at([ax, ay, az])));
+        let color_weight = t.cellular_color.as_ref().map(|field| {
+            let value = crate::cellular_noise::distance2(
+                [ax, ay, az],
+                field.seed,
+                field.frequency,
+                field.manhattan,
+            );
+            1.0 + value * field.scale
+        });
+        let color_weight = color_weight.or_else(|| {
+            t.cubic_color.as_ref().map(|field| {
+                let value = crate::cubic_noise::fbm(
+                    [self.x, self.y, self.z],
+                    field.seed,
+                    field.frequency,
+                    field.gain,
+                    field.lacunarity,
+                    field.octaves,
+                );
+                1.0 + value * field.scale
+            })
+        });
+        // Pre-stage order also determines which variation consumes the next draw.
+        for (index, v) in t.variations.iter().enumerate() {
+            match v.kind {
+                VariationKind::PrePostCirclize {
+                    sides,
+                    rotation,
+                    reverse,
+                } => {
+                    [ax, ay] = Self::circlize([ax, ay], sides, rotation, v.amount, !reverse);
+                }
+                VariationKind::PrePostMobius {
+                    coeffs: [ar, ai, br, bi, cr, ci, dr, di],
+                } if v.amount != 0.0 => {
+                    let ur = dr * ax - di * ay - br;
+                    let ui = dr * ay + di * ax - bi;
+                    let vr = -cr * ax + ci * ay + ar;
+                    let vi = -cr * ay - ci * ax + ai;
+                    let denom = vr * vr + vi * vi;
+                    if denom != 0.0 {
+                        let scale = 1.0 / (v.amount * denom);
+                        [ax, ay] = [scale * (ur * vr + ui * vi), scale * (ui * vr - ur * vi)];
+                    }
+                }
+                VariationKind::PreWaves22(waves) => {
+                    let [u, w] = waves22([ax, ay], waves, v.amount);
+                    ax += u;
+                    ay += w;
+                    if preserve_z {
+                        az += v.amount * az;
+                    }
+                }
+                VariationKind::PreZScale => az *= v.amount,
+                VariationKind::PreZTranslate => az += v.amount,
+                VariationKind::PreCircleCrop {
+                    radius,
+                    x: cx,
+                    y: cy,
+                    c_a,
+                    zero,
+                } => {
+                    ax -= cx;
+                    ay -= cy;
+                    let rad = crate::fast_sqrt::sqrt(ax * ax + ay * ay);
+                    let ang = crate::fast_atan::atan2(ay, ax);
+                    let rdc = radius + (rng.next() * 0.5 * c_a);
+                    let esc = rad > radius;
+                    let cr0 = zero == 1;
+                    let s = crate::fast_sin::sin(ang);
+                    let c = crate::fast_sin::cos(ang);
+                    self.hidden = false;
+                    if cr0 && esc {
+                        ax = 0.0;
+                        ay = 0.0;
+                        self.hidden = true;
+                    } else if !cr0 && esc {
+                        ax = v.amount * rdc * c + cx;
+                        ay = v.amount * rdc * s + cy;
+                    } else {
+                        ax = v.amount * ax + cx;
+                        ay = v.amount * ay + cy;
+                    }
+                }
+                VariationKind::PreAuger {
+                    freq,
+                    weight,
+                    sym,
+                    scale,
+                } => {
+                    let s = crate::fast_sin::sin(freq * ax);
+                    let t = crate::fast_sin::sin(freq * ay);
+                    let dy = ay + weight * (scale * s * 0.5 + ay.abs() * s);
+                    let dx = ax + weight * (scale * t * 0.5 + ax.abs() * t);
+                    ax += v.amount * (ax + sym * (dx - ax));
+                    ay += v.amount * dy;
+                    if preserve_z {
+                        az += v.amount * az;
+                    }
+                }
+                VariationKind::PreSpherical => {
+                    let scale = v.amount / (ax * ax + ay * ay + 1.0e-300);
+                    ax *= scale;
+                    ay *= scale;
+                }
+                VariationKind::PreCurl { c1, c2 } => {
+                    [ax, ay] = curl(ax, ay, c1, c2, v.amount);
+                }
+                VariationKind::PreBlur => {
+                    let state = slot_get_mut(&mut variation_state.pre_blur, index)
+                        .expect("initialized pre-blur state");
+                    let angle = rng.next() * 2.0 * std::f64::consts::PI;
+                    let [a, b, c, d, e, f] = state.draws;
+                    let radius = v.amount * (a + b + c + d + e + f - 3.0);
+                    state.draws[state.index] = rng.next();
+                    // The Java mask visits only slots 0 and 1, not all six.
+                    state.index = (state.index + 1) & 5;
+                    ax += radius * crate::fast_sin::cos(angle);
+                    ay += radius * crate::fast_sin::sin(angle);
+                }
+                VariationKind::PreBlur3D => {
+                    let state = slot_get_mut(&mut variation_state.pre_blur3d, index)
+                        .expect("initialized pre_blur3D state");
+                    let azimuth = rng.next() * 2.0 * std::f64::consts::PI;
+                    let sina = crate::fast_sin::sin(azimuth);
+                    let cosa = crate::fast_sin::cos(azimuth);
+                    let [a, b, c, d, e, f] = state.draws;
+                    let radius = v.amount * (a + b + c + d + e + f - 3.0);
+                    state.draws[state.index] = rng.next();
+                    // The Java mask visits only slots 0 and 1, not all six.
+                    state.index = (state.index + 1) & 5;
+                    let polar = rng.next() * std::f64::consts::PI;
+                    let sinb = crate::fast_sin::sin(polar);
+                    let cosb = crate::fast_sin::cos(polar);
+                    ax += radius * sinb * cosa;
+                    ay += radius * sinb * sina;
+                    az += radius * cosb;
+                }
+                VariationKind::PreWave3DWf {
+                    axis,
+                    wavelen,
+                    phase,
+                    damping,
+                    centre: [cx, cy, cz],
+                } => {
+                    let dx = ax - cx;
+                    let dy = ay - cy;
+                    let dz = az - cz;
+                    let r = match axis {
+                        3 => crate::fast_sqrt::sqrt(dx * dx + dy * dy + dz * dz),
+                        1 => crate::fast_sqrt::sqrt(dy * dy + dz * dz),
+                        2 => crate::fast_sqrt::sqrt(dz * dz + dx * dx),
+                        _ => crate::fast_sqrt::sqrt(dx * dx + dy * dy),
+                    };
+                    let dl = r / wavelen;
+                    let mut amplitude = v.amount;
+                    if damping.abs() > 1.0e-300 {
+                        amplitude *= crate::fast_ejulia::exp(-dl * damping);
+                    }
+                    let wave_sin = crate::fast_sin::sin(2.0 * std::f64::consts::PI * dl + phase);
+                    let wave_sin = if wave_sin.is_nan() {
+                        f64::from_bits(0x7ff8_0000_0000_0000)
+                    } else {
+                        wave_sin
+                    };
+                    let amp = amplitude * wave_sin;
+                    match axis {
+                        3 => {
+                            let l = crate::fast_sqrt::sqrt(dx * dx + dy * dy + dz * dz) + 1.0e-16;
+                            ax += (dx / l) * amp;
+                            ay += (dy / l) * amp;
+                            az += (dz / l) * amp;
+                        }
+                        1 => ax += amp,
+                        2 => ay += amp,
+                        _ => az += amp,
+                    }
+                }
+                VariationKind::Crop {
+                    post: false,
+                    bounds,
+                    scatter,
+                    zero,
+                } => {
+                    let (xy, hidden) = crop([ax, ay], bounds, scatter, zero, v.amount, rng);
+                    [ax, ay] = xy;
+                    self.hidden = hidden;
+                }
+                _ => {}
+            }
+        }
+        let mut color = if t.diffuse_color {
+            let c1 = (1.0 + t.symmetry) * 0.5;
+            let c2 = t.color * (1.0 - t.symmetry) * 0.5;
+            self.color * c1 + c2
+        } else {
+            self.color
+        };
+        let mut x = 0.0;
+        let mut y = 0.0;
+        let mut z = 0.0;
+        for (var_index, variation) in t.variations.iter().enumerate() {
+            let mut amount = variation.amount;
+            if let Some((field, value)) = affine_weight {
+                if field.amount.abs() > 1e-8 && value.abs() > 1e-8 {
+                    amount *= 1.0 + value * field.amount;
+                }
+            }
+            if let Some(field) = &t.simplex_amount {
+                if field.intensity.abs() > 1e-8 {
+                    let value = crate::simplex_noise::fbm(
+                        [ax, ay, az],
+                        field.seed,
+                        field.frequency,
+                        field.gain,
+                        field.lacunarity,
+                        field.octaves,
+                    );
+                    if value.abs() > 1e-8 {
+                        amount *= 1.0 + value * field.intensity;
+                    }
+                }
+            }
+            match variation.kind {
+                VariationKind::PreBlur
+                | VariationKind::PreBlur3D
+                | VariationKind::PreWave3DWf { .. }
+                | VariationKind::PreWaves22(_)
+                | VariationKind::PreCurl { .. }
+                | VariationKind::PreSpherical
+                | VariationKind::PreZScale
+                | VariationKind::PreZTranslate
+                | VariationKind::PreCircleCrop { .. }
+                | VariationKind::PreAuger { .. }
+                | VariationKind::Crop { .. }
+                | VariationKind::Flatten
+                | VariationKind::PrePostCirclize { .. }
+                | VariationKind::PrePostMobius { .. }
+                | VariationKind::PostSmartCrop(_)
+                | VariationKind::PostRBlur { .. }
+                | VariationKind::PostCurl { .. }
+                | VariationKind::PostLogTile2 { .. }
+                | VariationKind::PostPointCrop { .. }
+                | VariationKind::PostCircleCrop { .. }
+                | VariationKind::PostMirror { .. }
+                | VariationKind::PostSpherical
+                | VariationKind::PostInflateZ
+                | VariationKind::PostCurl3D { .. }
+                | VariationKind::NativePostCurl3D { .. }
+                | VariationKind::PostWaves2B(_)
+                | VariationKind::PostWaves23D { .. }
+                | VariationKind::PostWaves2 { .. }
+                | VariationKind::PostMobius { .. }
+                | VariationKind::PostLinear3D
+                | VariationKind::PostBlob3D { .. }
+                | VariationKind::PostHypertile3D2 { .. }
+                | VariationKind::PostSplits { .. }
+                | VariationKind::PostBWRands(_)
+                | VariationKind::PostVoron { .. }
+                | VariationKind::PostNoopPreWave3DWf
+                | VariationKind::PostZScaleWf { .. }
+                | VariationKind::PostMobiusN(_)
+                | VariationKind::PostPointSymmetry { .. } => continue,
+                VariationKind::StrangeAttractor => {
+                    let [u, v, w] = t
+                        .attractor
+                        .as_ref()
+                        .expect("validated attractor")
+                        .sample(rng);
+                    x += amount * u;
+                    y += amount * v;
+                    z += amount * w;
+                }
+                VariationKind::Inversion {
+                    shape_id,
+                    scale,
+                    rotation,
+                    shape: [a, b, c, d, e, f],
+                    pnorm_shape,
+                } => {
+                    use crate::fast_pow::pow;
+                    use crate::fast_sin::{cos, sin};
+                    let angle = crate::fast_atan::atan2(ay, ax);
+                    let t = angle - rotation;
+                    let radius = if shape_id == 4 {
+                        cos((a / b) * ((angle + 0.0) - rotation)) + c
+                    } else if shape_id == 6 {
+                        let phase = c * t / 4.0;
+                        pow(
+                            pow((cos(phase) / a).abs(), e) + pow((sin(phase) / b).abs(), f),
+                            -1.0 / d,
+                        )
+                    } else {
+                        (a * b)
+                            / pow(
+                                pow((a * sin(t)).abs(), c) + pow((b * cos(t)).abs(), c),
+                                1.0 / c,
+                            )
+                    } * scale;
+                    let numerator = if pnorm_shape == 2.0 {
+                        radius * radius
+                    } else {
+                        let cx = radius * cos(angle);
+                        let cy = radius * sin(angle);
+                        pow(
+                            pow(cx.abs(), pnorm_shape) + pow(cy.abs(), pnorm_shape),
+                            2.0 / pnorm_shape,
+                        )
+                    };
+                    let ratio = numerator / (ax * ax + ay * ay);
+                    x += amount * (ratio * ax);
+                    y += amount * (ratio * ay);
+                    self.hidden = false;
+                }
+                VariationKind::Scry | VariationKind::Scry2 { .. } => {
+                    let (radius, squared) = if let VariationKind::Scry2 {
+                        sides,
+                        star,
+                        circle,
+                    } = variation.kind
+                    {
+                        let radius = scry2_radius(ax, ay, sides, star, circle);
+                        let squared = if sides > 2 {
+                            radius * radius
+                        } else {
+                            radius.abs() * radius
+                        };
+                        (radius, squared)
+                    } else {
+                        let squared = ax * ax + ay * ay;
+                        (crate::fast_sqrt::sqrt(squared), squared)
+                    };
+                    let denominator = radius * (squared + 1.0 / amount);
+                    if denominator == 0.0 {
+                        continue;
+                    }
+                    let r = 1.0 / denominator;
+                    x += ax * r;
+                    y += ay * r;
+                }
+                VariationKind::Line { delta, phi } => {
+                    use crate::fast_sin::{cos, sin};
+                    let azimuth = delta * std::f64::consts::PI;
+                    let elevation = phi * std::f64::consts::PI;
+                    let ux = cos(azimuth) * cos(elevation);
+                    let uy = sin(azimuth) * cos(elevation);
+                    let uz = sin(elevation);
+                    let norm = crate::fast_sqrt::sqrt(ux * ux + uy * uy + uz * uz);
+                    let draw = rng.next() * amount;
+                    x += (ux / norm) * draw;
+                    y += (uy / norm) * draw;
+                    z += (uz / norm) * draw;
+                }
+                VariationKind::Linear3D => {
+                    x += amount * ax;
+                    y += amount * ay;
+                    z += amount * az;
+                }
+                VariationKind::Linear => {
+                    x += amount * ax;
+                    y += amount * ay;
+                }
+                VariationKind::Crackle {
+                    cellsize,
+                    power,
+                    distort,
+                    scale,
+                    z: crackle_z,
+                } => {
+                    let cache = slot_get(&variation_state.crackle, var_index)
+                        .expect("initialized crackle cache");
+                    if let Some([dx, dy]) = cache.evaluate(
+                        cellsize, power, distort, scale, crackle_z, ax, ay, amount, rng,
+                    ) {
+                        x += dx;
+                        y += dy;
+                    }
+                }
+                VariationKind::BWRands(bw) => {
+                    let [dx, dy] = bwrands_step(&bw, ax, ay, amount, rng);
+                    x += dx;
+                    y += dy;
+                    if preserve_z {
+                        z += amount * az;
+                    }
+                }
+                VariationKind::JuliaScope {
+                    power,
+                    abs_power,
+                    c_power,
+                } => {
+                    let rnd = ((rng.next() * f64::from(abs_power)) as i32).min(abs_power - 1);
+                    let atan = crate::fast_atan::atan2(ay, ax);
+                    let a = if (rnd & 1) == 0 {
+                        (2.0 * std::f64::consts::PI * f64::from(rnd) + atan) / f64::from(power)
+                    } else {
+                        (2.0 * std::f64::consts::PI * f64::from(rnd) - atan) / f64::from(power)
+                    };
+                    let r = amount * crate::formula::fast_math_pow(ax * ax + ay * ay, c_power);
+                    x += r * crate::fast_sin::cos(a);
+                    y += r * crate::fast_sin::sin(a);
+                }
+                VariationKind::Voron {
+                    k,
+                    step,
+                    num,
+                    xseed,
+                    yseed,
+                } => {
+                    let [dx, dy] = voron_step(k, step, num, xseed, yseed, ax, ay, amount);
+                    x += dx;
+                    y += dy;
+                }
+                VariationKind::DcCube {
+                    colors: [c1, c2, c3, c4, c5, c6],
+                    scale: [sx, sy, sz],
+                } => {
+                    let p = 2.0 * rng.next() - 1.0;
+                    let q = 2.0 * rng.next() - 1.0;
+                    let i = (((rng.next() * f64::from(i32::MAX)) as i32).min(i32::MAX - 1)) % 3;
+                    let j =
+                        ((((rng.next() * f64::from(i32::MAX)) as i32).min(i32::MAX - 1)) & 1) == 1;
+                    let (cx, cy, cz) = match i {
+                        0 => {
+                            color = if j { c1 } else { c2 };
+                            (amount * if j { -1.0 } else { 1.0 }, amount * p, amount * q)
+                        }
+                        1 => {
+                            color = if j { c3 } else { c4 };
+                            (amount * p, amount * if j { -1.0 } else { 1.0 }, amount * q)
+                        }
+                        2 => {
+                            color = if j { c5 } else { c6 };
+                            (amount * p, amount * q, amount * if j { -1.0 } else { 1.0 })
+                        }
+                        _ => (0.0, 0.0, 0.0),
+                    };
+                    x += cx * sx;
+                    y += cy * sy;
+                    z += cz * sz;
+                }
+                VariationKind::Split { xsize, ysize } => {
+                    if crate::fast_sin::cos(ax * xsize * std::f64::consts::PI) >= 0.0 {
+                        y += amount * ay;
+                    } else {
+                        y -= amount * ay;
+                    }
+                    if crate::fast_sin::cos(ay * ysize * std::f64::consts::PI) >= 0.0 {
+                        x += amount * ax;
+                    } else {
+                        x -= amount * ax;
+                    }
+                }
+                VariationKind::Hypertile3D1 { pa, r, c2, s2z } => {
+                    let rint = ((rng.next() * f64::from(i32::MAX)) as i32).min(i32::MAX - 1);
+                    let a = f64::from(rint) * pa;
+                    let sina = crate::fast_sin::sin(a);
+                    let cosa = crate::fast_sin::cos(a);
+                    let cx = r * cosa;
+                    let cy = r * sina;
+                    let s2x = 1.0 + cx * cx - cy * cy;
+                    let s2y = 1.0 + cy * cy - cx * cx;
+                    let r2 = ax * ax + ay * ay + az * az;
+                    let x2cx = 2.0 * cx * ax;
+                    let y2cy = 2.0 * cy * ay;
+                    let d = amount / (c2 * r2 + x2cx - y2cy + 1.0);
+                    x += d * (ax * s2x - cx * (y2cy - r2 - 1.0));
+                    y += d * (ay * s2y + cy * (-x2cx - r2 - 1.0));
+                    z += d * (az * s2z);
+                }
+                VariationKind::Bubble2 {
+                    x: bx,
+                    y: by,
+                    z: bz,
+                } => {
+                    let t_den = (ax * ax + ay * ay + az * az) / 4.0 + 1.0;
+                    let r = amount / t_den;
+                    x += ax * r * bx;
+                    y += ay * r * by;
+                    if az >= 0.0 {
+                        z += amount * (az + bz);
+                    } else {
+                        z += amount * (az - bz);
+                    }
+                    z += az * r * bz;
+                }
+                VariationKind::CurlSp {
+                    power,
+                    power_inv,
+                    c1,
+                    c2,
+                    c2_x2,
+                    sx,
+                    sy,
+                    dc_adjust,
+                } => {
+                    let powq4c = |val: f64, exp: f64| {
+                        if exp == 1.0 {
+                            val
+                        } else {
+                            let sgn = if val > 0.0 {
+                                1.0
+                            } else if val < 0.0 {
+                                -1.0
+                            } else {
+                                0.0
+                            };
+                            crate::formula::fast_math_pow(val.abs(), exp) * sgn
+                        }
+                    };
+                    let spread = |a: f64, b: f64| {
+                        crate::fast_sqrt::sqrt(a * a + b * b) * if a > 0.0 { 1.0 } else { -1.0 }
+                    };
+                    let cx = powq4c(ax, power);
+                    let cy = powq4c(ay, power);
+                    let cz = powq4c(az, power);
+                    let d = cx * cx - cy * cy;
+                    let re = spread(c1 * cx + c2 * d, sx) + 1.0;
+                    let im = spread(c1 * cy + c2_x2 * cx * cy, sy);
+                    let c_val = powq4c(re * re + im * im, power_inv);
+                    let r = amount / c_val;
+                    x += (cx * re + cy * im) * r;
+                    y += (cy * re - cx * im) * r;
+                    z += (cz * amount) / c_val;
+                    let col = color + dc_adjust * c_val;
+                    color = col.clamp(0.0, 1.0);
+                }
+                VariationKind::ZScaleWf { ztranslate } => {
+                    z = amount * z + ztranslate;
+                }
+                VariationKind::DcCarpet3D(d) => {
+                    let x0: i32 = if rng.next() < 0.5 { -1 } else { 1 };
+                    let y0: i32 = if rng.next() > 0.5 { -1 } else { 1 };
+                    let px = ax + f64::from(x0) * d.stretch_x;
+                    let py = ay + f64::from(y0) * d.stretch_y;
+                    let xor = f64::from(x0 ^ y0);
+                    let hh = -d.h + (d.color_b - xor) * d.h;
+                    let [a, b, c, dd, tx, ty] = t.affine;
+                    x += amount * (a * px + c * py + tx) * d.scale_x;
+                    y += amount * (b * px + dd * py + ty) * d.scale_y;
+                    color = (color * d.color_a * (d.color_c + hh)
+                        + xor * (d.color_d - hh) * d.color_e)
+                        .abs()
+                        % d.color_f;
+                    if preserve_z {
+                        z += amount * az;
+                    }
+                    let dz = color * d.scale_z + d.offset_z;
+                    if d.reset_z > 0.0 {
+                        z = dz;
+                    } else {
+                        z += dz;
+                        if d.sides > 0.0 {
+                            z += dz * rng.next();
+                        } else {
+                            z += dz;
+                        }
+                    }
+                }
+                VariationKind::Mobiq(m) => {
+                    let [t1, x1, y1, z1] = m.a;
+                    let [t3, x3, y3, z3] = m.b;
+                    let [t4, x4, y4, z4] = m.c;
+                    let [t5, x5, y5, z5] = m.d;
+                    let (t2, x2, y2) = (ax, ay, az);
+                    let nt = t1 * t2 - x1 * x2 - y1 * y2 + t3;
+                    let nx = t1 * x2 + x1 * t2 - z1 * y2 + x3;
+                    let ny = t1 * y2 + y1 * t2 + z1 * x2 + y3;
+                    let nz = z1 * t2 + x1 * y2 - y1 * x2 + z3;
+                    let dt = t4 * t2 - x4 * x2 - y4 * y2 + t5;
+                    let dx = t4 * x2 + x4 * t2 - z4 * y2 + x5;
+                    let dy = t4 * y2 + y4 * t2 + z4 * x2 + y5;
+                    let dz = z4 * t2 + x4 * y2 - y4 * x2 + z5;
+                    let ni = amount / (dt * dt + dx * dx + dy * dy + dz * dz);
+                    x += (nt * dt + nx * dx + ny * dy + nz * dz) * ni;
+                    y += (nx * dt - nt * dx - ny * dz + nz * dy) * ni;
+                    z += (ny * dt - nt * dy - nz * dx + nx * dz) * ni;
+                }
+                VariationKind::Mobius3DWithInverse(m) => {
+                    let mat = if rng.next() < 0.5 {
+                        m.mobius
+                    } else {
+                        let neg1 = [-1.0, 0.0, 0.0, 0.0];
+                        [
+                            m.mobius[3],
+                            crate::scene::quat_mul(m.mobius[1], neg1),
+                            crate::scene::quat_mul(m.mobius[2], neg1),
+                            m.mobius[0],
+                        ]
+                    };
+                    let zin = [ax, ay, az, 0.0];
+                    let num = crate::scene::quat_add(crate::scene::quat_mul(zin, mat[0]), mat[1]);
+                    let den = crate::scene::quat_add(crate::scene::quat_mul(zin, mat[2]), mat[3]);
+                    let zout = crate::scene::quat_div1(num, den);
+                    x += amount * zout[0];
+                    y += amount * zout[1];
+                    z += amount * zout[2];
+                }
+                VariationKind::MobiusN(m) => {
+                    let [dx, dy] = mobius_n_step(&m, ax, ay, amount, rng);
+                    x += dx;
+                    y += dy;
+                }
+                VariationKind::Square3D => {
+                    x += amount * (rng.next() - 0.5);
+                    y += amount * (rng.next() - 0.5);
+                    z += amount * (rng.next() - 0.5);
+                }
+                VariationKind::TruchetAE(tae) => {
+                    let st = slot_get_mut(&mut variation_state.truchet_ae, var_index)
+                        .expect("initialized truchet_ae state");
+                    let (u1, v1, col) = truchet_ae_step(&tae, st, rng);
+                    x += u1;
+                    y += v1;
+                    color = col;
+                }
+                VariationKind::ECollide { num, a } => {
+                    let m_1_pi = 1.0 / std::f64::consts::PI;
+                    let num_f = f64::from(num);
+                    let ecn_pi = num_f * m_1_pi;
+                    let pi_ecn = std::f64::consts::PI / num_f;
+                    let eca_ecn = (std::f64::consts::PI * a) / num_f;
+                    let sqrt_safe = |v: f64| {
+                        if v <= 0.0 {
+                            0.0
+                        } else {
+                            crate::fast_sqrt::sqrt(v)
+                        }
+                    };
+                    let tmp = ay * ay + ax * ax + 1.0;
+                    let tmp2 = 2.0 * ax;
+                    let mut xmax = (sqrt_safe(tmp + tmp2) + sqrt_safe(tmp - tmp2)) * 0.5;
+                    if xmax < 1.0 {
+                        xmax = 1.0;
+                    }
+                    let t = (ax / xmax).clamp(-1.0, 1.0);
+                    let mut nu = crate::fast_ejulia::acos(t);
+                    let alt = (nu * ecn_pi) as i32;
+                    nu = if alt % 2 == 0 {
+                        f64::from(alt) * pi_ecn + (nu + eca_ecn) % pi_ecn
+                    } else {
+                        f64::from(alt) * pi_ecn + (nu - eca_ecn) % pi_ecn
+                    };
+                    if ay <= 0.0 {
+                        nu = -nu;
+                    }
+                    x += amount * xmax * crate::fast_sin::cos(nu);
+                    y += amount
+                        * crate::fast_sqrt::sqrt(xmax - 1.0)
+                        * crate::fast_sqrt::sqrt(xmax + 1.0)
+                        * crate::fast_sin::sin(nu);
+                }
+                VariationKind::Wedge {
+                    angle,
+                    hole,
+                    count,
+                    swirl,
+                } => {
+                    let m_1_pi = 1.0 / std::f64::consts::PI;
+                    let r_in = crate::fast_sqrt::sqrt(ax * ax + ay * ay) + 1.0e-300;
+                    let mut a = crate::fast_atan::atan2(ay, ax) + swirl * r_in;
+                    let count_f = f64::from(count);
+                    let c = ((count_f * a + std::f64::consts::PI) * m_1_pi * 0.5).floor();
+                    let comp_fac = 1.0 - angle * count_f * m_1_pi * 0.5;
+                    a = a * comp_fac + c * angle;
+                    let r = amount * (r_in + hole);
+                    x += r * crate::fast_sin::cos(a);
+                    y += r * crate::fast_sin::sin(a);
+                }
+                VariationKind::Epispiral {
+                    n,
+                    thickness,
+                    holes,
+                } => {
+                    let theta = crate::fast_atan::atan2(ay, ax);
+                    let d = crate::fast_sin::cos(n * theta);
+                    if d != 0.0 {
+                        let mut t = -holes;
+                        if thickness.abs() > 1.0e-8 {
+                            t += (rng.next() * thickness) * (1.0 / d);
+                        } else {
+                            t += 1.0 / d;
+                        }
+                        x += amount * t * crate::fast_sin::cos(theta);
+                        y += amount * t * crate::fast_sin::sin(theta);
+                        if preserve_z {
+                            z += amount * az;
+                        }
+                    }
+                }
+                VariationKind::ZCone => {
+                    z += amount * crate::fast_sqrt::sqrt(ax * ax + ay * ay);
+                }
+                VariationKind::ZScale => {
+                    z += amount * az;
+                }
+                VariationKind::BTransform {
+                    rotate,
+                    power,
+                    r#move,
+                    split,
+                } => {
+                    let p = f64::from(power);
+                    let mut tau = 0.5
+                        * (crate::java_log::log((ax + 1.0) * (ax + 1.0) + ay * ay)
+                            - crate::java_log::log((ax - 1.0) * (ax - 1.0) + ay * ay))
+                        / p
+                        + r#move;
+                    let mut sigma = std::f64::consts::PI
+                        - crate::fast_atan::atan2(ay, ax + 1.0)
+                        - crate::fast_atan::atan2(ay, 1.0 - ax)
+                        + rotate;
+                    sigma = sigma / p + std::f64::consts::TAU / p * (rng.next() * p).floor();
+                    if ax >= 0.0 {
+                        tau += split;
+                    } else {
+                        tau -= split;
+                    }
+                    let sinht = crate::fast_ejulia::sinh(tau);
+                    let cosht = crate::fast_ejulia::cosh(tau);
+                    let sins = crate::fast_sin::sin(sigma);
+                    let coss = crate::fast_sin::cos(sigma);
+                    let temp = cosht - coss;
+                    x += amount * sinht / temp;
+                    y += amount * sins / temp;
+                }
+                VariationKind::Loonie => {
+                    let r2 = ax * ax + ay * ay;
+                    let w2 = amount * amount;
+                    if r2 < w2 && r2 != 0.0 {
+                        let r = amount * crate::fast_sqrt::sqrt(w2 / r2 - 1.0);
+                        x += r * ax;
+                        y += r * ay;
+                    } else {
+                        x += amount * ax;
+                        y += amount * ay;
+                    }
+                }
+                VariationKind::Eyefish => {
+                    let r = 2.0 * amount / (crate::fast_sqrt::sqrt(ax * ax + ay * ay) + 1.0);
+                    x += r * ax;
+                    y += r * ay;
+                }
+                VariationKind::Rays => {
+                    let ang = amount * rng.next() * std::f64::consts::PI;
+                    let r = amount / (ax * ax + ay * ay + 1.0e-300);
+                    let tanr = amount * crate::fast_tan::tan(ang) * r;
+                    x += tanr * crate::fast_sin::cos(ax);
+                    y += tanr * crate::fast_sin::sin(ay);
+                }
+                VariationKind::BSwirl { r#in, out } => {
+                    let tau = 0.5
+                        * (crate::java_log::log((ax + 1.0) * (ax + 1.0) + ay * ay)
+                            - crate::java_log::log((ax - 1.0) * (ax - 1.0) + ay * ay));
+                    let mut sigma = std::f64::consts::PI
+                        - crate::fast_atan::atan2(ay, ax + 1.0)
+                        - crate::fast_atan::atan2(ay, 1.0 - ax);
+                    sigma = sigma + tau * out + r#in / tau;
+                    let sinht = crate::fast_ejulia::sinh(tau);
+                    let cosht = crate::fast_ejulia::cosh(tau);
+                    let sins = crate::fast_sin::sin(sigma);
+                    let coss = crate::fast_sin::cos(sigma);
+                    let temp = cosht - coss;
+                    if temp != 0.0 {
+                        x += amount * sinht / temp;
+                        y += amount * sins / temp;
+                        if preserve_z {
+                            z += amount * az;
+                        }
+                    }
+                }
+                VariationKind::SphericalN { power, dist } => {
+                    let r = crate::formula::fast_math_pow(
+                        crate::fast_sqrt::sqrt(ax * ax + ay * ay),
+                        dist,
+                    );
+                    let n = (power * rng.next()).floor() as i32;
+                    let alpha = crate::fast_atan::atan2(ay, ax)
+                        + f64::from(n) * std::f64::consts::TAU / power.floor();
+                    let sina = crate::fast_sin::sin(alpha);
+                    let cosa = crate::fast_sin::cos(alpha);
+                    if r > 1.0e-300 {
+                        x += amount * cosa / r;
+                        y += amount * sina / r;
+                    }
+                }
+                VariationKind::Whorl { inside, outside } => {
+                    let r = crate::fast_sqrt::sqrt(ax * ax + ay * ay) + 1.0e-300;
+                    let atan_yx = crate::fast_atan::atan2(ay, ax);
+                    let a = if r < amount {
+                        atan_yx + inside / (amount - r)
+                    } else {
+                        atan_yx + outside / (amount - r)
+                    };
+                    let sa = crate::fast_sin::sin(a);
+                    let ca = crate::fast_sin::cos(a);
+                    x += amount * r * ca;
+                    y += amount * r * sa;
+                }
+                VariationKind::Shredlin {
+                    xdistance,
+                    xwidth,
+                    ydistance,
+                    ywidth,
+                } => {
+                    let xpos = if ax < 0.0 { 1.0 } else { 0.0 };
+                    let ypos = if ay < 0.0 { 1.0 } else { 0.0 };
+                    let xrng = ax / xdistance;
+                    let yrng = ay / ydistance;
+                    let xi = f64::from(xrng as i32);
+                    let yi = f64::from(yrng as i32);
+                    x = amount
+                        * xdistance
+                        * ((xrng - xi) * xwidth + xi + (0.5 - xpos) * (1.0 - xwidth));
+                    y = amount
+                        * ydistance
+                        * ((yrng - yi) * ywidth + yi + (0.5 - ypos) * (1.0 - ywidth));
+                }
+                VariationKind::EMotion { r#move, rotate } => {
+                    let tmp = ay * ay + ax * ax + 1.0;
+                    let tmp2 = 2.0 * ax;
+                    let sqrt_safe = |v: f64| {
+                        if v <= 0.0 {
+                            0.0
+                        } else {
+                            crate::fast_sqrt::sqrt(v)
+                        }
+                    };
+                    let mut xmax = (sqrt_safe(tmp + tmp2) + sqrt_safe(tmp - tmp2)) * 0.5;
+                    if xmax < 1.0 {
+                        xmax = 1.0;
+                    }
+                    let mut mu =
+                        crate::java_log::log(crate::fast_sqrt::sqrt(xmax * xmax - 1.0) + xmax);
+                    let t = (ax / xmax).clamp(-1.0, 1.0);
+                    let mut nu = crate::fast_ejulia::acos(t);
+                    if ay < 0.0 {
+                        nu *= -1.0;
+                    }
+                    if nu < 0.0 {
+                        mu += r#move;
+                    } else {
+                        mu -= r#move;
+                    }
+                    if mu <= 0.0 {
+                        mu *= -1.0;
+                        nu *= -1.0;
+                    }
+                    nu += rotate;
+                    let sinhmu = crate::fast_ejulia::sinh(mu);
+                    let coshmu = crate::fast_ejulia::cosh(mu);
+                    x += amount * coshmu * crate::fast_sin::cos(nu);
+                    y += amount * sinhmu * crate::fast_sin::sin(nu);
+                }
+                VariationKind::Butterfly => {
+                    let wx = amount * 1.302_940_031_741_119_7;
+                    let y2 = ay * 2.0;
+                    let r = wx
+                        * crate::fast_sqrt::sqrt((ay * ax).abs() / (1.0e-300 + ax * ax + y2 * y2));
+                    x += r * ax;
+                    y += r * y2;
+                }
+                VariationKind::Julia3DZ { power } => {
+                    let abs_power = f64::from(power).abs();
+                    let c_power = 1.0 / f64::from(power) * 0.5;
+                    let r2d = ax * ax + ay * ay;
+                    let r = amount * crate::formula::fast_math_pow(r2d, c_power);
+                    let rnd = (rng.next() * abs_power) as i32;
+                    let angle = (crate::fast_atan::atan2(ay, ax)
+                        + std::f64::consts::TAU * f64::from(rnd))
+                        / f64::from(power);
+                    let sina = crate::fast_sin::sin(angle);
+                    let cosa = crate::fast_sin::cos(angle);
+                    x += r * cosa;
+                    y += r * sina;
+                    z += r * az / (crate::fast_sqrt::sqrt(r2d) * abs_power);
+                }
+                VariationKind::JuliaN2 {
+                    power,
+                    abs_n,
+                    c_n,
+                    a,
+                    b,
+                    c: jc,
+                    d,
+                    e,
+                    f,
+                } => {
+                    if power != 0 {
+                        let lx = a * ax + b * ay + e;
+                        let ly = jc * ax + d * ay + f;
+                        let r_int = ((rng.next() * f64::from(i32::MAX)) as i32).min(i32::MAX - 1);
+                        let angle = (crate::fast_atan::atan2(ly, lx)
+                            + std::f64::consts::TAU * f64::from(r_int % abs_n))
+                            / f64::from(power);
+                        let r = amount * crate::formula::fast_math_pow(lx * lx + ly * ly, c_n);
+                        let sina = crate::fast_sin::sin(angle);
+                        let cosa = crate::fast_sin::cos(angle);
+                        x += r * cosa;
+                        y += r * sina;
+                        if preserve_z {
+                            z += amount * az;
+                        }
+                    }
+                }
+                VariationKind::CPow {
+                    r: cr,
+                    i: ci,
+                    power,
+                } => {
+                    let a = crate::fast_atan::atan2(ay, ax);
+                    let lnr = 0.5 * crate::java_log::log(ax * ax + ay * ay);
+                    let va = std::f64::consts::TAU / power;
+                    let vc = cr / power;
+                    let vd = ci / power;
+                    let ang = vc * a + vd * lnr + va * (power * rng.next()).floor();
+                    let m = amount * crate::fast_pow::exp(vc * lnr - vd * a);
+                    let sa = crate::fast_sin::sin(ang);
+                    let ca = crate::fast_sin::cos(ang);
+                    x += m * ca;
+                    y += m * sa;
+                }
+                VariationKind::Log => {
+                    x += amount * 0.5 * crate::java_log::log(ax * ax + ay * ay);
+                    y += amount * crate::fast_atan::atan2(ay, ax);
+                }
+                VariationKind::Polar2 => {
+                    let p2v = amount / std::f64::consts::PI;
+                    x += p2v * crate::fast_atan::atan2(ax, ay);
+                    y += p2v / 2.0 * crate::java_log::log(ax * ax + ay * ay);
+                }
+                VariationKind::Flux { spread } => {
+                    let xpw = ax + amount;
+                    let xmw = ax - amount;
+                    let avgr = amount
+                        * (2.0 + spread)
+                        * crate::fast_sqrt::sqrt(
+                            crate::fast_sqrt::sqrt(ay * ay + xpw * xpw)
+                                / crate::fast_sqrt::sqrt(ay * ay + xmw * xmw),
+                        );
+                    let avga =
+                        (crate::fast_atan::atan2(ay, xmw) - crate::fast_atan::atan2(ay, xpw)) * 0.5;
+                    x += avgr * crate::fast_sin::cos(avga);
+                    y += avgr * crate::fast_sin::sin(avga);
+                }
+                VariationKind::Affine3D(ref affine) => {
+                    let [u, v, w] = affine3d([ax, ay, az], affine, amount);
+                    x += u;
+                    y += v;
+                    z += w;
+                }
+                VariationKind::Splits {
+                    x: split_x,
+                    y: split_y,
+                    lshear,
+                    rshear,
+                    ushear,
+                    dshear,
+                } => {
+                    if ax >= 0.0 {
+                        x += amount * (ax + split_x);
+                        y += amount * rshear;
+                    } else {
+                        x += amount * (ax - split_x);
+                        y -= amount * lshear;
+                    }
+                    if ay >= 0.0 {
+                        y += amount * (ay + split_y);
+                        x += amount * ushear;
+                    } else {
+                        y += amount * (ay - split_y);
+                        x -= amount * dshear;
+                    }
+                }
+                VariationKind::GaussianBlur => {
+                    let angle = rng.next() * 2.0 * std::f64::consts::PI;
+                    let radius = amount * (rng.next() + rng.next() + rng.next() + rng.next() - 2.0);
+                    x += radius * crate::fast_sin::cos(angle);
+                    y += radius * crate::fast_sin::sin(angle);
+                }
+                VariationKind::RadialBlur { angle } => {
+                    let state = slot_get_mut(&mut variation_state.radial_blur, var_index)
+                        .expect("initialized radial blur state");
+                    let [a, b, c, d] = state.draws;
+                    let gaussian = a + b + c + d - 2.0;
+                    state.draws[state.index] = rng.next();
+                    state.index = (state.index + 1) & 3;
+                    let phase = angle * std::f64::consts::PI * 0.5;
+                    let spin = amount * crate::fast_sin::sin(phase);
+                    let zoom = amount * crate::fast_sin::cos(phase);
+                    let radius = crate::fast_sqrt::sqrt(ax * ax + ay * ay);
+                    let alpha = crate::fast_atan::atan2(ay, ax) + spin * gaussian;
+                    let rz = zoom * gaussian - 1.0;
+                    x += radius * crate::fast_sin::cos(alpha) + rz * ax;
+                    y += radius * crate::fast_sin::sin(alpha) + rz * ay;
+                }
+                VariationKind::Curl { c1, c2 } => {
+                    let re = 1.0 + c1 * ax + c2 * (ax * ax - ay * ay);
+                    let im = c1 * ay + c2 * 2.0 * ax * ay;
+                    let r = amount / (re * re + im * im);
+                    x += (ax * re + ay * im) * r;
+                    y += (ay * re - ax * im) * r;
+                }
+                VariationKind::NBlur {
+                    edges,
+                    ratio_stripes,
+                    hole,
+                    circle,
+                    equal,
+                    exact_calc,
+                    ..
+                } => {
+                    let geometry = slot_get(&variation_state.nblur, var_index)
+                        .expect("initialized nBlur geometry");
+                    amount /= geometry.width;
+                    let [nx, ny] = match geometry.sample(
+                        rng,
+                        edges,
+                        ratio_stripes,
+                        hole,
+                        circle,
+                        equal,
+                        exact_calc,
+                        cancelled,
+                    ) {
+                        Ok(pt) => pt,
+                        Err(err) => {
+                            variation_state.abort_error = Some(err);
+                            return;
+                        }
+                    };
+                    x += amount * nx;
+                    y += amount * ny;
+                }
+                VariationKind::Cylinder => {
+                    x += amount * crate::fast_sin::sin(ax);
+                    y += amount * ay;
+                }
+                VariationKind::Spherical => {
+                    let r = amount / (ax * ax + ay * ay + 1.0e-300);
+                    x += ax * r;
+                    y += ay * r;
+                }
+                VariationKind::Spherical3D => {
+                    let r = amount / (ax * ax + ay * ay + az * az + 1.0e-300);
+                    x += ax * r;
+                    y += ay * r;
+                    z += az * r;
+                }
+                VariationKind::Waves => {
+                    x += amount * (ax + d * crate::fast_sin::sin(ay / (tx * tx + 1.0e-300)));
+                    y += amount * (ay + e * crate::fast_sin::sin(ax / (ty * ty + 1.0e-300)));
+                }
+                VariationKind::BWraps7 {
+                    cell,
+                    space,
+                    gain,
+                    twist,
+                } => {
+                    let [u, v] = bwraps7([ax, ay], cell, space, gain, twist);
+                    x += amount * u;
+                    y += amount * v;
+                }
+                VariationKind::Modulus { limits: [lx, ly] } => {
+                    let wrap = |v: f64, limit: f64| {
+                        if v > limit {
+                            -limit + (v + limit) % (2.0 * limit)
+                        } else if v < -limit {
+                            limit - (limit - v) % (2.0 * limit)
+                        } else {
+                            v
+                        }
+                    };
+                    x += amount * wrap(ax, lx);
+                    y += amount * wrap(ay, ly);
+                }
+                VariationKind::LazySusan {
+                    space,
+                    twist,
+                    spin,
+                    center: [cx, cy],
+                } => {
+                    let u = ax - cx;
+                    let v = ay + cy;
+                    let radius = crate::fast_sqrt::sqrt(u * u + v * v);
+                    if radius < amount {
+                        let angle =
+                            crate::fast_atan::atan2(v, u) + spin + twist * (amount - radius);
+                        let scaled = amount * radius;
+                        x += scaled * crate::fast_sin::cos(angle) + cx;
+                        y += scaled * crate::fast_sin::sin(angle) - cy;
+                    } else {
+                        let scaled = amount * (1.0 + space / radius);
+                        x += scaled * u + cx;
+                        y += scaled * v - cy;
+                    }
+                }
+                VariationKind::Bubble => {
+                    let radius = (ax * ax + ay * ay) / 4.0 + 1.0;
+                    let scale = amount / radius;
+                    x += scale * ax;
+                    y += scale * ay;
+                    z += amount * (2.0 / radius - 1.0);
+                }
+                VariationKind::Spiral => {
+                    let radius = crate::fast_sqrt::sqrt(ax * ax + ay * ay) + 1.0e-300;
+                    let scale = amount / radius;
+                    x += (ay / radius + crate::fast_sin::sin(radius)) * scale;
+                    y += (ax / radius - crate::fast_sin::cos(radius)) * scale;
+                }
+                VariationKind::Pdj {
+                    a: pa,
+                    b: pb,
+                    c: pc,
+                    d: pd,
+                } => {
+                    x += amount * (crate::fast_sin::sin(pa * ay) - crate::fast_sin::cos(pb * ax));
+                    y += amount * (crate::fast_sin::sin(pc * ax) - crate::fast_sin::cos(pd * ay));
+                }
+                VariationKind::Disc => {
+                    let radius_pi =
+                        std::f64::consts::PI * crate::fast_sqrt::sqrt(ax * ax + ay * ay);
+                    // JWildfire getPrecalcAtan takes the affine X coordinate first.
+                    let scale = amount * crate::fast_atan::atan2(ax, ay) / std::f64::consts::PI;
+                    x += crate::fast_sin::sin(radius_pi) * scale;
+                    y += crate::fast_sin::cos(radius_pi) * scale;
+                }
+                VariationKind::Curl3D { cx, cy, cz } => {
+                    let r2 = ax * ax + ay * ay + az * az;
+                    let c2 = cx * cx + cy * cy + cz * cz;
+                    let r = amount
+                        / (r2 * c2 + (2.0 * cx) * ax - (2.0 * cy) * ay + (2.0 * cz) * az + 1.0);
+                    x += r * (ax + cx * r2);
+                    y += r * (ay - cy * r2);
+                    z += r * (az + cz * r2);
+                }
+                VariationKind::Blob3D { low, high, waves } => {
+                    use crate::fast_sin::{cos, sin};
+                    let angle = crate::fast_atan::atan2(ax, ay);
+                    let wave_sin = sin(waves * angle);
+                    let radius = crate::fast_sqrt::sqrt(ax * ax + ay * ay)
+                        * (low + (high - low) * (0.5 + 0.5 * wave_sin));
+                    x += amount * (sin(angle) * radius);
+                    y += amount * (cos(angle) * radius);
+                    z += amount * (wave_sin * radius);
+                }
+                VariationKind::Fan2 { x: fan_x, y: fan_y } => {
+                    let radius = crate::fast_sqrt::sqrt(ax * ax + ay * ay);
+                    let angle = if ax.abs() > 1.0e-300 || ay.abs() > 1.0e-300 {
+                        crate::fast_atan::atan2(ax, ay)
+                    } else {
+                        0.0
+                    };
+                    let dx = std::f64::consts::PI * (fan_x * fan_x) + 1.0e-300;
+                    let half = dx * 0.5;
+                    let shifted = angle + fan_y;
+                    // Java narrows the quotient to a 32-bit integer before multiplying.
+                    let t = shifted - f64::from((shifted / dx) as i32) * dx;
+                    let a = if t > half { angle - half } else { angle + half };
+                    x += amount * radius * crate::fast_sin::sin(a);
+                    y += amount * radius * crate::fast_sin::cos(a);
+                }
+                VariationKind::Eclipse { mut shift } => {
+                    if let Some((field, value)) = affine_weight {
+                        if field.eclipse_shift.abs() > 1e-8 {
+                            shift = (shift * (1.0 + value * field.eclipse_shift)).clamp(-2.0, 2.0);
+                        }
+                    }
+                    if ay.abs() <= amount {
+                        let radius = crate::fast_sqrt::sqrt(amount * amount - ay * ay);
+                        if ax.abs() <= radius {
+                            let shifted = ax + shift * amount;
+                            if shifted.abs() >= radius {
+                                x -= amount * ax;
+                            } else {
+                                x += amount * shifted;
+                            }
+                        } else {
+                            x += amount * ax;
+                        }
+                    } else {
+                        x += amount * ax;
+                    }
+                    y += amount * ay;
+                }
+                VariationKind::Foci => {
+                    // FociFunc uses MathLib.exp/sin/cos, i.e. the pinned fast
+                    // math backend. An early return skips this variation only.
+                    let expx = crate::fast_ejulia::exp(ax) * 0.5;
+                    let expnx = 0.25 / expx;
+                    if expx <= 1.0e-300 || expnx <= 1.0e-300 {
+                        continue;
+                    }
+                    let siny = crate::fast_sin::sin(ay);
+                    let cosy = crate::fast_sin::cos(ay);
+                    let denom = expx + expnx - cosy;
+                    if denom != 0.0 {
+                        let scale = amount / denom;
+                        x += (expx - expnx) * scale;
+                        y += siny * scale;
+                        if preserve_z {
+                            z += amount * az;
+                        }
+                    }
+                }
+                VariationKind::CSin { stretch } => {
+                    // CSinFunc calls Complex.Sin, which uses java.lang.Math
+                    // rather than the fast math backend.
+                    let re = ax * stretch;
+                    let im = ay * stretch;
+                    let e = im.exp();
+                    let er = 1.0 / e;
+                    let sinh = 0.5 * (e - er);
+                    let cosh = sinh + er;
+                    let out_re = re.sin() * cosh;
+                    let out_im = re.cos() * sinh;
+                    x += amount * out_re;
+                    y += amount * out_im;
+                }
+                VariationKind::Elliptic { mirror } => {
+                    let safe_sqrt = |v| {
+                        if v < 1.0e-300 {
+                            0.0
+                        } else {
+                            crate::fast_sqrt::sqrt(v)
+                        }
+                    };
+                    let tmp = ay * ay + ax * ax + 1.0;
+                    let x2 = 2.0 * ax;
+                    let xmax =
+                        0.5 * (crate::fast_sqrt::sqrt(tmp + x2) + crate::fast_sqrt::sqrt(tmp - x2));
+                    let a = ax / xmax;
+                    let b = safe_sqrt(1.0 - a * a);
+                    let positive = if mirror { rng.next() < 0.5 } else { ay > 0.0 };
+                    let sign = if positive { 1.0 } else { -1.0 };
+                    let scale = amount * std::f64::consts::FRAC_2_PI;
+                    x += scale * crate::fast_atan::atan2(a, b);
+                    // The pinned FastMathLibImpl delegates log to java.lang.Math.log.
+                    y += sign * scale * crate::java_log::log(xmax + safe_sqrt(xmax - 1.0));
+                }
+                VariationKind::JuliaN { power, dist } => {
+                    let limit = power.abs();
+                    let branch = ((rng.next() * f64::from(limit)) as i32).min(limit - 1);
+                    let power = f64::from(power);
+                    let angle = (crate::fast_atan::atan2(ay, ax)
+                        + std::f64::consts::TAU * f64::from(branch))
+                        / power;
+                    let radius =
+                        amount * crate::fast_pow::pow(ax * ax + ay * ay, dist / power * 0.5);
+                    x += radius * crate::fast_sin::cos(angle);
+                    y += radius * crate::fast_sin::sin(angle);
+                }
+                VariationKind::Julia3D { power } => {
+                    let power = f64::from(power);
+                    let abs_power = power.abs();
+                    let depth = az / abs_power;
+                    let xy2 = ax * ax + ay * ay;
+                    let radius = amount
+                        * crate::fast_pow::pow(xy2 + depth * depth, (1.0 / power - 1.0) * 0.5);
+                    let xy = radius * crate::fast_sqrt::sqrt(xy2);
+                    let branch = (rng.next() * abs_power) as i32;
+                    let angle = (crate::fast_atan::atan2(ay, ax)
+                        + std::f64::consts::TAU * f64::from(branch))
+                        / power;
+                    x += xy * crate::fast_sin::cos(angle);
+                    y += xy * crate::fast_sin::sin(angle);
+                    z += radius * depth;
+                }
+                VariationKind::Blur => {
+                    let angle = rng.next() * std::f64::consts::TAU;
+                    let radius = amount * rng.next();
+                    x += radius * crate::fast_sin::cos(angle);
+                    y += radius * crate::fast_sin::sin(angle);
+                }
+                VariationKind::Blur3D => {
+                    let state = slot_get_mut(&mut variation_state.blur3d, var_index)
+                        .expect("initialized blur3D state");
+                    let azimuth = rng.next() * 2.0 * std::f64::consts::PI;
+                    let [a, b, c, d] = state.draws;
+                    let radius = amount * (a + b + c + d - 2.0);
+                    state.draws[state.index] = rng.next();
+                    state.index = (state.index + 1) & 3;
+                    let polar = rng.next() * std::f64::consts::PI;
+                    let xy = radius * crate::fast_sin::sin(polar);
+                    x += xy * crate::fast_sin::cos(azimuth);
+                    y += xy * crate::fast_sin::sin(azimuth);
+                    z += radius * crate::fast_sin::cos(polar);
+                }
+                VariationKind::Popcorn => {
+                    let shift = |v: f64| {
+                        let t = crate::fast_tan::tan(3.0 * v);
+                        crate::fast_sin::sin(if t.is_nan() { 0.0 } else { t })
+                    };
+                    x += amount * (ax + tx * shift(ay));
+                    y += amount * (ay + ty * shift(ax));
+                }
+                VariationKind::Diamond => {
+                    let radius = crate::fast_sqrt::sqrt(ax * ax + ay * ay) + 1.0e-300;
+                    x += amount * (ax / radius) * crate::fast_sin::cos(radius);
+                    y += amount * (ay / radius) * crate::fast_sin::sin(radius);
+                }
+                VariationKind::MobiusDragon {
+                    divisor: [re, im],
+                    spread,
+                    offset: [dx, dy],
+                    log_spread,
+                    line_enable,
+                    line_weight,
+                    mag_color,
+                    mag_color_scale,
+                    iterations,
+                } => {
+                    let branch = rng.next();
+                    let [mut u, mut v] = [ax, ay + 1.0];
+                    let mag2 = re * re + im * im;
+                    let inv = if mag2 < 1e-100 { 1.0 } else { 1.0 / mag2 };
+                    for _ in 0..iterations {
+                        let vy = ay + 1.0;
+                        u = (vy * im + ax * re) * inv;
+                        v = (vy * re - ax * im) * inv;
+                        let scale = amount / (u * u + v * v + az * az);
+                        u *= scale;
+                        v = -v * scale;
+                        z = -az * scale;
+                        u *= amount;
+                        v *= amount;
+                        ax = u;
+                        ay = v + 1.0;
+                        if line_enable && branch < line_weight {
+                            u = rng.next() * -spread[0];
+                            v = 0.0;
+                            z = 0.0;
+                        }
+                    }
+                    let signed = spread.map(|s| if rng.next() < 0.5 { s } else { -s });
+                    let log_base = log_spread.ln();
+                    let [sx, sy, sz] = signed
+                        .map(|s| s * ((rng.next().ln() / log_base + 0.5).floor() as i64) as f64);
+                    if branch < 0.5 {
+                        x = amount * dx + (u + sx);
+                        y = amount * (dy + (v + sy)) + 1.0;
+                        z = amount * (z + sz);
+                    } else {
+                        x = amount * (-u + sx);
+                        y = amount * (-2.0 - (v + sy)) + 1.0;
+                        z = amount * (-z + sz);
+                    }
+                    if mag_color {
+                        let mag = crate::fast_sqrt::sqrt(x * x + y * y + az * az)
+                            * (mag_color_scale / 6.0);
+                        color += crate::dragon_tanh::tanh(mag);
+                    }
+                    if preserve_z {
+                        z += amount * az;
+                    }
+                }
+                VariationKind::W {
+                    angle,
+                    hypergon: [hypergon, hn, hr],
+                    star: [star, sn, ss],
+                    lituus: [lituus, la],
+                    supershape: [sup, m, n1, n2, n3],
+                } => {
+                    use crate::fast_atan::atan2;
+                    use crate::fast_sin::{cos, sin};
+                    use crate::fast_sqrt::sqrt;
+                    use crate::fast_tan::tan;
+                    use std::f64::consts::{PI, TAU};
+                    let a = atan2(ay, ax);
+                    let radius = sqrt(ax * ax + ay * ay);
+                    let mut turned = a + angle;
+                    if turned < -PI {
+                        turned += TAU;
+                    }
+                    if turned > PI {
+                        turned -= TAU;
+                    }
+                    let boundary = |theta: f64| {
+                        let mut total = 0.0;
+                        if hypergon != 0.0 {
+                            let t = tan(theta.abs() % (TAU / hn) - PI / hn);
+                            let test = t * t + 1.0;
+                            let d = sqrt(1.0 + hr * hr);
+                            total += if test >= d * d {
+                                hypergon
+                            } else {
+                                hypergon * (d - sqrt(d * d - test)) / sqrt(test)
+                            };
+                        }
+                        if star != 0.0 {
+                            let t = tan((theta.abs() % (TAU / sn) - PI / sn).abs());
+                            let slope = tan(ss);
+                            let sum = t + slope;
+                            total += star * sqrt(slope * slope * (1.0 + t * t) / (sum * sum));
+                        }
+                        if lituus != 0.0 {
+                            total += lituus * pow_signed(theta / PI + 1.0, -la);
+                        }
+                        if sup != 0.0 {
+                            let t = theta * (m / 4.0);
+                            total += sup
+                                * pow_signed(
+                                    pow_signed(cos(t).abs(), n2) + pow_signed(sin(t).abs(), n3),
+                                    -1.0 / (n1 + 1.0e-300),
+                                );
+                        }
+                        total
+                    };
+                    let limit = boundary(a);
+                    if radius <= limit {
+                        let shifted = amount * boundary(turned) * radius / limit;
+                        x += shifted * cos(turned);
+                        y += shifted * sin(turned);
+                    } else {
+                        x += amount * ax;
+                        y += amount * ay;
+                    }
+                }
+                VariationKind::Hole2 {
+                    a,
+                    b,
+                    c,
+                    d,
+                    inside,
+                    shape,
+                } => {
+                    use crate::fast_sin::{cos, sin};
+                    use crate::fast_sqrt::sqrt;
+                    use std::f64::consts::{FRAC_PI_2, PI};
+                    let r2 = ax * ax + ay * ay;
+                    let theta = crate::fast_atan::atan2(ay, ax) * d;
+                    let delta = pow_signed(theta / PI + 1.0, a) * c;
+                    let radius = match shape {
+                        0 => sqrt(r2) + delta,
+                        1 => sqrt(r2 + delta),
+                        2 => sqrt(r2 + sin(b * theta) + delta),
+                        3 => sqrt(r2 + sin(theta) + delta),
+                        4 => sqrt(r2 + theta * theta - delta + 1.0),
+                        5 => sqrt(r2 + crate::fast_tan::tan(theta).abs() + delta),
+                        6 => sqrt(r2 * (1.0 + sin(b * theta)) + delta),
+                        7 => sqrt(r2 + sin(0.5 * b * theta).abs() + delta),
+                        8 => sqrt(r2 + sin(PI * sin(b * theta)) + delta),
+                        9 => sqrt(
+                            r2 + (sin(b * theta) + sin(2.0 * b * theta + FRAC_PI_2)) / 2.0 + delta,
+                        ),
+                        _ => unreachable!("bounded hole2 shape"),
+                    };
+                    let radial = if inside {
+                        amount / radius
+                    } else {
+                        amount * radius
+                    };
+                    x += radial * cos(theta);
+                    y += radial * sin(theta);
+                }
+                VariationKind::PlusRecip { re, im } => {
+                    let aa = crate::fast_sqrt::sqrt(re * re + im * im + 1.0e-20);
+                    let kr = ax * ax - ay * ay - re;
+                    let ki = 2.0 * ax * ay - im;
+                    let radius = complex_radius(kr, ki);
+                    let sign = if ki < 0.0 { -1.0 } else { 1.0 };
+                    let [mut kr, mut ki] = [
+                        (0.5 * (radius + kr)).sqrt() + ax,
+                        sign * (0.5 * (radius - kr)).sqrt() + ay,
+                    ];
+                    let r2 = kr * kr - ki * ki;
+                    let i2 = 2.0 * kr * ki;
+                    if crate::fast_sqrt::sqrt(r2 * r2 + i2 * i2 + 1.0e-20) < aa {
+                        let scale = -1.0 / aa;
+                        let [ar, ai] = [re * scale, im * scale];
+                        ki = -ki;
+                        if ai == 0.0 {
+                            kr *= ar;
+                            ki *= ar;
+                        } else {
+                            [kr, ki] = [kr * ar - ki * ai, kr * ai + ki * ar];
+                        }
+                    }
+                    if kr < 0.0 {
+                        kr = -kr;
+                        ki = -ki;
+                    }
+                    x += kr * amount;
+                    y += ki * amount;
+                }
+                VariationKind::Square => {
+                    x += amount * (rng.next() - 0.5);
+                    y += amount * (rng.next() - 0.5);
+                }
+                VariationKind::WaveBlur {
+                    count,
+                    phase,
+                    amplitude_z,
+                    damping_z,
+                    direct_color,
+                    color_scale,
+                    color_offset,
+                } => {
+                    use crate::fast_ejulia::acos;
+                    use crate::fast_sin::{cos, sin};
+                    use std::f64::consts::{PI, TAU};
+                    let angle = rng.next() * TAU;
+                    let sample = 1.0 - 2.0 * rng.next();
+                    let signed = if rng.next() < 0.5 { sample } else { -sample };
+                    let band = ((rng.next() * f64::from(count)) as i32).min(count - 1) + 1;
+                    let radius = (acos(signed) - f64::from(band) * PI + phase)
+                        * (amount / (f64::from(count) * PI));
+                    x += radius * cos(angle);
+                    y += radius * sin(angle);
+                    if direct_color {
+                        color = (acos(sample) * color_scale + color_offset).clamp(0.0, 1.0);
+                    }
+                    if amplitude_z != 0.0 {
+                        let mut height = (cos(sample) - 0.5) * amplitude_z;
+                        if damping_z > 1e-300 {
+                            height *= crate::fast_ejulia::exp(radius * damping_z);
+                        }
+                        z += amount * height;
+                    }
+                }
+                VariationKind::ZeroDcPerlin => color = crate::direct_perlin::color(ax, ay),
+                VariationKind::DcCarpet { origin } => {
+                    let x0: i32 = if rng.next() < 0.5 { -1 } else { 1 };
+                    let y0: i32 = if rng.next() > 0.5 { -1 } else { 1 };
+                    let xor = f64::from(x0 ^ y0);
+                    let h0 = 0.1 * origin;
+                    let h = -h0 + (1.0 - xor) * h0;
+                    let u = ax + f64::from(x0);
+                    let v = ay + f64::from(y0);
+                    let [a, b, c, d, tx, ty] = t.affine;
+                    x += amount * (a * u + c * v + tx);
+                    y += amount * (b * u + d * v + ty);
+                    color = (color * 0.5 * (1.0 + h) + xor * (1.0 - h) * 0.5).abs() % 1.0;
+                }
+                VariationKind::DcCylinder2 {
+                    offset,
+                    angle,
+                    scale: _,
+                    x: px,
+                    y: py,
+                    blur,
+                } => {
+                    let state = slot_get_mut(&mut variation_state.dc_cylinder2, var_index)
+                        .expect("initialized dc_cylinder2 state");
+                    let a = rng.next() * std::f64::consts::TAU;
+                    let sr = crate::fast_sin::sin(a);
+                    let cr = crate::fast_sin::cos(a);
+                    let [r0, r1, r2, r3] = state.draws;
+                    let rr = blur * (r0 + r1 + r2 + r3 - 2.0);
+                    state.draws[state.index] = rng.next();
+                    state.index = (state.index + 1) & 3;
+                    x += amount * crate::fast_sin::sin(ax + rr * sr) * px;
+                    y += rr * ay * py;
+                    z += amount * crate::fast_sin::cos(ax + rr * cr);
+                    let dot =
+                        crate::fast_sin::cos(angle) * x + crate::fast_sin::sin(angle) * y + offset;
+                    color = (0.5 * (state.ldcs * dot + 1.0)).abs() % 1.0;
+                }
+                VariationKind::Waves2Radial {
+                    scales: [sx, sy],
+                    frequencies: [fx, fy],
+                    inner,
+                    outer,
+                } => {
+                    let radius = crate::fast_sqrt::sqrt(ax * ax + ay * ay);
+                    let factor = if radius < inner {
+                        0.0
+                    } else if radius < outer {
+                        (radius - inner) / (outer - inner)
+                    } else {
+                        1.0
+                    };
+                    x += amount * (ax + factor * crate::fast_sin::sin(ay * fx) * sx);
+                    y += amount * (ay + factor * crate::fast_sin::sin(ax * fy) * sy);
+                }
+                VariationKind::Waves22(waves) => {
+                    let [dx, dy] = waves22([ax, ay], waves, amount);
+                    x += dx;
+                    y += dy;
+                }
+                VariationKind::Waves3([sx, sy, fx, fy, sfx, sfy]) => {
+                    use crate::fast_sin::sin;
+                    let sx = 0.5 * sx * (1.0 + sin(ay * sfx));
+                    let sy = 0.5 * sy * (1.0 + sin(ax * sfy));
+                    x += amount * (ax + sin(ay * fx) * sx);
+                    y += amount * (ay + sin(ax * fy) * sy);
+                }
+                VariationKind::Waves2 { sx, sy, fx, fy } => {
+                    x += amount * (ax + sx * crate::fast_sin::sin(ay * fx));
+                    y += amount * (ay + sy * crate::fast_sin::sin(ax * fy));
+                }
+                VariationKind::Mobius {
+                    coeffs: [ar, ai, br, bi, cr, ci, dr, di],
+                } => {
+                    let ur = ar * ax - ai * ay + br;
+                    let ui = ar * ay + ai * ax + bi;
+                    let vr = cr * ax - ci * ay + dr;
+                    let vi = cr * ay + ci * ax + di;
+                    let denominator = vr * vr + vi * vi;
+                    if denominator == 0.0 {
+                        continue;
+                    }
+                    let scale = amount / denominator;
+                    x += scale * (ur * vr + ui * vi);
+                    y += scale * (ui * vr - ur * vi);
+                    if preserve_z {
+                        z += amount * az;
+                    }
+                }
+                VariationKind::Xerf => {
+                    let radius_sq = ax * ax + ay * ay + az * az;
+                    let radius_sq = if radius_sq <= 1.0e-300 {
+                        1.0e-300
+                    } else {
+                        radius_sq
+                    };
+                    x += xerf_component(ax, radius_sq) * amount;
+                    y += xerf_component(ay, radius_sq) * amount;
+                    z += xerf_component(az, radius_sq) * amount;
+                }
+                VariationKind::Glynnia => {
+                    use crate::fast_sqrt::sqrt;
+                    let r = sqrt(ax * ax + ay * ay);
+                    let d = r + ax;
+                    let dx = if rng.next() > 0.5 {
+                        let root = sqrt(d);
+                        if root == 0.0 {
+                            continue;
+                        }
+                        let scale = amount * sqrt(2.0) / 2.0;
+                        y -= scale / root * ay;
+                        scale * root
+                    } else {
+                        let norm = sqrt(r * (ay * ay + d * d));
+                        if norm == 0.0 {
+                            continue;
+                        }
+                        let scale = amount / norm;
+                        y += scale * ay;
+                        scale * d
+                    };
+                    if r >= 1.0 {
+                        x += dx;
+                    } else {
+                        x -= dx;
+                    }
+                    if preserve_z {
+                        z += amount * az;
+                    }
+                }
+                VariationKind::Bipolar { shift } => {
+                    use std::f64::consts::{FRAC_2_PI, FRAC_PI_2, PI};
+                    let r2 = ax * ax + ay * ay;
+                    let t = r2 + 1.0;
+                    let twice_x = 2.0 * ax;
+                    let mut angle =
+                        0.5 * crate::fast_atan::atan2(2.0 * ay, r2 - 1.0) + (-FRAC_PI_2 * shift);
+                    if angle > FRAC_PI_2 {
+                        angle = -FRAC_PI_2 + (angle + FRAC_PI_2) % PI;
+                    } else if angle < -FRAC_PI_2 {
+                        angle = FRAC_PI_2 - (FRAC_PI_2 - angle) % PI;
+                    }
+                    let f = t + twice_x;
+                    let g = t - twice_x;
+                    if g == 0.0 || f / g <= 0.0 {
+                        continue;
+                    }
+                    x += amount * 0.25 * FRAC_2_PI * crate::java_log::log(f / g);
+                    y += amount * FRAC_2_PI * angle;
+                }
+                VariationKind::EJulia { power } => {
+                    let power_f = f64::from(power);
+                    let r2 = ay * ay + ax * ax;
+                    let (r2, u) = if power < 0 {
+                        (1.0 / r2, ax * (1.0 / r2))
+                    } else {
+                        (r2, ax)
+                    };
+                    let sqrt = |a| {
+                        if a <= 0.0 {
+                            0.0
+                        } else {
+                            crate::fast_sqrt::sqrt(a)
+                        }
+                    };
+                    let xmax = (sqrt(r2 + 1.0 + 2.0 * u) + sqrt(r2 + 1.0 - 2.0 * u)) * 0.5;
+                    let xmax = if xmax < 1.0 { 1.0 } else { xmax };
+                    let mu = crate::java_log::log(crate::fast_sqrt::sqrt(xmax * xmax - 1.0) + xmax)
+                        / power_f;
+                    let mut nu = crate::fast_ejulia::acos((u / xmax).clamp(-1.0, 1.0));
+                    if ay < 0.0 {
+                        nu *= -1.0;
+                    }
+                    let nu = nu / power_f
+                        + std::f64::consts::TAU / power_f * (rng.next() * power_f).floor();
+                    x += amount * crate::fast_ejulia::cosh(mu) * crate::fast_sin::cos(nu);
+                    y += amount * crate::fast_ejulia::sinh(mu) * crate::fast_sin::sin(nu);
+                }
+                VariationKind::Acosh => {
+                    let re = ax * ax - ay * ay - 1.0;
+                    let im = 2.0 * ax * ay;
+                    let radius = complex_radius(re, im);
+                    let sign = if im < 0.0 { -1.0 } else { 1.0 };
+                    let im = ay + sign * (0.5 * (radius - re)).sqrt();
+                    let re = ax + (0.5 * (radius + re)).sqrt();
+                    let scale = amount * std::f64::consts::FRAC_2_PI;
+                    let u = (0.5 * crate::java_log::log(re * re + im * im + 1e-20)) * scale;
+                    let v = (0.0 + java_complex_arg(im, re)) * scale;
+                    if rng.next() < 0.5 {
+                        y += v;
+                        x += u;
+                    } else {
+                        y += -v;
+                        x += -u;
+                    }
+                }
+                VariationKind::Acoth => {
+                    let inv = complex_mag_inv(ax, ay);
+                    let [re, im] = complex_atanh(ax * inv, -ay * inv);
+                    let scale = amount * std::f64::consts::FRAC_2_PI;
+                    x += im * scale;
+                    y += re * scale;
+                }
+                VariationKind::SqrtAtanh => {
+                    let rad = complex_radius(ax, ay);
+                    let sign = if ay < 0.0 { -1.0 } else { 1.0 };
+                    let [re, im] =
+                        complex_atanh((0.5 * (rad + ax)).sqrt(), sign * (0.5 * (rad - ax)).sqrt());
+                    let scale = amount * std::f64::consts::FRAC_2_PI;
+                    let (dx, dy) = (re * scale, im * scale);
+                    if rng.next() < 0.5 {
+                        x += dx;
+                        y += dy;
+                    } else {
+                        x += -dx;
+                        y += -dy;
+                    }
+                }
+                VariationKind::Separation {
+                    x: sx,
+                    xinside,
+                    y: sy,
+                    yinside,
+                } => {
+                    let rx = crate::fast_sqrt::sqrt(ax * ax + sx * sx);
+                    let ry = crate::fast_sqrt::sqrt(ay * ay + sy * sy);
+                    if ax > 0.0 {
+                        x += amount * (rx - ax * xinside);
+                    } else {
+                        x -= amount * (rx + ax * xinside);
+                    }
+                    if ay > 0.0 {
+                        y += amount * (ry - ay * yinside);
+                    } else {
+                        y -= amount * (ry + ay * yinside);
+                    }
+                }
+                VariationKind::Cross => {
+                    let s = ax * ax - ay * ay;
+                    let r = amount * crate::fast_sqrt::sqrt(1.0 / (s * s + 1.0e-300));
+                    x += ax * r;
+                    y += ay * r;
+                }
+                VariationKind::Horseshoe => {
+                    let radius = crate::fast_sqrt::sqrt(ax * ax + ay * ay) + 1.0e-300;
+                    let sin_a = ax / radius;
+                    let cos_a = ay / radius;
+                    x += amount * (sin_a * ax - cos_a * ay);
+                    y += amount * (cos_a * ax + sin_a * ay);
+                }
+                VariationKind::Heart => {
+                    let radius = crate::fast_sqrt::sqrt(ax * ax + ay * ay);
+                    let angle = radius * crate::fast_atan::atan2(ax, ay);
+                    let scale = radius * amount;
+                    x += scale * crate::fast_sin::sin(angle);
+                    y -= scale * crate::fast_sin::cos(angle);
+                }
+                VariationKind::Swirl => {
+                    let r2 = ax * ax + ay * ay;
+                    let sin = crate::fast_sin::sin(r2);
+                    let cos = crate::fast_sin::cos(r2);
+                    x += amount * (sin * ax - cos * ay);
+                    y += amount * (cos * ax + sin * ay);
+                }
+                VariationKind::Rectangles {
+                    x: cell_x,
+                    y: cell_y,
+                } => {
+                    let reflect = |v: f64, cell: f64| {
+                        if cell.abs() < 1.0e-8 {
+                            v
+                        } else {
+                            (2.0 * (v / cell).floor() + 1.0) * cell - v
+                        }
+                    };
+                    x += amount * reflect(ax, cell_x);
+                    y += amount * reflect(ay, cell_y);
+                }
+                VariationKind::Hemisphere => {
+                    let r = amount / crate::fast_sqrt::sqrt(ax * ax + ay * ay + 1.0);
+                    x += ax * r;
+                    y += ay * r;
+                    z += r;
+                }
+                VariationKind::Extrude { root_face } => {
+                    let mut draw = || {
+                        let r1 =
+                            ((rng.next() * 0x0fff_ffff_u32 as f64) as u32).min(0x0fff_ffff - 1);
+                        let r2 =
+                            ((rng.next() * 0x0fff_ffff_u32 as f64) as u32).min(0x0fff_ffff - 1);
+                        ((r1 ^ (r2 << 15)) & 0x0fff_ffff) as f64 / 0x0fff_ffff_u32 as f64
+                    };
+                    if draw() < root_face {
+                        z = if amount < 0.0 { 0.0 } else { amount };
+                    } else {
+                        z = amount * draw();
+                    }
+                }
+                VariationKind::FlowerDb {
+                    petals,
+                    petal_split,
+                    petal_spread,
+                    stem_thickness,
+                    stem_length,
+                    petal_fold_strength,
+                    petal_fold_radius,
+                } => {
+                    let t = crate::fast_atan::atan2(ay, ax);
+                    let r = amount
+                        * crate::fast_sqrt::sqrt(ax * ax + ay * ay)
+                        * ((petal_spread + crate::fast_sin::sin(petals * t))
+                            * crate::fast_sin::cos(petal_split * petals * t))
+                        .abs();
+                    x += crate::fast_sin::sin(t) * r;
+                    y += crate::fast_sin::cos(t) * r;
+                    z -= stem_thickness * ((2.0 / r) - 1.0);
+                    let rnew = crate::fast_sqrt::sqrt(x * x + y * y);
+                    if rnew > petal_fold_radius {
+                        z += (rnew - petal_fold_radius) * petal_fold_strength;
+                    }
+                    if stem_length != 0.0 && z <= -stem_length {
+                        z = -stem_length;
+                    }
+                }
+                VariationKind::GlynnSim2 {
+                    radius,
+                    thickness,
+                    contrast,
+                    phi10,
+                    gamma,
+                    delta,
+                    abs_pow,
+                } => {
+                    let r = crate::fast_sqrt::sqrt(ax * ax + ay * ay);
+                    let alpha = radius / r;
+                    if r < radius {
+                        let rc = radius + thickness - gamma * rng.next();
+                        let phi = phi10 + delta * rng.next();
+                        let sin_phi = crate::fast_sin::sin(phi);
+                        let cos_phi = crate::fast_sin::cos(phi);
+                        x += amount * (rc * cos_phi);
+                        y += amount * (rc * sin_phi);
+                    } else if rng.next() > contrast * pow_signed(alpha, abs_pow) {
+                        x += amount * ax;
+                        y += amount * ay;
+                    } else {
+                        x += amount * alpha * alpha * ax;
+                        y += amount * alpha * alpha * ay;
+                    }
+                }
+                VariationKind::LazyJess {
+                    n,
+                    spin,
+                    space,
+                    vertex,
+                    sin_vertex,
+                    pie_slice,
+                    half_slice,
+                    corner_rotation,
+                } => {
+                    let mut lx = ax;
+                    let mut ly = ay;
+                    let mut modulus = crate::fast_sqrt::sqrt(lx * lx + ly * ly);
+                    if n == 2 {
+                        if lx.abs() < amount {
+                            let theta = crate::fast_atan::atan2(ly, lx) + spin;
+                            let sina = crate::fast_sin::sin(theta);
+                            let cosa = crate::fast_sin::cos(theta);
+                            lx = amount * modulus * cosa;
+                            ly = amount * modulus * sina;
+                            if lx.abs() < amount {
+                                x += lx;
+                                y += ly;
+                            } else {
+                                let theta =
+                                    crate::fast_atan::atan2(ly, lx) - spin + corner_rotation;
+                                let sina = crate::fast_sin::sin(theta);
+                                let cosa = crate::fast_sin::cos(theta);
+                                x += amount * modulus * cosa;
+                                y -= amount * modulus * sina;
+                            }
+                        } else {
+                            modulus = 1.0 + space / modulus;
+                            x += amount * modulus * lx;
+                            y += amount * modulus * ly;
+                        }
+                    } else {
+                        let theta = crate::fast_atan::atan2(ly, lx) + std::f64::consts::TAU;
+                        let theta_diff = (theta + half_slice) % pie_slice;
+                        let r = amount * std::f64::consts::SQRT_2 * sin_vertex
+                            / crate::fast_sin::sin(std::f64::consts::PI - theta_diff - vertex);
+                        if modulus < r {
+                            let theta =
+                                crate::fast_atan::atan2(ly, lx) + spin + std::f64::consts::TAU;
+                            let sina = crate::fast_sin::sin(theta);
+                            let cosa = crate::fast_sin::cos(theta);
+                            lx = amount * modulus * cosa;
+                            ly = amount * modulus * sina;
+                            let theta_diff = (theta + half_slice) % pie_slice;
+                            let r = amount * std::f64::consts::SQRT_2 * sin_vertex
+                                / crate::fast_sin::sin(std::f64::consts::PI - theta_diff - vertex);
+                            modulus = crate::fast_sqrt::sqrt(lx * lx + ly * ly);
+                            if modulus < r {
+                                x += lx;
+                                y += ly;
+                            } else {
+                                let theta = crate::fast_atan::atan2(ly, lx) - spin
+                                    + corner_rotation
+                                    + std::f64::consts::TAU;
+                                let sina = crate::fast_sin::sin(theta);
+                                let cosa = crate::fast_sin::cos(theta);
+                                x += amount * modulus * cosa;
+                                y -= amount * modulus * sina;
+                            }
+                        } else {
+                            modulus = 1.0 + space / modulus;
+                            x += amount * modulus * lx;
+                            y += amount * modulus * ly;
+                        }
+                    }
+                }
+                VariationKind::EscapeFract(ef) => {
+                    self.hidden = false;
+                    let mut x0 = 0.0;
+                    let mut y0 = 0.0;
+                    let mut iter_count = 0i32;
+                    let mut clipped_out = false;
+                    let iterate = |start_x: f64, start_y: f64| -> i32 {
+                        let mut xs = 0.0;
+                        let mut ys = 0.0;
+                        let mut cx = start_x;
+                        let mut cy = start_y;
+                        let mut curr_iter = 0i32;
+                        loop {
+                            let below = curr_iter < ef.max_iter;
+                            curr_iter = curr_iter.wrapping_add(1);
+                            if !below || xs + ys >= 4.0 {
+                                break;
+                            }
+                            let x1 = cx;
+                            let y1 = cy;
+                            xs = x1 * x1;
+                            ys = y1 * y1;
+                            match ef.kind {
+                                crate::scene::EscapeFractKind::Julia {
+                                    power,
+                                    xseed,
+                                    yseed,
+                                } => match power {
+                                    2 => {
+                                        cy = 2.0 * x1 * y1 + yseed;
+                                        cx = xs - ys + xseed;
+                                    }
+                                    3 => {
+                                        let x2 = xs * x1 - 3.0 * x1 * ys + xseed;
+                                        cy = 3.0 * xs * y1 - ys * y1 + yseed;
+                                        cx = x2;
+                                    }
+                                    4 => {
+                                        let x2 = xs * xs + ys * ys - 6.0 * xs * ys + xseed;
+                                        cy = 4.0 * x1 * y1 * (xs - ys) + yseed;
+                                        cx = x2;
+                                    }
+                                    _ => {
+                                        let mut x2 =
+                                            x1 * (xs * xs - 10.0 * xs * ys + 5.0 * ys * ys);
+                                        let mut y2 =
+                                            y1 * (ys * ys - 10.0 * xs * ys + 5.0 * xs * xs);
+                                        for _ in 5..power {
+                                            let xa = x1 * x2 - y1 * y2;
+                                            let ya = x1 * y2 + x2 * y1;
+                                            x2 = xa;
+                                            y2 = ya;
+                                        }
+                                        cx = x2 + xseed;
+                                        cy = y2 + yseed;
+                                    }
+                                },
+                                crate::scene::EscapeFractKind::Dragon { xseed, yseed } => {
+                                    let x2 = (x1 - xs + ys) * xseed - (y1 - 2.0 * x1 * y1) * yseed;
+                                    cy = (x1 - xs + ys) * yseed + (y1 - 2.0 * x1 * y1) * xseed;
+                                    cx = x2;
+                                }
+                                crate::scene::EscapeFractKind::Pearls { xseed, yseed } => {
+                                    let denom = xs + ys;
+                                    let x2 = xseed * x1
+                                        - yseed * y1
+                                        - ((xseed * x1 + yseed * y1) / denom);
+                                    cy = xseed * y1
+                                        + yseed * x1
+                                        + ((xseed * y1 - yseed * x1) / denom);
+                                    cx = x2;
+                                }
+                            }
+                        }
+                        curr_iter
+                    };
+                    for i in 0..ef.max_clip_iter {
+                        if ef.color_only > 0 {
+                            x0 = ax;
+                            y0 = ay;
+                        } else {
+                            x0 = (ef.xmax - ef.xmin) * rng.next() + ef.xmin;
+                            y0 = (ef.ymax - ef.ymin) * rng.next() + ef.ymin;
+                        }
+                        iter_count = iterate(x0, y0);
+                        if (ef.clip_iter_max < 0
+                            && iter_count >= ef.max_iter.wrapping_add(ef.clip_iter_max))
+                            || (ef.clip_iter_min > 0 && iter_count <= ef.clip_iter_min)
+                        {
+                            if i == ef.max_clip_iter - 1 {
+                                self.hidden = true;
+                                clipped_out = true;
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    if !clipped_out {
+                        if ef.color_only <= 0 {
+                            x += ef.scale * amount * (x0 + ef.offsetx);
+                            y += ef.scale * amount * (y0 + ef.offsety);
+                        }
+                        let max_iter_f = f64::from(ef.max_iter);
+                        let z_from_iter = |ic: i32| {
+                            let ratio = f64::from(ic) / max_iter_f;
+                            let scaled = if ef.z_logscale == 1 {
+                                crate::java_log::log10(1.0 + ratio)
+                            } else {
+                                ratio
+                            };
+                            ef.scale * amount * (ef.scalez / 10.0 * scaled + ef.offsetz)
+                        };
+                        let base = z_from_iter(iter_count);
+                        let dz = if ef.z_fill > 1.0e-8 && rng.next() < ef.z_fill {
+                            let prev_z = z_from_iter(iter_count.wrapping_sub(1));
+                            (prev_z - base) * rng.next() + base
+                        } else {
+                            base
+                        };
+                        z += dz;
+                        if ef.direct_color != 0 {
+                            color += f64::from(iter_count) / max_iter_f;
+                            if color > 1.0 {
+                                color -= 1.0;
+                            }
+                            color = color.clamp(0.0, 1.0);
+                        }
+                    }
+                }
+                VariationKind::Hypertile3D2 {
+                    pa,
+                    cx,
+                    c2,
+                    c2x,
+                    s2x,
+                    s2y,
+                    s2z,
+                } => {
+                    let r2 = ax * ax + ay * ay + az * az;
+                    let x2cx = c2x * ax;
+                    let lx = ax * s2x - cx * (-r2 - 1.0);
+                    let ly = ay * s2y;
+                    let vr = amount / (c2 * r2 + x2cx + 1.0);
+                    let rint = ((rng.next() * f64::from(i32::MAX)) as i32).min(i32::MAX - 1);
+                    let a = f64::from(rint) * pa;
+                    let sina = crate::fast_sin::sin(a);
+                    let cosa = crate::fast_sin::cos(a);
+                    x += vr * (lx * cosa + ly * sina);
+                    y += vr * (ly * cosa - lx * sina);
+                    z += vr * (az * s2z);
+                }
+                VariationKind::Poincare3D {
+                    cx,
+                    cy,
+                    cz,
+                    c2,
+                    c2x,
+                    c2y,
+                    c2z,
+                    s2x,
+                    s2y,
+                    s2z,
+                } => {
+                    let r2 = ax * ax + ay * ay + az * az;
+                    let x2cx = c2x * ax;
+                    let y2cy = c2y * ay;
+                    let z2cz = c2z * az;
+                    let d = amount / (c2 * r2 - x2cx - y2cy - z2cz + 1.0);
+                    x += d * (ax * s2x + cx * (y2cy + z2cz - r2 - 1.0));
+                    y += d * (ay * s2y + cy * (x2cx + z2cz - r2 - 1.0));
+                    z += d * (az * s2z + cz * (y2cy + x2cx - r2 - 1.0));
+                }
+                VariationKind::Ovoid3D {
+                    x: ox,
+                    y: oy,
+                    z: oz,
+                } => {
+                    let t = ax * ax + ay * ay + az * az + 1.0e-300;
+                    let r = amount / t;
+                    x += ax * r * ox;
+                    y += ay * r * oy;
+                    z += az * r * oz;
+                }
+                VariationKind::Taurus { r, n, inv, sor } => {
+                    let sx = crate::fast_sin::sin(ax);
+                    let cx = crate::fast_sin::cos(ax);
+                    let sy = crate::fast_sin::sin(ay);
+                    let cy = crate::fast_sin::cos(ay);
+                    let ir = (inv * r) + ((1.0 - inv) * (r * crate::fast_sin::cos(n * ax)));
+                    x += amount * (cx * (ir + sy));
+                    y += amount * (sx * (ir + sy));
+                    z += amount * (sor * cy) + ((1.0 - sor) * ay);
+                }
+                VariationKind::BubbleT3D {
+                    number_of_stripes,
+                    ratio_of_stripes,
+                    angle_of_hole,
+                    exponent_z,
+                    symmetry_z,
+                    modus_blur,
+                    ang_hole_comp,
+                    ang_strip1,
+                    ang_strip2,
+                    inv_hole,
+                    s,
+                    c,
+                } => {
+                    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+                    let mut bx = ax;
+                    let mut by = ay;
+                    let mut bz;
+                    let rad = (bx * bx + by * by) / 4.0 + 1.0;
+
+                    let mut ang_xy = crate::fast_atan::atan2(bx, by);
+                    if ang_xy < 0.0 {
+                        ang_xy += TAU;
+                    }
+                    if number_of_stripes != 0 && ang_strip2 > 0.0 {
+                        while ang_xy > ang_strip2 {
+                            ang_xy -= ang_strip2;
+                        }
+                        if ang_xy > ang_strip1 {
+                            if modus_blur == 0 {
+                                bx = 0.0;
+                                by = 0.0;
+                            } else if ratio_of_stripes == 1.0 {
+                                let x_tmp = c * bx - s * by;
+                                let y_tmp = s * bx + c * by;
+                                bx = x_tmp;
+                                by = y_tmp;
+                            } else {
+                                let ang_rot = (ang_xy - ang_strip1) / (ang_strip2 - ang_strip1);
+                                let ang_rot = ang_xy - ang_rot * ang_strip1;
+                                let s_rot = crate::fast_sin::sin(ang_rot);
+                                let c_rot = crate::fast_sin::cos(ang_rot);
+                                let x_tmp = c_rot * bx - s_rot * by;
+                                let y_tmp = s_rot * bx + c_rot * by;
+                                bx = x_tmp;
+                                by = y_tmp;
+                            }
+                        }
+                    }
+
+                    bx /= rad;
+                    by /= rad;
+                    let mut ang_z;
+                    if bx != 0.0 || by != 0.0 {
+                        bz = 2.0 / pow_signed(rad, exponent_z) - 1.0;
+                        if exponent_z <= 2.0 {
+                            ang_z =
+                                PI - crate::fast_ejulia::acos(bz / (bx * bx + by * by + bz * bz));
+                        } else {
+                            let r2 = bx * bx + by * by;
+                            ang_z = PI - crate::fast_atan::atan2(r2 * r2, bz);
+                        }
+                    } else {
+                        bz = 0.0;
+                        ang_z = 0.0;
+                    }
+
+                    if symmetry_z == 0 {
+                        if !inv_hole {
+                            if ang_z > angle_of_hole {
+                                if modus_blur == 0 || exponent_z != 1.0 {
+                                    bx = 0.0;
+                                    by = 0.0;
+                                    bz = 0.0;
+                                } else {
+                                    let ang_tmp =
+                                        (PI - ang_z) / ang_hole_comp * angle_of_hole - FRAC_PI_2;
+                                    ang_z -= FRAC_PI_2;
+                                    let fac =
+                                        crate::fast_sin::cos(ang_tmp) / crate::fast_sin::cos(ang_z);
+                                    bx *= fac;
+                                    by *= fac;
+                                    bz *=
+                                        crate::fast_sin::sin(ang_tmp) / crate::fast_sin::sin(ang_z);
+                                }
+                            }
+                        } else if ang_z < angle_of_hole {
+                            if modus_blur == 0 || exponent_z != 1.0 {
+                                bx = 0.0;
+                                by = 0.0;
+                                bz = 0.0;
+                            } else {
+                                let ang_tmp =
+                                    PI - ang_z / ang_hole_comp * angle_of_hole - FRAC_PI_2;
+                                ang_z -= FRAC_PI_2;
+                                let fac =
+                                    crate::fast_sin::cos(ang_tmp) / crate::fast_sin::cos(ang_z);
+                                bx *= fac;
+                                by *= fac;
+                                bz *= crate::fast_sin::sin(ang_tmp) / crate::fast_sin::sin(ang_z);
+                            }
+                        }
+                    } else if ang_z > angle_of_hole || ang_z < (PI - angle_of_hole) {
+                        if modus_blur == 0 || exponent_z != 1.0 {
+                            bx = 0.0;
+                            by = 0.0;
+                            bz = 0.0;
+                        } else {
+                            let ang_tmp = if ang_z > angle_of_hole {
+                                (PI - ang_z) / ang_hole_comp * (PI - 2.0 * ang_hole_comp)
+                                    + ang_hole_comp
+                                    - FRAC_PI_2
+                            } else {
+                                FRAC_PI_2
+                                    - (ang_z / ang_hole_comp * (PI - 2.0 * ang_hole_comp)
+                                        + ang_hole_comp)
+                            };
+                            ang_z -= FRAC_PI_2;
+                            let fac = crate::fast_sin::cos(ang_tmp) / crate::fast_sin::cos(ang_z);
+                            bx *= fac;
+                            by *= fac;
+                            bz *= crate::fast_sin::sin(ang_tmp) / crate::fast_sin::sin(ang_z);
+                        }
+                    }
+
+                    x += amount * bx;
+                    y += amount * by;
+                    z += amount * bz;
+                }
+                VariationKind::BrownianJs {
+                    line_thickness,
+                    point_thickness,
+                    line_threshold,
+                    point_threshold,
+                    ..
+                } => {
+                    let canvas = slot_get_mut(&mut variation_state.brownian_js, var_index)
+                        .expect("validated brownian_js state");
+                    let [x1, y1, x2, y2] = canvas.next_line();
+                    let rnd = rng.next();
+                    let (ox, oy) = if rnd < line_threshold {
+                        let ydiff = y2 - y1;
+                        let xdiff = x2 - x1;
+                        let m = if xdiff == 0.0 { 10000.0 } else { ydiff / xdiff };
+                        let line_length = crate::fast_sqrt::sqrt(xdiff * xdiff + ydiff * ydiff);
+                        let d = rng.next() * line_length;
+                        let mut xoffset = d / crate::fast_sqrt::sqrt(1.0 + m * m);
+                        if x2 < x1 {
+                            xoffset = -xoffset;
+                        }
+                        let mut yoffset = (m * xoffset).abs();
+                        if y2 < y1 {
+                            yoffset = -yoffset;
+                        }
+                        if line_thickness != 0.0 {
+                            xoffset += (rng.next() - 0.5) * line_thickness;
+                            yoffset += (rng.next() - 0.5) * line_thickness;
+                        }
+                        (x1 + xoffset, y1 + yoffset)
+                    } else if rnd <= point_threshold {
+                        let (xoffset, yoffset) = if point_thickness != 0.0 {
+                            let roffset = rng.next() * point_thickness;
+                            let rangle = rng.next() * std::f64::consts::TAU;
+                            (
+                                roffset * crate::fast_sin::cos(rangle),
+                                roffset * crate::fast_sin::sin(rangle),
+                            )
+                        } else {
+                            (0.0, 0.0)
+                        };
+                        (x1 + xoffset, y1 + yoffset)
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    x += amount * ox;
+                    y += amount * oy;
+                }
+                VariationKind::ObjMeshWf { scale, offset }
+                | VariationKind::ObjMeshPrimitiveWf { scale, offset, .. } => {
+                    let mesh = slot_get(&variation_state.obj_meshes, var_index)
+                        .expect("validated obj_mesh state");
+                    if let Some([mx, my, mz]) = mesh.sample(rng, scale, offset) {
+                        x += amount * mx;
+                        y += amount * my;
+                        z += amount * mz;
+                    }
+                }
+                VariationKind::ParPlot2dWf {
+                    x_formula,
+                    y_formula,
+                    z_formula,
+                    umin,
+                    du,
+                    vmin,
+                    dv,
+                    params,
+                    direct_color,
+                    color_mode,
+                    solid,
+                } => {
+                    let (rand_u, rand_v) = if solid == 0 {
+                        (ax, ay)
+                    } else {
+                        (rng.next(), rng.next())
+                    };
+                    let u = umin + rand_u * du;
+                    let v = vmin + rand_v * dv;
+                    let px = t.plot_formulas[x_formula].eval(u, v, &params);
+                    let py = t.plot_formulas[y_formula].eval(u, v, &params);
+                    let pz = t.plot_formulas[z_formula].eval(u, v, &params);
+                    if direct_color > 0 {
+                        match color_mode {
+                            2 => color = (v - vmin) / dv,
+                            1 => color = (u - umin) / du,
+                            0 => {}
+                            _ => color = ((v - vmin) / dv * (u - umin)) / du,
+                        }
+                        color = color.clamp(0.0, 1.0);
+                    }
+                    x += amount * px;
+                    y += amount * py;
+                    z += amount * pz;
+                }
+                VariationKind::PolarPlot3dWf {
+                    formula,
+                    tmin,
+                    dt,
+                    umin,
+                    du,
+                    rmin,
+                    dr,
+                    cylindrical,
+                    params,
+                    direct_color,
+                    color_mode,
+                } => {
+                    if let Some(formula_idx) = formula {
+                        let rand_t = rng.next();
+                        let rand_u = rng.next();
+                        let t_val = tmin + rand_t * dt;
+                        let u_val = umin + rand_u * du;
+                        let r_val = t.plot_formulas[formula_idx].eval(t_val, u_val, &params);
+                        let (px, py, pz) = if cylindrical == 0 {
+                            let su = crate::fast_sin::sin(u_val);
+                            (
+                                r_val * su * crate::fast_sin::cos(t_val),
+                                r_val * su * crate::fast_sin::sin(t_val),
+                                r_val * crate::fast_sin::cos(u_val),
+                            )
+                        } else {
+                            (
+                                r_val * crate::fast_sin::cos(t_val),
+                                r_val * crate::fast_sin::sin(t_val),
+                                u_val,
+                            )
+                        };
+                        if direct_color > 0 {
+                            match color_mode {
+                                1 => color = (t_val - tmin) / dt,
+                                2 => color = (u_val - umin) / du,
+                                3 => color = (r_val - rmin) / dr,
+                                4 => color = ((t_val - tmin) / dt * (u_val - umin)) / du,
+                                _ => {}
+                            }
+                            color = color.clamp(0.0, 1.0);
+                        }
+                        x += amount * px;
+                        y += amount * py;
+                        z += amount * pz;
+                    }
+                }
+                VariationKind::YPlot3dWf {
+                    formula,
+                    xmin,
+                    dx,
+                    ymin,
+                    dy,
+                    zmin,
+                    dz,
+                    params,
+                    direct_color,
+                    color_mode,
+                } => {
+                    if let Some(formula_idx) = formula {
+                        let rand_u = rng.next();
+                        let rand_v = rng.next();
+                        let px = xmin + rand_u * dx;
+                        let pz = zmin + rand_v * dz;
+                        let py = t.plot_formulas[formula_idx].eval(px, pz, &params);
+                        if direct_color > 0 {
+                            match color_mode {
+                                1 => color = (px - xmin) / dx,
+                                2 => color = (py - ymin) / dy,
+                                0 => {}
+                                4 => color = ((px - xmin) / dx * (pz - zmin)) / dz,
+                                _ => color = (pz - zmin) / dz,
+                            }
+                            color = color.clamp(0.0, 1.0);
+                        }
+                        x += amount * px;
+                        y += amount * py;
+                        z += amount * pz;
+                    }
+                }
+                VariationKind::Waves2B(w) => {
+                    let (dx, dy) = waves2b_delta(w, ax, ay);
+                    x += amount * dx;
+                    y += amount * dy;
+                }
+                VariationKind::Waves23D { freq, scale } => {
+                    let avgxy = (ax + ay) / 2.0;
+                    x += amount * (ax + scale * crate::fast_sin::sin(ay * freq));
+                    y += amount * (ay + scale * crate::fast_sin::sin(ax * freq));
+                    z += amount * (az + scale * crate::fast_sin::sin(avgxy * freq));
+                }
+                VariationKind::Waves3Wf(w) => {
+                    let tx = if w.use_cos_x {
+                        crate::fast_sin::cos(ay * w.freqx)
+                    } else {
+                        crate::fast_sin::sin(ay * w.freqx)
+                    };
+                    x += amount * (ax + w.damping_x * w.scalex * tx * tx) * w.damping_x;
+                    let ty = if w.use_cos_y {
+                        crate::fast_sin::cos(ax * w.freqy)
+                    } else {
+                        crate::fast_sin::sin(ax * w.freqy)
+                    };
+                    y += amount * (ay + w.damping_y * w.scaley * ty * ty) * w.damping_y;
+                }
+                VariationKind::Spherical3DWf {
+                    invert,
+                    exponent,
+                    regular_form,
+                } => {
+                    let r2 = ax * ax + ay * ay + az * az + 1.0e-300;
+                    let r = if regular_form {
+                        amount / r2
+                    } else {
+                        amount / crate::formula::fast_math_pow(r2, exponent / 2.0)
+                    };
+                    if !invert {
+                        x += ax * r;
+                        y += ay * r;
+                        z += az * r;
+                    } else {
+                        x -= ax * r;
+                        y -= ay * r;
+                        z -= az * r;
+                    }
+                }
+                VariationKind::ZTranslate => {
+                    z += amount;
+                }
+                VariationKind::SubFlameWf {
+                    plan,
+                    scale,
+                    cosa,
+                    sina,
+                    offset,
+                    colorscale_z,
+                    direct_color,
+                } => {
+                    let sub = slot_get_mut(&mut variation_state.subflames, var_index)
+                        .expect("initialized subflame_wf state");
+                    sub.step(
+                        &t.subflames[plan],
+                        scale,
+                        cosa,
+                        sina,
+                        offset,
+                        colorscale_z,
+                        rng,
+                        cancelled,
+                    );
+                    if let Some(err) = sub
+                        .variations
+                        .iter()
+                        .chain(&sub.final_variations)
+                        .find_map(|st| st.abort_error)
+                    {
+                        variation_state.abort_error = Some(err);
+                        return;
+                    }
+                    x += sub.q.x;
+                    y += sub.q.y;
+                    z += sub.q.z;
+                    if !sub.q.hidden {
+                        self.hidden = false;
+                        if direct_color {
+                            color = sub.q.color;
+                        }
+                    } else {
+                        self.hidden = true;
+                    }
+                }
+            }
+            if preserve_z && variation.kind.has_conditional_z() {
+                z += amount * az;
+            }
+        }
+        for (index, v) in t.variations.iter().enumerate() {
+            match v.kind {
+                VariationKind::Flatten => z = 0.0,
+                VariationKind::PrePostCirclize {
+                    sides,
+                    rotation,
+                    reverse,
+                } => {
+                    [x, y] = Self::circlize([x, y], sides, rotation, v.amount, reverse);
+                }
+                VariationKind::PrePostMobius {
+                    coeffs: [ar, ai, br, bi, cr, ci, dr, di],
+                } if v.amount != 0.0 => {
+                    let ur = ar * x - ai * y + br;
+                    let ui = ar * y + ai * x + bi;
+                    let vr = cr * x - ci * y + dr;
+                    let vi = cr * y + ci * x + di;
+                    let denom = vr * vr + vi * vi;
+                    if denom != 0.0 {
+                        let scale = v.amount / denom;
+                        [x, y] = [scale * (ur * vr + ui * vi), scale * (ui * vr - ur * vi)];
+                    }
+                }
+                VariationKind::PostSmartCrop(sc) => {
+                    let (xi, yi, zi) = if sc.static_mode == 2 {
+                        (x, y, z)
+                    } else {
+                        (ax, ay, az)
+                    };
+                    let ang = crate::fast_atan::atan2(yi, xi);
+                    let rad = crate::fast_sqrt::sqrt(xi * xi + yi * yi);
+                    if sc.radial {
+                        let edge = sc.edge * (rng.next() - 0.5);
+                        let mut xang = ang / std::f64::consts::TAU + 1.0 + edge;
+                        xang = (xang - f64::from(xang as i32)) * std::f64::consts::TAU;
+                        if xi.is_finite()
+                            && yi.is_finite()
+                            && (!ang.is_finite() || !edge.is_finite() || !xang.is_finite())
+                        {
+                            variation_state.abort_error =
+                                Some("post_smartcrop produced non-finite crop geometry");
+                            return;
+                        }
+                        if (xang > sc.workpower) == sc.mode {
+                            if sc.cropmode == 2 {
+                                let prev = *slot_get(&variation_state.smart_crop_previous, index)
+                                    .expect("initialized post_smartcrop state");
+                                if sc.static_mode == 2 || sc.static_mode == -1 {
+                                    [x, y, z, color] = prev;
+                                } else {
+                                    x += prev[0];
+                                    y += prev[1];
+                                    z += prev[2];
+                                    color = prev[3];
+                                }
+                            } else {
+                                let a = if ((rng.next() * 2.0) as i32) > 0 {
+                                    sc.workpower
+                                        + (rng.next() * sc.scatter + sc.offset + edge)
+                                            * std::f64::consts::PI
+                                } else {
+                                    -(rng.next() * sc.scatter + sc.offset + edge)
+                                        * std::f64::consts::PI
+                                };
+                                let s = crate::fast_sin::sin(a);
+                                let c = crate::fast_sin::cos(a);
+                                if sc.static_mode == 2 || sc.static_mode == -1 {
+                                    x = v.amount * rad * c;
+                                    y = v.amount * rad * s;
+                                    z = v.amount * zi;
+                                } else {
+                                    x += v.amount * rad * c;
+                                    y += v.amount * rad * s;
+                                    z += v.amount * zi;
+                                }
+                            }
+                        }
+                    } else {
+                        let coeff = if sc.distortion == 0.0 {
+                            1.0
+                        } else {
+                            let mut xang = (ang + std::f64::consts::PI) / sc.alpha;
+                            xang -= f64::from(xang as i32);
+                            if xang >= 0.5 {
+                                xang = 1.0 - xang;
+                            }
+                            let mut c_val = 1.0 / crate::fast_sin::cos(xang * sc.alpha);
+                            if sc.roundstr != 0.0 {
+                                let wwidth = (if sc.roundwidth != 1.0 {
+                                    crate::fast_pow::exp(
+                                        crate::java_log::log(xang * 2.0) * sc.roundwidth,
+                                    )
+                                } else {
+                                    xang * 2.0
+                                }) * sc.roundcoeff;
+                                c_val = ((1.0 - wwidth) * c_val + wwidth).abs();
+                            }
+                            if sc.distortion != 1.0 {
+                                c_val = crate::fast_pow::exp(
+                                    crate::java_log::log(c_val) * sc.distortion,
+                                );
+                            }
+                            c_val
+                        };
+                        let xr = coeff
+                            * if sc.edge != 0.0 {
+                                sc.workradius + sc.edge * (rng.next() - 0.5)
+                            } else {
+                                sc.workradius
+                            };
+                        if xi.is_finite()
+                            && yi.is_finite()
+                            && (!ang.is_finite() || !coeff.is_finite() || !xr.is_finite())
+                        {
+                            variation_state.abort_error =
+                                Some("post_smartcrop produced non-finite crop geometry");
+                            return;
+                        }
+                        if (rad > xr) == sc.mode {
+                            if sc.cropmode == 2 {
+                                let prev = *slot_get(&variation_state.smart_crop_previous, index)
+                                    .expect("initialized post_smartcrop state");
+                                if sc.static_mode == 2 || sc.static_mode == -1 {
+                                    [x, y, z, color] = prev;
+                                } else {
+                                    x += prev[0];
+                                    y += prev[1];
+                                    z += prev[2];
+                                    color = prev[3];
+                                }
+                            } else {
+                                let rdc = if sc.cropmode > 0 { 1.0 } else { 0.0 } * xr
+                                    + coeff * (rng.next() * sc.scatter + sc.offset);
+                                let s = crate::fast_sin::sin(ang);
+                                let c = crate::fast_sin::cos(ang);
+                                if sc.static_mode == 2 || sc.static_mode == -1 {
+                                    x = v.amount * rdc * c;
+                                    y = v.amount * rdc * s;
+                                    z = v.amount * zi;
+                                } else {
+                                    x += v.amount * rdc * c;
+                                    y += v.amount * rdc * s;
+                                    z += v.amount * zi;
+                                }
+                            }
+                        } else {
+                            let prev =
+                                slot_get_mut(&mut variation_state.smart_crop_previous, index)
+                                    .expect("initialized post_smartcrop state");
+                            prev[0] = v.amount * xi;
+                            prev[1] = v.amount * yi;
+                            prev[2] = v.amount * zi;
+                            if sc.cropmode == 2 {
+                                prev[3] = color;
+                            }
+                            if sc.static_mode > 0 {
+                                x = prev[0];
+                                y = prev[1];
+                                z = prev[2];
+                            } else {
+                                x += prev[0];
+                                y += prev[1];
+                                z += prev[2];
+                            }
+                        }
+                    }
+                }
+                VariationKind::PostInflateZ => {
+                    let angle = crate::fast_atan::atan2(y, x);
+                    z += v.amount * (crate::fast_sin::sin(angle) - y * 2.0);
+                }
+                VariationKind::PostRBlur {
+                    s2,
+                    offset,
+                    center_x,
+                    center_y,
+                } => {
+                    let dx = x - center_x;
+                    let dy = y - center_y;
+                    let mut r = crate::fast_sqrt::sqrt(dx * dx + dy * dy) - offset;
+                    if r < 0.0 {
+                        r = 0.0;
+                    }
+                    r *= s2;
+                    x = v.amount * (x + (rng.next() - 0.5) * r);
+                    y = v.amount * (y + (rng.next() - 0.5) * r);
+                }
+                VariationKind::PostCurl { c1, c2 } => {
+                    let (tx, ty) = (x, y);
+                    let c1p = c1 * v.amount;
+                    let c2p = c2 * v.amount;
+                    let c22p = 2.0 * c2p;
+                    let re = 1.0 + c1p * tx + c2p * (tx * tx - ty * ty);
+                    let im = c1p * ty + c22p * tx * ty;
+                    let r = re * re + im * im + 1.0e-300;
+                    x = (tx * re + ty * im) / r;
+                    y = (ty * re - tx * im) / r;
+                }
+                VariationKind::PostLogTile2 {
+                    spreadx,
+                    spready,
+                    spreadz,
+                } => {
+                    let sx = if rng.next() < 0.5 { spreadx } else { -spreadx };
+                    let sy = if rng.next() < 0.5 { spready } else { -spready };
+                    let sz = if rng.next() < 0.5 { spreadz } else { -spreadz };
+                    let fast_round = |val: f64| ((val + 0.5).floor() as i64) as f64;
+                    x = v.amount * (x + sx * fast_round(crate::java_log::log(rng.next())));
+                    y = v.amount * (y + sy * fast_round(crate::java_log::log(rng.next())));
+                    z = v.amount * (z + sz * fast_round(crate::java_log::log(rng.next())));
+                }
+                VariationKind::PostCurl3D { cx, cy, cz } => {
+                    let tx = x;
+                    let ty = y;
+                    let tz = z;
+                    let r2 = tx * tx + ty * ty + tz * tz;
+                    let c2 = cx * cx + cy * cy + cz * cz;
+                    let r = v.amount
+                        / (r2 * c2 + (2.0 * cx) * tx - (2.0 * cy) * ty + (2.0 * cz) * tz + 1.0);
+                    x += r * (tx + cx * r2);
+                    y += r * (ty - cy * r2);
+                    z += r * (tz + cz * r2);
+                }
+                VariationKind::PostWaves2B(w) => {
+                    let (tx, ty, tz) = (x, y, z);
+                    let (dx, dy) = waves2b_delta(w, tx, ty);
+                    x += v.amount * dx;
+                    y += v.amount * dy;
+                    if preserve_z {
+                        z += v.amount * tz;
+                    }
+                }
+                VariationKind::PostWaves23D { freq, scale } => {
+                    let (tx, ty, tz) = (x, y, z);
+                    let avgxy = (tx + ty) / 2.0;
+                    x += v.amount * (tx + scale * crate::fast_sin::sin(ty * freq));
+                    y += v.amount * (ty + scale * crate::fast_sin::sin(tx * freq));
+                    z += v.amount * (tz + scale * crate::fast_sin::sin(avgxy * freq));
+                }
+                VariationKind::PostWaves2 { sx, sy, fx, fy } => {
+                    let (tx, ty, tz) = (x, y, z);
+                    x += v.amount * (tx + sx * crate::fast_sin::sin(ty * fx));
+                    y += v.amount * (ty + sy * crate::fast_sin::sin(tx * fy));
+                    if preserve_z {
+                        z += v.amount * tz;
+                    }
+                }
+                VariationKind::PostMobius {
+                    coeffs: [ar, ai, br, bi, cr, ci, dr, di],
+                } => {
+                    let (tx, ty, tz) = (x, y, z);
+                    let ur = ar * tx - ai * ty + br;
+                    let ui = ar * ty + ai * tx + bi;
+                    let vr = cr * tx - ci * ty + dr;
+                    let vi = cr * ty + ci * tx + di;
+                    let denominator = vr * vr + vi * vi;
+                    if denominator != 0.0 {
+                        let scale = v.amount / denominator;
+                        x += scale * (ur * vr + ui * vi);
+                        y += scale * (ui * vr - ur * vi);
+                        if preserve_z {
+                            z += v.amount * tz;
+                        }
+                    }
+                }
+                VariationKind::PostLinear3D => {
+                    let (tx, ty, tz) = (x, y, z);
+                    x += v.amount * tx;
+                    y += v.amount * ty;
+                    z += v.amount * tz;
+                }
+                VariationKind::PostBlob3D { low, high, waves } => {
+                    use crate::fast_sin::{cos, sin};
+                    let (tx, ty) = (x, y);
+                    let angle = crate::fast_atan::atan2(tx, ty);
+                    let wave_sin = sin(waves * angle);
+                    let radius = crate::fast_sqrt::sqrt(tx * tx + ty * ty)
+                        * (low + (high - low) * (0.5 + 0.5 * wave_sin));
+                    x += v.amount * (sin(angle) * radius);
+                    y += v.amount * (cos(angle) * radius);
+                    z += v.amount * (wave_sin * radius);
+                }
+                VariationKind::PostHypertile3D2 {
+                    pa,
+                    cx,
+                    c2,
+                    c2x,
+                    s2x,
+                    s2y,
+                    s2z,
+                } => {
+                    let (tx, ty, tz) = (x, y, z);
+                    let r2 = tx * tx + ty * ty + tz * tz;
+                    let x2cx = c2x * tx;
+                    let lx = tx * s2x - cx * (-r2 - 1.0);
+                    let ly = ty * s2y;
+                    let vr = v.amount / (c2 * r2 + x2cx + 1.0);
+                    let rint = ((rng.next() * f64::from(i32::MAX)) as i32).min(i32::MAX - 1);
+                    let a = f64::from(rint) * pa;
+                    let sina = crate::fast_sin::sin(a);
+                    let cosa = crate::fast_sin::cos(a);
+                    x += vr * (lx * cosa + ly * sina);
+                    y += vr * (ly * cosa - lx * sina);
+                    z += vr * (tz * s2z);
+                }
+                VariationKind::PostSplits {
+                    x: split_x,
+                    y: split_y,
+                    lshear,
+                    rshear,
+                    ushear,
+                    dshear,
+                } => {
+                    let (tx, ty, tz) = (x, y, z);
+                    if tx >= 0.0 {
+                        x += v.amount * (tx + split_x);
+                        y += v.amount * rshear;
+                    } else {
+                        x += v.amount * (tx - split_x);
+                        y -= v.amount * lshear;
+                    }
+                    if ty >= 0.0 {
+                        y += v.amount * (ty + split_y);
+                        x += v.amount * ushear;
+                    } else {
+                        y += v.amount * (ty - split_y);
+                        x -= v.amount * dshear;
+                    }
+                    if preserve_z {
+                        z += v.amount * tz;
+                    }
+                }
+                VariationKind::PostBWRands(bw) => {
+                    let (tx, ty, tz) = (x, y, z);
+                    let [dx, dy] = bwrands_step(&bw, tx, ty, v.amount, rng);
+                    x += dx;
+                    y += dy;
+                    if preserve_z {
+                        z += v.amount * tz;
+                    }
+                }
+                VariationKind::PostVoron {
+                    k,
+                    step,
+                    num,
+                    xseed,
+                    yseed,
+                } => {
+                    let (tx, ty, tz) = (x, y, z);
+                    let [dx, dy] = voron_step(k, step, num, xseed, yseed, tx, ty, v.amount);
+                    x += dx;
+                    y += dy;
+                    if preserve_z {
+                        z += v.amount * tz;
+                    }
+                }
+                VariationKind::PostNoopPreWave3DWf => {}
+                VariationKind::PostZScaleWf { ztranslate } => {
+                    z = v.amount * z + ztranslate;
+                }
+                VariationKind::PostMobiusN(m) => {
+                    let (tx, ty, tz) = (x, y, z);
+                    let [dx, dy] = mobius_n_step(&m, tx, ty, v.amount, rng);
+                    x += dx;
+                    y += dy;
+                    if preserve_z {
+                        z += v.amount * tz;
+                    }
+                }
+                VariationKind::NativePostCurl3D { cx, cy, cz } => {
+                    let c_x = v.amount * cx;
+                    let c_y = v.amount * cy;
+                    let c_z = v.amount * cz;
+                    let c2x = 2.0 * c_x;
+                    let c2y = 2.0 * c_y;
+                    let c2z = 2.0 * c_z;
+                    let c_2 = c_x * c_x + c_y * c_y + c_z * c_z;
+                    let r2 = x * x + y * y + z * z;
+                    let r = 1.0 / (r2 * c_2 + c2x * x - c2y * y + c2z * z + 1.0);
+                    x = r * (x + c_x * r2);
+                    y = r * (y + c_y * r2);
+                    z = r * (z + c_z * r2);
+                }
+                VariationKind::PostPointSymmetry {
+                    centre: [cx, cy],
+                    order,
+                    colorshift,
+                } => {
+                    let order = order.max(1);
+                    let dx = (x - cx) * v.amount;
+                    let dy = (y - cy) * v.amount;
+                    let idx = ((rng.next() * order as f64) as usize).min(order - 1);
+                    let [s, c] = slot_get(&variation_state.post_point_symmetry, index)
+                        .map(|table| table[idx])
+                        .unwrap_or([0.0, 1.0]);
+                    x = cx + dx * c + dy * s;
+                    y = cy + dy * c - dx * s;
+                    color = (color + idx as f64 * colorshift) % 1.0;
+                }
+                VariationKind::PostSpherical => {
+                    let scale = v.amount / (x * x + y * y + 1.0e-300);
+                    x *= scale;
+                    y *= scale;
+                }
+                VariationKind::PostCircleCrop {
+                    center: [cx, cy],
+                    radius,
+                    scatter,
+                    hide,
+                } => {
+                    x -= cx;
+                    y -= cy;
+                    let escaped = crate::fast_sqrt::sqrt(x * x + y * y) > radius;
+                    let scattered = radius + rng.next() * 0.5 * scatter;
+                    self.hidden = escaped && hide;
+                    [x, y] = if self.hidden {
+                        [0.0, 0.0]
+                    } else if escaped {
+                        let angle = crate::fast_atan::atan2(y, x);
+                        [
+                            v.amount * scattered * crate::fast_sin::cos(angle) + cx,
+                            v.amount * scattered * crate::fast_sin::sin(angle) + cy,
+                        ]
+                    } else {
+                        [v.amount * x + cx, v.amount * y + cy]
+                    };
+                }
+                VariationKind::PostPointCrop {
+                    offset: [ox, oy, oz],
+                    width: [wx, wy, wz],
+                    hide,
+                    restore,
+                } => {
+                    let within = |d: f64, w: f64| d <= w && d >= -w;
+                    let hit = if wx + wy + wz != 0.0 {
+                        within(x - ox, wx) || within(y - oy, wy) || (z != 0.0 && within(z - oz, wz))
+                    } else {
+                        x == ox && y == oy && z == oz
+                    };
+                    if hide {
+                        self.hidden = hit;
+                    }
+                    if hit {
+                        if restore {
+                            let prev = slot_get(&variation_state.point_crop_previous, index)
+                                .expect("initialized post_point_crop state");
+                            [x, y, z, color] = *prev;
+                        }
+                    } else {
+                        if restore {
+                            let prev =
+                                slot_get_mut(&mut variation_state.point_crop_previous, index)
+                                    .expect("initialized post_point_crop state");
+                            *prev = [x, y, z, color];
+                        }
+                        if preserve_z {
+                            z += v.amount * az;
+                        }
+                    }
+                }
+                VariationKind::PostMirror {
+                    axis,
+                    shift,
+                    scale: [sx, sy],
+                    color_shift,
+                } if v.amount.abs() > 1e-8 => {
+                    if axis[0] && rng.next() < 0.5 {
+                        x = sx * (-x - shift[0]);
+                        y *= sy;
+                        color = (color + color_shift[0]) % 1.0;
+                    }
+                    if axis[1] && rng.next() < 0.5 {
+                        x *= sx;
+                        y = sy * (-y - shift[1]);
+                        color = (color + color_shift[1]) % 1.0;
+                    }
+                    if axis[2] && rng.next() < 0.5 {
+                        z = -z - shift[2];
+                        color = (color + color_shift[2]) % 1.0;
+                    }
+                }
+                _ => {}
+            }
+            if let VariationKind::Crop {
+                post: true,
+                bounds,
+                scatter,
+                zero,
+            } = v.kind
+            {
+                let (xy, hidden) = crop([x, y], bounds, scatter, zero, v.amount, rng);
+                [x, y] = xy;
+                self.hidden = hidden;
+            }
+        }
+        [self.x, self.y, self.z] = variation_state.post.apply([x, y, z], t.post.each_ref());
+        self.color = color_weight.map_or(color, |factor| color * factor);
+        if let Some((field, value)) = affine_weight {
+            if field.jitter.abs() > 1e-8 {
+                let scale = field.jitter * 0.1;
+                self.x += field.at([self.x, self.y, self.z]) * scale;
+                self.y += field.at([self.y, self.x, self.z]) * scale;
+                self.z += field.at([self.z, self.x, self.y]) * scale;
+            }
+            if field.color.abs() > 1e-8 {
+                self.color *= 1.0 + value * (field.color * 0.1);
+            }
+        }
+        // The current scene parser only admits default material and speed.
+        self.material *= 0.5;
+        for (dst, &[m1, m2]) in self.color_mods.iter_mut().zip(&t.color_mods) {
+            *dst = *dst * m1 + m2;
+        }
+        if t.diffuse_color {
+            self.palette_color = Some(self.color);
+        }
+    }
+}

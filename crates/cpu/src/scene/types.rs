@@ -1,0 +1,1491 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+pub struct Scene {
+    pub width: usize,
+    pub height: usize,
+    pub ppu: f64,
+    pub zoom: f64,
+    pub roll_degrees: f64,
+    pub(crate) bank_degrees: f64,
+    pub(crate) preserve_z: bool,
+    pub(crate) point_symmetry: Option<([f64; 2], usize)>,
+    pub(crate) shutter: Vec<MotionPacket>,
+    pub pitch_degrees: f64,
+    pub yaw_degrees: f64,
+    pub perspective: f64,
+    pub(crate) camera_position: [f64; 3],
+    pub(crate) dof: Option<CameraDof>,
+    pub(crate) antialias: crate::Antialias,
+    pub center: [f64; 2],
+    pub brightness: f64,
+    pub(crate) balance: [f64; 3],
+    pub(crate) white_level: f64,
+    pub bg_transparency: bool,
+    pub background: [u8; 3],
+    pub(crate) background_image_path: Option<String>,
+    pub(crate) background_image: Option<crate::BackdropImage>,
+    pub(crate) gradient: Option<Gradient>,
+    pub foreground_opacity: f64,
+    pub contrast: f64,
+    pub vibrancy: f64,
+    pub saturation: f64,
+    pub low_density_brightness: f64,
+    pub gamma: f64,
+    pub threshold: f64,
+    pub filter_radius: f64,
+    pub(crate) primary_kernel: crate::filter::PrimaryKernel,
+    pub(crate) adaptive_filter: Option<AdaptiveFilter>,
+    pub oversample: usize,
+    pub(crate) solid_supported: bool,
+    pub layers: Vec<Layer>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct MotionPacket {
+    pub(crate) yaw_bank: [f64; 2],
+    pub(crate) weight_scale: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum CameraDofShape {
+    Bubble,
+    Rect {
+        width: f64,
+    },
+    Cloverleaf,
+    SineBlur {
+        power: f64,
+    },
+    NBlur {
+        edges: i32,
+        stripes: i32,
+        ratio_stripes: f64,
+        hole: f64,
+        circle: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum CameraDofFocus {
+    Legacy {
+        cam_z: f64,
+    },
+    New {
+        center: [f64; 3],
+        area: f64,
+        exponent: f64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CameraDof {
+    pub(crate) amount_10: f64,
+    pub(crate) scale: f64,
+    pub(crate) rotate: f64,
+    pub(crate) fade_random: bool,
+    pub(crate) focus: CameraDofFocus,
+    pub(crate) shape: CameraDofShape,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AdaptiveFilter {
+    pub(crate) sharpness: f64,
+    pub(crate) low_density: f64,
+}
+
+pub(crate) struct Gradient {
+    pub(crate) corners: [[u8; 3]; 4],
+    pub(crate) center: Option<[u8; 3]>,
+}
+
+pub struct Layer {
+    pub(crate) weight: f64,
+    pub(crate) density: f64,
+    pub(crate) smooth_gradient: bool,
+    pub(crate) fallback_gradient_map: Option<FallbackGradientMap>,
+    pub transforms: Vec<Transform>,
+    pub(crate) final_transforms: Vec<Transform>,
+    pub(crate) background_transforms: Vec<BackgroundTransform>,
+    pub(crate) max_subflame_fanout: usize,
+    pub palette: [[u8; 3]; 256],
+}
+pub(crate) struct FallbackGradientMap {
+    pub(crate) offset: [f64; 2],
+    pub(crate) scale: [f64; 2],
+    pub(crate) local_add: f64,
+    pub(crate) local_scale: f64,
+}
+
+pub(crate) struct BackgroundTransform {
+    pub(crate) weight: f64,
+    pub(crate) affine: [f64; 6],
+    pub(crate) pigment: BackgroundPigment,
+    pub(crate) pre_waves: Option<(f64, Waves22)>,
+    pub(crate) cellular_amount: Option<(f64, i32, f64)>,
+}
+
+pub(crate) enum BackgroundPigment {
+    Swirl(i32),
+    Spacefold { sin: f64, cos: f64, zoom: f64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Affine3D {
+    pub(crate) translate: [f64; 3],
+    pub(crate) scale: [f64; 3],
+    pub(crate) sin: [f64; 3],
+    pub(crate) cos: [f64; 3],
+    pub(crate) scaled_shear: Option<[f64; 6]>,
+}
+
+const AFFINE3D_PARAMS: [(&str, f64); 15] = [
+    ("affine3D_translateX", 0.0),
+    ("affine3D_translateY", 0.0),
+    ("affine3D_translateZ", 0.0),
+    ("affine3D_scaleX", 1.0),
+    ("affine3D_scaleY", 1.0),
+    ("affine3D_scaleZ", 1.0),
+    ("affine3D_rotateX", 0.0),
+    ("affine3D_rotateY", 0.0),
+    ("affine3D_rotateZ", 0.0),
+    ("affine3D_shearXY", 0.0),
+    ("affine3D_shearXZ", 0.0),
+    ("affine3D_shearYX", 0.0),
+    ("affine3D_shearYZ", 0.0),
+    ("affine3D_shearZX", 0.0),
+    ("affine3D_shearZY", 0.0),
+];
+
+fn read_affine3d<'a, 'i>(n: impl AttrLookup<'i>) -> Result<Affine3D, String> {
+    let mut params = [0.0; 15];
+    for (param, (name, default)) in params.iter_mut().zip(AFFINE3D_PARAMS) {
+        *param = number(n, name, default)?;
+    }
+    let [tx, ty, tz, sx, sy, sz, rx, ry, rz, xy, xz, yx, yz, zx, zy] = params;
+    let radians = [rx, ry, rz].map(|degrees| degrees * std::f64::consts::PI / 180.0);
+    Ok(Affine3D {
+        translate: [tx, ty, tz],
+        scale: [sx, sy, sz],
+        sin: radians.map(crate::fast_sin::sin),
+        cos: radians.map(crate::fast_sin::cos),
+        scaled_shear: [xy, xz, yx, yz, zx, zy]
+            .iter()
+            .any(|value| value.abs() > 1e-8)
+            .then_some([xy * sy, xz * sz, yx * sx, yz * sz, zx * sx, zy * sy]),
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Waves22 {
+    pub(crate) scales: [f64; 2],
+    pub(crate) frequencies: [f64; 2],
+    pub(crate) shift: [bool; 2],
+    pub(crate) powers: [i32; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Waves2B {
+    pub(crate) freqx: f64,
+    pub(crate) freqy: f64,
+    pub(crate) pwx: f64,
+    pub(crate) pwy: f64,
+    pub(crate) six: f64,
+    pub(crate) scaleinfx: f64,
+    pub(crate) siy: f64,
+    pub(crate) scaleinfy: f64,
+    pub(crate) unity: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Waves3Wf {
+    pub(crate) scalex: f64,
+    pub(crate) scaley: f64,
+    pub(crate) freqx: f64,
+    pub(crate) freqy: f64,
+    pub(crate) use_cos_x: bool,
+    pub(crate) use_cos_y: bool,
+    pub(crate) damping_x: f64,
+    pub(crate) damping_y: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DcCarpet3D {
+    pub(crate) h: f64,
+    pub(crate) color_a: f64,
+    pub(crate) color_b: f64,
+    pub(crate) color_c: f64,
+    pub(crate) color_d: f64,
+    pub(crate) color_e: f64,
+    pub(crate) color_f: f64,
+    pub(crate) stretch_x: f64,
+    pub(crate) stretch_y: f64,
+    pub(crate) scale_x: f64,
+    pub(crate) scale_y: f64,
+    pub(crate) scale_z: f64,
+    pub(crate) offset_z: f64,
+    pub(crate) reset_z: f64,
+    pub(crate) sides: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mobiq {
+    pub(crate) a: [f64; 4],
+    pub(crate) b: [f64; 4],
+    pub(crate) c: [f64; 4],
+    pub(crate) d: [f64; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mobius3DWithInverse {
+    pub(crate) mobius: [[f64; 4]; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MobiusN {
+    pub(crate) re: [f64; 4],
+    pub(crate) im: [f64; 4],
+    pub(crate) power: f64,
+    pub(crate) dist: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TruchetAE {
+    pub(crate) seed: i32,
+    pub(crate) layout: i32,
+    pub(crate) style: i32,
+    pub(crate) step: f64,
+    pub(crate) width: f64,
+    pub(crate) sinang: f64,
+    pub(crate) cosang: f64,
+    pub(crate) k: [[[f64; 2]; 2]; 4],
+}
+
+pub(crate) fn quat_add(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]]
+}
+
+pub(crate) fn quat_sub(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3]]
+}
+
+pub(crate) fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
+    ]
+}
+
+pub(crate) fn quat_div1(lhs: [f64; 4], rhs: [f64; 4]) -> [f64; 4] {
+    let norm = crate::fast_sqrt::sqrt(
+        rhs[0] * rhs[0] + rhs[1] * rhs[1] + rhs[2] * rhs[2] + rhs[3] * rhs[3],
+    );
+    let normsq = norm * norm;
+    let recip = [
+        rhs[0] / normsq,
+        -rhs[1] / normsq,
+        -rhs[2] / normsq,
+        -rhs[3] / normsq,
+    ];
+    quat_mul(recip, lhs)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BWRands {
+    pub(crate) cellsize: f64,
+    pub(crate) inner_twist: f64,
+    pub(crate) outer_twist: f64,
+    pub(crate) seed: i32,
+    pub(crate) rrot: f64,
+    pub(crate) rmin: f64,
+    pub(crate) loonie_chance: f64,
+    pub(crate) petals_chance: f64,
+    pub(crate) g2: f64,
+    pub(crate) r2: f64,
+    pub(crate) rfactor: f64,
+    pub(crate) petx: i32,
+    pub(crate) pety: i32,
+}
+
+const WAVES22_PARAMS: &[&str] = &[
+    "waves22_scalex",
+    "waves22_scaley",
+    "waves22_freqx",
+    "waves22_freqy",
+    "waves22_modex",
+    "waves22_modey",
+    "waves22_powerx",
+    "waves22_powery",
+];
+
+fn read_waves22<'i>(n: impl AttrLookup<'i>) -> Result<Waves22, String> {
+    let param = |name, default| number(n, name, default);
+    Ok(Waves22 {
+        scales: [
+            param("waves22_scalex", 0.05)?,
+            param("waves22_scaley", 0.05)?,
+        ],
+        frequencies: [param("waves22_freqx", 7.0)?, param("waves22_freqy", 13.0)?],
+        shift: [
+            param("waves22_modex", 0.0)? >= 1.0,
+            param("waves22_modey", 0.0)? >= 1.0,
+        ],
+        powers: [
+            param("waves22_powerx", 2.0)? as i32,
+            param("waves22_powery", 2.0)? as i32,
+        ],
+    })
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum DrawMode {
+    Normal,
+    Hidden,
+    Stochastic(f64),
+}
+
+pub(crate) struct SubFlamePlan {
+    pub(crate) preserve_z: bool,
+    pub(crate) transforms: Vec<Transform>,
+    pub(crate) final_transforms: Vec<Transform>,
+}
+
+pub struct Transform {
+    pub(crate) draw_mode: DrawMode,
+    pub(crate) diffuse_color: bool,
+    pub weight: f64,
+    pub(crate) chaos: Option<Vec<f64>>,
+    pub color: f64,
+    pub symmetry: f64,
+    pub affine: [f64; 6],
+    pub(crate) affine_yz_zx: [[f64; 6]; 2],
+    pub(crate) post: [[f64; 6]; 3],
+    pub variations: Vec<Variation>,
+    pub(crate) affine_weight: Option<AffineWeight>,
+    pub(crate) simplex_amount: Option<SimplexAmount>,
+    pub(crate) cellular_color: Option<CellularColor>,
+    pub(crate) cubic_color: Option<CubicColor>,
+    pub(crate) attractor: Option<crate::strange_attractor::Attractor>,
+    pub(crate) plot_formulas: Vec<crate::formula::CompiledFormula>,
+    pub(crate) color_mods: [[f64; 2]; 4],
+    pub(crate) subflames: Vec<SubFlamePlan>,
+}
+pub(crate) struct AffineWeight {
+    pub(crate) sample: fn([f64; 3], i32, f64) -> f64,
+    pub(crate) seed: i32,
+    pub(crate) frequency: f64,
+    pub(crate) amount: f64,
+    pub(crate) color: f64,
+    pub(crate) jitter: f64,
+    pub(crate) eclipse_shift: f64,
+}
+
+impl AffineWeight {
+    pub(crate) fn at(&self, point: [f64; 3]) -> f64 {
+        (self.sample)(point, self.seed, self.frequency)
+    }
+}
+
+pub(crate) struct CellularColor {
+    pub(crate) scale: f64,
+    pub(crate) seed: i32,
+    pub(crate) frequency: f64,
+    pub(crate) manhattan: bool,
+}
+
+pub(crate) struct CubicColor {
+    pub(crate) scale: f64,
+    pub(crate) seed: i32,
+    pub(crate) frequency: f64,
+    pub(crate) gain: f64,
+    pub(crate) lacunarity: f64,
+    pub(crate) octaves: i32,
+}
+
+pub(crate) struct SimplexAmount {
+    pub intensity: f64,
+    pub seed: i32,
+    pub frequency: f64,
+    pub gain: f64,
+    pub lacunarity: f64,
+    pub octaves: i32,
+}
+
+pub struct Variation {
+    pub amount: f64,
+    pub kind: VariationKind,
+}
+
+#[derive(Clone, Copy)]
+pub enum EscapeFractKind {
+    Julia { power: i32, xseed: f64, yseed: f64 },
+    Dragon { xseed: f64, yseed: f64 },
+    Pearls { xseed: f64, yseed: f64 },
+}
+
+#[derive(Clone, Copy)]
+pub struct EscapeFract {
+    pub kind: EscapeFractKind,
+    pub max_iter: i32,
+    pub xmin: f64,
+    pub xmax: f64,
+    pub ymin: f64,
+    pub ymax: f64,
+    pub direct_color: i32,
+    pub scalez: f64,
+    pub clip_iter_min: i32,
+    pub clip_iter_max: i32,
+    pub max_clip_iter: i32,
+    pub scale: f64,
+    pub offsetx: f64,
+    pub offsety: f64,
+    pub offsetz: f64,
+    pub z_fill: f64,
+    pub z_logscale: i32,
+    pub color_only: i32,
+}
+
+#[derive(Clone, Copy)]
+pub struct PostSmartCrop {
+    pub(crate) mode: bool,
+    pub(crate) radial: bool,
+    pub(crate) workradius: f64,
+    pub(crate) workpower: f64,
+    pub(crate) alpha: f64,
+    pub(crate) roundcoeff: f64,
+    pub(crate) roundstr: f64,
+    pub(crate) roundwidth: f64,
+    pub(crate) distortion: f64,
+    pub(crate) edge: f64,
+    pub(crate) scatter: f64,
+    pub(crate) offset: f64,
+    pub(crate) cropmode: i32,
+    pub(crate) static_mode: i32,
+}
+
+#[derive(Clone, Copy)]
+pub enum VariationKind {
+    StrangeAttractor,
+    ZeroDcPerlin,
+    Linear3D,
+    Affine3D(Affine3D),
+    Spherical3D,
+    Spherical,
+    Cylinder,
+    NBlur {
+        edges: i32,
+        stripes: i32,
+        ratio_stripes: f64,
+        hole: f64,
+        circle: bool,
+        linear: bool,
+        equal: bool,
+        exact_calc: bool,
+        highlight: f64,
+    },
+    RadialBlur {
+        angle: f64,
+    },
+    Curl {
+        c1: f64,
+        c2: f64,
+    },
+    GaussianBlur,
+    Splits {
+        x: f64,
+        y: f64,
+        lshear: f64,
+        rshear: f64,
+        ushear: f64,
+        dshear: f64,
+    },
+    Waves,
+    Bubble,
+    LazySusan {
+        space: f64,
+        twist: f64,
+        spin: f64,
+        center: [f64; 2],
+    },
+    BWraps7 {
+        cell: f64,
+        space: f64,
+        gain: f64,
+        twist: [f64; 2],
+    },
+    Spiral,
+    Pdj {
+        a: f64,
+        b: f64,
+        c: f64,
+        d: f64,
+    },
+    Disc,
+    Hemisphere,
+    Swirl,
+    Rectangles {
+        x: f64,
+        y: f64,
+    },
+    Curl3D {
+        cx: f64,
+        cy: f64,
+        cz: f64,
+    },
+    Heart,
+    Horseshoe,
+    Cross,
+    Bipolar {
+        shift: f64,
+    },
+    EJulia {
+        power: i32,
+    },
+    Acosh,
+    Acoth,
+    SqrtAtanh,
+    MobiusDragon {
+        divisor: [f64; 2],
+        spread: [f64; 3],
+        offset: [f64; 2],
+        log_spread: f64,
+        line_enable: bool,
+        line_weight: f64,
+        mag_color: bool,
+        mag_color_scale: f64,
+        iterations: u8,
+    },
+    Xerf,
+    Glynnia,
+    Waves22(Waves22),
+    Waves2B(Waves2B),
+    Waves23D {
+        freq: f64,
+        scale: f64,
+    },
+    Waves3([f64; 6]),
+    Waves3Wf(Waves3Wf),
+    Spherical3DWf {
+        invert: bool,
+        exponent: f64,
+        regular_form: bool,
+    },
+    ZTranslate,
+    PreBlur3D,
+    PreWaves22(Waves22),
+    Waves2Radial {
+        scales: [f64; 2],
+        frequencies: [f64; 2],
+        inner: f64,
+        outer: f64,
+    },
+    WaveBlur {
+        count: i32,
+        phase: f64,
+        amplitude_z: f64,
+        damping_z: f64,
+        direct_color: bool,
+        color_scale: f64,
+        color_offset: f64,
+    },
+    DcCarpet {
+        origin: f64,
+    },
+    DcCylinder2 {
+        offset: f64,
+        angle: f64,
+        scale: f64,
+        x: f64,
+        y: f64,
+        blur: f64,
+    },
+    Waves2 {
+        sx: f64,
+        sy: f64,
+        fx: f64,
+        fy: f64,
+    },
+    Square,
+    Mobius {
+        coeffs: [f64; 8],
+    },
+    PlusRecip {
+        re: f64,
+        im: f64,
+    },
+    PrePostCirclize {
+        sides: f64,
+        rotation: f64,
+        reverse: bool,
+    },
+    Modulus {
+        limits: [f64; 2],
+    },
+    PrePostMobius {
+        coeffs: [f64; 8],
+    },
+    W {
+        angle: f64,
+        hypergon: [f64; 3],
+        star: [f64; 3],
+        lituus: [f64; 2],
+        supershape: [f64; 5],
+    },
+    Hole2 {
+        a: f64,
+        b: f64,
+        c: f64,
+        d: f64,
+        inside: bool,
+        shape: u8,
+    },
+    PreSpherical,
+    PreZScale,
+    PreZTranslate,
+    ZCone,
+    ZScale,
+    BTransform {
+        rotate: f64,
+        power: i32,
+        r#move: f64,
+        split: f64,
+    },
+    Loonie,
+    Eyefish,
+    Rays,
+    BSwirl {
+        r#in: f64,
+        out: f64,
+    },
+    SphericalN {
+        power: f64,
+        dist: f64,
+    },
+    Whorl {
+        inside: f64,
+        outside: f64,
+    },
+    Shredlin {
+        xdistance: f64,
+        xwidth: f64,
+        ydistance: f64,
+        ywidth: f64,
+    },
+    EMotion {
+        r#move: f64,
+        rotate: f64,
+    },
+    Butterfly,
+    Julia3DZ {
+        power: i32,
+    },
+    PostRBlur {
+        s2: f64,
+        offset: f64,
+        center_x: f64,
+        center_y: f64,
+    },
+    PostCurl {
+        c1: f64,
+        c2: f64,
+    },
+    PreCircleCrop {
+        radius: f64,
+        x: f64,
+        y: f64,
+        c_a: f64,
+        zero: i32,
+    },
+    JuliaN2 {
+        power: i32,
+        abs_n: i32,
+        c_n: f64,
+        a: f64,
+        b: f64,
+        c: f64,
+        d: f64,
+        e: f64,
+        f: f64,
+    },
+    PostLogTile2 {
+        spreadx: f64,
+        spready: f64,
+        spreadz: f64,
+    },
+    CPow {
+        r: f64,
+        i: f64,
+        power: f64,
+    },
+    Log,
+    Polar2,
+    Flux {
+        spread: f64,
+    },
+    Flatten,
+    Inversion {
+        shape_id: u8,
+        scale: f64,
+        rotation: f64,
+        shape: [f64; 6],
+        pnorm_shape: f64,
+    },
+    PostSmartCrop(PostSmartCrop),
+    PostPointCrop {
+        offset: [f64; 3],
+        width: [f64; 3],
+        hide: bool,
+        restore: bool,
+    },
+    PostCircleCrop {
+        center: [f64; 2],
+        radius: f64,
+        scatter: f64,
+        hide: bool,
+    },
+    PostMirror {
+        axis: [bool; 3],
+        shift: [f64; 3],
+        scale: [f64; 2],
+        color_shift: [f64; 3],
+    },
+    PostSpherical,
+    PostInflateZ,
+    PostCurl3D {
+        cx: f64,
+        cy: f64,
+        cz: f64,
+    },
+    NativePostCurl3D {
+        cx: f64,
+        cy: f64,
+        cz: f64,
+    },
+    PostWaves2B(Waves2B),
+    PostWaves23D {
+        freq: f64,
+        scale: f64,
+    },
+    PostWaves2 {
+        sx: f64,
+        sy: f64,
+        fx: f64,
+        fy: f64,
+    },
+    PostMobius {
+        coeffs: [f64; 8],
+    },
+    PostLinear3D,
+    PostBlob3D {
+        low: f64,
+        high: f64,
+        waves: f64,
+    },
+    PostHypertile3D2 {
+        pa: f64,
+        cx: f64,
+        c2: f64,
+        c2x: f64,
+        s2x: f64,
+        s2y: f64,
+        s2z: f64,
+    },
+    PostSplits {
+        x: f64,
+        y: f64,
+        lshear: f64,
+        rshear: f64,
+        ushear: f64,
+        dshear: f64,
+    },
+    PostPointSymmetry {
+        centre: [f64; 2],
+        order: usize,
+        colorshift: f64,
+    },
+    PreAuger {
+        freq: f64,
+        weight: f64,
+        sym: f64,
+        scale: f64,
+    },
+    Blob3D {
+        low: f64,
+        high: f64,
+        waves: f64,
+    },
+    Extrude {
+        root_face: f64,
+    },
+    FlowerDb {
+        petals: f64,
+        petal_split: f64,
+        petal_spread: f64,
+        stem_thickness: f64,
+        stem_length: f64,
+        petal_fold_strength: f64,
+        petal_fold_radius: f64,
+    },
+    GlynnSim2 {
+        radius: f64,
+        thickness: f64,
+        contrast: f64,
+        phi10: f64,
+        gamma: f64,
+        delta: f64,
+        abs_pow: f64,
+    },
+    LazyJess {
+        n: i32,
+        spin: f64,
+        space: f64,
+        vertex: f64,
+        sin_vertex: f64,
+        pie_slice: f64,
+        half_slice: f64,
+        corner_rotation: f64,
+    },
+    EscapeFract(EscapeFract),
+    Hypertile3D2 {
+        pa: f64,
+        cx: f64,
+        c2: f64,
+        c2x: f64,
+        s2x: f64,
+        s2y: f64,
+        s2z: f64,
+    },
+    Poincare3D {
+        cx: f64,
+        cy: f64,
+        cz: f64,
+        c2: f64,
+        c2x: f64,
+        c2y: f64,
+        c2z: f64,
+        s2x: f64,
+        s2y: f64,
+        s2z: f64,
+    },
+    Ovoid3D {
+        x: f64,
+        y: f64,
+        z: f64,
+    },
+    Taurus {
+        r: f64,
+        n: f64,
+        inv: f64,
+        sor: f64,
+    },
+    BubbleT3D {
+        number_of_stripes: i32,
+        ratio_of_stripes: f64,
+        angle_of_hole: f64,
+        exponent_z: f64,
+        symmetry_z: i32,
+        modus_blur: i32,
+        ang_hole_comp: f64,
+        ang_strip1: f64,
+        ang_strip2: f64,
+        inv_hole: bool,
+        s: f64,
+        c: f64,
+    },
+    BrownianJs {
+        level: i32,
+        variation: f64,
+        seed: i32,
+        line_thickness: f64,
+        point_thickness: f64,
+        line_threshold: f64,
+        point_threshold: f64,
+    },
+    ObjMeshWf {
+        scale: [f64; 3],
+        offset: [f64; 3],
+    },
+    ObjMeshPrimitiveWf {
+        primitive: i32,
+        scale: [f64; 3],
+        offset: [f64; 3],
+        subdiv_level: i32,
+        subdiv_smooth_passes: i32,
+        subdiv_smooth_lambda: f64,
+        subdiv_smooth_mu: f64,
+    },
+    ParPlot2dWf {
+        x_formula: usize,
+        y_formula: usize,
+        z_formula: usize,
+        umin: f64,
+        du: f64,
+        vmin: f64,
+        dv: f64,
+        params: [f64; 6],
+        direct_color: i32,
+        color_mode: i32,
+        solid: i32,
+    },
+    PolarPlot3dWf {
+        formula: Option<usize>,
+        tmin: f64,
+        dt: f64,
+        umin: f64,
+        du: f64,
+        rmin: f64,
+        dr: f64,
+        cylindrical: i32,
+        params: [f64; 6],
+        direct_color: i32,
+        color_mode: i32,
+    },
+    YPlot3dWf {
+        formula: Option<usize>,
+        xmin: f64,
+        dx: f64,
+        ymin: f64,
+        dy: f64,
+        zmin: f64,
+        dz: f64,
+        params: [f64; 6],
+        direct_color: i32,
+        color_mode: i32,
+    },
+    SubFlameWf {
+        plan: usize,
+        scale: f64,
+        cosa: f64,
+        sina: f64,
+        offset: [f64; 3],
+        colorscale_z: f64,
+        direct_color: bool,
+    },
+    Linear,
+    Crackle {
+        cellsize: f64,
+        power: f64,
+        distort: f64,
+        scale: f64,
+        z: f64,
+    },
+    BWRands(BWRands),
+    PostBWRands(BWRands),
+    JuliaScope {
+        power: i32,
+        abs_power: i32,
+        c_power: f64,
+    },
+    Voron {
+        k: f64,
+        step: f64,
+        num: i32,
+        xseed: i32,
+        yseed: i32,
+    },
+    PostVoron {
+        k: f64,
+        step: f64,
+        num: i32,
+        xseed: i32,
+        yseed: i32,
+    },
+    DcCube {
+        colors: [f64; 6],
+        scale: [f64; 3],
+    },
+    Split {
+        xsize: f64,
+        ysize: f64,
+    },
+    Hypertile3D1 {
+        pa: f64,
+        r: f64,
+        c2: f64,
+        s2z: f64,
+    },
+    Bubble2 {
+        x: f64,
+        y: f64,
+        z: f64,
+    },
+    PreWave3DWf {
+        axis: u8,
+        wavelen: f64,
+        phase: f64,
+        damping: f64,
+        centre: [f64; 3],
+    },
+    PostNoopPreWave3DWf,
+    CurlSp {
+        power: f64,
+        power_inv: f64,
+        c1: f64,
+        c2: f64,
+        c2_x2: f64,
+        sx: f64,
+        sy: f64,
+        dc_adjust: f64,
+    },
+    ZScaleWf {
+        ztranslate: f64,
+    },
+    PostZScaleWf {
+        ztranslate: f64,
+    },
+    DcCarpet3D(DcCarpet3D),
+    Mobiq(Mobiq),
+    Mobius3DWithInverse(Mobius3DWithInverse),
+    MobiusN(MobiusN),
+    PostMobiusN(MobiusN),
+    Square3D,
+    TruchetAE(TruchetAE),
+    ECollide {
+        num: i32,
+        a: f64,
+    },
+    Wedge {
+        angle: f64,
+        hole: f64,
+        count: i32,
+        swirl: f64,
+    },
+    Epispiral {
+        n: f64,
+        thickness: f64,
+        holes: f64,
+    },
+    Separation {
+        x: f64,
+        xinside: f64,
+        y: f64,
+        yinside: f64,
+    },
+    Fan2 {
+        x: f64,
+        y: f64,
+    },
+    Diamond,
+    Popcorn,
+    Blur,
+    Blur3D,
+    PreBlur,
+    PreCurl {
+        c1: f64,
+        c2: f64,
+    },
+    Scry,
+    Scry2 {
+        sides: i32,
+        star: f64,
+        circle: f64,
+    },
+    Line {
+        delta: f64,
+        phi: f64,
+    },
+    Crop {
+        post: bool,
+        bounds: [f64; 4],
+        scatter: f64,
+        zero: bool,
+    },
+    JuliaN {
+        power: i32,
+        dist: f64,
+    },
+    Julia3D {
+        power: i32,
+    },
+    Foci,
+    CSin {
+        stretch: f64,
+    },
+    Eclipse {
+        shift: f64,
+    },
+    Elliptic {
+        mirror: bool,
+    },
+}
+
+impl VariationKind {
+    fn is_ordinary(self) -> bool {
+        !matches!(
+            self,
+            Self::PrePostCirclize { .. }
+                | Self::PrePostMobius { .. }
+                | Self::PreWaves22(_)
+                | Self::PreBlur
+                | Self::PreBlur3D
+                | Self::PreWave3DWf { .. }
+                | Self::PreCurl { .. }
+                | Self::PreSpherical
+                | Self::PreZScale
+                | Self::PreZTranslate
+                | Self::PreCircleCrop { .. }
+                | Self::PreAuger { .. }
+                | Self::Crop { .. }
+                | Self::Flatten
+                | Self::PostSmartCrop(_)
+                | Self::PostRBlur { .. }
+                | Self::PostCurl { .. }
+                | Self::PostLogTile2 { .. }
+                | Self::PostPointCrop { .. }
+                | Self::PostCircleCrop { .. }
+                | Self::PostMirror { .. }
+                | Self::PostInflateZ
+                | Self::PostCurl3D { .. }
+                | Self::NativePostCurl3D { .. }
+                | Self::PostWaves2B(_)
+                | Self::PostWaves23D { .. }
+                | Self::PostWaves2 { .. }
+                | Self::PostMobius { .. }
+                | Self::PostLinear3D
+                | Self::PostBlob3D { .. }
+                | Self::PostHypertile3D2 { .. }
+                | Self::PostSplits { .. }
+                | Self::PostBWRands(_)
+                | Self::PostVoron { .. }
+                | Self::PostNoopPreWave3DWf
+                | Self::PostZScaleWf { .. }
+                | Self::PostMobiusN(_)
+                | Self::PostSpherical
+                | Self::PostPointSymmetry { .. }
+        )
+    }
+
+    pub(crate) fn has_conditional_z(self) -> bool {
+        match self {
+            Self::Spherical
+            | Self::Linear
+            | Self::JuliaScope { .. }
+            | Self::Voron { .. }
+            | Self::Split { .. }
+            | Self::MobiusN(_)
+            | Self::TruchetAE(_)
+            | Self::ECollide { .. }
+            | Self::Wedge { .. }
+            | Self::BTransform { .. }
+            | Self::Loonie
+            | Self::Eyefish
+            | Self::Rays
+            | Self::SphericalN { .. }
+            | Self::Whorl { .. }
+            | Self::Shredlin { .. }
+            | Self::EMotion { .. }
+            | Self::Butterfly
+            | Self::CPow { .. }
+            | Self::Log
+            | Self::Polar2
+            | Self::Flux { .. }
+            | Self::Cylinder
+            | Self::NBlur { .. }
+            | Self::Scry
+            | Self::Scry2 { .. }
+            | Self::RadialBlur { .. }
+            | Self::Curl { .. }
+            | Self::GaussianBlur
+            | Self::Splits { .. }
+            | Self::Waves
+            | Self::Spiral
+            | Self::Pdj { .. }
+            | Self::Disc
+            | Self::Swirl
+            | Self::Rectangles { .. }
+            | Self::Heart
+            | Self::Horseshoe
+            | Self::Cross
+            | Self::Bipolar { .. }
+            | Self::EJulia { .. }
+            | Self::Acosh
+            | Self::Acoth
+            | Self::SqrtAtanh
+            | Self::DcCarpet { .. }
+            | Self::Waves2Radial { .. }
+            | Self::BWraps7 { .. }
+            | Self::Waves22(_)
+            | Self::Waves2B(_)
+            | Self::Waves3(_)
+            | Self::Waves3Wf(_)
+            | Self::Waves2 { .. }
+            | Self::Square
+            | Self::PlusRecip { .. }
+            | Self::Hole2 { .. }
+            | Self::W { .. }
+            | Self::Separation { .. }
+            | Self::Fan2 { .. }
+            | Self::Diamond
+            | Self::Popcorn
+            | Self::Blur
+            | Self::CSin { .. }
+            | Self::Eclipse { .. }
+            | Self::Elliptic { .. }
+            | Self::Inversion { .. }
+            | Self::Modulus { .. }
+            | Self::LazySusan { .. }
+            | Self::JuliaN { .. }
+            | Self::GlynnSim2 { .. }
+            | Self::LazyJess { .. }
+            | Self::BrownianJs { .. } => true,
+            Self::Linear3D
+            | Self::Affine3D(_)
+            | Self::StrangeAttractor
+            | Self::ZeroDcPerlin
+            | Self::DcCylinder2 { .. }
+            | Self::Xerf
+            | Self::Glynnia
+            | Self::Mobius { .. }
+            | Self::Flatten
+            | Self::PrePostCirclize { .. }
+            | Self::PrePostMobius { .. }
+            | Self::PostSmartCrop(_)
+            | Self::PostPointCrop { .. }
+            | Self::PostCircleCrop { .. }
+            | Self::PostMirror { .. }
+            | Self::PostInflateZ
+            | Self::PostCurl3D { .. }
+            | Self::NativePostCurl3D { .. }
+            | Self::PostWaves2B(_)
+            | Self::PostWaves23D { .. }
+            | Self::PostWaves2 { .. }
+            | Self::PostMobius { .. }
+            | Self::PostLinear3D
+            | Self::PostBlob3D { .. }
+            | Self::PostHypertile3D2 { .. }
+            | Self::PostSplits { .. }
+            | Self::PostBWRands(_)
+            | Self::PostVoron { .. }
+            | Self::PostNoopPreWave3DWf
+            | Self::PostZScaleWf { .. }
+            | Self::PostMobiusN(_)
+            | Self::PostSpherical
+            | Self::PostPointSymmetry { .. }
+            | Self::Blob3D { .. }
+            | Self::Extrude { .. }
+            | Self::FlowerDb { .. }
+            | Self::EscapeFract(_)
+            | Self::Hypertile3D2 { .. }
+            | Self::Poincare3D { .. }
+            | Self::Ovoid3D { .. }
+            | Self::Taurus { .. }
+            | Self::BubbleT3D { .. }
+            | Self::ObjMeshWf { .. }
+            | Self::ObjMeshPrimitiveWf { .. }
+            | Self::ParPlot2dWf { .. }
+            | Self::PolarPlot3dWf { .. }
+            | Self::YPlot3dWf { .. }
+            | Self::SubFlameWf { .. }
+            | Self::Crackle { .. }
+            | Self::BWRands(_)
+            | Self::DcCube { .. }
+            | Self::Hypertile3D1 { .. }
+            | Self::Bubble2 { .. }
+            | Self::PreWave3DWf { .. }
+            | Self::CurlSp { .. }
+            | Self::ZScaleWf { .. }
+            | Self::DcCarpet3D(_)
+            | Self::Mobiq(_)
+            | Self::Mobius3DWithInverse(_)
+            | Self::Square3D
+            | Self::MobiusDragon { .. }
+            | Self::Spherical3D
+            | Self::Bubble
+            | Self::Hemisphere
+            | Self::Curl3D { .. }
+            | Self::Crop { .. }
+            | Self::WaveBlur { .. }
+            | Self::PreWaves22(_)
+            | Self::PreBlur
+            | Self::PreBlur3D
+            | Self::PreCurl { .. }
+            | Self::PreSpherical
+            | Self::PreZScale
+            | Self::PreZTranslate
+            | Self::ZCone
+            | Self::ZScale
+            | Self::BSwirl { .. }
+            | Self::Julia3DZ { .. }
+            | Self::PostRBlur { .. }
+            | Self::PostCurl { .. }
+            | Self::PreCircleCrop { .. }
+            | Self::JuliaN2 { .. }
+            | Self::PostLogTile2 { .. }
+            | Self::PreAuger { .. }
+            | Self::Waves23D { .. }
+            | Self::Spherical3DWf { .. }
+            | Self::ZTranslate
+            | Self::Line { .. }
+            | Self::Blur3D
+            | Self::Julia3D { .. }
+            | Self::Epispiral { .. }
+            | Self::Foci => false,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Linear3D => "linear3D",
+            Self::Linear => "linear",
+            Self::Crackle { .. } => "crackle",
+            Self::BWRands(_) | Self::PostBWRands(_) => "bwrands",
+            Self::JuliaScope { .. } => "juliascope",
+            Self::Voron { .. } | Self::PostVoron { .. } => "voron",
+            Self::DcCube { .. } => "dc_cube",
+            Self::Split { .. } => "split",
+            Self::Hypertile3D1 { .. } => "hypertile3D1",
+            Self::Bubble2 { .. } => "bubble2",
+            Self::PreWave3DWf { .. } | Self::PostNoopPreWave3DWf => "pre_wave3D_wf",
+            Self::CurlSp { .. } => "curl_sp",
+            Self::ZScaleWf { .. } | Self::PostZScaleWf { .. } => "post_zscale_wf",
+            Self::DcCarpet3D(_) => "dc_carpet3D",
+            Self::Mobiq(_) => "mobiq",
+            Self::Mobius3DWithInverse(_) => "mobius3D_with_inverse",
+            Self::MobiusN(_) | Self::PostMobiusN(_) => "mobiusN",
+            Self::Square3D => "square3D",
+            Self::TruchetAE(_) => "truchet_ae",
+            Self::ECollide { .. } => "eCollide",
+            Self::Wedge { .. } => "wedge",
+            Self::Epispiral { .. } => "epispiral",
+            Self::Affine3D(_) => "affine3D",
+            Self::Spherical3D => "spherical3D",
+            Self::Spherical => "spherical",
+            Self::Cylinder => "cylinder",
+            Self::NBlur { .. } => "nBlur",
+            Self::RadialBlur { .. } => "radial_blur",
+            Self::Curl { .. } => "curl",
+            Self::GaussianBlur => "gaussian_blur",
+            Self::Splits { .. } => "splits",
+            Self::Waves => "waves",
+            Self::BWraps7 { .. } => "bwraps7",
+            Self::StrangeAttractor => "sattractor3D",
+            Self::ZeroDcPerlin => "dc_perlin",
+            Self::LazySusan { .. } => "lazysusan",
+            Self::Bubble => "bubble",
+            Self::Spiral => "spiral",
+            Self::Pdj { .. } => "pdj",
+            Self::Disc => "disc",
+            Self::Hemisphere => "hemisphere",
+            Self::Swirl => "swirl",
+            Self::Rectangles { .. } => "rectangles",
+            Self::Curl3D { .. } => "curl3D",
+            Self::Heart => "heart",
+            Self::Horseshoe => "horseshoe",
+            Self::Cross => "cross",
+            Self::Bipolar { .. } => "bipolar",
+            Self::EJulia { .. } => "eJulia",
+            Self::Acosh => "acosh",
+            Self::Acoth => "acoth",
+            Self::SqrtAtanh => "sqrt_atanh",
+            Self::MobiusDragon { .. } => "mobius_dragon_3D",
+            Self::Xerf => "xerf",
+            Self::Glynnia => "glynnia",
+            Self::WaveBlur { .. } => "waveblur_wf",
+            Self::DcCarpet { .. } => "dc_carpet",
+            Self::DcCylinder2 { .. } => "dc_cylinder2",
+            Self::Waves2Radial { .. } => "waves2_radial",
+            Self::Waves22(_) | Self::PreWaves22(_) => "waves22",
+            Self::Waves3(_) => "waves3",
+            Self::Waves2 { .. } => "waves2",
+            Self::Square => "square",
+            Self::Mobius { .. } => "mobius",
+            Self::Flatten => "flatten",
+            Self::Hole2 { .. } => "hole2",
+            Self::W { .. } => "w",
+            Self::PreSpherical => "pre_spherical",
+            Self::PreZScale => "pre_zscale",
+            Self::PreZTranslate => "pre_ztranslate",
+            Self::ZCone => "zcone",
+            Self::ZScale => "zscale",
+            Self::BTransform { .. } => "bTransform",
+            Self::Loonie => "loonie",
+            Self::Eyefish => "eyefish",
+            Self::Rays => "rays",
+            Self::BSwirl { .. } => "bSwirl",
+            Self::SphericalN { .. } => "sphericalN",
+            Self::Whorl { .. } => "whorl",
+            Self::Shredlin { .. } => "shredlin",
+            Self::EMotion { .. } => "eMotion",
+            Self::Butterfly => "butterfly",
+            Self::Julia3DZ { .. } => "julia3Dz",
+            Self::PostRBlur { .. } => "post_rblur",
+            Self::PostCurl { .. } => "post_curl",
+            Self::PreCircleCrop { .. } => "pre_circlecrop",
+            Self::JuliaN2 { .. } => "julian2",
+            Self::PostLogTile2 { .. } => "post_log_tile2",
+            Self::CPow { .. } => "cpow",
+            Self::Log => "log",
+            Self::Polar2 => "polar2",
+            Self::Flux { .. } => "flux",
+            Self::PlusRecip { .. } => "plusrecip",
+            Self::PrePostCirclize { .. } => "prepost_circlize",
+            Self::Modulus { .. } => "modulus",
+            Self::PrePostMobius { .. } => "prepost_mobius",
+            Self::Inversion { .. } => "inversion",
+            Self::PostSmartCrop(_) => "post_smartcrop",
+            Self::PostPointCrop { .. } => "post_point_crop",
+            Self::PostCircleCrop { .. } => "post_circlecrop",
+            Self::PostMirror { .. } => "post_mirror_wf",
+            Self::PostSpherical => "post_spherical",
+            Self::PostInflateZ => "inflateZ_1",
+            Self::PostCurl3D { .. } => "curl3D",
+            Self::NativePostCurl3D { .. } => "post_curl3D",
+            Self::Waves2B(_) | Self::PostWaves2B(_) => "waves2b",
+            Self::Waves23D { .. } | Self::PostWaves23D { .. } => "waves2_3D",
+            Self::PostWaves2 { .. } => "waves2",
+            Self::PostMobius { .. } => "mobius",
+            Self::PostLinear3D => "linear3D",
+            Self::PostBlob3D { .. } => "blob3D",
+            Self::PostHypertile3D2 { .. } => "hypertile3D2",
+            Self::PostSplits { .. } => "splits",
+            Self::Waves3Wf(_) => "waves3_wf",
+            Self::Spherical3DWf { .. } => "spherical3D_wf",
+            Self::ZTranslate => "ztranslate",
+            Self::PreBlur3D => "pre_blur3D",
+            Self::PostPointSymmetry { .. } => "post_point_symmetry_wf",
+            Self::PreAuger { .. } => "auger",
+            Self::Blob3D { .. } => "blob3D",
+            Self::Extrude { .. } => "extrude",
+            Self::FlowerDb { .. } => "flower_db",
+            Self::GlynnSim2 { .. } => "glynnSim2",
+            Self::LazyJess { .. } => "lazyjess",
+            Self::EscapeFract(f) => match f.kind {
+                EscapeFractKind::Julia { .. } => "fract_julia_wf",
+                EscapeFractKind::Dragon { .. } => "fract_dragon_wf",
+                EscapeFractKind::Pearls { .. } => "fract_pearls_wf",
+            },
+            Self::Hypertile3D2 { .. } => "hypertile3D2",
+            Self::Poincare3D { .. } => "poincare3D",
+            Self::Ovoid3D { .. } => "ovoid3d",
+            Self::Taurus { .. } => "taurus",
+            Self::BubbleT3D { .. } => "bubbleT3D",
+            Self::BrownianJs { .. } => "brownian_js",
+            Self::ObjMeshWf { .. } => "obj_mesh_wf",
+            Self::ObjMeshPrimitiveWf { .. } => "obj_mesh_primitive_wf",
+            Self::ParPlot2dWf { .. } => "parplot2d_wf",
+            Self::PolarPlot3dWf { .. } => "polarplot3d_wf",
+            Self::YPlot3dWf { .. } => "yplot3d_wf",
+            Self::SubFlameWf { .. } => "subflame_wf",
+            Self::Separation { .. } => "separation",
+            Self::Fan2 { .. } => "fan2",
+            Self::Diamond => "diamond",
+            Self::Popcorn => "popcorn",
+            Self::Blur => "blur",
+            Self::Blur3D => "blur3D",
+            Self::PreBlur => "pre_blur",
+            Self::PreCurl { .. } => "pre_curl",
+            Self::Scry => "scry",
+            Self::Scry2 { .. } => "scry2",
+            Self::Line { .. } => "line",
+            Self::Crop { post: false, .. } => "pre_crop",
+            Self::Crop { post: true, .. } => "post_crop",
+            Self::Julia3D { .. } => "julia3D",
+            Self::JuliaN { .. } => "julian",
+            Self::Foci => "foci",
+            Self::CSin { .. } => "csin",
+            Self::Eclipse { .. } => "eclipse",
+            Self::Elliptic { .. } => "elliptic",
+        }
+    }
+}
