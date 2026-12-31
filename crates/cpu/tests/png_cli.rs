@@ -83,7 +83,7 @@ fn solid_corpus_png_is_opt_in_and_rejects_active_dof() {
     assert!(!xml.contains(" cam_dof="));
     fs::write(
         &active,
-        xml.replacen("<flame ", r#"<flame cam_dof="0.1" "#, 1),
+        xml.replacen("<flame ", r#"<flame cam_dof="1.5" "#, 1),
     )
     .unwrap();
     let rejected = dir.join("rejected.png");

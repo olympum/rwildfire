@@ -45,6 +45,8 @@ pub(crate) struct Bin {
 pub(crate) struct ResolvedRaster {
     pub(crate) bins: Vec<Bin>,
     pub(crate) visibility: Vec<f64>,
+    #[allow(dead_code)]
+    pub(crate) light_count: usize,
     pub(crate) has_shadows: bool,
 }
 
@@ -140,9 +142,10 @@ impl SolidRaster {
         } else {
             0.0
         };
+        let light_count = self.lights.len();
         let has_shadows = self.lights.iter().any(Option::is_some);
         let mut bins = Vec::with_capacity(n);
-        let mut visibility = Vec::with_capacity(n * self.lights.len());
+        let mut visibility = Vec::with_capacity(n * light_count);
         for (i, surface) in self.surfaces.into_iter().enumerate() {
             let present = normals[i][0] != -f32::MAX;
             let (rgb, normal, z) = if present {
@@ -168,6 +171,7 @@ impl SolidRaster {
         Ok(ResolvedRaster {
             bins,
             visibility,
+            light_count,
             has_shadows,
         })
     }

@@ -35,7 +35,7 @@ pub struct Scene {
     pub(crate) primary_kernel: crate::filter::PrimaryKernel,
     pub(crate) adaptive_filter: Option<AdaptiveFilter>,
     pub oversample: usize,
-    pub(crate) solid_shadow_free: bool,
+    pub(crate) solid_supported: bool,
     pub layers: Vec<Layer>,
 }
 
@@ -1865,9 +1865,8 @@ pub(crate) fn parse_still_root(
         return Err("unsupported mixer_mode".into());
     }
     let saturation = number(n, "saturation", 1.0)?;
-    let solid_shadow_free =
-        allow_solid_focus && matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"));
-    let max_oversample = if solid_shadow_free { 6 } else { 3 };
+    let solid_supported = is_supported_solid_root(n, allow_solid_focus);
+    let max_oversample = if solid_supported { 6 } else { 3 };
     let oversample = n
         .attribute("oversample")
         .unwrap_or("1")
@@ -1899,14 +1898,13 @@ pub(crate) fn parse_still_root(
     };
     let [width, height] = vector::<usize, 2>(n, "size")?;
     let center = vector::<f64, 2>(n, "center")?;
-    let root_shadow_free_solid =
-        allow_solid_focus && matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF"));
+    let root_supported_solid = is_supported_solid_root(n, allow_solid_focus);
     let root_dof = number(n, "cam_dof", 0.0)?;
     if root_dof != 0.0 && !allow_solid_focus {
         return Err("active camera depth of field is unsupported".into());
     }
     let dof_shape = n.attribute("cam_dof_shape").unwrap_or("BUBBLE");
-    let valid_dof_shape = if root_shadow_free_solid {
+    let valid_dof_shape = if root_supported_solid {
         matches!(dof_shape, "BUBBLE" | "RECT" | "CLOVERLEAF" | "SINEBLUR")
     } else {
         dof_shape == "BUBBLE"
@@ -1915,12 +1913,12 @@ pub(crate) fn parse_still_root(
         return Err("unsupported cam_dof_shape".into());
     }
     if n.attribute("cam_dof_param1").is_some() {
-        if !root_shadow_free_solid || !matches!(dof_shape, "RECT" | "SINEBLUR") {
+        if !root_supported_solid || !matches!(dof_shape, "RECT" | "SINEBLUR") {
             return Err("unsupported flame attribute: cam_dof_param1".into());
         }
         number(n, "cam_dof_param1", 0.0)?;
     }
-    if root_shadow_free_solid
+    if root_supported_solid
         && (root_dof != 0.0
             || dof_shape != "BUBBLE"
             || n.attribute("cam_dof").is_some()
@@ -1929,9 +1927,7 @@ pub(crate) fn parse_still_root(
             || n.attribute("new_dof").is_some())
         && !canonical_solid_xml(n)
     {
-        return Err(
-            "shadow-free solid DOF settings require canonical double-quoted attributes".into(),
-        );
+        return Err("solid DOF settings require canonical double-quoted attributes".into());
     }
     if n.attribute("new_dof")
         .is_some_and(|v| !matches!(v, "0" | "1"))
@@ -2225,7 +2221,7 @@ pub(crate) fn parse_still_root(
         primary_kernel,
         adaptive_filter,
         oversample,
-        solid_shadow_free,
+        solid_supported,
         layers,
     })
 }
@@ -2476,6 +2472,14 @@ fn read_layer(
     )
 }
 
+fn is_supported_solid_root(n: Element<'_, '_>, allow_solid_focus: bool) -> bool {
+    allow_solid_focus
+        && matches!(
+            n.attribute("sld_render_shadow_type"),
+            None | Some("OFF" | "FAST")
+        )
+}
+
 fn read_layer_inner(
     n: Element<'_, '_>,
     weight: f64,
@@ -2484,9 +2488,7 @@ fn read_layer_inner(
     budget: &mut SubFlameBudget,
 ) -> Result<Layer, String> {
     let in_subflame = budget.depth > 0;
-    let shadow_free_solid = in_subflame
-        || (allow_solid_focus
-            && matches!(n.attribute("sld_render_shadow_type"), None | Some("OFF")));
+    let shadow_free_solid = in_subflame || is_supported_solid_root(n, allow_solid_focus);
     let canonical_solid = std::cell::OnceCell::new();
     let is_canonical_solid = || *canonical_solid.get_or_init(|| canonical_solid_xml(n));
     let mut transforms = Vec::new();
@@ -2849,7 +2851,7 @@ fn read_layer_inner(
                 }
                 if matches!(key, "pre_zscale" | "pre_zscale_fx_priority") {
                     if !shadow_free_solid || is_final {
-                        return Err("pre_zscale requires a shadow-free solid xform".into());
+                        return Err("pre_zscale requires a supported solid xform".into());
                     }
                     if !matches!(c.attribute("wfield_type"), None | Some("NONE")) {
                         return Err("pre_zscale does not support weighting fields".into());
@@ -2858,7 +2860,7 @@ fn read_layer_inner(
                 }
                 if matches!(key, "inflateZ_1" | "inflateZ_1_fx_priority") {
                     if !shadow_free_solid || is_final {
-                        return Err("inflateZ_1 requires a shadow-free solid xform".into());
+                        return Err("inflateZ_1 requires a supported solid xform".into());
                     }
                     if c.attribute("inflateZ_1_fx_priority") != Some("1") {
                         return Err("inflateZ_1 requires explicit post priority 1".into());
@@ -2885,7 +2887,7 @@ fn read_layer_inner(
                     }
                     if !shadow_free_solid {
                         return Err(
-                            "post_point_symmetry_wf requires a shadow-free solid xform".into()
+                            "post_point_symmetry_wf requires a supported solid xform".into()
                         );
                     }
                     if !is_canonical_solid() {
@@ -2906,7 +2908,7 @@ fn read_layer_inner(
                         return Err("extrude parameters require an extrude variation".into());
                     }
                     if !shadow_free_solid {
-                        return Err("extrude requires a shadow-free solid xform".into());
+                        return Err("extrude requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err("extrude requires canonical double-quoted attributes".into());
@@ -2932,7 +2934,7 @@ fn read_layer_inner(
                         return Err("flower_db parameters require a flower_db variation".into());
                     }
                     if !shadow_free_solid {
-                        return Err("flower_db requires a shadow-free solid xform".into());
+                        return Err("flower_db requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err("flower_db requires canonical double-quoted attributes".into());
@@ -2957,7 +2959,7 @@ fn read_layer_inner(
                         return Err("glynnSim2 parameters require a glynnSim2 variation".into());
                     }
                     if !shadow_free_solid {
-                        return Err("glynnSim2 requires a shadow-free solid xform".into());
+                        return Err("glynnSim2 requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err("glynnSim2 requires canonical double-quoted attributes".into());
@@ -2980,7 +2982,7 @@ fn read_layer_inner(
                         return Err("lazyjess parameters require a lazyjess variation".into());
                     }
                     if !shadow_free_solid {
-                        return Err("lazyjess requires a shadow-free solid xform".into());
+                        return Err("lazyjess requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err("lazyjess requires canonical double-quoted attributes".into());
@@ -3023,7 +3025,7 @@ fn read_layer_inner(
                         );
                     }
                     if !shadow_free_solid {
-                        return Err("fract_julia_wf requires a shadow-free solid xform".into());
+                        return Err("fract_julia_wf requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err(
@@ -3067,7 +3069,7 @@ fn read_layer_inner(
                         );
                     }
                     if !shadow_free_solid {
-                        return Err("fract_dragon_wf requires a shadow-free solid xform".into());
+                        return Err("fract_dragon_wf requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err(
@@ -3111,7 +3113,7 @@ fn read_layer_inner(
                         );
                     }
                     if !shadow_free_solid {
-                        return Err("fract_pearls_wf requires a shadow-free solid xform".into());
+                        return Err("fract_pearls_wf requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err(
@@ -3136,7 +3138,7 @@ fn read_layer_inner(
                         );
                     }
                     if !shadow_free_solid {
-                        return Err("hypertile3D2 requires a shadow-free solid xform".into());
+                        return Err("hypertile3D2 requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err(
@@ -3160,7 +3162,7 @@ fn read_layer_inner(
                         return Err("poincare3D parameters require a poincare3D variation".into());
                     }
                     if !shadow_free_solid {
-                        return Err("poincare3D requires a shadow-free solid xform".into());
+                        return Err("poincare3D requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err("poincare3D requires canonical double-quoted attributes".into());
@@ -3178,7 +3180,7 @@ fn read_layer_inner(
                         return Err("ovoid3d parameters require an ovoid3d variation".into());
                     }
                     if !shadow_free_solid {
-                        return Err("ovoid3d requires a shadow-free solid xform".into());
+                        return Err("ovoid3d requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err("ovoid3d requires canonical double-quoted attributes".into());
@@ -3201,7 +3203,7 @@ fn read_layer_inner(
                         return Err("taurus parameters require a taurus variation".into());
                     }
                     if !shadow_free_solid {
-                        return Err("taurus requires a shadow-free solid xform".into());
+                        return Err("taurus requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err("taurus requires canonical double-quoted attributes".into());
@@ -3226,7 +3228,7 @@ fn read_layer_inner(
                         return Err("bubbleT3D parameters require a bubbleT3D variation".into());
                     }
                     if !shadow_free_solid {
-                        return Err("bubbleT3D requires a shadow-free solid xform".into());
+                        return Err("bubbleT3D requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err("bubbleT3D requires canonical double-quoted attributes".into());
@@ -3252,7 +3254,7 @@ fn read_layer_inner(
                         return Err("brownian_js parameters require a brownian_js variation".into());
                     }
                     if !shadow_free_solid {
-                        return Err("brownian_js requires a shadow-free solid xform".into());
+                        return Err("brownian_js requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err(
@@ -3292,7 +3294,7 @@ fn read_layer_inner(
                         );
                     }
                     if !shadow_free_solid {
-                        return Err("obj_mesh_wf requires a shadow-free solid xform".into());
+                        return Err("obj_mesh_wf requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err(
@@ -3334,9 +3336,7 @@ fn read_layer_inner(
                         );
                     }
                     if !shadow_free_solid {
-                        return Err(
-                            "obj_mesh_primitive_wf requires a shadow-free solid xform".into()
-                        );
+                        return Err("obj_mesh_primitive_wf requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err(
@@ -3386,7 +3386,7 @@ fn read_layer_inner(
                         );
                     }
                     if !shadow_free_solid {
-                        return Err("parplot2d_wf requires a shadow-free solid xform".into());
+                        return Err("parplot2d_wf requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err(
@@ -3431,7 +3431,7 @@ fn read_layer_inner(
                         );
                     }
                     if !shadow_free_solid {
-                        return Err("polarplot3d_wf requires a shadow-free solid xform".into());
+                        return Err("polarplot3d_wf requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err(
@@ -3474,7 +3474,7 @@ fn read_layer_inner(
                         return Err("yplot3d_wf parameters require a yplot3d_wf variation".into());
                     }
                     if !shadow_free_solid {
-                        return Err("yplot3d_wf requires a shadow-free solid xform".into());
+                        return Err("yplot3d_wf requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err("yplot3d_wf requires canonical double-quoted attributes".into());
@@ -3504,7 +3504,7 @@ fn read_layer_inner(
                         return Err("waves2b parameters require a waves2b variation".into());
                     }
                     if !shadow_free_solid {
-                        return Err("waves2b requires a shadow-free solid xform".into());
+                        return Err("waves2b requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err("waves2b requires canonical double-quoted attributes".into());
@@ -3568,7 +3568,7 @@ fn read_layer_inner(
                             ));
                         }
                         if !shadow_free_solid {
-                            return Err(format!("{var_name} requires a shadow-free solid xform"));
+                            return Err(format!("{var_name} requires a supported solid xform"));
                         }
                         if !is_canonical_solid() {
                             return Err(format!(
@@ -3604,7 +3604,7 @@ fn read_layer_inner(
                         return Err("subflame_wf parameters require a subflame_wf variation".into());
                     }
                     if !shadow_free_solid {
-                        return Err("subflame_wf requires a shadow-free solid xform".into());
+                        return Err("subflame_wf requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err(
@@ -3621,7 +3621,7 @@ fn read_layer_inner(
                         return Err("linear parameters require a linear variation".into());
                     }
                     if !shadow_free_solid {
-                        return Err("linear requires a shadow-free solid xform".into());
+                        return Err("linear requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err("linear requires canonical double-quoted attributes".into());
@@ -3645,7 +3645,7 @@ fn read_layer_inner(
                         return Err("crackle parameters require a crackle variation".into());
                     }
                     if !shadow_free_solid {
-                        return Err("crackle requires a shadow-free solid xform".into());
+                        return Err("crackle requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err("crackle requires canonical double-quoted attributes".into());
@@ -3676,7 +3676,7 @@ fn read_layer_inner(
                         return Err("bwrands parameters require a bwrands variation".into());
                     }
                     if !shadow_free_solid {
-                        return Err("bwrands requires a shadow-free solid xform".into());
+                        return Err("bwrands requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err("bwrands requires canonical double-quoted attributes".into());
@@ -3697,7 +3697,7 @@ fn read_layer_inner(
                         return Err("juliascope parameters require a juliascope variation".into());
                     }
                     if !shadow_free_solid {
-                        return Err("juliascope requires a shadow-free solid xform".into());
+                        return Err("juliascope requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err("juliascope requires canonical double-quoted attributes".into());
@@ -3721,7 +3721,7 @@ fn read_layer_inner(
                         return Err("voron parameters require a voron variation".into());
                     }
                     if !shadow_free_solid {
-                        return Err("voron requires a shadow-free solid xform".into());
+                        return Err("voron requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err("voron requires canonical double-quoted attributes".into());
@@ -3749,7 +3749,7 @@ fn read_layer_inner(
                         return Err("dc_cube parameters require a dc_cube variation".into());
                     }
                     if !shadow_free_solid {
-                        return Err("dc_cube requires a shadow-free solid xform".into());
+                        return Err("dc_cube requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err("dc_cube requires canonical double-quoted attributes".into());
@@ -3767,7 +3767,7 @@ fn read_layer_inner(
                         return Err("split parameters require a split variation".into());
                     }
                     if !shadow_free_solid {
-                        return Err("split requires a shadow-free solid xform".into());
+                        return Err("split requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err("split requires canonical double-quoted attributes".into());
@@ -3790,7 +3790,7 @@ fn read_layer_inner(
                         );
                     }
                     if !shadow_free_solid {
-                        return Err("hypertile3D1 requires a shadow-free solid xform".into());
+                        return Err("hypertile3D1 requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err(
@@ -3810,7 +3810,7 @@ fn read_layer_inner(
                         return Err("bubble2 parameters require a bubble2 variation".into());
                     }
                     if !shadow_free_solid {
-                        return Err("bubble2 requires a shadow-free solid xform".into());
+                        return Err("bubble2 requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err("bubble2 requires canonical double-quoted attributes".into());
@@ -3838,7 +3838,7 @@ fn read_layer_inner(
                         );
                     }
                     if !shadow_free_solid {
-                        return Err("pre_wave3D_wf requires a shadow-free solid xform".into());
+                        return Err("pre_wave3D_wf requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err(
@@ -3865,7 +3865,7 @@ fn read_layer_inner(
                         return Err("curl_sp parameters require a curl_sp variation".into());
                     }
                     if !shadow_free_solid {
-                        return Err("curl_sp requires a shadow-free solid xform".into());
+                        return Err("curl_sp requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err("curl_sp requires canonical double-quoted attributes".into());
@@ -3885,7 +3885,7 @@ fn read_layer_inner(
                         );
                     }
                     if !shadow_free_solid {
-                        return Err("post_zscale_wf requires a shadow-free solid xform".into());
+                        return Err("post_zscale_wf requires a supported solid xform".into());
                     }
                     if !is_canonical_solid() {
                         return Err(
@@ -3905,7 +3905,7 @@ fn read_layer_inner(
                         return Err("blob3D parameters require a blob3D variation".into());
                     }
                     if !shadow_free_solid || is_final {
-                        return Err("blob3D requires a shadow-free solid xform".into());
+                        return Err("blob3D requires a supported solid xform".into());
                     }
                     if c.attribute("wfield_type").is_some() {
                         return Err("blob3D does not support weighting fields".into());
@@ -3925,7 +3925,7 @@ fn read_layer_inner(
                         return Err("auger parameters require an auger variation".into());
                     }
                     if !shadow_free_solid || is_final {
-                        return Err("auger requires a shadow-free solid xform".into());
+                        return Err("auger requires a supported solid xform".into());
                     }
                     let canonical = |a: roxmltree::Attribute<'_, '_>| {
                         let raw = &c.document().input_text()[a.range()];
@@ -6368,7 +6368,7 @@ fn read_layer_inner(
                     ) => {
                         if !shadow_free_solid {
                             return Err(format!(
-                                "unsupported {name} priority override: post {name} requires a shadow-free solid xform"
+                                "unsupported {name} priority override: post {name} requires a supported solid xform"
                             ));
                         }
                         if !is_canonical_solid() {

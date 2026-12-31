@@ -21,6 +21,11 @@ pub(super) fn resolve(
 ) -> Result<PixelSettings, Box<dyn std::error::Error>> {
     let doc = roxmltree::Document::parse(xml)?;
     let n = doc.root_element();
+    for a in n.attributes() {
+        if a.name().starts_with("sld_render_") && doc.input_text()[a.range()].contains('&') {
+            return Err(format!("non-canonical entity in {}", a.name()).into());
+        }
+    }
     let attr = |key: &str| n.attribute(key);
     let real = |key: &str, default: f64| -> Result<f64, String> {
         let v = attr(key)
@@ -32,8 +37,8 @@ pub(super) fn resolve(
         Ok(v)
     };
     // A missing shadow type means the reader left SolidRenderSettings at its
-    // OFF default. SMOOTH remains outside this bounded slice.
-    let shadows = match attr("sld_render_shadow_type") {
+    // OFF default. SMOOTH remains outside this PR.
+    let shadow_type_enabled = match attr("sld_render_shadow_type") {
         Some("FAST") => true,
         None | Some("OFF") => false,
         _ => return Err("unsupported solid shadow type".into()),
@@ -98,13 +103,10 @@ pub(super) fn resolve(
     let oversample = match attr("oversample") {
         Some("1") => 1,
         Some("2") => 2,
-        Some("3") if !shadows => 3,
-        Some("4") if !shadows => 4,
-        Some("5") if !shadows => 5,
-        Some("6") if !shadows => 6,
-        Some("3" | "4" | "5" | "6") => {
-            return Err("solid oversample > 2 requires OFF shadows".into());
-        }
+        Some("3") => 3,
+        Some("4") => 4,
+        Some("5") => 5,
+        Some("6") => 6,
         _ => return Err("unsupported solid oversample".into()),
     };
     let kernel = match (attr("filter_kernel"), attr("filter_type")) {
@@ -114,11 +116,8 @@ pub(super) fn resolve(
         (Some("GAUSSIAN"), None | Some("GLOBAL_SMOOTHING" | "GLOBAL_SHARPENING")) => {
             PrimaryKernel::Gaussian
         }
-        (Some("MITCHELL"), None | Some("GLOBAL_SMOOTHING" | "GLOBAL_SHARPENING")) if !shadows => {
-            PrimaryKernel::Mitchell
-        }
         (Some("MITCHELL"), None | Some("GLOBAL_SMOOTHING" | "GLOBAL_SHARPENING")) => {
-            return Err("MITCHELL solid filter kernel requires OFF shadows".into());
+            PrimaryKernel::Mitchell
         }
         (None | Some("MITCHELL_SMOOTH" | "GAUSSIAN" | "MITCHELL"), _) => {
             return Err("unsupported solid filter type".into());
@@ -146,43 +145,90 @@ pub(super) fn resolve(
         ]),
         _ => return Err("invalid AO flag".into()),
     };
-    if attr("sld_render_ligtht_count") != Some("2") {
-        return Err("expected two explicit lights".into());
-    }
-    let mut lights = Vec::new();
-    for i in 0..2 {
-        let key = |field| format!("sld_render_light_{field}{i}");
-        let cast = match attr(&key("shadows")) {
-            None | Some("1") => true,
-            Some("0") => false,
-            _ => return Err("invalid cast-shadow flag".into()),
-        };
-        if shadows && cast != (i == 0) {
-            return Err("expected only the first light to cast shadows".into());
+    const MAX_SOLID_LIGHTS: usize = 16;
+    const MAX_SOLID_MATERIALS: usize = 16;
+    let canonical_index = |suffix: &str| -> Option<usize> {
+        let idx = suffix.parse::<usize>().ok()?;
+        (suffix == idx.to_string()).then_some(idx)
+    };
+    let explicit_light_count = match attr("sld_render_ligtht_count") {
+        None => None,
+        Some(raw) => {
+            let count = canonical_index(raw).ok_or("invalid sld_render_ligtht_count")?;
+            if count > MAX_SOLID_LIGHTS {
+                return Err("unsupported light count".into());
+            }
+            Some(count)
         }
-        // DistantLight initializes both angles to zero. A missing modern angle
-        // is therefore zero in Java, including for the 3.00-era x/y/z lights
-        // whose attributes the 9.20 reader does not read.
-        let default_angle = if shadows { f64::NAN } else { 0.0 };
-        lights.push(Light {
-            cast,
-            direction: Light::direction(
-                real(&key("altitude"), default_angle)?,
-                real(&key("azimuth"), default_angle)?,
-            ),
-            intensity: real(&key("intensity"), 0.5)?,
-            rgb: [
-                real(&key("red"), 0.0)?,
-                real(&key("green"), 0.0)?,
-                real(&key("blue"), 0.0)?,
-            ],
-        });
+    };
+    for attribute in n.attributes() {
+        let name = attribute.name();
+        if let Some(rest) = name.strip_prefix("sld_render_light_") {
+            let digits_start = rest
+                .rfind(|c: char| !c.is_ascii_digit())
+                .map_or(0, |pos| pos + 1);
+            let index = canonical_index(&rest[digits_start..]);
+            let Some(limit) = explicit_light_count else {
+                return Err("orphan light attribute requires sld_render_ligtht_count".into());
+            };
+            if index.is_none_or(|idx| idx >= limit) {
+                return Err("orphan light attribute exceeds sld_render_ligtht_count".into());
+            }
+        }
     }
+    let lights = match explicit_light_count {
+        None => vec![
+            // SolidRenderSettings.setupDefaultLights()
+            Light {
+                cast: true,
+                direction: Light::direction(55.0, -22.0),
+                intensity: 0.8,
+                rgb: [1.0, 1.0, 1.0],
+            },
+            Light {
+                cast: false,
+                direction: Light::direction(64.0, 55.0),
+                intensity: 0.6,
+                rgb: [1.0, 1.0, 1.0],
+            },
+        ],
+        Some(light_count) => {
+            let mut lights = Vec::with_capacity(light_count);
+            for i in 0..light_count {
+                let key = |field| format!("sld_render_light_{field}{i}");
+                let cast = match attr(&key("shadows")) {
+                    None | Some("1") => true,
+                    Some("0") => false,
+                    _ => return Err("invalid cast-shadow flag".into()),
+                };
+                // DistantLight initializes both angles to zero.
+                lights.push(Light {
+                    cast,
+                    direction: Light::direction(
+                        real(&key("altitude"), 0.0)?,
+                        real(&key("azimuth"), 0.0)?,
+                    ),
+                    intensity: real(&key("intensity"), 0.5)?,
+                    rgb: [
+                        real(&key("red"), 0.0)?,
+                        real(&key("green"), 0.0)?,
+                        real(&key("blue"), 0.0)?,
+                    ],
+                });
+            }
+            lights
+        }
+    };
+    let shadows = shadow_type_enabled && lights.iter().any(|l| l.cast);
     let explicit_material_count = match attr("sld_render_material_count") {
-        None => 0,
-        Some("1") => 1,
-        Some("2") => 2,
-        _ => return Err("unsupported material count".into()),
+        None => None,
+        Some(raw) => {
+            let count = canonical_index(raw).ok_or("invalid sld_render_material_count")?;
+            if count == 0 || count > MAX_SOLID_MATERIALS {
+                return Err("unsupported material count".into());
+            }
+            Some(count)
+        }
     };
     for attribute in n.attributes() {
         let name = attribute.name();
@@ -193,14 +239,15 @@ pub(super) fn resolve(
             let digits_start = rest
                 .rfind(|c: char| !c.is_ascii_digit())
                 .map_or(0, |pos| pos + 1);
-            let index = rest[digits_start..].parse::<usize>().ok();
-            if index.is_none_or(|idx| idx >= explicit_material_count) {
+            let index = canonical_index(&rest[digits_start..]);
+            let limit = explicit_material_count.unwrap_or(0);
+            if index.is_none_or(|idx| idx >= limit) {
                 return Err("orphan material attribute exceeds sld_render_material_count".into());
             }
         }
     }
-    let materials = if explicit_material_count == 0 {
-        vec![Material {
+    let materials = match explicit_material_count {
+        None => vec![Material {
             ambient: 0.5,
             diffuse: 0.7,
             phong: 0.6,
@@ -208,39 +255,37 @@ pub(super) fn resolve(
             phong_rgb: [1.0; 3],
             reflection_intensity: 0.5,
             light_diff_func: LightDiffFuncPreset::Cosa,
-        }]
-    } else {
-        let mut materials = Vec::with_capacity(explicit_material_count);
-        for i in 0..explicit_material_count {
-            let key = |field| format!("sld_render_material_{field}{i}");
-            if attr(&key("refl_map_filename")).is_some_and(|s| !s.is_empty()) {
-                return Err("reflection maps are unsupported".into());
-            }
-            let light_diff_func = match attr(&key("light_diif_func")) {
-                None | Some("COSA") => LightDiffFuncPreset::Cosa,
-                Some("COSA_SQUARE") if !shadows => LightDiffFuncPreset::CosaSquare,
-                Some("COSA_HALVE") if !shadows => LightDiffFuncPreset::CosaHalve,
-                Some("COSA_HALVE_SQUARE") if !shadows => LightDiffFuncPreset::CosaHalveSquare,
-                Some("COSA_SQUARE" | "COSA_HALVE" | "COSA_HALVE_SQUARE") => {
-                    return Err("non-COSA material light_diff_func requires OFF shadows".into());
+        }],
+        Some(material_count) => {
+            let mut materials = Vec::with_capacity(material_count);
+            for i in 0..material_count {
+                let key = |field| format!("sld_render_material_{field}{i}");
+                if attr(&key("refl_map_filename")).is_some_and(|s| !s.is_empty()) {
+                    return Err("reflection maps are unsupported".into());
                 }
-                Some(_) => return Err("unsupported material light_diff_func".into()),
-            };
-            materials.push(Material {
-                ambient: real(&key("ambient"), 1.0)?,
-                diffuse: real(&key("diffuse"), 0.5)?,
-                phong: real(&key("phong"), 1.0)?,
-                exponent: real(&key("phong_size"), 24.0)?,
-                phong_rgb: [
-                    real(&key("phong_red"), 0.0)?,
-                    real(&key("phong_green"), 0.0)?,
-                    real(&key("phong_blue"), 0.0)?,
-                ],
-                reflection_intensity: real(&key("refl_map_intensity"), 0.5)?,
-                light_diff_func,
-            });
+                let light_diff_func = match attr(&key("light_diif_func")) {
+                    None | Some("COSA") => LightDiffFuncPreset::Cosa,
+                    Some("COSA_SQUARE") => LightDiffFuncPreset::CosaSquare,
+                    Some("COSA_HALVE") => LightDiffFuncPreset::CosaHalve,
+                    Some("COSA_HALVE_SQUARE") => LightDiffFuncPreset::CosaHalveSquare,
+                    Some(_) => return Err("unsupported material light_diff_func".into()),
+                };
+                materials.push(Material {
+                    ambient: real(&key("ambient"), 1.0)?,
+                    diffuse: real(&key("diffuse"), 0.5)?,
+                    phong: real(&key("phong"), 1.0)?,
+                    exponent: real(&key("phong_size"), 24.0)?,
+                    phong_rgb: [
+                        real(&key("phong_red"), 0.0)?,
+                        real(&key("phong_green"), 0.0)?,
+                        real(&key("phong_blue"), 0.0)?,
+                    ],
+                    reflection_intensity: real(&key("refl_map_intensity"), 0.5)?,
+                    light_diff_func,
+                });
+            }
+            materials
         }
-        materials
     };
     let lighting = Lighting {
         balance: [

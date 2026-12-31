@@ -54,6 +54,14 @@ enum ShadowMode {
     Fast,
 }
 
+#[derive(Clone, Copy)]
+struct LightRasterConfig {
+    cast: bool,
+    altitude: f64,
+    azimuth: f64,
+    shadow_intensity: f64,
+}
+
 struct RasterSettings {
     shadow_mode: ShadowMode,
     dof: f64,
@@ -64,7 +72,7 @@ struct RasterSettings {
     focus: Option<crate::solid_camera::Focus>,
     ao_enabled: bool,
     ao: solid_ao::AoSettings,
-    lights: [[f64; 3]; 2],
+    lights: Vec<LightRasterConfig>,
     ppu_scale: f64,
     size: i32,
     bias: f64,
@@ -72,7 +80,7 @@ struct RasterSettings {
 
 impl RasterSettings {
     fn header(&self, dims: [usize; 2], oversample: usize) -> Vec<u8> {
-        let mut out = Vec::with_capacity(127);
+        let mut out = Vec::with_capacity(77 + self.lights.len() * 25);
         for size in dims {
             out.extend((size as u32).to_be_bytes());
         }
@@ -92,10 +100,10 @@ impl RasterSettings {
         for v in [self.ppu_scale, self.bias] {
             out.extend(v.to_be_bytes());
         }
-        out.extend(2_u32.to_be_bytes());
-        for (i, light) in self.lights.iter().enumerate() {
-            out.push(u8::from(i == 0));
-            for v in light {
+        out.extend((self.lights.len() as u32).to_be_bytes());
+        for light in &self.lights {
+            out.push(u8::from(light.cast));
+            for v in [light.altitude, light.azimuth, light.shadow_intensity] {
                 out.extend(v.to_be_bytes());
             }
         }
@@ -136,18 +144,70 @@ fn raster_settings(
         radial_samples: natural("sld_render_ao_radius_samples", 6, 1, 16)? as usize,
         azimuth_samples: natural("sld_render_ao_azimuth_samples", 7, 1, 16)? as usize,
     };
-    let default_angle = match shadow_mode {
-        ShadowMode::Off => 0.0,
-        ShadowMode::Fast => f64::NAN,
+    const MAX_SOLID_LIGHTS: usize = 16;
+    let canonical_index = |suffix: &str| -> Option<usize> {
+        let idx = suffix.parse::<usize>().ok()?;
+        (suffix == idx.to_string()).then_some(idx)
     };
-    let mut lights = [[0.0; 3]; 2];
-    for (i, light) in lights.iter_mut().enumerate() {
-        *light = [
-            real(&format!("sld_render_light_altitude{i}"), default_angle)?,
-            real(&format!("sld_render_light_azimuth{i}"), default_angle)?,
-            real(&format!("sld_render_light_shadow_intensity{i}"), 0.8)?,
-        ];
+    let explicit_light_count = match root.attribute("sld_render_ligtht_count") {
+        None => None,
+        Some(raw) => {
+            let count =
+                canonical_index(raw).ok_or_else(|| "invalid sld_render_ligtht_count".to_owned())?;
+            if count > MAX_SOLID_LIGHTS {
+                return Err(format!("unsupported sld_render_ligtht_count: {count}"));
+            }
+            Some(count)
+        }
+    };
+    for attr in root.attributes() {
+        let name = attr.name();
+        if let Some(rest) = name.strip_prefix("sld_render_light_") {
+            let digits_start = rest
+                .rfind(|c: char| !c.is_ascii_digit())
+                .map_or(0, |pos| pos + 1);
+            let index = canonical_index(&rest[digits_start..]);
+            let Some(limit) = explicit_light_count else {
+                return Err("orphan light attribute requires sld_render_ligtht_count".into());
+            };
+            if index.is_none_or(|idx| idx >= limit) {
+                return Err("orphan light attribute exceeds sld_render_ligtht_count".into());
+            }
+        }
     }
+    let lights = match explicit_light_count {
+        None => vec![
+            LightRasterConfig {
+                cast: true,
+                altitude: 55.0,
+                azimuth: -22.0,
+                shadow_intensity: 0.8,
+            },
+            LightRasterConfig {
+                cast: false,
+                altitude: 64.0,
+                azimuth: 55.0,
+                shadow_intensity: 0.7,
+            },
+        ],
+        Some(light_count) => {
+            let mut lights = Vec::with_capacity(light_count);
+            for i in 0..light_count {
+                let cast = match root.attribute(format!("sld_render_light_shadows{i}").as_str()) {
+                    None | Some("1") => true,
+                    Some("0") => false,
+                    _ => return Err("invalid cast-shadow flag".into()),
+                };
+                lights.push(LightRasterConfig {
+                    cast,
+                    altitude: real(&format!("sld_render_light_altitude{i}"), 0.0)?,
+                    azimuth: real(&format!("sld_render_light_azimuth{i}"), 0.0)?,
+                    shadow_intensity: real(&format!("sld_render_light_shadow_intensity{i}"), 0.8)?,
+                });
+            }
+            lights
+        }
+    };
     let dof = real("cam_dof", 0.0)?;
     let new_dof = match root.attribute("new_dof") {
         Some("1") => true,
@@ -165,14 +225,7 @@ fn raster_settings(
         if !(dof > 1e-8 && dof <= 1.0) {
             return Err("active camera depth of field requires cam_dof in (1e-8, 1.0]".into());
         }
-        if shadow_mode == ShadowMode::Fast {
-            if !new_dof || real("cam_dof_exponent", 2.0)? != 2.0 {
-                return Err("active camera depth of field requires new exponent-two focus".into());
-            }
-            if !(0.0..=1.0).contains(&area) {
-                return Err("unsupported focus area".into());
-            }
-        } else if new_dof {
+        if new_dof {
             if real("cam_dof_exponent", 2.0)? != 2.0 {
                 return Err("active camera depth of field requires new exponent-two focus".into());
             }
@@ -186,23 +239,27 @@ fn raster_settings(
         target_arch = "x86_64"
     )))]
     let _ = (center, cam_z);
-    // The 9.20 reader still stores these two fields for an OFF flame, but
-    // no shadow calculator is allocated, so the render path never reads
-    // them. Accept their legacy values without applying the FAST bounds.
-    let (size, bias) = match shadow_mode {
-        ShadowMode::Fast => (
-            natural("sld_render_shadowmap_size", 2048, 256, 2048)? as i32,
-            real("sld_render_shadowmap_bias", 0.01)?,
-        ),
-        ShadowMode::Off => (
-            root.attribute("sld_render_shadowmap_size")
-                .map_or(Ok(2048), |v| {
-                    v.parse::<i32>()
-                        .map_err(|_| "invalid sld_render_shadowmap_size".to_owned())
-                })?,
-            real("sld_render_shadowmap_bias", 0.01)?,
-        ),
-    };
+    let raw_size = root
+        .attribute("sld_render_shadowmap_size")
+        .map_or(Ok(2048_i32), |v| {
+            v.parse::<i32>()
+                .map_err(|_| "invalid sld_render_shadowmap_size".to_owned())
+        })?;
+    let has_active_shadows = shadow_mode != ShadowMode::Off && lights.iter().any(|l| l.cast);
+    if has_active_shadows {
+        if raw_size <= 0 {
+            return Err(format!("unsupported sld_render_shadowmap_size: {raw_size}"));
+        }
+        let scaled = f64::from(raw_size) * ppu_scale;
+        let resolved = ((scaled + 0.5) as i32).max(64);
+        if !scaled.is_finite() || resolved > 2048 {
+            return Err(format!(
+                "unsupported effective shadowmap size: {resolved} (raw {raw_size})"
+            ));
+        }
+    }
+    let size = raw_size;
+    let bias = real("sld_render_shadowmap_bias", 0.01)?;
     Ok(RasterSettings {
         shadow_mode,
         dof,
@@ -239,6 +296,11 @@ pub(crate) fn prepare(xml: &str, contract: scene::StillContract) -> Result<Prepa
     }
     let doc = roxmltree::Document::parse(xml)?;
     let root = doc.root_element();
+    for attr in root.attributes() {
+        if attr.name().starts_with("sld_render_") && doc.input_text()[attr.range()].contains('&') {
+            return Err(format!("non-canonical entity in {}", attr.name()).into());
+        }
+    }
     if root.attribute("sld_render_enabled") != Some("1") {
         return Err("expected solid fixture".into());
     }
@@ -254,22 +316,12 @@ pub(crate) fn prepare(xml: &str, contract: scene::StillContract) -> Result<Prepa
         .into());
     }
     // SolidRenderSettings starts at OFF, and the reader only replaces that
-    // default when sld_render_shadow_type is present. SMOOTH is outside this
-    // bounded slice.
+    // default when sld_render_shadow_type is present. SMOOTH is added in PR 2.
     let shadow_mode = match root.attribute("sld_render_shadow_type") {
         Some("FAST") => ShadowMode::Fast,
         None | Some("OFF") => ShadowMode::Off,
         Some(other) => return Err(format!("unsupported solid shadow type: {other}").into()),
     };
-    if root.attribute("sld_render_ligtht_count") != Some("2") {
-        return Err("expected two lights".into());
-    }
-    if shadow_mode == ShadowMode::Fast
-        && (root.attribute("sld_render_light_shadows0") != Some("1")
-            || root.attribute("sld_render_light_shadows1") != Some("0"))
-    {
-        return Err("expected FAST shadows with two lights, first casting".into());
-    }
     let scene = scene::parse_still_root(root, contract, true, |key, _| {
         // These settings are parsed or used by the downstream native
         // raster/pixel replay, not by the direct orbit sampler.
@@ -327,10 +379,18 @@ pub(crate) fn prepare(xml: &str, contract: scene::StillContract) -> Result<Prepa
             "sld_render_material_refl_mappping",
             "sld_render_material_light_diif_func",
         ];
-        GLOBAL.contains(&key)
-            || key
-                .strip_suffix(['0', '1'])
-                .is_some_and(|stem| INDEXED.contains(&stem))
+        GLOBAL.contains(&key) || {
+            let digits_start = key
+                .rfind(|c: char| !c.is_ascii_digit())
+                .map_or(key.len(), |pos| pos + 1);
+            let stem = &key[..digits_start];
+            let suffix = &key[digits_start..];
+            suffix
+                .parse::<usize>()
+                .ok()
+                .is_some_and(|idx| idx < 16 && suffix == idx.to_string())
+                && INDEXED.contains(&stem)
+        }
     })?;
     let [width, height] = SOLID_PREVIEW_SIZE;
     let settings = render::RenderRequest::new(width, height, 20, 741103597)
@@ -422,30 +482,26 @@ fn render_solid(
         config,
     } = prepare(xml, contract)?;
     let dims = [settings.raster_width, settings.raster_height];
-    let (lights, raster_lights) = match config.shadow_mode {
-        ShadowMode::Fast => {
-            let [altitude, azimuth, intensity] = config.lights[0];
-            let project = || solid_shadow::LightProjection::new(altitude, azimuth);
-            (
-                [Some(project()), None],
-                vec![
-                    Some((
-                        project(),
-                        solid_shadow::FastShadowMap::new(
-                            config.size,
-                            config.ppu_scale,
-                            config.bias,
-                            intensity,
-                        ),
-                    )),
-                    None,
-                ],
-            )
+    let mut lights = Vec::with_capacity(config.lights.len());
+    let mut raster_lights = Vec::with_capacity(config.lights.len());
+    for light in &config.lights {
+        if config.shadow_mode != ShadowMode::Off && light.cast {
+            let project = || solid_shadow::LightProjection::new(light.altitude, light.azimuth);
+            lights.push(Some(project()));
+            raster_lights.push(Some((
+                project(),
+                solid_shadow::FastShadowMap::new(
+                    config.size,
+                    config.ppu_scale,
+                    config.bias,
+                    light.shadow_intensity,
+                ),
+            )));
+        } else {
+            lights.push(None);
+            raster_lights.push(None);
         }
-        // OFF never allocates a light projection or a shadow map, so the
-        // renderer emits no shadow batches and shades with full visibility.
-        ShadowMode::Off => ([None, None], vec![None, None]),
-    };
+    }
     let pixels = pixel_xml::resolve(xml, true)?;
     let doc = roxmltree::Document::parse(xml)?;
     let root = doc.root_element();
@@ -493,10 +549,10 @@ fn render_solid(
                 r.camera(hit);
             }
         },
-        |samples| {
+        |light_idx, samples| {
             let mut r = raster.borrow_mut();
             for &sample in samples {
-                r.light(0, sample);
+                r.light(light_idx, sample);
             }
         },
         &cancelled,
@@ -538,11 +594,15 @@ pub fn solid_oracle_batches(xml: &str) -> Result<Vec<u8>, Error> {
     if config.shadow_mode != ShadowMode::Fast {
         return Err("solid batch capture requires FAST shadows".into());
     }
-    let [altitude, azimuth, _] = config.lights[0];
-    let lights = [
-        Some(solid_shadow::LightProjection::new(altitude, azimuth)),
-        None,
-    ];
+    let lights: Vec<_> = config
+        .lights
+        .iter()
+        .map(|light| {
+            light
+                .cast
+                .then(|| solid_shadow::LightProjection::new(light.altitude, light.azimuth))
+        })
+        .collect();
     let batches = std::cell::RefCell::new(config.header(dims, settings.oversample));
     render::sample_solid(
         &scene,
@@ -571,9 +631,9 @@ pub fn solid_oracle_batches(xml: &str) -> Result<Vec<u8>, Error> {
                 out.push(u8::from(hit.receive_only));
             }
         },
-        |samples| {
+        |light_idx, samples| {
             let mut out = batches.borrow_mut();
-            out.extend(0_i32.to_be_bytes());
+            out.extend((light_idx as i32).to_be_bytes());
             out.extend((samples.len() as u32).to_be_bytes());
             for v in samples.iter().flatten() {
                 out.extend(v.to_be_bytes());
@@ -591,11 +651,13 @@ fn write_raster(
     [w, h]: [usize; 2],
     raster: &solid_raster::ResolvedRaster,
 ) -> std::io::Result<()> {
-    for v in [w as u32, h as u32, 2] {
+    let nlights = raster.light_count;
+    for v in [w as u32, h as u32, nlights as u32] {
         out.write_all(&v.to_be_bytes())?;
     }
     let shadows = u8::from(raster.has_shadows);
-    for (bin, vis) in raster.bins.iter().zip(raster.visibility.as_chunks::<2>().0) {
+    for (i, bin) in raster.bins.iter().enumerate() {
+        let vis = &raster.visibility[i * nlights..(i + 1) * nlights];
         let bit = u8::from(bin.present);
         out.write_all(&[bit, bit, 1, 1, shadows])?;
         for v in bin
@@ -615,4 +677,198 @@ fn write_raster(
         }
     }
     out.flush()
+}
+
+#[cfg(all(
+    test,
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
+mod tests {
+    use super::*;
+    use crate::scene::StillContract;
+
+    #[test]
+    fn fast_generalization_pins_multilight_shadowmap_and_guards() {
+        let base_fast = include_str!("../../../fixtures/solid-waves22.flame");
+
+        // 1. Both lights casting, 1 light, 0 casting lights, omitted light count (defaults to 2 lights),
+        //    3 lights, 0 lights, and 3 materials all prepare & resolve cleanly under FAST.
+        let both_cast = base_fast.replace(
+            r#"sld_render_light_shadows1="0""#,
+            r#"sld_render_light_shadows1="1""#,
+        );
+        let p_both = prepare(&both_cast, StillContract::LINUX_CORPUS).unwrap();
+        assert_eq!(p_both.config.lights.len(), 2);
+        assert!(p_both.config.lights[0].cast && p_both.config.lights[1].cast);
+        let px_both = pixel_xml::resolve(&both_cast, true).unwrap();
+        assert!(px_both.shadows);
+
+        let zero_cast = base_fast.replace(
+            r#"sld_render_light_shadows0="1""#,
+            r#"sld_render_light_shadows0="0""#,
+        );
+        let px_zero_cast = pixel_xml::resolve(&zero_cast, true).unwrap();
+        // Matches Flame.isWithShadows(): FAST with 0 casting lights disables shadows.
+        assert!(!px_zero_cast.shadows);
+
+        let one_light = base_fast
+            .replace(r#"sld_render_ligtht_count="2""#, r#"sld_render_ligtht_count="1""#)
+            .replace(
+                r#" sld_render_light_altitude1="55" sld_render_light_azimuth1="-15" sld_render_light_shadows1="0""#,
+                "",
+            );
+        let p_one = prepare(&one_light, StillContract::LINUX_CORPUS).unwrap();
+        assert_eq!(p_one.config.lights.len(), 1);
+        assert!(p_one.config.lights[0].cast);
+
+        let omitted_angles = one_light
+            .replace(r#" sld_render_light_altitude0="34""#, "")
+            .replace(r#" sld_render_light_azimuth0="110""#, "");
+        let p_omitted_angles = prepare(&omitted_angles, StillContract::LINUX_CORPUS).unwrap();
+        assert_eq!(p_omitted_angles.config.lights[0].altitude, 0.0);
+        assert_eq!(p_omitted_angles.config.lights[0].azimuth, 0.0);
+
+        let omitted_count = one_light
+            .replace(r#" sld_render_ligtht_count="1""#, "")
+            .replace(
+                r#" sld_render_light_altitude0="34" sld_render_light_azimuth0="110" sld_render_light_shadows0="1" sld_render_light_shadow_intensity0="1""#,
+                "",
+            );
+        let p_default_lights = prepare(&omitted_count, StillContract::LINUX_CORPUS).unwrap();
+        assert_eq!(p_default_lights.config.lights.len(), 2);
+        assert_eq!(p_default_lights.config.lights[0].altitude, 55.0);
+        assert_eq!(p_default_lights.config.lights[0].azimuth, -22.0);
+        assert!(p_default_lights.config.lights[0].cast);
+        assert_eq!(p_default_lights.config.lights[1].altitude, 64.0);
+        assert_eq!(p_default_lights.config.lights[1].azimuth, 55.0);
+        assert!(!p_default_lights.config.lights[1].cast);
+        assert_eq!(p_default_lights.config.lights[1].shadow_intensity, 0.7);
+        let px_def = pixel_xml::resolve(&omitted_count, true).unwrap();
+        assert_eq!(px_def.lighting.lights.len(), 2);
+        assert_eq!(px_def.lighting.lights[0].intensity, 0.8);
+        assert_eq!(px_def.lighting.lights[1].intensity, 0.6);
+
+        let three_lights = base_fast
+            .replace(r#"sld_render_ligtht_count="2""#, r#"sld_render_ligtht_count="3""#)
+            .replace(
+                r#"sld_render_light_shadows1="0""#,
+                r#"sld_render_light_shadows1="0" sld_render_light_altitude2="25" sld_render_light_azimuth2="40" sld_render_light_shadows2="1""#,
+            );
+        let p_three = prepare(&three_lights, StillContract::LINUX_CORPUS).unwrap();
+        assert_eq!(p_three.config.lights.len(), 3);
+        assert!(p_three.config.lights[2].cast);
+
+        let zero_lights = one_light
+            .replace(r#"sld_render_ligtht_count="1""#, r#"sld_render_ligtht_count="0""#)
+            .replace(
+                r#" sld_render_light_altitude0="34" sld_render_light_azimuth0="110" sld_render_light_shadows0="1" sld_render_light_shadow_intensity0="1""#,
+                "",
+            );
+        let p_zero = prepare(&zero_lights, StillContract::LINUX_CORPUS).unwrap();
+        assert_eq!(p_zero.config.lights.len(), 0);
+        assert!(!pixel_xml::resolve(&zero_lights, true).unwrap().shadows);
+
+        // 2. Large raw shadowmap_size scaled down by ppu_scale is admitted; effective > 2048 or <= 0 rejected.
+        let large_scaled = base_fast
+            .replace(r#"size="160 120""#, r#"size="1920 1080""#)
+            .replace(
+                r#"sld_render_shadowmap_size="256""#,
+                r#"sld_render_shadowmap_size="9600""#,
+            );
+        assert!(prepare(&large_scaled, StillContract::LINUX_CORPUS).is_ok());
+
+        // 3. FAST admits #222 solid features (oversample 3, MITCHELL, non-COSA, 3 materials, RECT+param1, legacy DOF, hypertile3D2).
+        let fast_full = base_fast
+            .replace(
+                r#"oversample="1" filter="1.0""#,
+                r#"oversample="3" filter="1.0" filter_kernel="MITCHELL" cam_dof="0.12" new_dof="1" cam_dof_shape="RECT" cam_dof_param1="0.6" sld_render_material_count="3" sld_render_material_light_diif_func2="COSA_HALVE_SQUARE""#,
+            )
+            .replace(r#"linear3D="1""#, r#"hypertile3D2="0.6" mod_gamma="0.4" linear3D="0.4" linear3D_fx_priority="1""#);
+        assert!(prepare(&fast_full, StillContract::LINUX_CORPUS).is_ok());
+        let px_full = pixel_xml::resolve(&fast_full, true).unwrap();
+        assert_eq!(px_full.oversample, 3);
+        assert_eq!(px_full.lighting.materials.len(), 3);
+
+        let fast_legacy_dof = base_fast.replace(
+            r#"sld_render_enabled="1""#,
+            r#"sld_render_enabled="1" cam_dof="0.12" cam_zpos="3.5""#,
+        );
+        assert!(prepare(&fast_legacy_dof, StillContract::LINUX_CORPUS).is_ok());
+
+        // 4. End-to-end FAST render proves a second caster, 1-light, 0-caster, and 0-light each change RGB.
+        let rgb_base = render_solid_preview(base_fast, || false).unwrap();
+        let rgb_both = render_solid_preview(&both_cast, || false).unwrap();
+        let rgb_zero_cast = render_solid_preview(&zero_cast, || false).unwrap();
+        let rgb_one = render_solid_preview(&one_light, || false).unwrap();
+        let rgb_zero_lights = render_solid_preview(&zero_lights, || false).unwrap();
+        assert_ne!(rgb_base, rgb_both, "second casting light must change RGB");
+        assert_ne!(rgb_base, rgb_zero_cast, "zero casters must change RGB");
+        assert_ne!(rgb_base, rgb_one, "one light must change RGB");
+        assert_ne!(rgb_base, rgb_zero_lights, "zero lights must change RGB");
+
+        // 5. Fail-closed rejections: SMOOTH, BOGUS, light_count > 16, material_count == 0 or > 16,
+        //    leading-zero indexed attrs, entity-encoded solid attrs, orphan light attr,
+        //    omitted light_count with light attr, effective shadowmap > 2048, shadowmap <= 0,
+        //    invalid cast flag, cam_dof > 1.0.
+        for bad in [
+            base_fast.replace(
+                r#"sld_render_shadow_type="FAST""#,
+                r#"sld_render_shadow_type="SMOOTH""#,
+            ),
+            base_fast.replace(
+                r#"sld_render_shadow_type="FAST""#,
+                r#"sld_render_shadow_type="BOGUS""#,
+            ),
+            base_fast.replace(
+                r#"sld_render_ligtht_count="2""#,
+                r#"sld_render_ligtht_count="17""#,
+            ),
+            base_fast.replace(
+                r#"sld_render_enabled="1""#,
+                r#"sld_render_enabled="1" sld_render_material_count="0""#,
+            ),
+            base_fast.replace(
+                r#"sld_render_enabled="1""#,
+                r#"sld_render_enabled="1" sld_render_material_count="17""#,
+            ),
+            base_fast.replace(
+                r#"sld_render_light_altitude0="34""#,
+                r#"sld_render_light_altitude00="34""#,
+            ),
+            base_fast.replace(
+                r#"sld_render_enabled="1""#,
+                r#"sld_render_enabled="1" sld_render_material_count="2" sld_render_material_diffuse01="0.5""#,
+            ),
+            base_fast.replace(
+                r#"sld_render_enabled="1""#,
+                r#"sld_render_enabled="1" sld_render_material_count="&#49;""#,
+            ),
+            base_fast.replace(
+                r#"sld_render_ligtht_count="2""#,
+                r#"sld_render_ligtht_count="1""#,
+            ),
+            base_fast.replace(r#" sld_render_ligtht_count="2""#, ""),
+            base_fast.replace(
+                r#"sld_render_shadowmap_size="256""#,
+                r#"sld_render_shadowmap_size="4096""#,
+            ),
+            base_fast.replace(
+                r#"sld_render_shadowmap_size="256""#,
+                r#"sld_render_shadowmap_size="0""#,
+            ),
+            base_fast.replace(
+                r#"sld_render_light_shadows0="1""#,
+                r#"sld_render_light_shadows0="2""#,
+            ),
+            base_fast.replace(
+                r#"sld_render_enabled="1""#,
+                r#"sld_render_enabled="1" cam_dof="1.5""#,
+            ),
+        ] {
+            let res = prepare(&bad, StillContract::LINUX_CORPUS)
+                .and_then(|_| pixel_xml::resolve(&bad, true).map(|_| ()));
+            assert!(res.is_err(), "expected fail-closed rejection for: {bad}");
+        }
+    }
 }
