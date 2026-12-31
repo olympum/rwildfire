@@ -6703,6 +6703,368 @@ fn pr4_compact_deterministic_vars_pin_java_bits_and_guards() {
 }
 
 #[test]
+fn pr5_post_pre_julia_complex_pin_java_bits_and_guards() {
+    let base_tr = include_str!("../../../fixtures/translation-only.flame");
+    let run_case =
+        |attrs: &str, input: [f64; 3], preserve_z: bool, seed: i64| -> ([u64; 3], bool, u64) {
+            let xml = base_tr.replacen("linear3D=\"0.75\" bubble=\"0.25\"", attrs, 1);
+            let mut sc = crate::scene::parse(&xml).unwrap_or_else(|e| panic!("parse {attrs}: {e}"));
+            let mut xf = sc.layers.remove(0).transforms.remove(0);
+            let id = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+            xf.affine = id;
+            xf.affine_yz_zx = [id, id];
+            xf.post = [id, id, id];
+            xf.color = 0.0;
+            xf.symmetry = 1.0;
+            let mut rng = Marsaglia::seeded(seed);
+            let mut st = VariationState::new(&xf, &mut rng);
+            let mut p = Point {
+                x: input[0],
+                y: input[1],
+                z: input[2],
+                color: 0.0,
+                palette_color: None,
+                material: 0.0,
+                color_mods: [0.0; 4],
+                hidden: false,
+            };
+            p.apply(&xf, &mut rng, &mut st, preserve_z);
+            assert_eq!(st.abort_error, None);
+            (
+                [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()],
+                p.hidden,
+                rng.next().to_bits(),
+            )
+        };
+
+    // Pinned Temurin 8u512-b09 JWildfire 9.20 reference bits across all 10 PR 5 variations.
+    type Pr5Case<'a> = (&'a str, [f64; 3], bool, i64, [u64; 3], bool, u64);
+    let cases: &[Pr5Case<'_>] = &[
+        (
+            "julia3Dz=\"0.85\" julia3Dz_power=\"3\"",
+            [0.6, -0.8, 0.35],
+            true,
+            2001,
+            [0xbfc728ba0fc4cf4c_u64, 0x3fea939f9879cd08_u64, 0x3fb962fc962fc963_u64],
+            false,
+            0x3fdcc8b458399169_u64,
+        ),
+        (
+            "julia3Dz=\"0.85\" julia3Dz_power=\"-2\"",
+            [-0.4, 0.5, -0.2],
+            false,
+            2002,
+            [0xbfdd731c079c1e7c_u64, 0x3feea3077e145766_u64, 0xbfc53c04deece9f9_u64],
+            false,
+            0x3fc180dda02301bb_u64,
+        ),
+        (
+            "linear3D=\"1\" post_rblur=\"0.9\" post_rblur_strength=\"0.65\" post_rblur_offset=\"0.3\" post_rblur_center_x=\"0.15\" post_rblur_center_y=\"-0.25\"",
+            [0.8, 0.5, 0.2],
+            true,
+            2003,
+            [0x3fdedf1738d43546_u64, 0x3fe42fdd3dc838a9_u64, 0x3fc999999999999a_u64],
+            false,
+            0x3fe869b749b0d36f_u64,
+        ),
+        (
+            "linear3D=\"1\" post_rblur=\"0.9\" post_rblur_strength=\"0.65\" post_rblur_offset=\"0.3\" post_rblur_center_x=\"0.15\" post_rblur_center_y=\"-0.25\"",
+            [0.2, -0.2, 0.2],
+            true,
+            2004,
+            [0x3fc70a3d70a3d70b_u64, 0xbfc70a3d70a3d70b_u64, 0x3fc999999999999a_u64],
+            false,
+            0x3fd032db132065b6_u64,
+        ),
+        (
+            "linear3D=\"1\" post_curl=\"0.85\" post_curl_c1=\"0.35\" post_curl_c2=\"-0.2\"",
+            [-0.5, 0.7, 0.4],
+            true,
+            2005,
+            [0xbfcec202d93ffbb7_u64, 0x3febee7cd8a0a3c2_u64, 0x3fd999999999999a_u64],
+            false,
+            0x3fa9741f5432e83f_u64,
+        ),
+        (
+            "pre_circlecrop=\"0.9\" pre_circlecrop_radius=\"0.75\" pre_circlecrop_x=\"0.1\" pre_circlecrop_y=\"-0.15\" pre_circlecrop_scatter_area=\"0.4\" pre_circlecrop_zero=\"1\" linear3D=\"1\"",
+            [1.2, 0.5, 0.3],
+            true,
+            2006,
+            [0x0000000000000000_u64, 0x0000000000000000_u64, 0x3fd3333333333333_u64],
+            true,
+            0x3fdee3fb703dc7f7_u64,
+        ),
+        (
+            "pre_circlecrop=\"0.9\" pre_circlecrop_radius=\"0.75\" pre_circlecrop_x=\"0.1\" pre_circlecrop_y=\"-0.15\" pre_circlecrop_scatter_area=\"0.4\" pre_circlecrop_zero=\"1\" linear3D=\"1\"",
+            [0.2, -0.1, 0.3],
+            true,
+            2007,
+            [0x3fc851eb851eb852_u64, 0xbfbae147ae147ae2_u64, 0x3fd3333333333333_u64],
+            false,
+            0x3fedc970b43b92e1_u64,
+        ),
+        (
+            "pre_circlecrop=\"0.9\" pre_circlecrop_radius=\"0.75\" pre_circlecrop_x=\"0.1\" pre_circlecrop_y=\"-0.15\" pre_circlecrop_scatter_area=\"0.4\" pre_circlecrop_zero=\"0\" linear3D=\"1\"",
+            [1.2, 0.5, 0.3],
+            true,
+            2008,
+            [0x3fe899e4e8f172dc_u64, 0x3fcf6270d77734c1_u64, 0x3fd3333333333333_u64],
+            false,
+            0x3fd60a3e402c147c_u64,
+        ),
+        (
+            "julian2=\"0.85\" julian2_power=\"3\" julian2_dist=\"1.2\" julian2_a=\"0.9\" julian2_b=\"-0.2\" julian2_c=\"0.3\" julian2_d=\"1.1\" julian2_e=\"0.15\" julian2_f=\"-0.25\"",
+            [0.5, -0.7, 0.3],
+            true,
+            2009,
+            [0x3feb7f97706d7b6f_u64, 0xbfd054d00a66f0a6_u64, 0x3fd051eb851eb852_u64],
+            false,
+            0x3fcefdc9d03dfb94_u64,
+        ),
+        (
+            "linear3D=\"1\" post_log_tile2=\"0.8\" post_log_tile2_spreadx=\"1.5\" post_log_tile2_spready=\"2.5\" post_log_tile2_spreadz=\"0.75\"",
+            [0.4, -0.6, 0.25],
+            true,
+            2010,
+            [0x3fd47ae147ae147c_u64, 0x400c28f5c28f5c2a_u64, 0x3fc999999999999a_u64],
+            false,
+            0x3fda52d28934a5a5_u64,
+        ),
+        (
+            "cpow=\"0.9\" cpow_r=\"1.25\" cpow_i=\"-0.35\" cpow_power=\"2.5\"",
+            [-0.5, 0.8, 0.3],
+            true,
+            2011,
+            [0x3ff286e610bdee50_u64, 0xbfcb8cdae442be4c_u64, 0x3fd147ae147ae148_u64],
+            false,
+            0x3fe2b7aa64256f55_u64,
+        ),
+        (
+            "log=\"0.85\"",
+            [-0.6, 0.8, 0.35],
+            true,
+            2012,
+            [0x0000000000000000_u64, 0x3ffe1d4c4690c373_u64, 0x3fd30a3d70a3d70a_u64],
+            false,
+            0x3fab0fe090361fc1_u64,
+        ),
+        (
+            "polar2=\"0.9\"",
+            [0.45, -0.75, 0.25],
+            true,
+            2013,
+            [0x3fe7d88647c2266a_u64, 0xbfa3a559e425f659_u64, 0x3fcccccccccccccd_u64],
+            false,
+            0x3fed96be08fb2d7c_u64,
+        ),
+        (
+            "flux=\"0.8\" flux_spread=\"0.45\"",
+            [0.35, -0.65, 0.4],
+            true,
+            2014,
+            [0x3ffb5451a5dac414_u64, 0xbffdf088c08e9a31_u64, 0x3fd47ae147ae147c_u64],
+            false,
+            0x3fca0e07de341c10_u64,
+        ),
+    ];
+    for &(attrs, input, pz, seed, exp_xyz, exp_hide, exp_next) in cases {
+        let (xyz, hidden, next) = run_case(attrs, input, pz, seed);
+        assert_eq!(xyz, exp_xyz, "xyz mismatch for {attrs} at {input:?}");
+        assert_eq!(hidden, exp_hide, "hidden mismatch for {attrs} at {input:?}");
+        assert_eq!(next, exp_next, "rng mismatch for {attrs} at {input:?}");
+    }
+
+    // Edge cases: non-unit log separating java_log vs fast_pow, near-pole post_curl (+1e-300),
+    // negative-power cpow (floor vs trunc), julia3Dz origin & i32::MIN, julian2 negative & i32::MIN,
+    // omitted post_rblur_center_y (default 1.0), chained pre_circlecrop hide->unhide, staged post_circlecrop hide,
+    // and FastMath.round negative half-tie + log(0) behavior.
+    let edge_cases: &[Pr5Case<'_>] = &[
+        (
+            "log=\"0.85\"",
+            [0.83, 0.9, 0.35],
+            true,
+            3001,
+            [0x3fc60473ed6fa813_u64, 0x3fe6767a968274bd_u64, 0x3fd30a3d70a3d70a_u64],
+            false,
+            0x3fd08f7a23a11ef4_u64,
+        ),
+        (
+            "linear3D=\"1\" post_curl=\"1\" post_curl_c1=\"-1\" post_curl_c2=\"0\"",
+            [1.0, 0.0, 0.2],
+            true,
+            3002,
+            [0x0000000000000000_u64, 0x0000000000000000_u64, 0x3fc999999999999a_u64],
+            false,
+            0x3febd282eeb7a506_u64,
+        ),
+        (
+            "cpow=\"0.9\" cpow_r=\"1.25\" cpow_i=\"-0.35\" cpow_power=\"-2.5\"",
+            [-0.5, 0.8, 0.3],
+            true,
+            3003,
+            [0x3fb6e3b652b827c9_u64, 0x3fe5d22939fa4a9f_u64, 0x3fd147ae147ae148_u64],
+            false,
+            0x3fe96fcce432df9a_u64,
+        ),
+        (
+            "julia3Dz=\"0.85\" julia3Dz_power=\"-2147483648\"",
+            [0.6, -0.8, 0.35],
+            true,
+            3005,
+            [0xbf9633daeea4583b_u64, 0xbfeb30ef2900ab71_u64, 0x3de30a3d70a3d70a_u64],
+            false,
+            0x3fd832ac88306559_u64,
+        ),
+        (
+            "julian2=\"0.85\" julian2_power=\"-3\" julian2_dist=\"1.2\"",
+            [0.5, -0.7, 0.3],
+            true,
+            3006,
+            [0xbfc7b8861e38e51d_u64, 0xbfec45ea9f896096_u64, 0x3fd051eb851eb852_u64],
+            false,
+            0x3feedda7d83dbb50_u64,
+        ),
+        (
+            "julian2=\"0.85\" julian2_power=\"-2147483648\" julian2_dist=\"1.2\"",
+            [0.5, -0.7, 0.3],
+            true,
+            3007,
+            [0xbfeb24242e5d939a_u64, 0x3fac9b25b2224a73_u64, 0x3fd051eb851eb852_u64],
+            false,
+            0x3fdcbb8d2839771a_u64,
+        ),
+        (
+            "linear3D=\"1\" post_rblur=\"0.9\" post_rblur_strength=\"0.65\" post_rblur_offset=\"0.3\" post_rblur_center_x=\"0.15\"",
+            [0.8, 0.5, 0.2],
+            true,
+            3008,
+            [0x3fe4570273b3cfaf_u64, 0x3fcd5e4832749afe_u64, 0x3fc999999999999a_u64],
+            false,
+            0x3fe9f1f0ceb3e3e2_u64,
+        ),
+        (
+            "pre_circlecrop=\"1\" pre_circlecrop_radius=\"0.5\" pre_circlecrop_zero=\"1\" \
+             pre_circlecrop#1#=\"0.9\" pre_circlecrop#1#_radius=\"1\" pre_circlecrop#1#_x=\"0.2\" pre_circlecrop#1#_zero=\"1\" \
+             linear3D=\"1\"",
+            [1.0, 0.0, 0.3],
+            true,
+            3009,
+            [0x3f947ae147ae1478_u64, 0x0000000000000000_u64, 0x3fd3333333333333_u64],
+            false,
+            0x3fd3434e1d26869c_u64,
+        ),
+    ];
+    for &(attrs, input, pz, seed, exp_xyz, exp_hide, exp_next) in edge_cases {
+        let (xyz, hidden, next) = run_case(attrs, input, pz, seed);
+        assert_eq!(xyz, exp_xyz, "edge xyz mismatch for {attrs} at {input:?}");
+        assert_eq!(
+            hidden, exp_hide,
+            "edge hidden mismatch for {attrs} at {input:?}"
+        );
+        assert_eq!(next, exp_next, "edge rng mismatch for {attrs} at {input:?}");
+    }
+
+    // julia3Dz at exact origin (0, 0, 0.3): x=0, y=0, z=NaN.
+    let (j3z_orig, _, j3z_orig_next) = run_case(
+        "julia3Dz=\"0.85\" julia3Dz_power=\"3\"",
+        [0.0, 0.0, 0.3],
+        true,
+        3004,
+    );
+    assert_eq!(j3z_orig[0], 0);
+    assert_eq!(j3z_orig[1], 0);
+    assert!(f64::from_bits(j3z_orig[2]).is_nan());
+    assert_eq!(j3z_orig_next, 0x3fcaaced403559da_u64);
+
+    // Staged hide interaction: pre_circlecrop keeps point visible (inside radius 2), then post_circlecrop hides it (outside radius 0.5).
+    let (staged_xyz, staged_hide, _) = run_case(
+        "pre_circlecrop=\"1\" pre_circlecrop_radius=\"2\" pre_circlecrop_zero=\"1\" \
+         linear3D=\"1\" post_circlecrop=\"1\" post_circlecrop_radius=\"0.5\" post_circlecrop_zero=\"1\"",
+        [1.0, 0.0, 0.2],
+        false,
+        3010,
+    );
+    assert!(staged_hide);
+    assert_eq!([staged_xyz[0], staged_xyz[1]], [0, 0]);
+
+    // FastMath.round semantics used by post_log_tile2: half-ties round toward +inf (-0.5 -> 0, -1.5 -> -1)
+    // and log(0) saturates to i64::MIN as f64.
+    let fast_round = |val: f64| ((val + 0.5).floor() as i64) as f64;
+    assert_eq!(fast_round(-0.5), 0.0);
+    assert_eq!(fast_round(-1.5), -1.0);
+    assert_eq!(fast_round(crate::java_log::log(0.0)), i64::MIN as f64);
+
+    // julian2 with power=0 early-returns before consuming RNG or adding preserve_z.
+    let (jn2_zero, _, jn2_next) = run_case(
+        "linear3D=\"1\" julian2=\"0.85\" julian2_power=\"0\"",
+        [0.5, -0.7, 0.3],
+        true,
+        2009,
+    );
+    let mut ref_rng = Marsaglia::seeded(2009);
+    assert_eq!(
+        jn2_zero,
+        [0.5_f64.to_bits(), (-0.7_f64).to_bits(), 0.3_f64.to_bits()]
+    );
+    assert_eq!(jn2_next, ref_rng.next().to_bits());
+
+    // Fail-closed guards (including comment-hidden scanner markers and indexed-instance isolation).
+    for bad in [
+        base_tr
+            .replacen(
+                "<xform ",
+                "<!-- <xform weight=\"7\" linear3D=\"1\" /> -->\n  <xform ",
+                1,
+            )
+            .replacen("linear3D=\"0.75\"", "log=\"0.5\"", 1),
+        base_tr.replace("linear3D=\"0.75\"", "julia3Dz=\"0.5\""),
+        base_tr.replace("linear3D=\"0.75\"", "julia3Dz=\"0.5\" julia3Dz_power=\"0\""),
+        base_tr.replace("linear3D=\"0.75\"", "julian2=\"0.5\""),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "julian2=\"0.5\" julian2_power=\"3\" julian2#1#=\"0.5\"",
+        ),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.75\" post_curl#1#_c1=\"0.2\"",
+        ),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "flux#1#=\"0.5\" flux#1#_fx_priority=\"1\"",
+        ),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "wfield_type=\"VALUE_NOISE\" linear3D=\"0.75\" post_log_tile2#1#=\"1\"",
+        ),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.75\" post_rblur=\"1\" post_rblur_fx_priority=\"0\"",
+        ),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.75\" post_curl_c1=\"0.2\"",
+        ),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.75\" pre_circlecrop=\"1\" pre_circlecrop_fx_priority=\"0\"",
+        ),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "wfield_type=\"VALUE_NOISE\" linear3D=\"0.75\" post_log_tile2=\"1\"",
+        ),
+        base_tr.replace("linear3D=\"0.75\"", "cpow='0.5'"),
+        base_tr.replace("linear3D=\"0.75\"", "linear3D='0.75' log=\"0.5\""),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "polar2=\"0.5\" polar2_fx_priority=\"1\"",
+        ),
+        base_tr.replace("linear3D=\"0.75\"", "flux=\"0.5\" flux_spread=\"NaN\""),
+    ] {
+        assert!(crate::scene::parse(&bad).is_err(), "expected err: {bad}");
+    }
+}
+
+#[test]
 fn longtail_solid_batch_pins_java_bits_and_guards() {
     let base = include_str!("../../../fixtures/solid-waves22.flame")
         .replace(" sld_render_shadow_type=\"FAST\"", "");
@@ -7566,6 +7928,35 @@ impl Point {
                 }
                 VariationKind::PreZScale => az *= v.amount,
                 VariationKind::PreZTranslate => az += v.amount,
+                VariationKind::PreCircleCrop {
+                    radius,
+                    x: cx,
+                    y: cy,
+                    c_a,
+                    zero,
+                } => {
+                    ax -= cx;
+                    ay -= cy;
+                    let rad = crate::fast_sqrt::sqrt(ax * ax + ay * ay);
+                    let ang = crate::fast_atan::atan2(ay, ax);
+                    let rdc = radius + (rng.next() * 0.5 * c_a);
+                    let esc = rad > radius;
+                    let cr0 = zero == 1;
+                    let s = crate::fast_sin::sin(ang);
+                    let c = crate::fast_sin::cos(ang);
+                    self.hidden = false;
+                    if cr0 && esc {
+                        ax = 0.0;
+                        ay = 0.0;
+                        self.hidden = true;
+                    } else if !cr0 && esc {
+                        ax = v.amount * rdc * c + cx;
+                        ay = v.amount * rdc * s + cy;
+                    } else {
+                        ax = v.amount * ax + cx;
+                        ay = v.amount * ay + cy;
+                    }
+                }
                 VariationKind::PreAuger {
                     freq,
                     weight,
@@ -7714,12 +8105,16 @@ impl Point {
                 | VariationKind::PreSpherical
                 | VariationKind::PreZScale
                 | VariationKind::PreZTranslate
+                | VariationKind::PreCircleCrop { .. }
                 | VariationKind::PreAuger { .. }
                 | VariationKind::Crop { .. }
                 | VariationKind::Flatten
                 | VariationKind::PrePostCirclize { .. }
                 | VariationKind::PrePostMobius { .. }
                 | VariationKind::PostSmartCrop(_)
+                | VariationKind::PostRBlur { .. }
+                | VariationKind::PostCurl { .. }
+                | VariationKind::PostLogTile2 { .. }
                 | VariationKind::PostPointCrop { .. }
                 | VariationKind::PostCircleCrop { .. }
                 | VariationKind::PostMirror { .. }
@@ -8339,6 +8734,89 @@ impl Point {
                         * crate::fast_sqrt::sqrt((ay * ax).abs() / (1.0e-300 + ax * ax + y2 * y2));
                     x += r * ax;
                     y += r * y2;
+                }
+                VariationKind::Julia3DZ { power } => {
+                    let abs_power = f64::from(power).abs();
+                    let c_power = 1.0 / f64::from(power) * 0.5;
+                    let r2d = ax * ax + ay * ay;
+                    let r = amount * crate::formula::fast_math_pow(r2d, c_power);
+                    let rnd = (rng.next() * abs_power) as i32;
+                    let angle = (crate::fast_atan::atan2(ay, ax)
+                        + std::f64::consts::TAU * f64::from(rnd))
+                        / f64::from(power);
+                    let sina = crate::fast_sin::sin(angle);
+                    let cosa = crate::fast_sin::cos(angle);
+                    x += r * cosa;
+                    y += r * sina;
+                    z += r * az / (crate::fast_sqrt::sqrt(r2d) * abs_power);
+                }
+                VariationKind::JuliaN2 {
+                    power,
+                    abs_n,
+                    c_n,
+                    a,
+                    b,
+                    c: jc,
+                    d,
+                    e,
+                    f,
+                } => {
+                    if power != 0 {
+                        let lx = a * ax + b * ay + e;
+                        let ly = jc * ax + d * ay + f;
+                        let r_int = ((rng.next() * f64::from(i32::MAX)) as i32).min(i32::MAX - 1);
+                        let angle = (crate::fast_atan::atan2(ly, lx)
+                            + std::f64::consts::TAU * f64::from(r_int % abs_n))
+                            / f64::from(power);
+                        let r = amount * crate::formula::fast_math_pow(lx * lx + ly * ly, c_n);
+                        let sina = crate::fast_sin::sin(angle);
+                        let cosa = crate::fast_sin::cos(angle);
+                        x += r * cosa;
+                        y += r * sina;
+                        if preserve_z {
+                            z += amount * az;
+                        }
+                    }
+                }
+                VariationKind::CPow {
+                    r: cr,
+                    i: ci,
+                    power,
+                } => {
+                    let a = crate::fast_atan::atan2(ay, ax);
+                    let lnr = 0.5 * crate::java_log::log(ax * ax + ay * ay);
+                    let va = std::f64::consts::TAU / power;
+                    let vc = cr / power;
+                    let vd = ci / power;
+                    let ang = vc * a + vd * lnr + va * (power * rng.next()).floor();
+                    let m = amount * crate::fast_pow::exp(vc * lnr - vd * a);
+                    let sa = crate::fast_sin::sin(ang);
+                    let ca = crate::fast_sin::cos(ang);
+                    x += m * ca;
+                    y += m * sa;
+                }
+                VariationKind::Log => {
+                    x += amount * 0.5 * crate::java_log::log(ax * ax + ay * ay);
+                    y += amount * crate::fast_atan::atan2(ay, ax);
+                }
+                VariationKind::Polar2 => {
+                    let p2v = amount / std::f64::consts::PI;
+                    x += p2v * crate::fast_atan::atan2(ax, ay);
+                    y += p2v / 2.0 * crate::java_log::log(ax * ax + ay * ay);
+                }
+                VariationKind::Flux { spread } => {
+                    let xpw = ax + amount;
+                    let xmw = ax - amount;
+                    let avgr = amount
+                        * (2.0 + spread)
+                        * crate::fast_sqrt::sqrt(
+                            crate::fast_sqrt::sqrt(ay * ay + xpw * xpw)
+                                / crate::fast_sqrt::sqrt(ay * ay + xmw * xmw),
+                        );
+                    let avga =
+                        (crate::fast_atan::atan2(ay, xmw) - crate::fast_atan::atan2(ay, xpw)) * 0.5;
+                    x += avgr * crate::fast_sin::cos(avga);
+                    y += avgr * crate::fast_sin::sin(avga);
                 }
                 VariationKind::Affine3D(ref affine) => {
                     let [u, v, w] = affine3d([ax, ay, az], affine, amount);
@@ -10100,6 +10578,46 @@ impl Point {
                 VariationKind::PostInflateZ => {
                     let angle = crate::fast_atan::atan2(y, x);
                     z += v.amount * (crate::fast_sin::sin(angle) - y * 2.0);
+                }
+                VariationKind::PostRBlur {
+                    s2,
+                    offset,
+                    center_x,
+                    center_y,
+                } => {
+                    let dx = x - center_x;
+                    let dy = y - center_y;
+                    let mut r = crate::fast_sqrt::sqrt(dx * dx + dy * dy) - offset;
+                    if r < 0.0 {
+                        r = 0.0;
+                    }
+                    r *= s2;
+                    x = v.amount * (x + (rng.next() - 0.5) * r);
+                    y = v.amount * (y + (rng.next() - 0.5) * r);
+                }
+                VariationKind::PostCurl { c1, c2 } => {
+                    let (tx, ty) = (x, y);
+                    let c1p = c1 * v.amount;
+                    let c2p = c2 * v.amount;
+                    let c22p = 2.0 * c2p;
+                    let re = 1.0 + c1p * tx + c2p * (tx * tx - ty * ty);
+                    let im = c1p * ty + c22p * tx * ty;
+                    let r = re * re + im * im + 1.0e-300;
+                    x = (tx * re + ty * im) / r;
+                    y = (ty * re - tx * im) / r;
+                }
+                VariationKind::PostLogTile2 {
+                    spreadx,
+                    spready,
+                    spreadz,
+                } => {
+                    let sx = if rng.next() < 0.5 { spreadx } else { -spreadx };
+                    let sy = if rng.next() < 0.5 { spready } else { -spready };
+                    let sz = if rng.next() < 0.5 { spreadz } else { -spreadz };
+                    let fast_round = |val: f64| ((val + 0.5).floor() as i64) as f64;
+                    x = v.amount * (x + sx * fast_round(crate::java_log::log(rng.next())));
+                    y = v.amount * (y + sy * fast_round(crate::java_log::log(rng.next())));
+                    z = v.amount * (z + sz * fast_round(crate::java_log::log(rng.next())));
                 }
                 VariationKind::PostCurl3D { cx, cy, cz } => {
                     let tx = x;

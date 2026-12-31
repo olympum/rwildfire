@@ -1287,6 +1287,142 @@ def check_pr4_compact_vars(probe_pool, work, capture_bin):
     }
 
 
+def check_pr5_post_pre_julia_complex(probe_pool, work, capture_bin):
+    """Verify julia3Dz, post_rblur, post_curl, pre_circlecrop, julian2, post_log_tile2, cpow, log, polar2, flux."""
+    base_tr = (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8")
+    base_solid = (oracle.ROOT / "fixtures/solid-waves22.flame").read_text(encoding="utf-8")
+    args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS))) + ["--corpus"]
+    solid_args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS))) + ["--solid"]
+
+    def run_ord(tag, flame_text):
+        scene = work / f"pr5-{tag}.flame"
+        scene.write_text(flame_text, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"pr5-{tag}-{rep}"
+            probe_pool.run([str(scene), str(pref), *args], slot=rep)
+            j_caps.append(read_capture(pref, QUALITY, oversample=3, radius=0))
+        compare(j_caps[0], j_caps[1], f"pr5 {tag} Java repeatability")
+        rpref = work / f"pr5-{tag}-rust"
+        _run_cmd([str(capture_bin), str(scene), str(rpref), *args],
+                 cwd=oracle.ROOT, check=True, timeout=120)
+        rcap = read_capture(rpref, QUALITY, oversample=3, radius=0)
+        compare(j_caps[0], rcap, f"pr5 {tag} Rust vs Java")
+        return j_caps[0], rpref
+
+    def run_solid(tag, flame_text):
+        scene = work / f"pr5-solid-{tag}.flame"
+        scene.write_text(flame_text, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"pr5-solid-{tag}-{rep}"
+            probe_pool.run([str(scene), str(pref), *solid_args], slot=rep)
+            j_caps.append(tuple(pref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")))
+        if j_caps[0] != j_caps[1]:
+            raise oracle.OracleError(f"pr5 solid {tag}: Java did not repeat")
+        rpref = work / f"pr5-solid-{tag}-rust"
+        _run_cmd([str(capture_bin), str(scene), str(rpref), *args],
+                 cwd=oracle.ROOT, check=True, timeout=120)
+        rcap = tuple(rpref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb"))
+        if rcap != j_caps[0]:
+            raise oracle.OracleError(f"pr5 solid {tag}: Rust solid raster or RGB differs from pinned Java")
+        return j_caps[0], rpref
+
+    tr_base, _ = run_ord("base", base_tr)
+
+    # 1. Ordinary pack A: pre_circlecrop (rim & hide via #1#), julia3Dz, julian2, post_rblur, post_curl.
+    ord_a_xml = base_tr.replace(
+        'linear3D="0.75" bubble="0.25"',
+        'pre_circlecrop="0.95" pre_circlecrop_fx_priority="-1" pre_circlecrop_radius="1.2" pre_circlecrop_x="0.05" '
+        'pre_circlecrop_y="-0.05" pre_circlecrop_scatter_area="0.25" pre_circlecrop_zero="0" '
+        'pre_circlecrop#1#="1" pre_circlecrop#1#_radius="0.65" pre_circlecrop#1#_zero="1" '
+        'julia3Dz="0.35" julia3Dz_power="3" '
+        'julian2="0.4" julian2_power="3" julian2_dist="1.1" julian2_a="0.95" julian2_b="-0.1" julian2_c="0.1" julian2_d="1.05" julian2_e="0.05" julian2_f="-0.05" '
+        'post_rblur="0.95" post_rblur_fx_priority="1" post_rblur_strength="0.2" post_rblur_offset="0.4" post_rblur_center_x="0.1" post_rblur_center_y="-0.1" '
+        'post_curl="0.9" post_curl_c1="0.15" post_curl_c2="-0.08"',
+        1,
+    )
+    ord_a_cap, ord_a_pref = run_ord("ord-a", ord_a_xml)
+    if ord_a_cap[0] == tr_base[0] or ord_a_cap[1] == tr_base[1]:
+        raise oracle.OracleError("pr5: ordinary pack A must change raster and RGB")
+
+    # 2. Ordinary pack B: cpow, log, polar2, flux, post_log_tile2 (plus #1# duplicate).
+    ord_b_xml = base_tr.replace(
+        'linear3D="0.75" bubble="0.25"',
+        'cpow="0.3" cpow_r="1.1" cpow_i="0.15" cpow_power="2" '
+        'log="0.2" polar2="0.25" flux="0.25" flux_spread="0.35" flux#1#="0.1" flux#1#_spread="0.2" '
+        'post_log_tile2="0.9" post_log_tile2_spreadx="0.25" post_log_tile2_spready="0.25" post_log_tile2_spreadz="0.1"',
+        1,
+    )
+    ord_b_cap, ord_b_pref = run_ord("ord-b", ord_b_xml)
+    if ord_b_cap[0] == tr_base[0] or ord_b_cap[1] == tr_base[1]:
+        raise oracle.OracleError("pr5: ordinary pack B must change raster and RGB")
+
+    # 3. Solid (OFF shadow + preserve_z=1) exercising all 10 PR 5 variations with unchanged linear3D="1".
+    solid_off_xml = base_solid.replace('sld_render_shadow_type="FAST"', 'sld_render_shadow_type="OFF"', 1)
+    solid_base_cap, _ = run_solid("base", solid_off_xml)
+    solid_pr5_xml = solid_off_xml.replace(
+        'linear3D="1"',
+        'pre_circlecrop="0.95" pre_circlecrop_radius="1.6" pre_circlecrop_zero="0" '
+        'linear3D="1" julia3Dz="0.15" julia3Dz_power="3" julian2="0.15" julian2_power="2" '
+        'cpow="0.1" cpow_power="2" log="0.08" polar2="0.1" flux="0.12" '
+        'post_rblur="0.98" post_rblur_strength="0.08" post_rblur_offset="0.5" '
+        'post_curl="0.95" post_curl_c1="0.08" post_curl_c2="-0.04" '
+        'post_log_tile2="0.98" post_log_tile2_spreadx="0.1" post_log_tile2_spready="0.1" post_log_tile2_spreadz="0.05"',
+        1,
+    )
+    solid_pr5_cap, solid_pr5_pref = run_solid("all10", solid_pr5_xml)
+    if any(a == b for a, b in zip(solid_pr5_cap, solid_base_cap)):
+        raise oracle.OracleError("pr5: solid 10-variation pack must change raster and RGB")
+
+    # 4. Fail-closed negative controls (missing random-default power, indexed isolation, comment-hidden scanner marker, bad stage priorities, orphan params, wfield, canonical tag).
+    for tag, bad_xml, diag in (
+        ("comment-hidden-xform", base_tr.replace('<xform ', '<!-- <xform weight="7" linear3D="1" /> -->\n  <xform ', 1).replace('linear3D="0.75"', 'log="0.5"', 1),
+         b"log requires canonical double-quoted attributes"),
+        ("julia3dz-missing-power", base_tr.replace('linear3D="0.75"', 'julia3Dz="0.5"', 1),
+         b"missing julia3Dz_power"),
+        ("julia3dz-zero-power", base_tr.replace('linear3D="0.75"', 'julia3Dz="0.5" julia3Dz_power="0"', 1),
+         b"julia3Dz_power must round to a nonzero integer"),
+        ("julian2-missing-power", base_tr.replace('linear3D="0.75"', 'julian2="0.5"', 1),
+         b"missing julian2_power"),
+        ("julian2-indexed-missing-power", base_tr.replace('linear3D="0.75"', 'julian2="0.5" julian2_power="3" julian2#1#="0.5"', 1),
+         b"missing julian2_power"),
+        ("pre-circlecrop-bad-prio", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" pre_circlecrop="1" pre_circlecrop_fx_priority="0"', 1),
+         b"unsupported pre_circlecrop priority override"),
+        ("post-rblur-bad-prio", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" post_rblur="1" post_rblur_fx_priority="0"', 1),
+         b"unsupported post_rblur priority override"),
+        ("post-curl-orphan", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" post_curl_c1="0.2"', 1),
+         b"post_curl parameters require a post_curl variation"),
+        ("post-curl-indexed-orphan", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" post_curl#1#_c1="0.2"', 1),
+         b"indexed attribute post_curl#1#_c1 requires matching post_curl#1# variation"),
+        ("post-log-tile2-wfield", base_tr.replace('linear3D="0.75"', 'wfield_type="VALUE_NOISE" linear3D="0.75" post_log_tile2="1"', 1),
+         b"post_log_tile2 does not support weighting fields"),
+        ("post-log-tile2-indexed-wfield", base_tr.replace('linear3D="0.75"', 'wfield_type="VALUE_NOISE" linear3D="0.75" post_log_tile2#1#="1"', 1),
+         b"post_log_tile2 does not support weighting fields"),
+        ("cpow-single-quote", base_tr.replace('linear3D="0.75"', "cpow='0.5' linear3D=\"0.75\"", 1),
+         b"cpow requires canonical double-quoted attributes"),
+        ("flux-bad-prio", base_tr.replace('linear3D="0.75"', 'flux="0.5" flux_fx_priority="1"', 1),
+         b"unsupported flux priority override"),
+        ("flux-indexed-bad-prio", base_tr.replace('linear3D="0.75"', 'flux#1#="0.5" flux#1#_fx_priority="1"', 1),
+         b"unsupported flux#1# priority override"),
+    ):
+        src = work / f"pr5-bad-{tag}.flame"
+        src.write_text(bad_xml, encoding="utf-8")
+        rej = work / f"pr5-bad-{tag}-rust"
+        res = _run_cmd([str(capture_bin), str(src), str(rej), *args],
+                       cwd=oracle.ROOT, capture_output=True, timeout=120)
+        if res.returncode != 21 or diag not in res.stderr or list(work.glob(rej.name + ".*")):
+            raise oracle.OracleError(f"pr5: must reject {tag} before writing output (rc={res.returncode}, stderr={res.stderr!r})")
+
+    print("PR5 (julia3Dz, post_rblur, post_curl, pre_circlecrop, julian2, post_log_tile2, cpow, log, polar2, flux): "
+          "Rust matches 2x Java across 3 positive controls; 14 invalid controls rejected", flush=True)
+    return {
+        "ord_a_rgb_sha256": oracle.sha256_file(ord_a_pref.with_suffix(".rgb")),
+        "ord_b_rgb_sha256": oracle.sha256_file(ord_b_pref.with_suffix(".rgb")),
+        "solid_pr5_rgb_sha256": oracle.sha256_file(solid_pr5_pref.with_suffix(".rgb")),
+    }
+
+
 def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
     java = jdk["java"]
     capture_bin = rust_bins["capture_whole_render"]
@@ -6132,6 +6268,7 @@ def _check_scenes_and_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool
             ("ordinary_dof_and_vars", lambda: check_ordinary_dof_and_vars(probe_pool, work, capture_bin)),
             ("pr3_legacy_smartcrop_ztrio", lambda: check_pr3_legacy_smartcrop_ztrio(probe_pool, work, capture_bin)),
             ("pr4_compact_vars", lambda: check_pr4_compact_vars(probe_pool, work, capture_bin)),
+            ("pr5_post_pre_julia_complex", lambda: check_pr5_post_pre_julia_complex(probe_pool, work, capture_bin)),
         ]
         _aux_results = _run_pool(_aux_tasks, workers, on_abort=probe_pool.close)
         for _k, _ in _aux_tasks:

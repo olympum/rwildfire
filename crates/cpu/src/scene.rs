@@ -677,6 +677,52 @@ pub enum VariationKind {
         rotate: f64,
     },
     Butterfly,
+    Julia3DZ {
+        power: i32,
+    },
+    PostRBlur {
+        s2: f64,
+        offset: f64,
+        center_x: f64,
+        center_y: f64,
+    },
+    PostCurl {
+        c1: f64,
+        c2: f64,
+    },
+    PreCircleCrop {
+        radius: f64,
+        x: f64,
+        y: f64,
+        c_a: f64,
+        zero: i32,
+    },
+    JuliaN2 {
+        power: i32,
+        abs_n: i32,
+        c_n: f64,
+        a: f64,
+        b: f64,
+        c: f64,
+        d: f64,
+        e: f64,
+        f: f64,
+    },
+    PostLogTile2 {
+        spreadx: f64,
+        spready: f64,
+        spreadz: f64,
+    },
+    CPow {
+        r: f64,
+        i: f64,
+        power: f64,
+    },
+    Log,
+    Polar2,
+    Flux {
+        spread: f64,
+    },
     Flatten,
     Inversion {
         shape_id: u8,
@@ -1078,10 +1124,14 @@ impl VariationKind {
                 | Self::PreSpherical
                 | Self::PreZScale
                 | Self::PreZTranslate
+                | Self::PreCircleCrop { .. }
                 | Self::PreAuger { .. }
                 | Self::Crop { .. }
                 | Self::Flatten
                 | Self::PostSmartCrop(_)
+                | Self::PostRBlur { .. }
+                | Self::PostCurl { .. }
+                | Self::PostLogTile2 { .. }
                 | Self::PostPointCrop { .. }
                 | Self::PostCircleCrop { .. }
                 | Self::PostMirror { .. }
@@ -1126,6 +1176,10 @@ impl VariationKind {
             | Self::Shredlin { .. }
             | Self::EMotion { .. }
             | Self::Butterfly
+            | Self::CPow { .. }
+            | Self::Log
+            | Self::Polar2
+            | Self::Flux { .. }
             | Self::Cylinder
             | Self::NBlur { .. }
             | Self::Scry
@@ -1252,6 +1306,12 @@ impl VariationKind {
             | Self::ZCone
             | Self::ZScale
             | Self::BSwirl { .. }
+            | Self::Julia3DZ { .. }
+            | Self::PostRBlur { .. }
+            | Self::PostCurl { .. }
+            | Self::PreCircleCrop { .. }
+            | Self::JuliaN2 { .. }
+            | Self::PostLogTile2 { .. }
             | Self::PreAuger { .. }
             | Self::Waves23D { .. }
             | Self::Spherical3DWf { .. }
@@ -1348,6 +1408,16 @@ impl VariationKind {
             Self::Shredlin { .. } => "shredlin",
             Self::EMotion { .. } => "eMotion",
             Self::Butterfly => "butterfly",
+            Self::Julia3DZ { .. } => "julia3Dz",
+            Self::PostRBlur { .. } => "post_rblur",
+            Self::PostCurl { .. } => "post_curl",
+            Self::PreCircleCrop { .. } => "pre_circlecrop",
+            Self::JuliaN2 { .. } => "julian2",
+            Self::PostLogTile2 { .. } => "post_log_tile2",
+            Self::CPow { .. } => "cpow",
+            Self::Log => "log",
+            Self::Polar2 => "polar2",
+            Self::Flux { .. } => "flux",
             Self::PlusRecip { .. } => "plusrecip",
             Self::PrePostCirclize { .. } => "prepost_circlize",
             Self::Modulus { .. } => "modulus",
@@ -2816,8 +2886,23 @@ fn affine_plane(n: Element<'_, '_>, key: &str, required: bool) -> Result<[f64; 6
     Ok(plane)
 }
 
+fn has_non_element_angle_brackets(elem: Element<'_, '_>) -> bool {
+    elem.document().root().descendants().any(|node| {
+        if node.is_comment() || node.is_text() {
+            node.text()
+                .is_some_and(|t| t.contains('<') || t.contains('>'))
+        } else if node.is_pi() {
+            node.pi()
+                .and_then(|pi| pi.value)
+                .is_some_and(|v| v.contains('<') || v.contains('>'))
+        } else {
+            false
+        }
+    })
+}
+
 fn canonical_opening_tag(elem: Element<'_, '_>) -> bool {
-    if elem.namespaces().next().is_some() {
+    if elem.namespaces().next().is_some() || has_non_element_angle_brackets(elem) {
         return false;
     }
     let text = elem.document().input_text();
@@ -2876,6 +2961,9 @@ fn canonical_opening_tag(elem: Element<'_, '_>) -> bool {
 }
 
 fn canonical_attr_tokens(elem: Element<'_, '_>, keys: &[&str]) -> bool {
+    if has_non_element_angle_brackets(elem) {
+        return false;
+    }
     let text = elem.document().input_text();
     for a in elem.attributes() {
         let (canon, _) = strip_index(a.name());
@@ -3032,6 +3120,9 @@ struct SubFlameBudget {
 }
 
 fn canonical_elem_attrs(elem: Element<'_, '_>) -> bool {
+    if has_non_element_angle_brackets(elem) {
+        return false;
+    }
     let text = elem.document().input_text();
     elem.attributes().all(|a| {
         let raw = &text[a.range()];
@@ -5365,6 +5456,206 @@ fn read_layer_inner(
                     }
                     return Ok(true);
                 }
+                if matches!(key, "julia3Dz" | "julia3Dz_fx_priority" | "julia3Dz_power") {
+                    if c.attribute("julia3Dz").is_none() {
+                        return Err("julia3Dz parameters require a julia3Dz variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("julia3Dz requires a supported solid xform".into());
+                    }
+                    if !is_canonical_tag() {
+                        return Err("julia3Dz requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("julia3Dz does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "post_rblur"
+                        | "post_rblur_fx_priority"
+                        | "post_rblur_strength"
+                        | "post_rblur_offset"
+                        | "post_rblur_center_x"
+                        | "post_rblur_center_y"
+                ) {
+                    if c.attribute("post_rblur").is_none() {
+                        return Err("post_rblur parameters require a post_rblur variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("post_rblur requires a supported solid xform".into());
+                    }
+                    if !is_canonical_tag() {
+                        return Err("post_rblur requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("post_rblur does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "post_curl" | "post_curl_fx_priority" | "post_curl_c1" | "post_curl_c2"
+                ) {
+                    if c.attribute("post_curl").is_none() {
+                        return Err("post_curl parameters require a post_curl variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("post_curl requires a supported solid xform".into());
+                    }
+                    if !is_canonical_tag() {
+                        return Err("post_curl requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("post_curl does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "pre_circlecrop"
+                        | "pre_circlecrop_fx_priority"
+                        | "pre_circlecrop_radius"
+                        | "pre_circlecrop_x"
+                        | "pre_circlecrop_y"
+                        | "pre_circlecrop_scatter_area"
+                        | "pre_circlecrop_zero"
+                ) {
+                    if c.attribute("pre_circlecrop").is_none() {
+                        return Err(
+                            "pre_circlecrop parameters require a pre_circlecrop variation".into(),
+                        );
+                    }
+                    if !shadow_free_solid {
+                        return Err("pre_circlecrop requires a supported solid xform".into());
+                    }
+                    if !is_canonical_tag() {
+                        return Err(
+                            "pre_circlecrop requires canonical double-quoted attributes".into()
+                        );
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("pre_circlecrop does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "julian2"
+                        | "julian2_fx_priority"
+                        | "julian2_power"
+                        | "julian2_dist"
+                        | "julian2_a"
+                        | "julian2_b"
+                        | "julian2_c"
+                        | "julian2_d"
+                        | "julian2_e"
+                        | "julian2_f"
+                ) {
+                    if c.attribute("julian2").is_none() {
+                        return Err("julian2 parameters require a julian2 variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("julian2 requires a supported solid xform".into());
+                    }
+                    if !is_canonical_tag() {
+                        return Err("julian2 requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("julian2 does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "post_log_tile2"
+                        | "post_log_tile2_fx_priority"
+                        | "post_log_tile2_spreadx"
+                        | "post_log_tile2_spready"
+                        | "post_log_tile2_spreadz"
+                ) {
+                    if c.attribute("post_log_tile2").is_none() {
+                        return Err(
+                            "post_log_tile2 parameters require a post_log_tile2 variation".into(),
+                        );
+                    }
+                    if !shadow_free_solid {
+                        return Err("post_log_tile2 requires a supported solid xform".into());
+                    }
+                    if !is_canonical_tag() {
+                        return Err(
+                            "post_log_tile2 requires canonical double-quoted attributes".into()
+                        );
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("post_log_tile2 does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "cpow" | "cpow_fx_priority" | "cpow_r" | "cpow_i" | "cpow_power"
+                ) {
+                    if c.attribute("cpow").is_none() {
+                        return Err("cpow parameters require a cpow variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("cpow requires a supported solid xform".into());
+                    }
+                    if !is_canonical_tag() {
+                        return Err("cpow requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("cpow does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(key, "log" | "log_fx_priority") {
+                    if c.attribute("log").is_none() {
+                        return Err("log parameters require a log variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("log requires a supported solid xform".into());
+                    }
+                    if !is_canonical_tag() {
+                        return Err("log requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("log does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(key, "polar2" | "polar2_fx_priority") {
+                    if c.attribute("polar2").is_none() {
+                        return Err("polar2 parameters require a polar2 variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("polar2 requires a supported solid xform".into());
+                    }
+                    if !is_canonical_tag() {
+                        return Err("polar2 requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("polar2 does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(key, "flux" | "flux_fx_priority" | "flux_spread") {
+                    if c.attribute("flux").is_none() {
+                        return Err("flux parameters require a flux variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("flux requires a supported solid xform".into());
+                    }
+                    if !is_canonical_tag() {
+                        return Err("flux requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("flux does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
                 if matches!(
                     key,
                     "blob3D" | "blob3D_fx_priority" | "blob3D_low" | "blob3D_high" | "blob3D_waves"
@@ -6253,6 +6544,67 @@ fn read_layer_inner(
                     rotate: number(c, "eMotion_rotate", 0.0)?,
                 },
                 "butterfly" => VariationKind::Butterfly,
+                "julia3Dz" => {
+                    let raw = finite(&required(c, "julia3Dz_power")?, "julia3Dz_power")?;
+                    let power = ftoi(raw);
+                    if power == 0 {
+                        return Err("julia3Dz_power must round to a nonzero integer".into());
+                    }
+                    VariationKind::Julia3DZ { power }
+                }
+                "post_rblur" => VariationKind::PostRBlur {
+                    s2: 2.0 * number(c, "post_rblur_strength", 1.0)?,
+                    offset: number(c, "post_rblur_offset", 1.0)?,
+                    center_x: number(c, "post_rblur_center_x", 0.0)?,
+                    center_y: number(c, "post_rblur_center_y", 1.0)?,
+                },
+                "post_curl" => VariationKind::PostCurl {
+                    c1: number(c, "post_curl_c1", 0.0)?,
+                    c2: number(c, "post_curl_c2", 0.0)?,
+                },
+                "pre_circlecrop" => VariationKind::PreCircleCrop {
+                    radius: number(c, "pre_circlecrop_radius", 1.0)?,
+                    x: number(c, "pre_circlecrop_x", 0.0)?,
+                    y: number(c, "pre_circlecrop_y", 0.0)?,
+                    c_a: number(c, "pre_circlecrop_scatter_area", 0.0)?.clamp(-1.0, 1.0),
+                    zero: ftoi(number(c, "pre_circlecrop_zero", 1.0)?),
+                },
+                "julian2" => {
+                    let raw = finite(&required(c, "julian2_power")?, "julian2_power")?;
+                    let power = ftoi(raw);
+                    let dist = number(c, "julian2_dist", 1.0)?;
+                    let (abs_n, c_n) = if power == 0 {
+                        (0, 0.0)
+                    } else {
+                        (power.wrapping_abs(), dist / f64::from(power) * 0.5)
+                    };
+                    VariationKind::JuliaN2 {
+                        power,
+                        abs_n,
+                        c_n,
+                        a: number(c, "julian2_a", 1.0)?,
+                        b: number(c, "julian2_b", 0.0)?,
+                        c: number(c, "julian2_c", 0.0)?,
+                        d: number(c, "julian2_d", 1.0)?,
+                        e: number(c, "julian2_e", 0.0)?,
+                        f: number(c, "julian2_f", 0.0)?,
+                    }
+                }
+                "post_log_tile2" => VariationKind::PostLogTile2 {
+                    spreadx: number(c, "post_log_tile2_spreadx", 2.0)?,
+                    spready: number(c, "post_log_tile2_spready", 2.0)?,
+                    spreadz: number(c, "post_log_tile2_spreadz", 0.0)?,
+                },
+                "cpow" => VariationKind::CPow {
+                    r: number(c, "cpow_r", 1.0)?,
+                    i: number(c, "cpow_i", 0.1)?,
+                    power: number(c, "cpow_power", 1.5)?,
+                },
+                "log" => VariationKind::Log,
+                "polar2" => VariationKind::Polar2,
+                "flux" => VariationKind::Flux {
+                    spread: number(c, "flux_spread", 0.30)?,
+                },
                 "w" => {
                     if c.attribute("w_angle").is_none() || c.attribute("w_hypergon").is_none() {
                         return Err(
@@ -8130,11 +8482,15 @@ fn read_layer_inner(
                     | VariationKind::PreSpherical
                     | VariationKind::PreZScale
                     | VariationKind::PreZTranslate
+                    | VariationKind::PreCircleCrop { .. }
                     | VariationKind::PreAuger { .. }
                     | VariationKind::Crop { post: false, .. } => -1,
                     VariationKind::Crop { post: true, .. }
                     | VariationKind::Flatten
                     | VariationKind::PostSmartCrop(_)
+                    | VariationKind::PostRBlur { .. }
+                    | VariationKind::PostCurl { .. }
+                    | VariationKind::PostLogTile2 { .. }
                     | VariationKind::PostPointCrop { .. }
                     | VariationKind::PostCircleCrop { .. }
                     | VariationKind::PostMirror { .. }
