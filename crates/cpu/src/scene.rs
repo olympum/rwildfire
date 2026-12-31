@@ -166,6 +166,89 @@ pub struct Waves3Wf {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DcCarpet3D {
+    pub(crate) h: f64,
+    pub(crate) color_a: f64,
+    pub(crate) color_b: f64,
+    pub(crate) color_c: f64,
+    pub(crate) color_d: f64,
+    pub(crate) color_e: f64,
+    pub(crate) color_f: f64,
+    pub(crate) stretch_x: f64,
+    pub(crate) stretch_y: f64,
+    pub(crate) scale_x: f64,
+    pub(crate) scale_y: f64,
+    pub(crate) scale_z: f64,
+    pub(crate) offset_z: f64,
+    pub(crate) reset_z: f64,
+    pub(crate) sides: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mobiq {
+    pub(crate) a: [f64; 4],
+    pub(crate) b: [f64; 4],
+    pub(crate) c: [f64; 4],
+    pub(crate) d: [f64; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mobius3DWithInverse {
+    pub(crate) mobius: [[f64; 4]; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MobiusN {
+    pub(crate) re: [f64; 4],
+    pub(crate) im: [f64; 4],
+    pub(crate) power: f64,
+    pub(crate) dist: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TruchetAE {
+    pub(crate) seed: i32,
+    pub(crate) layout: i32,
+    pub(crate) style: i32,
+    pub(crate) step: f64,
+    pub(crate) width: f64,
+    pub(crate) sinang: f64,
+    pub(crate) cosang: f64,
+    pub(crate) k: [[[f64; 2]; 2]; 4],
+}
+
+pub(crate) fn quat_add(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]]
+}
+
+pub(crate) fn quat_sub(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3]]
+}
+
+pub(crate) fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
+    ]
+}
+
+pub(crate) fn quat_div1(lhs: [f64; 4], rhs: [f64; 4]) -> [f64; 4] {
+    let norm = crate::fast_sqrt::sqrt(
+        rhs[0] * rhs[0] + rhs[1] * rhs[1] + rhs[2] * rhs[2] + rhs[3] * rhs[3],
+    );
+    let normsq = norm * norm;
+    let recip = [
+        rhs[0] / normsq,
+        -rhs[1] / normsq,
+        -rhs[2] / normsq,
+        -rhs[3] / normsq,
+    ];
+    quat_mul(recip, lhs)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BWRands {
     pub(crate) cellsize: f64,
     pub(crate) inner_twist: f64,
@@ -809,6 +892,13 @@ pub enum VariationKind {
     PostZScaleWf {
         ztranslate: f64,
     },
+    DcCarpet3D(DcCarpet3D),
+    Mobiq(Mobiq),
+    Mobius3DWithInverse(Mobius3DWithInverse),
+    MobiusN(MobiusN),
+    PostMobiusN(MobiusN),
+    Square3D,
+    TruchetAE(TruchetAE),
     Separation {
         x: f64,
         xinside: f64,
@@ -898,6 +988,7 @@ impl VariationKind {
                 | Self::PostVoron { .. }
                 | Self::PostNoopPreWave3DWf
                 | Self::PostZScaleWf { .. }
+                | Self::PostMobiusN(_)
                 | Self::PostSpherical
                 | Self::PostPointSymmetry { .. }
         )
@@ -910,6 +1001,8 @@ impl VariationKind {
             | Self::JuliaScope { .. }
             | Self::Voron { .. }
             | Self::Split { .. }
+            | Self::MobiusN(_)
+            | Self::TruchetAE(_)
             | Self::Cylinder
             | Self::NBlur { .. }
             | Self::Scry
@@ -989,6 +1082,7 @@ impl VariationKind {
             | Self::PostVoron { .. }
             | Self::PostNoopPreWave3DWf
             | Self::PostZScaleWf { .. }
+            | Self::PostMobiusN(_)
             | Self::PostSpherical
             | Self::PostPointSymmetry { .. }
             | Self::Blob3D { .. }
@@ -1014,6 +1108,10 @@ impl VariationKind {
             | Self::PreWave3DWf { .. }
             | Self::CurlSp { .. }
             | Self::ZScaleWf { .. }
+            | Self::DcCarpet3D(_)
+            | Self::Mobiq(_)
+            | Self::Mobius3DWithInverse(_)
+            | Self::Square3D
             | Self::MobiusDragon { .. }
             | Self::Spherical3D
             | Self::Bubble
@@ -1053,6 +1151,12 @@ impl VariationKind {
             Self::PreWave3DWf { .. } | Self::PostNoopPreWave3DWf => "pre_wave3D_wf",
             Self::CurlSp { .. } => "curl_sp",
             Self::ZScaleWf { .. } | Self::PostZScaleWf { .. } => "post_zscale_wf",
+            Self::DcCarpet3D(_) => "dc_carpet3D",
+            Self::Mobiq(_) => "mobiq",
+            Self::Mobius3DWithInverse(_) => "mobius3D_with_inverse",
+            Self::MobiusN(_) | Self::PostMobiusN(_) => "mobiusN",
+            Self::Square3D => "square3D",
+            Self::TruchetAE(_) => "truchet_ae",
             Self::Affine3D(_) => "affine3D",
             Self::Spherical3D => "spherical3D",
             Self::Spherical => "spherical",
@@ -3899,6 +4003,206 @@ fn read_layer_inner(
                 }
                 if matches!(
                     key,
+                    "dc_carpet3D"
+                        | "dc_carpet3D_fx_priority"
+                        | "dc_carpet3D_origin"
+                        | "dc_carpet3D_color_a"
+                        | "dc_carpet3D_color_b"
+                        | "dc_carpet3D_color_c"
+                        | "dc_carpet3D_color_d"
+                        | "dc_carpet3D_color_e"
+                        | "dc_carpet3D_color_f"
+                        | "dc_carpet3D_stretch_x"
+                        | "dc_carpet3D_stretch_y"
+                        | "dc_carpet3D_scale_x"
+                        | "dc_carpet3D_scale_y"
+                        | "dc_carpet3D_scale_z"
+                        | "dc_carpet3D_offset_z"
+                        | "dc_carpet3D_reset_z"
+                        | "dc_carpet3D_sides"
+                ) {
+                    if c.attribute("dc_carpet3D").is_none() {
+                        return Err("dc_carpet3D parameters require a dc_carpet3D variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("dc_carpet3D requires a supported solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err(
+                            "dc_carpet3D requires canonical double-quoted attributes".into()
+                        );
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("dc_carpet3D does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "mobiq"
+                        | "mobiq_fx_priority"
+                        | "mobiq_qat"
+                        | "mobiq_qax"
+                        | "mobiq_qay"
+                        | "mobiq_qaz"
+                        | "mobiq_qbt"
+                        | "mobiq_qbx"
+                        | "mobiq_qby"
+                        | "mobiq_qbz"
+                        | "mobiq_qct"
+                        | "mobiq_qcx"
+                        | "mobiq_qcy"
+                        | "mobiq_qcz"
+                        | "mobiq_qdt"
+                        | "mobiq_qdx"
+                        | "mobiq_qdy"
+                        | "mobiq_qdz"
+                ) {
+                    if c.attribute("mobiq").is_none() {
+                        return Err("mobiq parameters require a mobiq variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("mobiq requires a supported solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err("mobiq requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("mobiq does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "mobius3D_with_inverse"
+                        | "mobius3D_with_inverse_fx_priority"
+                        | "mobius3D_with_inverse_a_re"
+                        | "mobius3D_with_inverse_a_im"
+                        | "mobius3D_with_inverse_aj"
+                        | "mobius3D_with_inverse_ak"
+                        | "mobius3D_with_inverse_b_re"
+                        | "mobius3D_with_inverse_b_im"
+                        | "mobius3D_with_inverse_bj"
+                        | "mobius3D_with_inverse_bk"
+                        | "mobius3D_with_inverse_c_re"
+                        | "mobius3D_with_inverse_c_im"
+                        | "mobius3D_with_inverse_cj"
+                        | "mobius3D_with_inverse_ck"
+                        | "mobius3D_with_inverse_d_re"
+                        | "mobius3D_with_inverse_d_im"
+                        | "mobius3D_with_inverse_dj"
+                        | "mobius3D_with_inverse_dk"
+                        | "mobius3D_with_inverse_normalize"
+                ) {
+                    if c.attribute("mobius3D_with_inverse").is_none() {
+                        return Err(
+                            "mobius3D_with_inverse parameters require a mobius3D_with_inverse variation"
+                                .into(),
+                        );
+                    }
+                    if !shadow_free_solid {
+                        return Err("mobius3D_with_inverse requires a supported solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err(
+                            "mobius3D_with_inverse requires canonical double-quoted attributes"
+                                .into(),
+                        );
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err(
+                            "mobius3D_with_inverse does not support weighting fields".into()
+                        );
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "mobiusN"
+                        | "mobiusN_fx_priority"
+                        | "mobiusN_re_a"
+                        | "mobiusN_re_b"
+                        | "mobiusN_re_c"
+                        | "mobiusN_re_d"
+                        | "mobiusN_im_a"
+                        | "mobiusN_im_b"
+                        | "mobiusN_im_c"
+                        | "mobiusN_im_d"
+                        | "mobiusN_power"
+                        | "mobiusN_dist"
+                ) {
+                    if c.attribute("mobiusN").is_none() {
+                        return Err("mobiusN parameters require a mobiusN variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("mobiusN requires a supported solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err("mobiusN requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("mobiusN does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(key, "square3D" | "square3D_fx_priority") {
+                    if c.attribute("square3D").is_none() {
+                        return Err("square3D parameters require a square3D variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("square3D requires a supported solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err("square3D requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("square3D does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "truchet_ae"
+                        | "truchet_ae_fx_priority"
+                        | "truchet_ae_seed"
+                        | "truchet_ae_step"
+                        | "truchet_ae_width"
+                        | "truchet_ae_angle"
+                        | "truchet_ae_layout"
+                        | "truchet_ae_style"
+                        | "truchet_ae_K01A"
+                        | "truchet_ae_K02A"
+                        | "truchet_ae_K01B"
+                        | "truchet_ae_K02B"
+                        | "truchet_ae_K11A"
+                        | "truchet_ae_K12A"
+                        | "truchet_ae_K11B"
+                        | "truchet_ae_K12B"
+                        | "truchet_ae_K21A"
+                        | "truchet_ae_K22A"
+                        | "truchet_ae_K21B"
+                        | "truchet_ae_K22B"
+                        | "truchet_ae_K31A"
+                        | "truchet_ae_K32A"
+                        | "truchet_ae_K31B"
+                        | "truchet_ae_K32B"
+                ) {
+                    if c.attribute("truchet_ae").is_none() {
+                        return Err("truchet_ae parameters require a truchet_ae variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("truchet_ae requires a supported solid xform".into());
+                    }
+                    if !is_canonical_solid() {
+                        return Err("truchet_ae requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("truchet_ae does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
                     "blob3D" | "blob3D_fx_priority" | "blob3D_low" | "blob3D_high" | "blob3D_waves"
                 ) {
                     if c.attribute("blob3D").is_none() {
@@ -6133,6 +6437,181 @@ fn read_layer_inner(
                 "post_zscale_wf" => VariationKind::ZScaleWf {
                     ztranslate: number(c, "post_zscale_wf_ztranslate", 0.0)?,
                 },
+                "dc_carpet3D" => VariationKind::DcCarpet3D(DcCarpet3D {
+                    h: 0.1 * number(c, "dc_carpet3D_origin", 0.5)?,
+                    color_a: number(c, "dc_carpet3D_color_a", 0.5)?,
+                    color_b: number(c, "dc_carpet3D_color_b", 1.0)?,
+                    color_c: number(c, "dc_carpet3D_color_c", 1.0)?,
+                    color_d: number(c, "dc_carpet3D_color_d", 1.0)?,
+                    color_e: number(c, "dc_carpet3D_color_e", 0.5)?,
+                    color_f: number(c, "dc_carpet3D_color_f", 1.0)?,
+                    stretch_x: number(c, "dc_carpet3D_stretch_x", 1.0)?,
+                    stretch_y: number(c, "dc_carpet3D_stretch_y", 1.0)?,
+                    scale_x: number(c, "dc_carpet3D_scale_x", 1.0)?,
+                    scale_y: number(c, "dc_carpet3D_scale_y", 1.0)?,
+                    scale_z: number(c, "dc_carpet3D_scale_z", 1.0)?,
+                    offset_z: number(c, "dc_carpet3D_offset_z", 0.0)?,
+                    reset_z: number(c, "dc_carpet3D_reset_z", 0.0)?,
+                    sides: number(c, "dc_carpet3D_sides", 0.0)?,
+                }),
+                "mobiq" => VariationKind::Mobiq(Mobiq {
+                    a: [
+                        number(c, "mobiq_qat", 1.0)?,
+                        number(c, "mobiq_qax", 0.0)?,
+                        number(c, "mobiq_qay", 0.0)?,
+                        number(c, "mobiq_qaz", 0.0)?,
+                    ],
+                    b: [
+                        number(c, "mobiq_qbt", 0.0)?,
+                        number(c, "mobiq_qbx", 0.0)?,
+                        number(c, "mobiq_qby", 0.0)?,
+                        number(c, "mobiq_qbz", 0.0)?,
+                    ],
+                    c: [
+                        number(c, "mobiq_qct", 0.0)?,
+                        number(c, "mobiq_qcx", 0.0)?,
+                        number(c, "mobiq_qcy", 0.0)?,
+                        number(c, "mobiq_qcz", 0.0)?,
+                    ],
+                    d: [
+                        number(c, "mobiq_qdt", 1.0)?,
+                        number(c, "mobiq_qdx", 0.0)?,
+                        number(c, "mobiq_qdy", 0.0)?,
+                        number(c, "mobiq_qdz", 0.0)?,
+                    ],
+                }),
+                "mobius3D_with_inverse" => {
+                    let pre = [
+                        [
+                            number(c, "mobius3D_with_inverse_a_re", 2.0)?,
+                            number(c, "mobius3D_with_inverse_a_im", 0.0)?,
+                            number(c, "mobius3D_with_inverse_aj", 0.0)?,
+                            number(c, "mobius3D_with_inverse_ak", 0.0)?,
+                        ],
+                        [
+                            number(c, "mobius3D_with_inverse_b_re", 0.0)?,
+                            number(c, "mobius3D_with_inverse_b_im", -1.0)?,
+                            number(c, "mobius3D_with_inverse_bj", 0.0)?,
+                            number(c, "mobius3D_with_inverse_bk", 0.0)?,
+                        ],
+                        [
+                            number(c, "mobius3D_with_inverse_c_re", 0.0)?,
+                            number(c, "mobius3D_with_inverse_c_im", -1.0)?,
+                            number(c, "mobius3D_with_inverse_cj", 0.0)?,
+                            number(c, "mobius3D_with_inverse_ck", 0.0)?,
+                        ],
+                        [
+                            number(c, "mobius3D_with_inverse_d_re", 0.0)?,
+                            number(c, "mobius3D_with_inverse_d_im", 0.0)?,
+                            number(c, "mobius3D_with_inverse_dj", 0.0)?,
+                            number(c, "mobius3D_with_inverse_dk", 0.0)?,
+                        ],
+                    ];
+                    let normalize = number(c, "mobius3D_with_inverse_normalize", 1.0)? == 1.0;
+                    let mobius = if normalize {
+                        let det = quat_sub(quat_mul(pre[0], pre[3]), quat_mul(pre[1], pre[2]));
+                        let denom = quat_mul(det, det);
+                        [
+                            quat_div1(pre[0], denom),
+                            quat_div1(pre[1], denom),
+                            quat_div1(pre[2], denom),
+                            quat_div1(pre[3], denom),
+                        ]
+                    } else {
+                        pre
+                    };
+                    VariationKind::Mobius3DWithInverse(Mobius3DWithInverse { mobius })
+                }
+                "mobiusN" => {
+                    let mut power = number(c, "mobiusN_power", 1.8)?;
+                    if power.abs() < 1.0 {
+                        power = 1.0;
+                    }
+                    VariationKind::MobiusN(MobiusN {
+                        re: [
+                            number(c, "mobiusN_re_a", 1.1)?,
+                            number(c, "mobiusN_re_b", 0.0)?,
+                            number(c, "mobiusN_re_c", 0.20)?,
+                            number(c, "mobiusN_re_d", 0.9)?,
+                        ],
+                        im: [
+                            number(c, "mobiusN_im_a", 0.10)?,
+                            number(c, "mobiusN_im_b", -0.22)?,
+                            number(c, "mobiusN_im_c", -0.05)?,
+                            number(c, "mobiusN_im_d", 0.10)?,
+                        ],
+                        power,
+                        dist: number(c, "mobiusN_dist", 1.0)?,
+                    })
+                }
+                "square3D" => VariationKind::Square3D,
+                "truchet_ae" => {
+                    let ftoi = |v: f64| -> i32 {
+                        if v > 0.0 {
+                            (v + 0.5) as i32
+                        } else if v < 0.0 {
+                            (0.0 - (v.abs() + 0.5)) as i32
+                        } else {
+                            0
+                        }
+                    };
+                    // Both FlameRenderer.createRenderPackets() and SubFlameWFFunc.init() copy the
+                    // flame before sampling, which calls setParameter("angle", 0.0) when omitted.
+                    let angle = number(c, "truchet_ae_angle", 0.0)?;
+                    let sinang = crate::fast_sin::sin(angle * std::f64::consts::PI);
+                    let cosang = crate::fast_sin::cos(angle * std::f64::consts::PI);
+                    VariationKind::TruchetAE(TruchetAE {
+                        seed: ftoi(number(c, "truchet_ae_seed", 0.0)?),
+                        layout: ftoi(number(c, "truchet_ae_layout", 0.0)?).clamp(0, 4),
+                        style: ftoi(number(c, "truchet_ae_style", 0.0)?).clamp(0, 5),
+                        step: number(c, "truchet_ae_step", 0.5)?,
+                        width: number(c, "truchet_ae_width", 0.25)?,
+                        sinang,
+                        cosang,
+                        k: [
+                            [
+                                [
+                                    number(c, "truchet_ae_K01A", 0.5)?,
+                                    number(c, "truchet_ae_K02A", 0.5)?,
+                                ],
+                                [
+                                    number(c, "truchet_ae_K01B", 0.5)?,
+                                    number(c, "truchet_ae_K02B", 0.5)?,
+                                ],
+                            ],
+                            [
+                                [
+                                    number(c, "truchet_ae_K11A", 0.5)?,
+                                    number(c, "truchet_ae_K12A", 0.5)?,
+                                ],
+                                [
+                                    number(c, "truchet_ae_K11B", 0.5)?,
+                                    number(c, "truchet_ae_K12B", 0.5)?,
+                                ],
+                            ],
+                            [
+                                [
+                                    number(c, "truchet_ae_K21A", 0.5)?,
+                                    number(c, "truchet_ae_K22A", 0.5)?,
+                                ],
+                                [
+                                    number(c, "truchet_ae_K21B", 0.5)?,
+                                    number(c, "truchet_ae_K22B", 0.5)?,
+                                ],
+                            ],
+                            [
+                                [
+                                    number(c, "truchet_ae_K31A", 0.5)?,
+                                    number(c, "truchet_ae_K32A", 0.5)?,
+                                ],
+                                [
+                                    number(c, "truchet_ae_K31B", 0.5)?,
+                                    number(c, "truchet_ae_K32B", 0.5)?,
+                                ],
+                            ],
+                        ],
+                    })
+                }
                 "waves2b" => {
                     if c.attribute("waves2b_description").is_some_and(|raw| {
                         raw.len() % 2 != 0 || !raw.bytes().all(|b| b.is_ascii_hexdigit())
@@ -6355,6 +6834,9 @@ fn read_layer_inner(
                     }
                     (VariationKind::ZScaleWf { ztranslate }, Some(1)) => {
                         kind = VariationKind::PostZScaleWf { ztranslate };
+                    }
+                    (VariationKind::MobiusN(m), Some(1)) => {
+                        kind = VariationKind::PostMobiusN(m);
                     }
                     (
                         VariationKind::Curl3D { .. }

@@ -270,6 +270,7 @@ struct VariationState {
     brownian_js: Vec<(usize, BrownianCanvas)>,
     obj_meshes: Vec<(usize, crate::obj_mesh::ObjMesh)>,
     crackle: Vec<(usize, Box<crate::crackle::CrackleCache>)>,
+    truchet_ae: Vec<(usize, [f64; 4])>,
     subflames: Vec<(usize, SubFlameState)>,
     point_crop_previous: [f64; 4],
 }
@@ -516,6 +517,9 @@ impl VariationState {
                         .brownian_js
                         .push((index, BrownianCanvas::new(level, variation, seed)));
                 }
+                VariationKind::TruchetAE(_) => {
+                    state.truchet_ae.push((index, [0.0; 4]));
+                }
                 VariationKind::ObjMeshWf { .. } => {
                     state
                         .obj_meshes
@@ -607,6 +611,11 @@ impl VariationState {
                         self.brownian_js.iter_mut().find(|(i, _)| *i == index)
                     {
                         canvas.next_segment = 0;
+                    }
+                }
+                VariationKind::TruchetAE(_) if fresh_subflame => {
+                    if let Some((_, st)) = self.truchet_ae.iter_mut().find(|(i, _)| *i == index) {
+                        *st = [0.0; 4];
                     }
                 }
                 VariationKind::SubFlameWf { plan, .. } => {
@@ -797,6 +806,331 @@ fn voron_step(
         }
     }
     [amount * (k * (ax - x0) + x0), amount * (k * (ay - y0) + y0)]
+}
+
+fn mobius_n_step(
+    m: &crate::scene::MobiusN,
+    ax: f64,
+    ay: f64,
+    amount: f64,
+    rng: &mut Marsaglia,
+) -> [f64; 2] {
+    let z = 4.0 * m.dist / m.power;
+    // XYZPoint.getPrecalcSqrt() adds MathLib.SMALL_EPSILON (1e-300).
+    let precalc_sqrt = crate::fast_sqrt::sqrt(ax * ax + ay * ay) + 1.0e-300;
+    let r = crate::formula::fast_math_pow(precalc_sqrt, z);
+    let alpha = crate::fast_atan::atan2(ay, ax) * m.power;
+    let px = r * crate::fast_sin::cos(alpha);
+    let py = r * crate::fast_sin::sin(alpha);
+    let real_u = m.re[0] * px - m.im[0] * py + m.re[1];
+    let imag_u = m.re[0] * py + m.im[0] * px + m.im[1];
+    let real_v = m.re[2] * px - m.im[2] * py + m.re[3];
+    let imag_v = m.re[2] * py + m.im[2] * px + m.im[3];
+    let rad_v = real_v * real_v + imag_v * imag_v;
+    let ux = (real_u * real_v + imag_u * imag_v) / rad_v;
+    let uy = (imag_u * real_v - real_u * imag_v) / rad_v;
+    let inv_z = 1.0 / z;
+    let r2 = crate::formula::fast_math_pow(crate::fast_sqrt::sqrt(ux * ux + uy * uy), inv_z);
+    let n = (m.power * rng.next()).floor();
+    let alpha2 = (crate::fast_atan::atan2(uy, ux) + n * std::f64::consts::TAU) / m.power.floor();
+    [
+        amount * r2 * crate::fast_sin::cos(alpha2),
+        amount * r2 * crate::fast_sin::sin(alpha2),
+    ]
+}
+
+fn truchet_ae_step(
+    tae: &crate::scene::TruchetAE,
+    state: &mut [f64; 4],
+    rng: &mut Marsaglia,
+) -> (f64, f64, f64) {
+    const AM: f64 = 1.0 / 2_147_483_647.0;
+    const M_SQ3_2: f64 = 0.866_025_403_784_438_6;
+    let dn1 = |x: i32| -> f64 {
+        let n = x.wrapping_shl(13) ^ x;
+        let v = n
+            .wrapping_mul(n.wrapping_mul(n).wrapping_mul(15_731).wrapping_add(789_221))
+            .wrapping_add(1_376_312_589);
+        f64::from(v & 0x7fff_ffff) * AM
+    };
+    let fmod2 = |num: f64, den: f64| -> f64 {
+        let mut tmp = num % den;
+        if tmp < 0.0 && den > 0.0 {
+            tmp += den;
+        }
+        tmp
+    };
+    let jmin = |a: f64, b: f64| -> f64 {
+        if a.is_nan() || b.is_nan() {
+            f64::NAN
+        } else if a < b {
+            a
+        } else {
+            b
+        }
+    };
+    let jmax = |a: f64, b: f64| -> f64 {
+        if a.is_nan() || b.is_nan() {
+            f64::NAN
+        } else if a > b {
+            a
+        } else {
+            b
+        }
+    };
+    let [mut sx, mut sy, mut z1, mut z2] = *state;
+    let i = (4.0 * rng.next()).floor() as i32;
+    let mut u1 = 0.0;
+    let mut v1 = 0.0;
+    if (0..4).contains(&i) {
+        let idx = i as usize;
+        match tae.layout {
+            1 => match idx {
+                0 => {
+                    u1 = -sx * 0.5 + 1.0;
+                    v1 = sy * 0.5 + 1.0;
+                }
+                1 => {
+                    u1 = sx * 0.5 - 1.0;
+                    v1 = sy * 0.5 + 1.0;
+                }
+                2 => {
+                    u1 = -sx * 0.5 + 1.0;
+                    v1 = -sy * 0.5 - 1.0;
+                }
+                _ => {
+                    u1 = sx * 0.5 - 1.0;
+                    v1 = -sy * 0.5 - 1.0;
+                }
+            },
+            2 => match idx {
+                0 => {
+                    u1 = sx * 0.5 + 1.0;
+                    v1 = sy * 0.5 + 1.0;
+                }
+                1 => {
+                    u1 = sx * 0.5 - 1.0;
+                    v1 = sy * 0.5 - 1.0;
+                }
+                2 => {
+                    u1 = sx * 0.5 - 1.0;
+                    v1 = sy * 0.5 + 1.0;
+                }
+                _ => {
+                    u1 = -sx * 0.5 - 1.0;
+                    v1 = -sy * 0.5 + 1.0;
+                }
+            },
+            3 => match idx {
+                0 => {
+                    u1 = sx * 0.5;
+                    v1 = sy * 0.5;
+                }
+                1 => {
+                    u1 = sx * 0.5 - 1.0;
+                    v1 = sy * 0.5 + 1.0;
+                }
+                2 => {
+                    u1 = -sy * 0.5 - 1.0;
+                    v1 = sx * 0.5 - 1.0;
+                }
+                _ => {
+                    u1 = sy * 0.5 + 1.0;
+                    v1 = -sx * 0.5 + 1.0;
+                }
+            },
+            4 => match idx {
+                0 => {
+                    u1 = sx * 0.5 + 1.0;
+                    v1 = sy * 0.5 + M_SQ3_2;
+                }
+                1 => {
+                    u1 = sx * 0.5 - 1.0;
+                    v1 = sy * 0.5 + M_SQ3_2;
+                }
+                2 => {
+                    u1 = sx * 0.5;
+                    v1 = sy * 0.5 - M_SQ3_2;
+                }
+                _ => {
+                    u1 = sx * 0.5;
+                    v1 = -sy * 0.5 + M_SQ3_2;
+                }
+            },
+            _ => match idx {
+                0 => {
+                    u1 = sx * 0.5 + 1.0;
+                    let mut j = sy * 0.5 + 1.0 + 0.7;
+                    if j > 2.0 {
+                        j -= 2.0;
+                    }
+                    v1 = j;
+                }
+                1 => {
+                    u1 = sx * 0.5 - 1.0;
+                    v1 = sy * 0.5 + 1.0;
+                }
+                2 => {
+                    u1 = sx * 0.5 + 1.0;
+                    v1 = sy * 0.5 - 1.0;
+                }
+                _ => {
+                    u1 = sx * 0.5 - 1.0;
+                    v1 = sy * 0.5 - 1.0;
+                }
+            },
+        }
+        z1 = fmod2(tae.k[idx][0][0] * z1 + tae.k[idx][0][1], 1.0);
+        // Upstream uses denominator 0.5 for branch 2 in every layout.
+        let den_b = if idx == 2 { 0.5 } else { 1.0 };
+        z2 = fmod2(tae.k[idx][1][0] * z2 + tae.k[idx][1][1], den_b);
+    }
+    let uu1 = tae.cosang * u1 - tae.sinang * v1;
+    let vv1 = tae.sinang * u1 + tae.cosang * v1;
+    let m = (uu1 / tae.step).floor() as i32;
+    let n = (vv1 / tae.step).floor() as i32;
+    let u = uu1 / tae.step - f64::from(m);
+    let v = vv1 / tae.step - f64::from(n);
+    let chance = dn1(m
+        .wrapping_add(34_i32.wrapping_mul(n))
+        .wrapping_add(tae.seed));
+    let w = tae.width;
+    let z = match tae.style {
+        0 => {
+            if chance > 0.5 {
+                if ((v < u + 1.0 - w) && (v > u + w)) || ((v < u - w) && (v > u - 1.0 + w)) {
+                    z1
+                } else {
+                    z2
+                }
+            } else if ((v < -u + 1.0 - w) && (v > -u + w))
+                || ((v > -u + 1.0 + w) && (v < -u + 2.0 - w))
+            {
+                z1
+            } else {
+                z2
+            }
+        }
+        1 => {
+            let square = jmax((u - 0.5).abs(), (v - 0.5).abs()) - 0.5 * (1.0 - w);
+            let cond = if chance < 0.25 {
+                u > v
+            } else if chance < 0.5 {
+                u > 1.0 - v
+            } else if chance < 0.75 {
+                u < v
+            } else {
+                u < 1.0 - v
+            };
+            if (square < 0.0) ^ cond {
+                z1
+            } else {
+                z2
+            }
+        }
+        2 => {
+            let mut cir = if chance < 0.5 {
+                let d1 = crate::fast_sqrt::sqrt((u - 1.0) * (u - 1.0) + (v - 1.0) * (v - 1.0));
+                jmin(d1, crate::fast_sqrt::sqrt(u * u + v * v))
+            } else {
+                let d1 = crate::fast_sqrt::sqrt((u - 1.0) * (u - 1.0) + v * v);
+                jmin(d1, crate::fast_sqrt::sqrt(u * u + (v - 1.0) * (v - 1.0)))
+            };
+            cir = ((cir - 0.5).abs() - 0.5).abs() - 0.5 * (1.0 - w);
+            if cir < 0.0 {
+                z1
+            } else {
+                z2
+            }
+        }
+        3 => {
+            let cir = if chance < 0.333_333 {
+                let d1 = crate::fast_sqrt::sqrt((u - 1.0) * (u - 1.0) + (v - 1.0) * (v - 1.0));
+                let c = jmin(d1, crate::fast_sqrt::sqrt(u * u + v * v));
+                ((c - 0.5).abs() - 0.5).abs() - 0.5 * (1.0 - w)
+            } else if chance < 0.666_666 {
+                let d1 = crate::fast_sqrt::sqrt((u - 1.0) * (u - 1.0) + v * v);
+                let c = jmin(d1, crate::fast_sqrt::sqrt(u * u + (v - 1.0) * (v - 1.0)));
+                ((c - 0.5).abs() - 0.5).abs() - 0.5 * (1.0 - w)
+            } else {
+                0.5 * w - jmin((u - 0.5).abs(), (v - 0.5).abs())
+            };
+            if cir < 0.0 {
+                z1
+            } else {
+                z2
+            }
+        }
+        4 => {
+            let square = jmax((u - 0.5).abs(), (v - 0.5).abs()) - 0.5 * (1.0 - w);
+            let cond = if chance < 0.125 {
+                u > v
+            } else if chance < 0.25 {
+                u > 1.0 - v
+            } else if chance < 0.375 {
+                u < v
+            } else if chance < 0.5 {
+                u < 1.0 - v
+            } else if chance < 0.625 {
+                u < 0.5
+            } else if chance < 0.75 {
+                v < 0.5
+            } else if chance < 0.875 {
+                u > 0.5
+            } else {
+                v > 0.5
+            };
+            if (square < 0.0) ^ cond {
+                z1
+            } else {
+                z2
+            }
+        }
+        5 => {
+            let inv = (m % 2 == 0) ^ (n % 2 == 0);
+            if chance < 0.5 {
+                let d1 = crate::fast_sqrt::sqrt((u - 1.0) * (u - 1.0) + (v - 1.0) * (v - 1.0));
+                let mut cir = jmin(d1, crate::fast_sqrt::sqrt(u * u + v * v));
+                let mut square = cir;
+                cir = cir.abs() - 0.5;
+                square = jmin(
+                    square,
+                    crate::fast_sqrt::sqrt((u - 1.0) * (u - 1.0) + v * v),
+                );
+                square = jmin(
+                    square,
+                    crate::fast_sqrt::sqrt(u * u + (v - 1.0) * (v - 1.0)),
+                );
+                square = square.abs() - w;
+                if (cir < 0.0) ^ (square < 0.0) ^ inv {
+                    z1
+                } else {
+                    z2
+                }
+            } else {
+                let d1 = crate::fast_sqrt::sqrt((u - 1.0) * (u - 1.0) + v * v);
+                let mut cir = jmin(d1, crate::fast_sqrt::sqrt(u * u + (v - 1.0) * (v - 1.0)));
+                let mut square = cir;
+                cir = cir.abs() - 0.5;
+                square = jmin(
+                    square,
+                    crate::fast_sqrt::sqrt((u - 1.0) * (u - 1.0) + (v - 1.0) * (v - 1.0)),
+                );
+                square = jmin(square, crate::fast_sqrt::sqrt(u * u + v * v));
+                square = square.abs() - w;
+                if (cir < 0.0) ^ (square < 0.0) ^ inv {
+                    z2
+                } else {
+                    z1
+                }
+            }
+        }
+        _ => 0.0,
+    };
+    sx = u1;
+    sy = v1;
+    *state = [sx, sy, z, z];
+    (u1, v1, z)
 }
 
 fn waves2b_delta(w: crate::scene::Waves2B, ax: f64, ay: f64) -> (f64, f64) {
@@ -4866,6 +5200,391 @@ fn longtail_solid_batch_pins_java_bits_and_guards() {
     }
 }
 
+#[test]
+fn shadowed_3d_cluster_pins_java_bits_and_guards() {
+    let base = include_str!("../../../fixtures/solid-waves22.flame");
+    let ordinary = include_str!("../../../fixtures/translation-only.flame");
+    let parse_solid = |xml: &str| {
+        let doc = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
+        crate::scene::parse_still_root(
+            doc.root_element(),
+            crate::scene::StillContract::LINUX_CORPUS,
+            true,
+            |k, _| k.starts_with("sld_") || k.starts_with("post_bokeh_"),
+        )
+    };
+    let parse_ordinary = |xml: &str| {
+        let doc = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
+        crate::scene::parse_still_root(
+            doc.root_element(),
+            crate::scene::StillContract::LINUX_CORPUS,
+            false,
+            |_, _| false,
+        )
+    };
+    let eval_steps = |var_attrs: &str,
+                      seed: i64,
+                      pz: bool,
+                      init_col: f64,
+                      steps: usize|
+     -> Vec<([u64; 3], u64, u64)> {
+        let xml = base
+            .replace(
+                "preserve_z=\"1\"",
+                if pz {
+                    "preserve_z=\"1\""
+                } else {
+                    "preserve_z=\"0\""
+                },
+            )
+            .replacen("linear3D=\"1\"", var_attrs, 1);
+        let mut scene =
+            parse_solid(&xml).unwrap_or_else(|e| panic!("parse failed for {var_attrs}: {e}"));
+        let mut t = scene.layers.remove(0).transforms.remove(2);
+        let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        t.affine = [0.8, -0.2, 0.3, 0.9, 0.15, -0.25];
+        t.affine_yz_zx = [identity, identity];
+        t.post = [identity, identity, identity];
+        t.color = 0.0;
+        t.symmetry = 1.0;
+        let mut rng = Marsaglia::seeded(seed);
+        let mut state = VariationState::new(&t, &mut rng);
+        state.affine = AffinePath::Identity;
+        let mut out = Vec::with_capacity(steps);
+        for _ in 0..steps {
+            let mut pt = Point {
+                hidden: false,
+                palette_color: None,
+                x: 0.3,
+                y: -0.4,
+                z: 0.5,
+                color: init_col,
+                material: 0.0,
+            };
+            pt.apply(&t, &mut rng, &mut state, pz);
+            let next = rng.next().to_bits();
+            out.push((
+                [pt.x.to_bits(), pt.y.to_bits(), pt.z.to_bits()],
+                pt.color.to_bits(),
+                next,
+            ));
+        }
+        out
+    };
+
+    // 1. mobiq
+    let mobiq_out = eval_steps(
+        r#"mobiq="0.85" mobiq_qat="1.1" mobiq_qax="0.2" mobiq_qay="-0.3" mobiq_qaz="0.4" mobiq_qbt="-0.1" mobiq_qbx="0.5" mobiq_qby="0.2" mobiq_qbz="-0.2" mobiq_qct="0.3" mobiq_qcx="-0.4" mobiq_qcy="0.1" mobiq_qcz="0.25" mobiq_qdt="0.9" mobiq_qdx="0.15" mobiq_qdy="-0.2" mobiq_qdz="0.35""#,
+        103,
+        true,
+        0.0,
+        1,
+    );
+    assert_eq!(
+        mobiq_out[0],
+        (
+            [0x3fd54dc2cf307fb8, 0xbfb8b9c0f077f513, 0x3fdd9e847565083b],
+            0,
+            0x3fca3f0067347e01
+        )
+    );
+
+    // 2. mobius3D_with_inverse (normalize=1 and normalize=0, 2 draws each)
+    let m3d_n1 = eval_steps(
+        r#"mobius3D_with_inverse="0.65" mobius3D_with_inverse_a_re="1.8" mobius3D_with_inverse_a_im="0.2" mobius3D_with_inverse_aj="-0.1" mobius3D_with_inverse_ak="0.15" mobius3D_with_inverse_b_re="0.3" mobius3D_with_inverse_b_im="-0.9" mobius3D_with_inverse_bj="0.2" mobius3D_with_inverse_bk="-0.05" mobius3D_with_inverse_c_re="-0.2" mobius3D_with_inverse_c_im="-0.8" mobius3D_with_inverse_cj="0.15" mobius3D_with_inverse_ck="0.1" mobius3D_with_inverse_d_re="0.4" mobius3D_with_inverse_d_im="0.3" mobius3D_with_inverse_dj="-0.2" mobius3D_with_inverse_dk="0.05" mobius3D_with_inverse_normalize="1""#,
+        105,
+        true,
+        0.0,
+        2,
+    );
+    assert_eq!(
+        m3d_n1[0],
+        (
+            [0xc007dba40a517d82, 0x3ff50f42bf6d9264, 0x400012355bdc1d0b],
+            0,
+            0x3fdad7949835af29
+        )
+    );
+    assert_eq!(
+        m3d_n1[1],
+        (
+            [0x3fa4b92c347d582a, 0x3fcaeda3bfd4aa79, 0xbf99ccf7626c3903],
+            0,
+            0x3fe582cef02b059e
+        )
+    );
+    let m3d_n0 = eval_steps(
+        r#"mobius3D_with_inverse="0.65" mobius3D_with_inverse_a_re="1.8" mobius3D_with_inverse_a_im="0.2" mobius3D_with_inverse_aj="-0.1" mobius3D_with_inverse_ak="0.15" mobius3D_with_inverse_b_re="0.3" mobius3D_with_inverse_b_im="-0.9" mobius3D_with_inverse_bj="0.2" mobius3D_with_inverse_bk="-0.05" mobius3D_with_inverse_c_re="-0.2" mobius3D_with_inverse_c_im="-0.8" mobius3D_with_inverse_cj="0.15" mobius3D_with_inverse_ck="0.1" mobius3D_with_inverse_d_re="0.4" mobius3D_with_inverse_d_im="0.3" mobius3D_with_inverse_dj="-0.2" mobius3D_with_inverse_dk="0.05" mobius3D_with_inverse_normalize="0""#,
+        104,
+        true,
+        0.0,
+        2,
+    );
+    assert_eq!(
+        m3d_n0[0],
+        (
+            [0x3fa6dcc7d5503924, 0x3fce9166453c793b, 0x3f895b56f6e7a71b],
+            0,
+            0x3fefcfa4203f9f48
+        )
+    );
+    assert_eq!(
+        m3d_n0[1],
+        (
+            [0xbff81168b2c8ca46, 0x3fec72d22ddea62e, 0x3ffe1b7b930c1428],
+            0,
+            0x3fed78561c3af0ac
+        )
+    );
+
+    // 3. mobiusN (power=2.4, power clamp |0.3|->1.0, and post priority 1)
+    let mn_24 = eval_steps(
+        r#"mobiusN="0.9" mobiusN_power="2.4" mobiusN_dist="1.25""#,
+        106,
+        true,
+        0.0,
+        1,
+    );
+    assert_eq!(
+        mn_24[0],
+        (
+            [0x3fd7c6d9bba2001d, 0xbfe1b022d61571ff, 0x3fdccccccccccccd],
+            0,
+            0x3fc5621d202ac43a
+        )
+    );
+    let mn_cl = eval_steps(
+        r#"mobiusN="0.9" mobiusN_power="0.3" mobiusN_dist="1.0""#,
+        107,
+        false,
+        0.0,
+        1,
+    );
+    assert_eq!(
+        mn_cl[0],
+        (
+            [0x3fa885c9dc5b9e10, 0xbfe54e4102156011, 0],
+            0,
+            0x3fe81d18dc303a32
+        )
+    );
+    let mn_post = eval_steps(
+        r#"linear3D="1" mobiusN="0.9" mobiusN_fx_priority="1" mobiusN_power="2.4" mobiusN_dist="1.25""#,
+        106,
+        true,
+        0.0,
+        1,
+    );
+    assert_eq!(
+        mn_post[0],
+        (
+            [0x3fe57d06776a99a8, 0xbfee7cefa2e23ecc, 0x3fee666666666666],
+            0,
+            0x3fc5621d202ac43a
+        )
+    );
+    {
+        let origin_xml = base.replacen(
+            "linear3D=\"1\"",
+            r#"mobiusN="1.0" mobiusN_re_a="1" mobiusN_re_b="0" mobiusN_re_c="0" mobiusN_re_d="1" mobiusN_im_a="0" mobiusN_im_b="0" mobiusN_im_c="0" mobiusN_im_d="0" mobiusN_power="4" mobiusN_dist="-0.25""#,
+            1,
+        );
+        let mut sc = parse_solid(&origin_xml).unwrap();
+        let mut xf = sc.layers.remove(0).transforms.remove(2);
+        let id = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        xf.affine = id;
+        xf.affine_yz_zx = [id, id];
+        xf.post = [id, id, id];
+        let mut rng = Marsaglia::seeded(107);
+        let mut st = VariationState::new(&xf, &mut rng);
+        st.affine = AffinePath::Identity;
+        let mut pt = Point {
+            hidden: false,
+            palette_color: None,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            color: 0.0,
+            material: 0.0,
+        };
+        pt.apply(&xf, &mut rng, &mut st, false);
+        assert_eq!(
+            (
+                [pt.x.to_bits(), pt.y.to_bits(), pt.z.to_bits()],
+                rng.next().to_bits()
+            ),
+            (
+                [0x81a56e1fc2f8f694, 0x00000000017a38b7, 0],
+                0x3fe81d18dc303a32
+            )
+        );
+    }
+
+    // 4. square3D
+    let sq3d = eval_steps(r#"square3D="1.25""#, 108, true, 0.0, 1);
+    assert_eq!(
+        sq3d[0],
+        (
+            [0xbfdbaf8043675f00, 0x3fc998ebd0d331d7, 0x3fe38234373f0468],
+            0,
+            0x3fde6b72d7bcd6e6
+        )
+    );
+
+    // 5. truchet_ae (explicit angle stateful 3 steps + omitted angle matches copied-flame cosang=1 + reinit lifecycle + min-seed)
+    let tae_steps = eval_steps(
+        r#"truchet_ae="0.8" truchet_ae_seed="7" truchet_ae_step="0.45" truchet_ae_width="0.3" truchet_ae_angle="0.25" truchet_ae_layout="2" truchet_ae_style="3""#,
+        109,
+        true,
+        0.0,
+        3,
+    );
+    assert_eq!(
+        tae_steps[0],
+        (
+            [0xbff0000000000000, 0x3ff0000000000000, 0x3fd999999999999a],
+            0x3fe0000000000000,
+            0x3fb2d01fe025a040
+        )
+    );
+    assert_eq!(
+        tae_steps[1],
+        (
+            [0xbff8000000000000, 0x3ff8000000000000, 0x3fd999999999999a],
+            0x3fe8000000000000,
+            0x3fcd00c8ff3a0192
+        )
+    );
+    assert_eq!(
+        tae_steps[2],
+        (
+            [0xbfd0000000000000, 0x3fd0000000000000, 0x3fd999999999999a],
+            0x3fec000000000000,
+            0x3fd46d8b1e28db16
+        )
+    );
+    let tae_omit = eval_steps(
+        r#"truchet_ae="0.8" truchet_ae_layout="0" truchet_ae_style="5""#,
+        110,
+        false,
+        0.0,
+        1,
+    );
+    assert_eq!(
+        tae_omit[0],
+        (
+            [0x3ff0000000000000, 0x3ffb333333333333, 0],
+            0x3fe0000000000000,
+            0x3fe06a8d9820d51b
+        )
+    );
+    {
+        let xml = base.replacen(
+            "linear3D=\"1\"",
+            r#"truchet_ae="0.8" truchet_ae_seed="-2147483648" truchet_ae_step="0.8" truchet_ae_layout="0" truchet_ae_style="0""#,
+            1,
+        );
+        let sc = parse_solid(&xml).unwrap();
+        let xf = &sc.layers[0].transforms[2];
+        match xf.variations[0].kind {
+            VariationKind::TruchetAE(tae) => {
+                assert_eq!(tae.seed, i32::MIN);
+                assert_eq!(tae.cosang, 1.0);
+                assert_eq!(tae.sinang, 0.0);
+            }
+            _ => panic!("expected TruchetAE"),
+        }
+        let mut rng = Marsaglia::seeded(109);
+        let mut st = VariationState::new(xf, &mut rng);
+        st.truchet_ae[0].1 = [1.0, 2.0, 0.3, 0.4];
+        st.reinit(xf, &mut rng, false);
+        assert_eq!(st.truchet_ae[0].1, [1.0, 2.0, 0.3, 0.4]);
+        st.reinit(xf, &mut rng, true);
+        assert_eq!(st.truchet_ae[0].1, [0.0; 4]);
+    }
+
+    // 6. dc_carpet3D (direct unit check with exact affine input (0.3, -0.4, 0.5) matching Java probe)
+    let dcc1 = eval_steps(
+        r#"dc_carpet3D="0.75" dc_carpet3D_origin="0.7" dc_carpet3D_stretch_x="1.2" dc_carpet3D_stretch_y="0.9" dc_carpet3D_scale_x="0.8" dc_carpet3D_scale_y="1.1" dc_carpet3D_scale_z="0.5" dc_carpet3D_offset_z="0.1" dc_carpet3D_reset_z="0" dc_carpet3D_sides="1""#,
+        101,
+        true,
+        0.4,
+        1,
+    );
+    assert_eq!(
+        dcc1[0],
+        (
+            [0xbfe26e978d4fdf3b, 0xbff05e353f7ced93, 0x3fe47391beaa80bd],
+            0x3fc999999999999a,
+            0x3fd54e28c02a9c52
+        )
+    );
+    let dcc2 = eval_steps(
+        r#"dc_carpet3D="0.75" dc_carpet3D_reset_z="1" dc_carpet3D_scale_z="0.6" dc_carpet3D_offset_z="-0.2""#,
+        102,
+        true,
+        0.35,
+        1,
+    );
+    assert_eq!(
+        dcc2[0],
+        (
+            [0x3ff070a3d70a3d70, 0x3f970a3d70a3d710, 0xbfb851eb851eb853],
+            0x3fc6666666666666,
+            0x3fe3d9dd8727b3bb
+        )
+    );
+
+    // 7. Admission across OFF, FAST, SMOOTH + fail-closed guards (priority overrides, orphans, weighting, non-canonical, ordinary)
+    for v in [
+        r#"dc_carpet3D="0.5""#,
+        r#"mobiq="0.5""#,
+        r#"mobius3D_with_inverse="0.5""#,
+        r#"mobiusN="0.5""#,
+        r#"linear3D="1" mobiusN="0.5" mobiusN_fx_priority="1""#,
+        r#"square3D="0.5""#,
+        r#"truchet_ae="0.5""#,
+    ] {
+        for sh in ["OFF", "FAST", "SMOOTH"] {
+            let ok = base
+                .replacen(
+                    r#"sld_render_shadow_type="FAST""#,
+                    &format!(r#"sld_render_shadow_type="{sh}""#),
+                    1,
+                )
+                .replacen(r#"linear3D="1""#, v, 1);
+            assert!(parse_solid(&ok).is_ok(), "expected ok for {sh} {v}");
+        }
+        assert!(
+            parse_ordinary(
+                &ordinary.replace("linear3D=\"0.75\"", &format!("{v} linear3D=\"0.75\""))
+            )
+            .is_err(),
+            "ordinary must reject {v}"
+        );
+    }
+    for bad in [
+        r#"dc_carpet3D="0.5" dc_carpet3D_fx_priority="1""#,
+        r#"mobiq="0.5" mobiq_fx_priority="1""#,
+        r#"mobius3D_with_inverse="0.5" mobius3D_with_inverse_fx_priority="1""#,
+        r#"mobiusN="0.5" mobiusN_fx_priority="-1""#,
+        r#"square3D="0.5" square3D_fx_priority="1""#,
+        r#"truchet_ae="0.5" truchet_ae_fx_priority="1""#,
+        r#"linear3D="1" dc_carpet3D_origin="0.5""#,
+        r#"linear3D="1" mobiq_qat="1.0""#,
+        r#"linear3D="1" mobius3D_with_inverse_a_re="1.0""#,
+        r#"linear3D="1" mobiusN_power="2.0""#,
+        r#"linear3D="1" truchet_ae_seed="1""#,
+        r#"wfield_type="VALUE_NOISE" mobiq="0.5""#,
+        "square3D='0.5'",
+    ] {
+        assert!(
+            parse_solid(&base.replacen(r#"linear3D="1""#, bad, 1)).is_err(),
+            "expected err for: {bad}"
+        );
+    }
+}
+
 impl Point {
     fn circlize(
         [x, y]: [f64; 2],
@@ -5138,6 +5857,7 @@ impl Point {
                 | VariationKind::PostVoron { .. }
                 | VariationKind::PostNoopPreWave3DWf
                 | VariationKind::PostZScaleWf { .. }
+                | VariationKind::PostMobiusN(_)
                 | VariationKind::PostPointSymmetry { .. } => continue,
                 VariationKind::StrangeAttractor => {
                     let [u, v, w] = t
@@ -5408,6 +6128,95 @@ impl Point {
                 }
                 VariationKind::ZScaleWf { ztranslate } => {
                     z = amount * z + ztranslate;
+                }
+                VariationKind::DcCarpet3D(d) => {
+                    let x0: i32 = if rng.next() < 0.5 { -1 } else { 1 };
+                    let y0: i32 = if rng.next() > 0.5 { -1 } else { 1 };
+                    let px = ax + f64::from(x0) * d.stretch_x;
+                    let py = ay + f64::from(y0) * d.stretch_y;
+                    let xor = f64::from(x0 ^ y0);
+                    let hh = -d.h + (d.color_b - xor) * d.h;
+                    let [a, b, c, dd, tx, ty] = t.affine;
+                    x += amount * (a * px + c * py + tx) * d.scale_x;
+                    y += amount * (b * px + dd * py + ty) * d.scale_y;
+                    color = (color * d.color_a * (d.color_c + hh)
+                        + xor * (d.color_d - hh) * d.color_e)
+                        .abs()
+                        % d.color_f;
+                    if preserve_z {
+                        z += amount * az;
+                    }
+                    let dz = color * d.scale_z + d.offset_z;
+                    if d.reset_z > 0.0 {
+                        z = dz;
+                    } else {
+                        z += dz;
+                        if d.sides > 0.0 {
+                            z += dz * rng.next();
+                        } else {
+                            z += dz;
+                        }
+                    }
+                }
+                VariationKind::Mobiq(m) => {
+                    let [t1, x1, y1, z1] = m.a;
+                    let [t3, x3, y3, z3] = m.b;
+                    let [t4, x4, y4, z4] = m.c;
+                    let [t5, x5, y5, z5] = m.d;
+                    let (t2, x2, y2) = (ax, ay, az);
+                    let nt = t1 * t2 - x1 * x2 - y1 * y2 + t3;
+                    let nx = t1 * x2 + x1 * t2 - z1 * y2 + x3;
+                    let ny = t1 * y2 + y1 * t2 + z1 * x2 + y3;
+                    let nz = z1 * t2 + x1 * y2 - y1 * x2 + z3;
+                    let dt = t4 * t2 - x4 * x2 - y4 * y2 + t5;
+                    let dx = t4 * x2 + x4 * t2 - z4 * y2 + x5;
+                    let dy = t4 * y2 + y4 * t2 + z4 * x2 + y5;
+                    let dz = z4 * t2 + x4 * y2 - y4 * x2 + z5;
+                    let ni = amount / (dt * dt + dx * dx + dy * dy + dz * dz);
+                    x += (nt * dt + nx * dx + ny * dy + nz * dz) * ni;
+                    y += (nx * dt - nt * dx - ny * dz + nz * dy) * ni;
+                    z += (ny * dt - nt * dy - nz * dx + nx * dz) * ni;
+                }
+                VariationKind::Mobius3DWithInverse(m) => {
+                    let mat = if rng.next() < 0.5 {
+                        m.mobius
+                    } else {
+                        let neg1 = [-1.0, 0.0, 0.0, 0.0];
+                        [
+                            m.mobius[3],
+                            crate::scene::quat_mul(m.mobius[1], neg1),
+                            crate::scene::quat_mul(m.mobius[2], neg1),
+                            m.mobius[0],
+                        ]
+                    };
+                    let zin = [ax, ay, az, 0.0];
+                    let num = crate::scene::quat_add(crate::scene::quat_mul(zin, mat[0]), mat[1]);
+                    let den = crate::scene::quat_add(crate::scene::quat_mul(zin, mat[2]), mat[3]);
+                    let zout = crate::scene::quat_div1(num, den);
+                    x += amount * zout[0];
+                    y += amount * zout[1];
+                    z += amount * zout[2];
+                }
+                VariationKind::MobiusN(m) => {
+                    let [dx, dy] = mobius_n_step(&m, ax, ay, amount, rng);
+                    x += dx;
+                    y += dy;
+                }
+                VariationKind::Square3D => {
+                    x += amount * (rng.next() - 0.5);
+                    y += amount * (rng.next() - 0.5);
+                    z += amount * (rng.next() - 0.5);
+                }
+                VariationKind::TruchetAE(tae) => {
+                    let (_, st) = variation_state
+                        .truchet_ae
+                        .iter_mut()
+                        .find(|(i, _)| *i == var_index)
+                        .expect("initialized truchet_ae state");
+                    let (u1, v1, col) = truchet_ae_step(&tae, st, rng);
+                    x += u1;
+                    y += v1;
+                    color = col;
                 }
                 VariationKind::Affine3D(ref affine) => {
                     let [u, v, w] = affine3d([ax, ay, az], affine, amount);
@@ -7183,6 +7992,15 @@ impl Point {
                 VariationKind::PostNoopPreWave3DWf => {}
                 VariationKind::PostZScaleWf { ztranslate } => {
                     z = v.amount * z + ztranslate;
+                }
+                VariationKind::PostMobiusN(m) => {
+                    let (tx, ty, tz) = (x, y, z);
+                    let [dx, dy] = mobius_n_step(&m, tx, ty, v.amount, rng);
+                    x += dx;
+                    y += dy;
+                    if preserve_z {
+                        z += v.amount * tz;
+                    }
                 }
                 VariationKind::NativePostCurl3D { cx, cy, cz } => {
                     let c_x = v.amount * cx;

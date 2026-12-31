@@ -3612,6 +3612,86 @@ def check_solid(jdk, runtime_cp, work, export):
             raise oracle.OracleError(f"SMOOTH shadows must reject unsupported {tag} before writing output")
     print("solid SMOOTH shadows (r=2.0, oversample=2 MITCHELL, r=0 FAST fallback, 2-caster strided, 0-caster OFF): "
           "Rust matches Java across 5 positive controls; 5 invalid controls rejected", flush=True)
+    s3d_carpet_mobiq = text.replace(
+        'linear3D="1"',
+        'dc_carpet3D="0.55" dc_carpet3D_origin="0.7" dc_carpet3D_scale_z="0.4" dc_carpet3D_sides="1" '
+        'mobiq="0.45" mobiq_qat="1.1" mobiq_qax="0.2" mobiq_qay="-0.3" mobiq_qdt="0.9"',
+        1,
+    )
+    s3d_mobius3d_sq = smooth_r2.replace(
+        'linear3D="1"',
+        'mobius3D_with_inverse="0.55" mobius3D_with_inverse_a_re="1.8" mobius3D_with_inverse_b_im="-0.9" '
+        'mobius3D_with_inverse_c_im="-0.8" mobius3D_with_inverse_d_re="0.4" mobius3D_with_inverse_normalize="1" '
+        'square3D="0.45"',
+        1,
+    )
+    s3d_mobiusn_post = text.replace(
+        'linear3D="1"',
+        'mobiusN="0.6" mobiusN_power="2.4" mobiusN_dist="1.25" '
+        'linear3D="0.4" linear3D_fx_priority="1"',
+        1,
+    ).replace(
+        'xerf="0.2"',
+        'xerf="0.2" mobiusN="0.35" mobiusN_fx_priority="1" mobiusN_power="2.0" mobiusN_dist="1.1"',
+        1,
+    )
+    s3d_truchet = unscaled_text.replace(
+        'linear3D="1"',
+        'truchet_ae="0.7" truchet_ae_seed="7" truchet_ae_step="0.45" truchet_ae_width="0.3" '
+        'truchet_ae_angle="0.25" truchet_ae_layout="2" truchet_ae_style="3"',
+        1,
+    ).replace(
+        'xerf="0.2"',
+        'xerf="0.2" truchet_ae="0.3" truchet_ae_step="0.8" truchet_ae_seed="67"',
+        1,
+    )
+    if (s3d_carpet_mobiq == text or s3d_mobius3d_sq == smooth_r2
+            or 'mobiusN_fx_priority="1"' not in s3d_mobiusn_post
+            or 'truchet_ae_seed="67"' not in s3d_truchet):
+        raise oracle.OracleError("missing synthetic shadowed 3D variation fixture anchor")
+    for s3d_tag, s3d_xml, s3d_baseline in (
+        ("s3d-carpet-mobiq", s3d_carpet_mobiq, (raster, rgb)),
+        ("s3d-mobius3d-sq", s3d_mobius3d_sq, smooth_captured["smooth-r2"]),
+        ("s3d-mobiusn-post", s3d_mobiusn_post, (raster, rgb)),
+        ("s3d-truchet", s3d_truchet, native_off),
+    ):
+        src = work / f"solid-{s3d_tag}.flame"
+        src.write_text(s3d_xml, encoding="utf-8")
+        exp = run(f"{s3d_tag}-a", src, expected_dims=(164, 124), expected_lights=2)
+        if exp != run(f"{s3d_tag}-b", src, expected_dims=(164, 124), expected_lights=2):
+            raise oracle.OracleError(f"{s3d_tag}: did not repeat across JVMs")
+        if any(a == b for a, b in zip(exp, s3d_baseline)):
+            raise oracle.OracleError(f"{s3d_tag}: must differ from baseline in both raster and RGB")
+        prefix = work / f"solid-{s3d_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{s3d_tag}: Rust solid raster or RGB differs from pinned Java")
+    for tag, invalid, diagnostic in (
+        ("carpet-prio", text.replace('linear3D="1"', 'dc_carpet3D="0.5" dc_carpet3D_fx_priority="1"', 1),
+         b"unsupported dc_carpet3D priority override"),
+        ("mobiq-prio", text.replace('linear3D="1"', 'mobiq="0.5" mobiq_fx_priority="1"', 1),
+         b"unsupported mobiq priority override"),
+        ("m3d-prio", text.replace('linear3D="1"', 'mobius3D_with_inverse="0.5" mobius3D_with_inverse_fx_priority="1"', 1),
+         b"unsupported mobius3D_with_inverse priority override"),
+        ("mobiusn-pre", text.replace('linear3D="1"', 'mobiusN="0.5" mobiusN_fx_priority="-1"', 1),
+         b"unsupported mobiusN priority override"),
+        ("square3d-prio", text.replace('linear3D="1"', 'square3D="0.5" square3D_fx_priority="1"', 1),
+         b"unsupported square3D priority override"),
+        ("truchet-prio", text.replace('linear3D="1"', 'truchet_ae="0.5" truchet_ae_fx_priority="1"', 1),
+         b"unsupported truchet_ae priority override"),
+        ("carpet-orphan", text.replace('linear3D="1"', 'linear3D="1" dc_carpet3D_origin="0.5"', 1),
+         b"dc_carpet3D parameters require a dc_carpet3D variation"),
+        ("square3d-quote", text.replace('linear3D="1"', "square3D='0.5'", 1),
+         b"square3D requires canonical double-quoted attributes"),
+    ):
+        source = work / f"solid-s3d-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-s3d-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"shadowed 3D cluster must reject unsupported {tag} before writing output")
+    print("solid 3D cluster (dc_carpet3D, mobiq, mobius3D_with_inverse, mobiusN/post, square3D, truchet_ae): "
+          "Rust matches Java across 4 positive controls (OFF/FAST/SMOOTH); 8 invalid controls rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):
