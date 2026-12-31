@@ -14,6 +14,7 @@ pub struct Scene {
     pub yaw_degrees: f64,
     pub perspective: f64,
     pub(crate) camera_position: [f64; 3],
+    pub(crate) dof: Option<CameraDof>,
     pub(crate) antialias: crate::Antialias,
     pub center: [f64; 2],
     pub brightness: f64,
@@ -43,6 +44,47 @@ pub struct Scene {
 pub(crate) struct MotionPacket {
     pub(crate) yaw_bank: [f64; 2],
     pub(crate) weight_scale: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum CameraDofShape {
+    Bubble,
+    Rect {
+        width: f64,
+    },
+    Cloverleaf,
+    SineBlur {
+        power: f64,
+    },
+    NBlur {
+        edges: i32,
+        stripes: i32,
+        ratio_stripes: f64,
+        hole: f64,
+        circle: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum CameraDofFocus {
+    Legacy {
+        cam_z: f64,
+    },
+    New {
+        center: [f64; 3],
+        area: f64,
+        exponent: f64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CameraDof {
+    pub(crate) amount_10: f64,
+    pub(crate) scale: f64,
+    pub(crate) rotate: f64,
+    pub(crate) fade_random: bool,
+    pub(crate) focus: CameraDofFocus,
+    pub(crate) shape: CameraDofShape,
 }
 
 #[derive(Clone, Copy)]
@@ -903,6 +945,21 @@ pub enum VariationKind {
     PostMobiusN(MobiusN),
     Square3D,
     TruchetAE(TruchetAE),
+    ECollide {
+        num: i32,
+        a: f64,
+    },
+    Wedge {
+        angle: f64,
+        hole: f64,
+        count: i32,
+        swirl: f64,
+    },
+    Epispiral {
+        n: f64,
+        thickness: f64,
+        holes: f64,
+    },
     Separation {
         x: f64,
         xinside: f64,
@@ -1007,6 +1064,8 @@ impl VariationKind {
             | Self::Split { .. }
             | Self::MobiusN(_)
             | Self::TruchetAE(_)
+            | Self::ECollide { .. }
+            | Self::Wedge { .. }
             | Self::Cylinder
             | Self::NBlur { .. }
             | Self::Scry
@@ -1136,6 +1195,7 @@ impl VariationKind {
             | Self::Line { .. }
             | Self::Blur3D
             | Self::Julia3D { .. }
+            | Self::Epispiral { .. }
             | Self::Foci => false,
         }
     }
@@ -1161,6 +1221,9 @@ impl VariationKind {
             Self::MobiusN(_) | Self::PostMobiusN(_) => "mobiusN",
             Self::Square3D => "square3D",
             Self::TruchetAE(_) => "truchet_ae",
+            Self::ECollide { .. } => "eCollide",
+            Self::Wedge { .. } => "wedge",
+            Self::Epispiral { .. } => "epispiral",
             Self::Affine3D(_) => "affine3D",
             Self::Spherical3D => "spherical3D",
             Self::Spherical => "spherical",
@@ -1356,6 +1419,16 @@ fn display_attr_name(raw: &str) -> String {
     let digits = &after[..end_rel];
     let rest = &after[end_rel + 2..];
     format!("{}#{digits}#{rest}", &raw[..start])
+}
+
+fn ftoi(v: f64) -> i32 {
+    if v > 0.0 {
+        (v + 0.5) as i32
+    } else if v < 0.0 {
+        (0.0 - (v.abs() + 0.5)) as i32
+    } else {
+        0
+    }
 }
 
 fn required<'i>(n: impl AttrLookup<'i>, key: &str) -> Result<String, String> {
@@ -2052,6 +2125,10 @@ pub(crate) fn parse_still_root(
             "cam_dof_rotate",
             "cam_dof_fade",
             "cam_dof_param1",
+            "cam_dof_param2",
+            "cam_dof_param3",
+            "cam_dof_param4",
+            "cam_dof_param5",
             "cam_persp",
             "cam_perspective",
             "cam_pos_x",
@@ -2176,23 +2253,41 @@ pub(crate) fn parse_still_root(
     let center = vector::<f64, 2>(n, "center")?;
     let root_supported_solid = is_supported_solid_root(n, allow_solid_focus);
     let root_dof = number(n, "cam_dof", 0.0)?;
-    if root_dof != 0.0 && !allow_solid_focus {
-        return Err("active camera depth of field is unsupported".into());
-    }
     let dof_shape = n.attribute("cam_dof_shape").unwrap_or("BUBBLE");
-    let valid_dof_shape = if root_supported_solid {
-        matches!(dof_shape, "BUBBLE" | "RECT" | "CLOVERLEAF" | "SINEBLUR")
+    let valid_dof_shape = if allow_solid_focus {
+        if root_supported_solid {
+            matches!(dof_shape, "BUBBLE" | "RECT" | "CLOVERLEAF" | "SINEBLUR")
+        } else {
+            dof_shape == "BUBBLE"
+        }
     } else {
-        dof_shape == "BUBBLE"
+        matches!(
+            dof_shape,
+            "BUBBLE" | "RECT" | "CLOVERLEAF" | "SINEBLUR" | "NBLUR"
+        )
     };
     if !valid_dof_shape {
         return Err("unsupported cam_dof_shape".into());
     }
     if n.attribute("cam_dof_param1").is_some() {
-        if !root_supported_solid || !matches!(dof_shape, "RECT" | "SINEBLUR") {
+        let allow_p1 = if allow_solid_focus {
+            root_supported_solid && matches!(dof_shape, "RECT" | "SINEBLUR")
+        } else {
+            matches!(dof_shape, "RECT" | "SINEBLUR" | "NBLUR")
+        };
+        if !allow_p1 {
             return Err("unsupported flame attribute: cam_dof_param1".into());
         }
-        number(n, "cam_dof_param1", 0.0)?;
+    }
+    for key in [
+        "cam_dof_param2",
+        "cam_dof_param3",
+        "cam_dof_param4",
+        "cam_dof_param5",
+    ] {
+        if n.attribute(key).is_some() && (allow_solid_focus || dof_shape != "NBLUR") {
+            return Err(format!("unsupported flame attribute: {key}"));
+        }
     }
     if root_supported_solid
         && (root_dof != 0.0
@@ -2210,19 +2305,117 @@ pub(crate) fn parse_still_root(
     {
         return Err("unsupported new_dof value".into());
     }
-    for key in [
-        "cam_xfocus",
-        "cam_yfocus",
-        "cam_zfocus",
-        "cam_zpos",
-        "cam_dof_area",
-        "cam_dof_exponent",
-        "cam_dof_scale",
-        "cam_dof_rotate",
-        "cam_dof_fade",
-    ] {
-        number(n, key, 0.0)?;
-    }
+    let cam_xfocus = number(n, "cam_xfocus", 0.0)?;
+    let cam_yfocus = number(n, "cam_yfocus", 0.0)?;
+    let cam_zfocus = number(n, "cam_zfocus", 0.0)?;
+    let cam_zpos = number(n, "cam_zpos", 0.0)?;
+    let cam_dof_area = number(n, "cam_dof_area", 0.5)?;
+    let cam_dof_exponent = number(n, "cam_dof_exponent", 2.0)?;
+    let cam_dof_scale = number(n, "cam_dof_scale", 1.0)?;
+    let cam_dof_rotate = number(n, "cam_dof_rotate", 0.0)?;
+    let cam_dof_fade = number(n, "cam_dof_fade", 1.0)?;
+    let cam_dof_param1 = number(n, "cam_dof_param1", 0.0)?;
+    let cam_dof_param2 = number(n, "cam_dof_param2", 0.0)?;
+    let cam_dof_param3 = number(n, "cam_dof_param3", 0.0)?;
+    let cam_dof_param4 = number(n, "cam_dof_param4", 0.0)?;
+    let cam_dof_param5 = number(n, "cam_dof_param5", 0.0)?;
+    let dof = if !allow_solid_focus && root_dof.abs() > 1.0e-8 {
+        if !canonical_attr_tokens(
+            n,
+            &[
+                "cam_dof",
+                "new_dof",
+                "cam_dof_shape",
+                "cam_xfocus",
+                "cam_yfocus",
+                "cam_zfocus",
+                "cam_zpos",
+                "cam_dof_area",
+                "cam_dof_exponent",
+                "cam_dof_scale",
+                "cam_dof_rotate",
+                "cam_dof_fade",
+                "cam_dof_param1",
+                "cam_dof_param2",
+                "cam_dof_param3",
+                "cam_dof_param4",
+                "cam_dof_param5",
+            ],
+        ) {
+            return Err(
+                "ordinary active DOF settings require canonical double-quoted attributes".into(),
+            );
+        }
+        let clamped_fade = cam_dof_fade.clamp(0.0, 1.0);
+        let fade_random = if clamped_fade <= 1.0e-8 {
+            false
+        } else if clamped_fade >= 1.0 - 1.0e-8 {
+            true
+        } else {
+            return Err("unsupported non-deterministic cam_dof_fade".into());
+        };
+        let is_x86_64_verified = cfg!(all(
+            any(target_os = "linux", target_os = "windows"),
+            target_arch = "x86_64"
+        ));
+        let focus = if n.attribute("new_dof") == Some("1") {
+            if !is_x86_64_verified {
+                return Err("active new_dof requires Linux or Windows x86-64".into());
+            }
+            CameraDofFocus::New {
+                center: [cam_xfocus, cam_yfocus, cam_zfocus],
+                area: cam_dof_area,
+                exponent: cam_dof_exponent,
+            }
+        } else {
+            CameraDofFocus::Legacy { cam_z: cam_zpos }
+        };
+        let shape = match dof_shape {
+            "BUBBLE" => CameraDofShape::Bubble,
+            "RECT" => CameraDofShape::Rect {
+                width: cam_dof_param1,
+            },
+            "CLOVERLEAF" => CameraDofShape::Cloverleaf,
+            "SINEBLUR" => {
+                if cam_dof_param1.max(0.0) != 1.0 && !is_x86_64_verified {
+                    return Err(
+                        "SINEBLUR DOF with power != 1 requires Linux or Windows x86-64".into(),
+                    );
+                }
+                CameraDofShape::SineBlur {
+                    power: cam_dof_param1,
+                }
+            }
+            "NBLUR" => {
+                let edges = ftoi(cam_dof_param1).max(3);
+                if edges > 16_384 {
+                    return Err("nBlur DOF supports at most 16384 edges".into());
+                }
+                let stripes = ftoi(cam_dof_param2);
+                if stripes.unsigned_abs() > 1024 {
+                    return Err("nBlur DOF supports at most 1024 stripes".into());
+                }
+                CameraDofShape::NBlur {
+                    edges,
+                    stripes,
+                    ratio_stripes: cam_dof_param3.clamp(0.0, 2.0),
+                    hole: cam_dof_param4.clamp(0.0, 1.0),
+                    circle: ftoi(cam_dof_param5).clamp(0, 1) != 0,
+                }
+            }
+            _ => return Err("unsupported cam_dof_shape".into()),
+        };
+        Some(CameraDof {
+            amount_10: 0.1 * root_dof,
+            scale: cam_dof_scale,
+            rotate: cam_dof_rotate,
+            fade_random,
+            focus,
+            shape,
+        })
+    } else {
+        None
+    };
     let order = n
         .attribute("post_symmetry_order")
         .unwrap_or("3")
@@ -2470,6 +2663,7 @@ pub(crate) fn parse_still_root(
             number(n, "cam_pos_y", 0.0)?,
             number(n, "cam_pos_z", 0.0)?,
         ],
+        dof,
         center,
         brightness,
         balance: [
@@ -2522,6 +2716,28 @@ fn affine_plane(n: Element<'_, '_>, key: &str, required: bool) -> Result<[f64; 6
         return Err(format!("{key} coefficients must be finite"));
     }
     Ok(plane)
+}
+
+fn canonical_attr_tokens(elem: Element<'_, '_>, keys: &[&str]) -> bool {
+    let text = elem.document().input_text();
+    for a in elem.attributes() {
+        let (canon, _) = strip_index(a.name());
+        if !keys.contains(&canon.as_ref()) {
+            continue;
+        }
+        let raw = &text[a.range()];
+        let k = a.name();
+        let v = a.value();
+        if raw.len() != k.len() + v.len() + 3
+            || !raw.starts_with(k)
+            || raw.as_bytes()[k.len()..k.len() + 2] != *b"=\""
+            || !raw.ends_with('"')
+            || &raw[k.len() + 2..raw.len() - 1] != v
+        {
+            return false;
+        }
+    }
+    true
 }
 
 fn canonical_solid_xml(n: Element<'_, '_>) -> bool {
@@ -4582,6 +4798,96 @@ fn read_layer_inner(
                     }
                     if c.attribute("wfield_type").is_some() {
                         return Err("truchet_ae does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "eCollide" | "eCollide_fx_priority" | "eCollide_num" | "eCollide_a"
+                ) {
+                    if c.attribute("eCollide").is_none() {
+                        return Err("eCollide parameters require an eCollide variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("eCollide requires a supported solid xform".into());
+                    }
+                    if !canonical_attr_tokens(
+                        c.elem,
+                        &[
+                            "eCollide",
+                            "eCollide_fx_priority",
+                            "eCollide_num",
+                            "eCollide_a",
+                        ],
+                    ) {
+                        return Err("eCollide requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("eCollide does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "wedge"
+                        | "wedge_fx_priority"
+                        | "wedge_angle"
+                        | "wedge_hole"
+                        | "wedge_count"
+                        | "wedge_swirl"
+                ) {
+                    if c.attribute("wedge").is_none() {
+                        return Err("wedge parameters require a wedge variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("wedge requires a supported solid xform".into());
+                    }
+                    if !canonical_attr_tokens(
+                        c.elem,
+                        &[
+                            "wedge",
+                            "wedge_fx_priority",
+                            "wedge_angle",
+                            "wedge_hole",
+                            "wedge_count",
+                            "wedge_swirl",
+                        ],
+                    ) {
+                        return Err("wedge requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("wedge does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "epispiral"
+                        | "epispiral_fx_priority"
+                        | "epispiral_n"
+                        | "epispiral_thickness"
+                        | "epispiral_holes"
+                ) {
+                    if c.attribute("epispiral").is_none() {
+                        return Err("epispiral parameters require an epispiral variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("epispiral requires a supported solid xform".into());
+                    }
+                    if !canonical_attr_tokens(
+                        c.elem,
+                        &[
+                            "epispiral",
+                            "epispiral_fx_priority",
+                            "epispiral_n",
+                            "epispiral_thickness",
+                            "epispiral_holes",
+                        ],
+                    ) {
+                        return Err("epispiral requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("epispiral does not support weighting fields".into());
                     }
                     return Ok(true);
                 }
@@ -7053,6 +7359,21 @@ fn read_layer_inner(
                         ],
                     })
                 }
+                "eCollide" => VariationKind::ECollide {
+                    num: ftoi(number(c, "eCollide_num", 1.0)?).max(1),
+                    a: number(c, "eCollide_a", 0.0)?.clamp(0.0, 1.0),
+                },
+                "wedge" => VariationKind::Wedge {
+                    angle: number(c, "wedge_angle", std::f64::consts::PI * 0.5)?,
+                    hole: number(c, "wedge_hole", 0.0)?,
+                    count: ftoi(number(c, "wedge_count", 1.0)?),
+                    swirl: number(c, "wedge_swirl", 0.1)?,
+                },
+                "epispiral" => VariationKind::Epispiral {
+                    n: number(c, "epispiral_n", 6.0)?,
+                    thickness: number(c, "epispiral_thickness", 0.0)?,
+                    holes: number(c, "epispiral_holes", 1.0)?,
+                },
                 "waves2b" => {
                     if c.attribute("waves2b_description").is_some_and(|raw| {
                         raw.len() % 2 != 0 || !raw.bytes().all(|b| b.is_ascii_hexdigit())

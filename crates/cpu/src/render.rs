@@ -5730,8 +5730,384 @@ fn off_dof_crackle_and_linear_pin_java_bits_and_guards() {
     ))
     .is_err());
     assert!(
-        parse_ordinary(&ordinary.replace("size=\"", "cam_dof_shape=\"RECT\" size=\"")).is_err()
+        parse_ordinary(&ordinary.replace("size=\"", "cam_dof_shape=\"STARBLUR\" size=\"")).is_err()
     );
+}
+
+#[test]
+fn ordinary_dof_and_ecollide_wedge_epispiral_pin_java_bits_and_guards() {
+    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let run_var = |kind: VariationKind, amount: f64, preserve_z: bool| -> ([[u64; 3]; 4], u64) {
+        let xf = Transform {
+            draw_mode: DrawMode::Normal,
+            diffuse_color: false,
+            weight: 1.0,
+            chaos: None,
+            color: 0.0,
+            symmetry: 0.0,
+            affine: identity,
+            affine_yz_zx: [identity, identity],
+            post: [identity, identity, identity],
+            variations: vec![crate::scene::Variation { kind, amount }],
+            affine_weight: None,
+            simplex_amount: None,
+            cellular_color: None,
+            cubic_color: None,
+            attractor: None,
+            plot_formulas: Vec::new(),
+            color_mods: [[0.5, 0.0]; 4],
+            subflames: Vec::new(),
+        };
+        let mut rng = Marsaglia::seeded(741103597);
+        let mut st = VariationState::new(&xf, &mut rng);
+        let pts = [
+            [0.3, -0.4, 1.25],
+            [-0.7, 0.55, -0.8],
+            [0.0, 0.0, 0.5],
+            [1.2, -0.9, 0.3],
+        ];
+        let mut outs = [[0u64; 3]; 4];
+        for (slot, [px, py, pz]) in outs.iter_mut().zip(pts) {
+            let mut p = Point {
+                x: px,
+                y: py,
+                z: pz,
+                color: 0.5,
+                palette_color: None,
+                material: 0.0,
+                color_mods: [0.0; 4],
+                hidden: false,
+            };
+            p.apply(&xf, &mut rng, &mut st, preserve_z);
+            *slot = [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()];
+        }
+        (outs, rng.next().to_bits())
+    };
+    // Independent JWildfire 9.20 (Temurin 8u512-b09) reference bits for all 4 inputs (incl. origin) of eCollide, wedge, epispiral.
+    assert_eq!(
+        run_var(VariationKind::ECollide { num: 5, a: 0.35 }, 0.85, true),
+        (
+            [
+                [0x3fac9ae6b7a74d52, 0xbfd69aa95dc98bd2, 0x3ff1000000000000],
+                [0xbfd97fec8fe6c79f, 0x3fe0ec8ce5635c5a, 0xbfe5c28f5c28f5c3],
+                [0xbfc7bbe66b3f6783, 0x0000000000000000, 0x3fdb333333333333],
+                [0x3fe1bb00a6cb3a11, 0xbff06347957b2acc, 0x3fd051eb851eb852],
+            ],
+            0x3fe80d55fb701aac
+        )
+    );
+    assert_eq!(
+        run_var(VariationKind::ECollide { num: 1, a: 0.0 }, 0.7, false).0[3],
+        [0x3feae147ae147ae1, 0xbfe428f5c28f5c2a, 0x0000000000000000]
+    );
+    assert_eq!(
+        run_var(
+            VariationKind::Wedge {
+                angle: 1.2,
+                hole: 0.25,
+                count: 3,
+                swirl: -0.4,
+            },
+            0.8,
+            true,
+        ),
+        (
+            [
+                [0xbfb0f45ac53fb1fe, 0xbfe3152a3ae775be, 0x3ff0000000000000],
+                [0xbfddbb165e22e0f8, 0x3fe91ef5938799d2, 0xbfe47ae147ae147c],
+                [0x3fc999999999999a, 0x81576d95ae132426, 0x3fd999999999999a],
+                [0xbfcc9738d709ad93, 0xbff61cf1e00bef0d, 0x3fceb851eb851eb8],
+            ],
+            0x3fe80d55fb701aac
+        )
+    );
+    assert_eq!(
+        run_var(
+            VariationKind::Wedge {
+                angle: std::f64::consts::PI * 0.5,
+                hole: 0.0,
+                count: 1,
+                swirl: 0.1,
+            },
+            0.6,
+            false,
+        )
+        .0[3],
+        [0x3fead9870b609541, 0xbfd4d5f76400a374, 0x0000000000000000]
+    );
+    assert_eq!(
+        run_var(
+            VariationKind::Epispiral {
+                n: 5.5,
+                thickness: 0.35,
+                holes: -0.5,
+            },
+            0.75,
+            true,
+        ),
+        (
+            [
+                [0x3fe138216ca0b73a, 0xbfe6f581e62b9ef7, 0x3fee000000000000],
+                [0xbfe518731d6a0f61, 0x3fe09335e0410c15, 0xbfe3333333333334],
+                [0x3fe28a5b632847ea, 0x0000000000000000, 0x3fd8000000000000],
+                [0x3fc66c66e58478e5, 0xbfc0d14d2c235aad, 0x3fcccccccccccccc],
+            ],
+            0x3feb0239a9f60473
+        )
+    );
+    assert_eq!(
+        run_var(
+            VariationKind::Epispiral {
+                n: 4.0,
+                thickness: 0.0,
+                holes: 1.2,
+            },
+            0.9,
+            false,
+        )
+        .0[3],
+        [0xbffb7c7a2a3a1516, 0x3ff49d5b9fab8fd2, 0x0000000000000000]
+    );
+
+    // Verify parsed eCollide_num clamps <= 0 to 1.
+    let base_tr = include_str!("../../../fixtures/translation-only.flame");
+    for num_val in ["0", "-5"] {
+        let sc = crate::scene::parse(&base_tr.replace(
+            "linear3D=\"0.75\"",
+            &format!("eCollide=\"0.5\" eCollide_num=\"{num_val}\""),
+        ))
+        .expect("clamped eCollide_num");
+        assert!(matches!(
+            sc.layers[0].transforms[0].variations[0].kind,
+            VariationKind::ECollide { num: 1, .. }
+        ));
+    }
+
+    // Independent JWildfire 9.20 (Temurin 8u512-b09) reference bits for ordinary active camera DOF.
+    let run_dof = |attrs: &str| -> ([u64; 2], u64) {
+        let xml = base_tr
+            .replace("size=\"160 120\"", "size=\"800 600\"")
+            .replace(" rotate=\"13\"", "")
+            .replace(
+                " cam_pos_x=\"0.19\" cam_pos_y=\"-0.11\" cam_pos_z=\"0.21\"",
+                "",
+            )
+            .replace(
+                "center=\"0 0\"",
+                &format!("center=\"0 0\" cam_persp=\"0.25\" {attrs}"),
+            );
+        let mut scene = crate::scene::parse(&xml).expect("valid ordinary DOF scene");
+        scene.pitch_degrees = 20.0;
+        scene.yaw_degrees = -15.0;
+        let view = View::new(
+            &scene,
+            [160, 120],
+            [160, 120],
+            0,
+            50.0,
+            Antialias::default(),
+            [scene.yaw_degrees, scene.bank_degrees],
+        );
+        let mut rng = Marsaglia::seeded(741103597);
+        let prj = view
+            .project([0.65, -0.45, -0.35], Some(&mut rng), &|| false)
+            .expect("projected inside view");
+        ([prj[0].to_bits(), prj[1].to_bits()], rng.next().to_bits())
+    };
+    #[cfg(all(
+        any(target_os = "linux", target_os = "windows"),
+        target_arch = "x86_64"
+    ))]
+    {
+        assert_eq!(
+            run_dof("cam_dof=\"0.4\" new_dof=\"1\" cam_dof_shape=\"BUBBLE\" cam_dof_area=\"0.2\" cam_dof_exponent=\"2.0\" cam_dof_scale=\"1.3\" cam_dof_fade=\"1.0\" cam_xfocus=\"0.1\" cam_yfocus=\"-0.1\" cam_zfocus=\"0.2\""),
+            ([0x40025f48e40cc4a6, 0x3ff0f58fd532ae1f], 0x3fe8ea80b6b1d501)
+        );
+        assert_eq!(
+            run_dof("cam_dof=\"0.5\" new_dof=\"0\" cam_dof_shape=\"BUBBLE\" cam_dof_scale=\"1.0\" cam_dof_fade=\"0.0\" cam_zpos=\"0.6\""),
+            ([0x400231479da6d81a, 0x3ff091d64ce7ca7c], 0x3fec20edfc3841dc)
+        );
+        assert_eq!(
+            run_dof("cam_dof=\"0.4\" new_dof=\"1\" cam_dof_shape=\"BUBBLE\" cam_dof_area=\"0.15\" cam_dof_exponent=\"3.368\" cam_dof_scale=\"1.2\" cam_dof_fade=\"1.0\""),
+            ([0x40025cc321c4fa2c, 0x3ff0fa5bb4a03e8f], 0x3fe8ea80b6b1d501)
+        );
+        assert_eq!(
+            run_dof("cam_dof=\"0.45\" new_dof=\"1\" cam_dof_shape=\"RECT\" cam_dof_area=\"0.1\" cam_dof_exponent=\"2.0\" cam_dof_scale=\"1.1\" cam_dof_rotate=\"35.0\" cam_dof_fade=\"1.0\" cam_dof_param1=\"0.67\""),
+            ([0x4002332fd36111ad, 0x3ff17b752ace4a22], 0x3fe1891b15a31236)
+        );
+        assert_eq!(
+            run_dof("cam_dof=\"0.45\" new_dof=\"1\" cam_dof_shape=\"CLOVERLEAF\" cam_dof_area=\"0.1\" cam_dof_exponent=\"2.0\" cam_dof_scale=\"1.1\" cam_dof_rotate=\"-25.0\" cam_dof_fade=\"0.0\""),
+            ([0x40021186485720f7, 0x3ff12942764f6252], 0x3feb0239a9f60473)
+        );
+        assert_eq!(
+            run_dof("cam_dof=\"0.45\" new_dof=\"1\" cam_dof_shape=\"SINEBLUR\" cam_dof_area=\"0.1\" cam_dof_exponent=\"2.0\" cam_dof_scale=\"1.1\" cam_dof_fade=\"1.0\" cam_dof_param1=\"1.4\""),
+            ([0x4002401f668073ce, 0x3ff130d0905bc177], 0x3fe1891b15a31236)
+        );
+        assert_eq!(
+            run_dof("cam_dof=\"0.45\" new_dof=\"1\" cam_dof_shape=\"SINEBLUR\" cam_dof_area=\"0.1\" cam_dof_exponent=\"2.0\" cam_dof_scale=\"1.1\" cam_dof_fade=\"0.0\" cam_dof_param1=\"1.0\""),
+            ([0x4002307f147a65ab, 0x3ff12b0030e2dcf1], 0x3fe8ea80b6b1d501)
+        );
+        assert_eq!(
+            run_dof("cam_dof=\"0.45\" new_dof=\"1\" cam_dof_shape=\"NBLUR\" cam_dof_area=\"0.1\" cam_dof_exponent=\"2.0\" cam_dof_scale=\"1.1\" cam_dof_rotate=\"20.0\" cam_dof_fade=\"1.0\" cam_dof_param1=\"5\" cam_dof_param2=\"-2\" cam_dof_param3=\"1.3\" cam_dof_param4=\"0.2\" cam_dof_param5=\"0\""),
+            ([0x4002326842c7f289, 0x3ff0ff90b9d194e3], 0x3feb0239a9f60473)
+        );
+        // Zero exponent, negative exponent, and negative SineBlur power (clamped to 0.0).
+        assert_eq!(
+            run_dof("cam_dof=\"0.45\" new_dof=\"1\" cam_dof_shape=\"BUBBLE\" cam_dof_area=\"0.1\" cam_dof_exponent=\"0.0\" cam_dof_scale=\"1.1\" cam_dof_fade=\"1.0\""),
+            ([0x400230501bdda9fd, 0x3ff14ee0407b0c21], 0x3fe80d55fb701aac)
+        );
+        assert_eq!(
+            run_dof("cam_dof=\"0.45\" new_dof=\"1\" cam_dof_shape=\"BUBBLE\" cam_dof_area=\"0.1\" cam_dof_exponent=\"-2.0\" cam_dof_scale=\"1.1\" cam_dof_fade=\"1.0\""),
+            ([0x40026a1da7b78c44, 0x3ff0e0f7956fdc2b], 0x3fe8ea80b6b1d501)
+        );
+        assert_eq!(
+            run_dof("cam_dof=\"0.45\" new_dof=\"1\" cam_dof_shape=\"SINEBLUR\" cam_dof_area=\"0.1\" cam_dof_exponent=\"2.0\" cam_dof_scale=\"1.1\" cam_dof_fade=\"1.0\" cam_dof_param1=\"-1.5\""),
+            ([0x400230501bdda9fd, 0x3ff14ee0407b0c21], 0x3fe1891b15a31236)
+        );
+        // Pin x87 1-ULP half_power boundary (d2 = 0x1.c7bda76013b2ap-1): x87=0x3fee30d54d178d98 vs sqrt=...8d99.
+        let x87_dist = crate::java_half_power::half_power(f64::from_bits(0x3fec_7bda_7601_3b2a));
+        let sqrt_dist = f64::from_bits(0x3fec_7bda_7601_3b2a).sqrt();
+        assert_eq!(x87_dist.to_bits(), 0x3fee_30d5_4d17_8d98);
+        assert_eq!(sqrt_dist.to_bits(), 0x3fee_30d5_4d17_8d99);
+        let mut boundary_area = x87_dist / (1.0 - 1.0 / 2.25);
+        while boundary_area - boundary_area / 2.25 < x87_dist {
+            boundary_area = boundary_area.next_up();
+        }
+        assert!(x87_dist <= boundary_area - boundary_area / 2.25);
+        assert!(sqrt_dist > boundary_area - boundary_area / 2.25);
+        let boundary_xml = base_tr
+            .replace(" rotate=\"13\"", "")
+            .replace(
+                " cam_pos_x=\"0.19\" cam_pos_y=\"-0.11\" cam_pos_z=\"0.21\"",
+                "",
+            )
+            .replace(
+                "center=\"0 0\"",
+                &format!(
+                    "center=\"0 0\" cam_dof=\"0.5\" new_dof=\"1\" cam_dof_area=\"{boundary_area:.17}\" cam_dof_exponent=\"2.0\" cam_dof_fade=\"1.0\""
+                ),
+            );
+        let b_scene = crate::scene::parse(&boundary_xml).expect("boundary dof scene");
+        let b_view = View::new(
+            &b_scene,
+            [160, 120],
+            [160, 120],
+            0,
+            50.0,
+            Antialias::default(),
+            [0.0, 0.0],
+        );
+        let mut b_rng = Marsaglia::seeded(741103597);
+        let expected_first = Marsaglia::seeded(741103597).next().to_bits();
+        let px = f64::from_bits(0x3fe5_2b70_e471_cd45);
+        let py = f64::from_bits(0x3f89_8027_4706_9380);
+        let pz = f64::from_bits(0x3fe5_8575_0541_da38);
+        assert!(b_view
+            .project([px, py, pz], Some(&mut b_rng), &|| false)
+            .is_some());
+        assert_eq!(
+            b_rng.next().to_bits(),
+            expected_first,
+            "x87 half_power boundary must skip blur and consume zero RNG draws"
+        );
+        // Pre-roll NaN (q.isNaN()) is rejected, while post-roll Inf * 0.0 NaN maps to pixel (0, 0).
+        let inf_xml = base_tr
+            .replace(" rotate=\"13\"", "")
+            .replace(
+                " cam_pos_x=\"0.19\" cam_pos_y=\"-0.11\" cam_pos_z=\"0.21\"",
+                "",
+            )
+            .replace(
+                "center=\"0 0\"",
+                "center=\"0 0\" cam_dof=\"0.5\" new_dof=\"1\" cam_dof_area=\"0.1\" cam_dof_exponent=\"0.0\" cam_dof_fade=\"1.0\"",
+            );
+        let inf_scene = crate::scene::parse(&inf_xml).expect("inf dof scene");
+        let inf_view = View::new(
+            &inf_scene,
+            [160, 120],
+            [160, 120],
+            0,
+            50.0,
+            Antialias::default(),
+            [0.0, 0.0],
+        );
+        let mut inf_rng = Marsaglia::seeded(741103597);
+        assert!(
+            inf_view
+                .project([f64::NAN, 0.0, 0.0], Some(&mut inf_rng), &|| false)
+                .is_none(),
+            "pre-roll NaN must be rejected"
+        );
+        assert_eq!(
+            inf_view.plot_pixel([2.0, 0.0, 0.0], &mut inf_rng, &|| false),
+            Some([0, 0]),
+            "post-roll Inf * 0.0 NaN must map to pixel (0, 0) matching Java"
+        );
+    }
+
+    // Fail-closed guards for ordinary DOF (incl. canonical quoting/entities) and eCollide/wedge/epispiral.
+    for bad in [
+        base_tr.replace("size=\"", "cam_dof=\"0.3\" cam_dof_fade=\"0.5\" size=\""),
+        base_tr.replace("size=\"", "cam_dof='0.3' size=\""),
+        base_tr.replace("size=\"", "cam_dof=\"&#48;.3\" size=\""),
+        base_tr.replace(
+            "size=\"",
+            "cam_dof=\"0.3\" cam_dof_shape=\"STARBLUR\" size=\"",
+        ),
+        base_tr.replace(
+            "size=\"",
+            "cam_dof=\"0.3\" cam_dof_shape=\"BUBBLE\" cam_dof_param1=\"0.5\" size=\"",
+        ),
+        base_tr.replace(
+            "size=\"",
+            "cam_dof=\"0.3\" cam_dof_shape=\"RECT\" cam_dof_param2=\"1\" size=\"",
+        ),
+        base_tr.replace(
+            "size=\"",
+            "cam_dof=\"0.3\" cam_dof_shape=\"NBLUR\" cam_dof_param1=\"16385\" size=\"",
+        ),
+        base_tr.replace(
+            "size=\"",
+            "cam_dof=\"0.3\" cam_dof_shape=\"NBLUR\" cam_dof_param2=\"1025\" size=\"",
+        ),
+        base_tr.replace("size=\"", "de_filter_radius=\"1.0\" size=\""),
+        base_tr.replace("linear3D=\"0.75\"", "linear3D=\"0.75\" eCollide_num=\"3\""),
+        base_tr.replace("linear3D=\"0.75\"", "eCollide='0.5'"),
+        base_tr.replace("linear3D=\"0.75\"", "eCollide=\"&#48;.5\""),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.5\" eCollide=\"0.5\" eCollide_fx_priority=\"1\"",
+        ),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "wfield_type=\"VALUE_NOISE\" eCollide=\"0.5\"",
+        ),
+        base_tr.replace("linear3D=\"0.75\"", "linear3D=\"0.75\" wedge_swirl=\"0.2\""),
+        base_tr.replace("linear3D=\"0.75\"", "wedge='0.5'"),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.5\" wedge=\"0.5\" wedge_fx_priority=\"1\"",
+        ),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "wfield_type=\"VALUE_NOISE\" wedge=\"0.5\"",
+        ),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.75\" epispiral_holes=\"2\"",
+        ),
+        base_tr.replace("linear3D=\"0.75\"", "epispiral='0.5'"),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.5\" epispiral=\"0.5\" epispiral_fx_priority=\"1\"",
+        ),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "wfield_type=\"VALUE_NOISE\" epispiral=\"0.5\"",
+        ),
+    ] {
+        assert!(crate::scene::parse(&bad).is_err(), "expected err: {bad}");
+    }
 }
 
 #[test]
@@ -7124,6 +7500,80 @@ impl Point {
                     y += v1;
                     color = col;
                 }
+                VariationKind::ECollide { num, a } => {
+                    let m_1_pi = 1.0 / std::f64::consts::PI;
+                    let num_f = f64::from(num);
+                    let ecn_pi = num_f * m_1_pi;
+                    let pi_ecn = std::f64::consts::PI / num_f;
+                    let eca_ecn = (std::f64::consts::PI * a) / num_f;
+                    let sqrt_safe = |v: f64| {
+                        if v <= 0.0 {
+                            0.0
+                        } else {
+                            crate::fast_sqrt::sqrt(v)
+                        }
+                    };
+                    let tmp = ay * ay + ax * ax + 1.0;
+                    let tmp2 = 2.0 * ax;
+                    let mut xmax = (sqrt_safe(tmp + tmp2) + sqrt_safe(tmp - tmp2)) * 0.5;
+                    if xmax < 1.0 {
+                        xmax = 1.0;
+                    }
+                    let t = (ax / xmax).clamp(-1.0, 1.0);
+                    let mut nu = crate::fast_ejulia::acos(t);
+                    let alt = (nu * ecn_pi) as i32;
+                    nu = if alt % 2 == 0 {
+                        f64::from(alt) * pi_ecn + (nu + eca_ecn) % pi_ecn
+                    } else {
+                        f64::from(alt) * pi_ecn + (nu - eca_ecn) % pi_ecn
+                    };
+                    if ay <= 0.0 {
+                        nu = -nu;
+                    }
+                    x += amount * xmax * crate::fast_sin::cos(nu);
+                    y += amount
+                        * crate::fast_sqrt::sqrt(xmax - 1.0)
+                        * crate::fast_sqrt::sqrt(xmax + 1.0)
+                        * crate::fast_sin::sin(nu);
+                }
+                VariationKind::Wedge {
+                    angle,
+                    hole,
+                    count,
+                    swirl,
+                } => {
+                    let m_1_pi = 1.0 / std::f64::consts::PI;
+                    let r_in = crate::fast_sqrt::sqrt(ax * ax + ay * ay) + 1.0e-300;
+                    let mut a = crate::fast_atan::atan2(ay, ax) + swirl * r_in;
+                    let count_f = f64::from(count);
+                    let c = ((count_f * a + std::f64::consts::PI) * m_1_pi * 0.5).floor();
+                    let comp_fac = 1.0 - angle * count_f * m_1_pi * 0.5;
+                    a = a * comp_fac + c * angle;
+                    let r = amount * (r_in + hole);
+                    x += r * crate::fast_sin::cos(a);
+                    y += r * crate::fast_sin::sin(a);
+                }
+                VariationKind::Epispiral {
+                    n,
+                    thickness,
+                    holes,
+                } => {
+                    let theta = crate::fast_atan::atan2(ay, ax);
+                    let d = crate::fast_sin::cos(n * theta);
+                    if d != 0.0 {
+                        let mut t = -holes;
+                        if thickness.abs() > 1.0e-8 {
+                            t += (rng.next() * thickness) * (1.0 / d);
+                        } else {
+                            t += 1.0 / d;
+                        }
+                        x += amount * t * crate::fast_sin::cos(theta);
+                        y += amount * t * crate::fast_sin::sin(theta);
+                        if preserve_z {
+                            z += amount * az;
+                        }
+                    }
+                }
                 VariationKind::Affine3D(ref affine) => {
                     let [u, v, w] = affine3d([ax, ay, az], affine, amount);
                     x += u;
@@ -7417,7 +7867,7 @@ impl Point {
                     let scale = amount * std::f64::consts::FRAC_2_PI;
                     x += scale * crate::fast_atan::atan2(a, b);
                     // The pinned FastMathLibImpl delegates log to java.lang.Math.log.
-                    y += sign * scale * (xmax + safe_sqrt(xmax - 1.0)).ln();
+                    y += sign * scale * crate::java_log::log(xmax + safe_sqrt(xmax - 1.0));
                 }
                 VariationKind::JuliaN { power, dist } => {
                     let limit = power.abs();
@@ -9072,9 +9522,10 @@ const CAMERA_EPSILON: f64 = 1.0e-8;
 // by output coordinate to match Java's dot products.
 fn camera_matrix(scene: &Scene, [yaw, bank]: [f64; 2]) -> Option<[[f64; 3]; 3]> {
     let [x, y, z] = scene.camera_position;
-    if ![scene.pitch_degrees, yaw, bank, scene.perspective, x, y, z]
-        .iter()
-        .any(|v| v.abs() > CAMERA_EPSILON)
+    if scene.dof.is_none()
+        && ![scene.pitch_degrees, yaw, bank, scene.perspective, x, y, z]
+            .iter()
+            .any(|v| v.abs() > CAMERA_EPSILON)
     {
         return None;
     }
@@ -9121,7 +9572,7 @@ impl<'a> Sampler<'a> {
     /// Map a world-space point to the sample raster without modifying the orbit.
     pub fn project_pixel(&self, point: [f64; 3]) -> Option<[usize; 2]> {
         self.view
-            .project(point)
+            .project(point, None, &|| false)
             .and_then(|p| self.view.raster_pixel(p, [0.0; 2]))
     }
 }
@@ -9300,7 +9751,7 @@ impl<'a> Orbit<'a> {
         let (transform, plot) = self.advance_cancellable(rng, cancelled);
         let palette_color = plot.map_or(self.state.palette_color, |p| p.palette_color);
         let plot_position = plot.filter(|p| !p.hidden).map(|p| [p.x, p.y, p.z]);
-        let pixel = plot_position.and_then(|p| view.plot_pixel(p, rng));
+        let pixel = plot_position.and_then(|p| view.plot_pixel(p, rng, cancelled));
         Sample {
             transform,
             point: [self.state.x, self.state.y],
@@ -9317,9 +9768,230 @@ impl<'a> Orbit<'a> {
     }
 }
 
+enum ViewDofShape {
+    Bubble,
+    Rect {
+        width: f64,
+    },
+    Cloverleaf,
+    SineBlur {
+        power: f64,
+    },
+    NBlur {
+        edges: i32,
+        ratio_stripes: f64,
+        hole: f64,
+        circle: bool,
+        geometry: Box<NBlurGeometry>,
+    },
+}
+
+struct ViewDof {
+    amount_10: f64,
+    scale: f64,
+    rotate: f64,
+    sin_rot: f64,
+    cos_rot: f64,
+    fade_random: bool,
+    focus: crate::scene::CameraDofFocus,
+    shape: ViewDofShape,
+}
+
+impl ViewDof {
+    fn from_scene(dof: crate::scene::CameraDof) -> Self {
+        let rad = dof.rotate * std::f64::consts::TAU / 360.0;
+        let shape = match dof.shape {
+            crate::scene::CameraDofShape::Bubble => ViewDofShape::Bubble,
+            crate::scene::CameraDofShape::Rect { width } => ViewDofShape::Rect { width },
+            crate::scene::CameraDofShape::Cloverleaf => ViewDofShape::Cloverleaf,
+            crate::scene::CameraDofShape::SineBlur { power } => ViewDofShape::SineBlur { power },
+            crate::scene::CameraDofShape::NBlur {
+                edges,
+                stripes,
+                ratio_stripes,
+                hole,
+                circle,
+            } => {
+                let highlight = if circle { 0.1 } else { 1.0 };
+                let geometry = Box::new(NBlurGeometry::new(
+                    edges,
+                    stripes,
+                    ratio_stripes,
+                    highlight,
+                    true,
+                ));
+                ViewDofShape::NBlur {
+                    edges,
+                    ratio_stripes,
+                    hole,
+                    circle,
+                    geometry,
+                }
+            }
+        };
+        Self {
+            amount_10: dof.amount_10,
+            scale: dof.scale,
+            rotate: dof.rotate,
+            sin_rot: crate::fast_sin::sin(rad),
+            cos_rot: crate::fast_sin::cos(rad),
+            fade_random: dof.fade_random,
+            focus: dof.focus,
+            shape,
+        }
+    }
+
+    fn do_fade(&self, rng: &mut Marsaglia) -> f64 {
+        if self.fade_random {
+            rng.next()
+        } else {
+            1.0
+        }
+    }
+
+    fn rotate_point(&self, src: [f64; 2], dest: &mut [f64; 2]) {
+        if self.rotate.abs() > CAMERA_EPSILON {
+            let dx = dest[0] - src[0];
+            let dy = dest[1] - src[1];
+            dest[0] = src[0] + (dx * self.cos_rot - dy * self.sin_rot);
+            dest[1] = src[1] + (dx * self.sin_rot + dy * self.cos_rot);
+        }
+    }
+
+    fn apply(
+        &self,
+        [cx, cy, cz]: [f64; 3],
+        depth: f64,
+        rng: &mut Marsaglia,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<[f64; 2], &'static str> {
+        let dof_dist = match self.focus {
+            crate::scene::CameraDofFocus::Legacy { cam_z } => {
+                let zdist = cam_z - cz;
+                (zdist > 0.0).then_some(zdist)
+            }
+            crate::scene::CameraDofFocus::New {
+                center: [fx, fy, fz],
+                area,
+                exponent,
+            } => {
+                let (dx, dy, dz) = (cx - fx, cy - fy, cz - fz);
+                let d2 = dx * dx + dy * dy + dz * dz;
+                let dist = if exponent == 2.0 {
+                    #[cfg(all(
+                        any(target_os = "linux", target_os = "windows"),
+                        target_arch = "x86_64"
+                    ))]
+                    {
+                        crate::java_half_power::half_power(d2)
+                    }
+                    #[cfg(not(all(
+                        any(target_os = "linux", target_os = "windows"),
+                        target_arch = "x86_64"
+                    )))]
+                    {
+                        crate::java_half_power::java_pow(d2, 0.5)
+                    }
+                } else {
+                    crate::java_half_power::java_pow(d2, 1.0 / exponent)
+                };
+                let fade = area / 2.25;
+                let area_minus_fade = area - fade;
+                if dist > area {
+                    Some(dist)
+                } else if dist > area_minus_fade {
+                    let t = ((dist - area_minus_fade) / fade).clamp(0.0, 1.0);
+                    let scl = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+                    Some(scl * dist)
+                } else {
+                    None
+                }
+            }
+        };
+        let Some(dist) = dof_dist else {
+            return Ok([cx / depth, cy / depth]);
+        };
+        match &self.shape {
+            ViewDofShape::Bubble => {
+                let dr = self.do_fade(rng) * self.amount_10 * dist * self.scale;
+                let a = 2.0 * std::f64::consts::PI * rng.next();
+                let dsina = crate::fast_sin::sin(a);
+                let dcosa = crate::fast_sin::cos(a);
+                Ok([(cx + dr * dcosa) / depth, (cy + dr * dsina) / depth])
+            }
+            ViewDofShape::Rect { width } => {
+                let dr = self.amount_10 * dist * self.scale * self.do_fade(rng);
+                let dx_raw = cx + dr * (rng.next() - 0.5);
+                let dy_raw = cy + dr * (rng.next() - 0.5);
+                let mut pt = [cx + (dx_raw - cx) * width, dy_raw];
+                self.rotate_point([cx, cy], &mut pt);
+                Ok([pt[0] / depth, pt[1] / depth])
+            }
+            ViewDofShape::Cloverleaf => {
+                let fade = self.do_fade(rng);
+                let dr = (self.amount_10 * dist * self.scale * self.do_fade(rng)).abs();
+                let sx = (1.0 - 2.0 * rng.next()) * fade;
+                let sy = (1.0 - 2.0 * rng.next()) * fade;
+                let a = crate::fast_atan::atan2(sx, sy);
+                let mut r = crate::fast_sin::sin(2.0 * a) + 0.25 * crate::fast_sin::sin(6.0 * a);
+                if 1.0 > rng.next() {
+                    r *= rng.next();
+                }
+                let mut pt = [
+                    cx + dr * (crate::fast_sin::sin(a) * r),
+                    cy + dr * (crate::fast_sin::cos(a) * r),
+                ];
+                self.rotate_point([cx, cy], &mut pt);
+                Ok([pt[0] / depth, pt[1] / depth])
+            }
+            ViewDofShape::SineBlur { power } => {
+                let dr = self.amount_10 * dist * self.scale * self.do_fade(rng);
+                let power = power.max(0.0);
+                let ang = rng.next() * std::f64::consts::TAU;
+                let r = dr
+                    * if power == 1.0 {
+                        crate::fast_ejulia::acos(rng.next() * 2.0 - 1.0) / std::f64::consts::PI
+                    } else {
+                        crate::fast_ejulia::acos(
+                            crate::fast_ejulia::exp(crate::java_log::log(rng.next()) * power) * 2.0
+                                - 1.0,
+                        ) / std::f64::consts::PI
+                    };
+                let s = crate::fast_sin::sin(ang);
+                let c = crate::fast_sin::cos(ang);
+                Ok([(cx + r * c) / depth, (cy + r * s) / depth])
+            }
+            ViewDofShape::NBlur {
+                edges,
+                ratio_stripes,
+                hole,
+                circle,
+                geometry,
+            } => {
+                let dr = self.amount_10 * dist * self.scale * self.do_fade(rng);
+                let amount = dr / geometry.width;
+                let [nx, ny] = geometry.sample(
+                    rng,
+                    *edges,
+                    *ratio_stripes,
+                    *hole,
+                    *circle,
+                    true,
+                    false,
+                    cancelled,
+                )?;
+                let mut pt = [cx + amount * nx, cy + amount * ny];
+                self.rotate_point([cx, cy], &mut pt);
+                Ok([pt[0] / depth, pt[1] / depth])
+            }
+        }
+    }
+}
+
 struct View {
     perspective: f64,
     camera_position: [f64; 3],
+    dof: Option<ViewDof>,
     size: [usize; 2],
     projection_offset: [f64; 2],
     camera_matrix: Option<[[f64; 3]; 3]>,
@@ -9367,6 +10039,7 @@ impl View {
         Self {
             perspective: scene.perspective,
             camera_position: scene.camera_position,
+            dof: scene.dof.map(ViewDof::from_scene),
             size,
             projection_offset,
             camera_matrix,
@@ -9378,8 +10051,13 @@ impl View {
         }
     }
 
-    fn project(&self, [x, y, z]: [f64; 3]) -> Option<[f64; 2]> {
-        let [x, y] = if let Some(matrix) = self.camera_matrix {
+    fn project(
+        &self,
+        [x, y, z]: [f64; 3],
+        rng: Option<&mut Marsaglia>,
+        cancelled: &impl Fn() -> bool,
+    ) -> Option<[f64; 2]> {
+        let [px, py] = if let Some(matrix) = self.camera_matrix {
             let [cx, cy, cz] = matrix.map(|[a, b, c]| a * x + b * y + c * z);
             let [tx, ty, tz] = self.camera_position;
             let (cx, cy, cz) = (cx + tx, cy + ty, cz + tz);
@@ -9387,21 +10065,34 @@ impl View {
             if depth < CAMERA_EPSILON {
                 return None;
             }
-            [cx / depth, cy / depth]
+            if let (Some(dof), Some(rng)) = (&self.dof, rng) {
+                dof.apply([cx, cy, cz], depth, rng, cancelled).ok()?
+            } else {
+                [cx / depth, cy / depth]
+            }
         } else {
             [x, y]
         };
+        if px.is_nan() || py.is_nan() || z.is_nan() {
+            return None;
+        }
         let projected = [
-            x * self.cos_roll + y * self.sin_roll + self.projection_offset[0],
-            y * self.cos_roll - x * self.sin_roll + self.projection_offset[1],
+            px * self.cos_roll + py * self.sin_roll + self.projection_offset[0],
+            py * self.cos_roll - px * self.sin_roll + self.projection_offset[1],
         ];
+        // Match Java FlameRendererView: reject only strict < 0 or > span (after q.isNaN()).
         (0..2)
-            .all(|i| projected[i] >= 0.0 && projected[i] <= self.span[i])
+            .all(|i| !(projected[i] < 0.0 || projected[i] > self.span[i]))
             .then_some(projected)
     }
 
-    fn plot_pixel(&self, point: [f64; 3], rng: &mut Marsaglia) -> Option<[usize; 2]> {
-        let projected = self.project(point)?;
+    fn plot_pixel(
+        &self,
+        point: [f64; 3],
+        rng: &mut Marsaglia,
+        cancelled: &impl Fn() -> bool,
+    ) -> Option<[usize; 2]> {
+        let projected = self.project(point, Some(rng), cancelled)?;
         self.raster_pixel(projected, self.antialias.jitter(rng))
     }
 
@@ -9891,7 +10582,7 @@ impl ResolvedStill<'_> {
                 let pixels = sample
                     .pixel
                     .into_iter()
-                    .chain(copies.filter_map(|p| view.plot_pixel(p, &mut rng)));
+                    .chain(copies.filter_map(|p| view.plot_pixel(p, &mut rng, &cancelled)));
                 for [x, y] in pixels {
                     let index = y * raster_width + x;
                     let color =

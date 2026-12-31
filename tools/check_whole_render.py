@@ -510,6 +510,190 @@ def check_indexed_and_nblur(java, runtime_cp, work, capture_bin):
     }
 
 
+def check_ordinary_dof_and_vars(java, runtime_cp, work, capture_bin):
+    """Verify ordinary active camera DOF (legacy & new_dof across 5 shapes) and eCollide/wedge/epispiral."""
+    base_tr = (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8")
+    base_solid = (oracle.ROOT / "fixtures/solid-waves22.flame").read_text(encoding="utf-8")
+    args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS))) + ["--corpus"]
+    solid_args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS))) + ["--solid"]
+
+    def run_ord(tag, flame_text, hits_per_sample=1):
+        scene = work / f"ord-dof-{tag}.flame"
+        scene.write_text(flame_text, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"ord-dof-{tag}-{rep}"
+            home = pref.with_suffix(".home")
+            home.mkdir()
+            log_path = pref.with_suffix(".log")
+            with log_path.open("wb") as log:
+                res = subprocess.run(
+                    [java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", runtime_cp,
+                     "WholeRenderProbe", str(scene), str(pref), *args],
+                    cwd=oracle.ROOT, stdout=log, stderr=subprocess.STDOUT, timeout=120,
+                )
+            if res.returncode != 0:
+                tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-8:]
+                raise oracle.OracleError(f"ord-dof {tag}-{rep} Java failed ({res.returncode}): {' | '.join(tail)}")
+            j_caps.append(read_capture(pref, QUALITY, oversample=3, radius=0, hits_per_sample=hits_per_sample))
+        compare(j_caps[0], j_caps[1], f"ord-dof {tag} Java repeat")
+        rpref = work / f"ord-dof-{tag}-rust"
+        subprocess.run([str(capture_bin), str(scene), str(rpref), *args],
+                       cwd=oracle.ROOT, check=True, timeout=120)
+        rcap = read_capture(rpref, QUALITY, oversample=3, radius=0, hits_per_sample=hits_per_sample)
+        compare(j_caps[0], rcap, f"ord-dof {tag} Rust")
+        return j_caps[0], rpref
+
+    def run_solid(tag, flame_text):
+        scene = work / f"ord-dof-solid-{tag}.flame"
+        scene.write_text(flame_text, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"ord-dof-solid-{tag}-{rep}"
+            home = pref.with_suffix(".home")
+            home.mkdir()
+            log_path = pref.with_suffix(".log")
+            with log_path.open("wb") as log:
+                res = subprocess.run(
+                    [java, "-Djava.awt.headless=true", f"-Duser.home={home}", "-cp", runtime_cp,
+                     "WholeRenderProbe", str(scene), str(pref), *solid_args],
+                    cwd=oracle.ROOT, stdout=log, stderr=subprocess.STDOUT, timeout=120,
+                )
+            if res.returncode != 0:
+                tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-8:]
+                raise oracle.OracleError(f"ord-dof solid {tag}-{rep} Java failed ({res.returncode}): {' | '.join(tail)}")
+            j_caps.append(tuple(pref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")))
+        if j_caps[0] != j_caps[1]:
+            raise oracle.OracleError(f"ord-dof solid {tag}: Java did not repeat")
+        rpref = work / f"ord-dof-solid-{tag}-rust"
+        subprocess.run([str(capture_bin), str(scene), str(rpref), *args],
+                       cwd=oracle.ROOT, check=True, timeout=120)
+        rcap = tuple(rpref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb"))
+        if rcap != j_caps[0]:
+            raise oracle.OracleError(f"ord-dof solid {tag}: Rust solid raster or RGB differs from pinned Java")
+        return j_caps[0], rpref
+
+    # 1. Ordinary active camera DOF positive controls across all 5 shapes + legacy/new_dof + non-2 exponent
+    #    + DOF-only 3D activation (zero pitch/yaw/persp/cam_pos) + active DOF with POINT symmetry.
+    tr_base, _ = run_ord("base", base_tr)
+    dof_only_base = base_tr.replace(' cam_pos_x="0.19" cam_pos_y="-0.11" cam_pos_z="0.21"', '', 1)
+    dof_only_base_cap, _ = run_ord("dof-only-base", dof_only_base)
+    dof_only_xml = dof_only_base.replace(
+        'center="0 0"',
+        'center="0 0" cam_dof="0.45" new_dof="1" cam_dof_area="0.05" cam_dof_exponent="2.0" cam_dof_fade="1.0"',
+        1,
+    )
+    dof_only_cap, dof_only_pref = run_ord("dof-only-3d", dof_only_xml)
+    if dof_only_cap[0] == dof_only_base_cap[0] or dof_only_cap[1] == dof_only_base_cap[1]:
+        raise oracle.OracleError("ord-dof: DOF-only 3D activation must change raster and RGB")
+
+    dof_sym_xml = dof_only_xml.replace(
+        'center="0 0"',
+        'center="0 0" post_symmetry_type="POINT" post_symmetry_order="3"',
+        1,
+    )
+    dof_sym_cap, dof_sym_pref = run_ord("dof-point-sym", dof_sym_xml, hits_per_sample=4)
+    if dof_sym_cap[0] == dof_only_cap[0] or dof_sym_cap[1] == dof_only_cap[1]:
+        raise oracle.OracleError("ord-dof: active DOF + POINT symmetry must change raster and RGB")
+
+    dof_base = base_tr.replace(
+        'center="0 0"',
+        'center="0 0" cam_pitch="0.35" cam_yaw="-0.25" cam_persp="0.25"',
+        1,
+    )
+    if dof_base == base_tr:
+        raise oracle.OracleError("ord-dof: missing center anchor in translation-only.flame")
+    dof_no_blur, _ = run_ord("no-blur", dof_base)
+    dof_caps = {
+        "dof-only-3d": oracle.sha256_file(dof_only_pref.with_suffix(".rgb")),
+        "dof-point-sym": oracle.sha256_file(dof_sym_pref.with_suffix(".rgb")),
+    }
+    for tag, attrs in (
+        ("bubble-new", 'cam_dof="0.4" new_dof="1" cam_dof_shape="BUBBLE" cam_dof_area="0.15" cam_dof_exponent="3.368" cam_dof_scale="1.2" cam_dof_fade="1.0" cam_xfocus="0.1" cam_yfocus="-0.1" cam_zfocus="0.2"'),
+        ("rect-legacy", 'cam_dof="0.45" new_dof="0" cam_zpos="2.5" cam_dof_shape="RECT" cam_dof_param1="0.67" cam_dof_rotate="35.0" cam_dof_scale="1.1" cam_dof_fade="0.0"'),
+        ("cloverleaf", 'cam_dof="0.45" new_dof="1" cam_dof_shape="CLOVERLEAF" cam_dof_area="0.1" cam_dof_exponent="2.0" cam_dof_scale="1.1" cam_dof_rotate="-25.0" cam_dof_fade="0.0"'),
+        ("sineblur", 'cam_dof="0.45" new_dof="1" cam_dof_shape="SINEBLUR" cam_dof_area="0.1" cam_dof_exponent="2.0" cam_dof_scale="1.1" cam_dof_fade="1.0" cam_dof_param1="1.4"'),
+        ("nblur-dof", 'cam_dof="0.45" new_dof="1" cam_dof_shape="NBLUR" cam_dof_area="0.1" cam_dof_exponent="2.0" cam_dof_scale="1.1" cam_dof_rotate="20.0" cam_dof_fade="1.0" cam_dof_param1="5" cam_dof_param2="-2" cam_dof_param3="1.3" cam_dof_param4="0.2" cam_dof_param5="0"'),
+    ):
+        xml = dof_base.replace('cam_persp="0.25"', f'cam_persp="0.25" {attrs}', 1)
+        cap, pref = run_ord(tag, xml)
+        if cap[0] == dof_no_blur[0] or cap[1] == dof_no_blur[1]:
+            raise oracle.OracleError(f"ord-dof {tag}: active DOF must change raster and RGB vs no-blur")
+        dof_caps[tag] = oracle.sha256_file(pref.with_suffix(".rgb"))
+
+    # 2. Ordinary eCollide (+ indexed #1# duplicate) + wedge + epispiral (with elliptic for java_log parity).
+    vars_ord = base_tr.replace(
+        'linear3D="0.75"',
+        'eCollide="0.25" eCollide_num="5" eCollide_a="0.35" '
+        'eCollide#1#="0.15" eCollide#1#_num="2" eCollide#1#_a="0.7" '
+        'wedge="0.3" wedge_angle="1.2" wedge_hole="0.25" wedge_count="3" wedge_swirl="-0.4" '
+        'epispiral="0.2" epispiral_n="50.0" epispiral_thickness="0.35" epispiral_holes="-0.5" '
+        'elliptic="0.25"',
+        1,
+    )
+    vars_ord_cap, vars_ord_pref = run_ord("vars-ord", vars_ord)
+    if vars_ord_cap[0] == tr_base[0] or vars_ord_cap[1] == tr_base[1]:
+        raise oracle.OracleError("ord-dof: eCollide/wedge/epispiral ordinary control must change raster and RGB")
+
+    # 3. Solid eCollide + wedge + epispiral.
+    solid_base_xml = base_solid.replace('sld_render_shadow_type="FAST"', 'sld_render_shadow_type="OFF"', 1)
+    solid_base_cap, _ = run_solid("base", solid_base_xml)
+    solid_vars_xml = solid_base_xml.replace(
+        'linear3D="1"',
+        'linear3D="0.4" eCollide="0.25" eCollide_num="4" eCollide_a="0.25" '
+        'wedge="0.2" wedge_angle="1.1" wedge_hole="0.1" wedge_count="2" wedge_swirl="0.3" '
+        'epispiral="0.15" epispiral_n="6.0" epispiral_thickness="0.2" epispiral_holes="0.5"',
+        1,
+    )
+    solid_vars_cap, solid_vars_pref = run_solid("vars-solid", solid_vars_xml)
+    if any(a == b for a, b in zip(solid_vars_cap, solid_base_cap)):
+        raise oracle.OracleError("ord-dof: solid eCollide/wedge/epispiral must change raster and RGB")
+
+    # 4. Fail-closed negative controls (non-det fade, canonical quoting/entities, unsupported shape/params, de_filter_radius, variation guards).
+    for tag, bad_xml, diag in (
+        ("nondet-fade", base_tr.replace('size="', 'cam_dof="0.3" cam_dof_fade="0.5" size="', 1),
+         b"unsupported non-deterministic cam_dof_fade"),
+        ("dof-single-quote", base_tr.replace('size="', "cam_dof='0.3' size=\"", 1),
+         b"ordinary active DOF settings require canonical double-quoted attributes"),
+        ("dof-entity", base_tr.replace('size="', 'cam_dof="&#48;.3" size="', 1),
+         b"ordinary active DOF settings require canonical double-quoted attributes"),
+        ("bad-shape", base_tr.replace('size="', 'cam_dof="0.3" cam_dof_shape="STARBLUR" size="', 1),
+         b"unsupported cam_dof_shape"),
+        ("param1-bubble", base_tr.replace('size="', 'cam_dof="0.3" cam_dof_shape="BUBBLE" cam_dof_param1="0.5" size="', 1),
+         b"unsupported flame attribute: cam_dof_param1"),
+        ("param2-rect", base_tr.replace('size="', 'cam_dof="0.3" cam_dof_shape="RECT" cam_dof_param2="1" size="', 1),
+         b"unsupported flame attribute: cam_dof_param2"),
+        ("nblur-dof-edges", base_tr.replace('size="', 'cam_dof="0.3" cam_dof_shape="NBLUR" cam_dof_param1="16385" size="', 1),
+         b"16384 edges"),
+        ("de-filter-radius", base_tr.replace('size="', 'de_filter_radius="1.0" size="', 1),
+         b"unsupported flame attribute: de_filter_radius"),
+        ("ecollide-orphan", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" eCollide_num="3"', 1),
+         b"eCollide parameters require an eCollide variation"),
+        ("wedge-single-quote", base_tr.replace('linear3D="0.75"', "wedge='0.5'", 1),
+         b"wedge requires canonical double-quoted attributes"),
+        ("wedge-prio", base_tr.replace('linear3D="0.75"', 'linear3D="0.5" wedge="0.5" wedge_fx_priority="1"', 1),
+         b"unsupported wedge priority override"),
+        ("epispiral-wfield", base_tr.replace('linear3D="0.75"', 'wfield_type="VALUE_NOISE" epispiral="0.5"', 1),
+         b"epispiral does not support weighting fields"),
+    ):
+        src = work / f"ord-dof-bad-{tag}.flame"
+        src.write_text(bad_xml, encoding="utf-8")
+        rej = work / f"ord-dof-bad-{tag}-rust"
+        res = subprocess.run([str(capture_bin), str(src), str(rej), *args],
+                             cwd=oracle.ROOT, capture_output=True, timeout=120)
+        if res.returncode != 21 or diag not in res.stderr or list(work.glob(rej.name + ".*")):
+            raise oracle.OracleError(f"ord-dof: must reject {tag} before writing output (rc={res.returncode}, stderr={res.stderr!r})")
+
+    print("ordinary active DOF and eCollide/wedge/epispiral: Rust matches 2x Java across 9 positive controls "
+          "(DOF-only 3D, DOF+POINT symmetry, 5 DOF shapes incl. legacy/new_dof/non-2 exp, ordinary + solid eCollide/wedge/epispiral); "
+          "12 invalid controls rejected", flush=True)
+    return {
+        **{f"dof_{k}_rgb_sha256": v for k, v in dof_caps.items()},
+        "vars_ord_rgb_sha256": oracle.sha256_file(vars_ord_pref.with_suffix(".rgb")),
+        "vars_solid_rgb_sha256": oracle.sha256_file(solid_vars_pref.with_suffix(".rgb")),
+    }
+
+
 def check_solid(jdk, runtime_cp, work, export, capture_bin, replay_bin, workers):
     java = jdk["java"]
     scene = oracle.ROOT / "fixtures/solid-waves22.flame"
@@ -5301,6 +5485,7 @@ def check(source, *, cpu_only=False):
             ("layered_null_chaos", lambda: check_null_chaos(jdk["java"], runtime_cp, work, capture_bin, layered=True)),
             ("ordinary_generalization", lambda: check_ordinary_generalization(jdk["java"], runtime_cp, work, capture_bin)),
             ("indexed_and_nblur", lambda: check_indexed_and_nblur(jdk["java"], runtime_cp, work, capture_bin)),
+            ("ordinary_dof_and_vars", lambda: check_ordinary_dof_and_vars(jdk["java"], runtime_cp, work, capture_bin)),
         ]
         _aux_results = _run_pool(_aux_tasks, workers)
         for _k, _ in _aux_tasks:
