@@ -624,6 +624,181 @@ impl VariationState {
     }
 }
 
+fn bwrands_step(
+    bw: &crate::scene::BWRands,
+    vx: f64,
+    vy: f64,
+    amount: f64,
+    rng: &mut Marsaglia,
+) -> [f64; 2] {
+    const SMALL_EPSILON: f64 = 1.0e-300;
+    let linear_out = || [amount * vx, amount * vy];
+    if bw.cellsize.abs() < SMALL_EPSILON {
+        return linear_out();
+    }
+    let ix = (vx / bw.cellsize).floor() as i32;
+    let iy = (vy / bw.cellsize).floor() as i32;
+    let cx = (f64::from(ix) + 0.5) * bw.cellsize;
+    let cy = (f64::from(iy) + 0.5) * bw.cellsize;
+
+    let bytemix = |a: i32, b: i32| (a & 0x5A5A) ^ (b & 0xA5A5);
+    let bytexim = |a: i32, b: i32| (a & 0xAAAA) ^ (b & 0x5555);
+    let byteshf = |a: i32, b: i32| ((a << 8) ^ (b >> 8)) & 0xFFFF;
+    let byteprimes = |a: i32, b: i32| {
+        ((a.wrapping_mul(857).wrapping_sub(4)) & 0xFF00)
+            ^ ((b.wrapping_neg().wrapping_mul(977).wrapping_add(8)) & 0x00FF)
+    };
+
+    let mut xx = ix ^ 0xB641;
+    let mut yy = iy ^ 0x9D81;
+    let xy = xx.wrapping_mul(yy).wrapping_add(bw.seed) & 0xFFFF;
+    xx &= 0xFFFF;
+    yy &= 0xFFFF;
+
+    let tt = bytemix(xx, yy);
+    yy = bytemix(yy, xx);
+    xx = tt;
+    let tt = byteshf(xx, xy);
+    yy = byteshf(xy, yy);
+    xx = tt;
+    let tt = bytexim(xx, yy);
+    yy = bytexim(yy, xx);
+    xx = tt;
+
+    let mut ssz = f64::from(xx) / 65535.0;
+    ssz = bw.rmin + ssz * (1.0 - bw.rmin);
+    let aan = bw.rrot * std::f64::consts::TAU * f64::from(yy) / 65535.0;
+
+    let tt = byteprimes(xx, yy);
+    yy = byteprimes(yy, xx);
+    xx = tt;
+
+    let mut loonie_chance = -f64::from(xx) / 65535.0 + bw.loonie_chance;
+    let mut petals_chance = if loonie_chance < 0.0 {
+        loonie_chance + bw.petals_chance
+    } else {
+        0.0
+    };
+    let n_petals = if bw.pety == 0 {
+        f64::from(bw.petx)
+    } else {
+        f64::from(bw.petx + (yy >> 3) % (1 + bw.pety))
+    };
+    if loonie_chance <= petals_chance {
+        loonie_chance = -1.0;
+    }
+
+    let mut lx = vx - cx;
+    let mut ly = vy - cy;
+    let mut vv2 = ssz * bw.r2;
+    if lx * lx + ly * ly > vv2 {
+        return linear_out();
+    }
+
+    if loonie_chance > 0.0 {
+        let r = crate::fast_sqrt::sqrt(vv2 / (lx * lx + ly * ly) - 1.0);
+        lx *= r;
+        ly *= r;
+        vv2 = 1.0;
+    } else if petals_chance > 0.0 {
+        let mut flwr = n_petals / std::f64::consts::TAU
+            * (std::f64::consts::PI + crate::fast_atan::atan2(ly, lx));
+        flwr -= f64::from(flwr as i32);
+        flwr = (flwr - 0.5).abs() * 2.0;
+        let r = crate::fast_sqrt::sqrt(lx * lx + ly * ly);
+        petals_chance = rng.next();
+        if petals_chance < 0.5 * (flwr + 0.5) {
+            lx *= (1.0 - r) * (flwr * 1.1);
+            ly *= (1.0 - r) * (flwr * 1.1);
+        } else {
+            vv2 = crate::fast_sqrt::sqrt(vv2);
+            lx *= (vv2 - r * (1.0 - flwr)) / (r + SMALL_EPSILON);
+            ly *= (vv2 - r * (1.0 - flwr)) / (r + SMALL_EPSILON);
+        }
+        vv2 = 1.0;
+    } else {
+        lx *= bw.g2;
+        ly *= bw.g2;
+        let r = bw.rfactor / ((lx * lx + ly * ly) / (4.0 * ssz) + 1.0);
+        lx *= r;
+        ly *= r;
+        vv2 = crate::fast_sqrt::sqrt(ssz);
+    }
+
+    let r = vv2 * (lx * lx + ly * ly) / bw.r2;
+    let theta = bw.inner_twist * (1.0 - r) + bw.outer_twist * r;
+    let s = crate::fast_sin::sin(theta + aan);
+    let c = crate::fast_sin::cos(theta + aan);
+    let out_x = cx + c * lx + s * ly;
+    let out_y = cy - s * lx + c * ly;
+    [amount * out_x, amount * out_y]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn voron_step(
+    k: f64,
+    step: f64,
+    num: i32,
+    xseed: i32,
+    yseed: i32,
+    ax: f64,
+    ay: f64,
+    amount: f64,
+) -> [f64; 2] {
+    const AM: f64 = 1.0 / 2_147_483_647.0;
+    let discret_noise = |x: i32| -> f64 {
+        let n = (x << 13) ^ x;
+        let h = n
+            .wrapping_mul(n.wrapping_mul(n).wrapping_mul(15_731).wrapping_add(789_221))
+            .wrapping_add(1_376_312_589)
+            & 0x7fff_ffff;
+        f64::from(h) * AM
+    };
+    let mut rmin = 20.0;
+    let mut x0 = 0.0;
+    let mut y0 = 0.0;
+    let m = (ax / step).floor() as i32;
+    let n = (ay / step).floor() as i32;
+    for i in -1..=1 {
+        let m1 = m.wrapping_add(i);
+        for j in -1..=1 {
+            let n1 = n.wrapping_add(j);
+            let k_cnt = (1.0
+                + (f64::from(num)
+                    * discret_noise(
+                        19_i32
+                            .wrapping_mul(m1)
+                            .wrapping_add(257_i32.wrapping_mul(n1))
+                            .wrapping_add(xseed),
+                    ))
+                .floor()) as i32;
+            for l in 0..k_cnt {
+                let px = (discret_noise(
+                    l.wrapping_add(64_i32.wrapping_mul(m1))
+                        .wrapping_add(15_i32.wrapping_mul(n1))
+                        .wrapping_add(xseed),
+                ) + f64::from(m1))
+                    * step;
+                let py = (discret_noise(
+                    l.wrapping_add(21_i32.wrapping_mul(m1))
+                        .wrapping_add(33_i32.wrapping_mul(n1))
+                        .wrapping_add(yseed),
+                ) + f64::from(n1))
+                    * step;
+                let ox = ax - px;
+                let oy = ay - py;
+                let r = crate::fast_sqrt::sqrt(ox * ox + oy * oy);
+                if r < rmin {
+                    rmin = r;
+                    x0 = px;
+                    y0 = py;
+                }
+            }
+        }
+    }
+    [amount * (k * (ax - x0) + x0), amount * (k * (ay - y0) + y0)]
+}
+
 fn waves2b_delta(w: crate::scene::Waves2B, ax: f64, ay: f64) -> (f64, f64) {
     let safediv = |q: f64, r: f64| if r < 1.0e-10 { 1.0 / r } else { q / r };
     let sgn = |v: f64| if v < 0.0 { -1.0 } else { 1.0 };
@@ -4305,6 +4480,372 @@ fn off_dof_crackle_and_linear_pin_java_bits_and_guards() {
     );
 }
 
+#[test]
+fn longtail_solid_batch_pins_java_bits_and_guards() {
+    let base = include_str!("../../../fixtures/solid-waves22.flame")
+        .replace(" sld_render_shadow_type=\"FAST\"", "");
+    let parse_solid = |xml: &str| {
+        let doc = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
+        crate::scene::parse_still_root(
+            doc.root_element(),
+            crate::scene::StillContract::LINUX_CORPUS,
+            true,
+            |k, _| k.starts_with("sld_") || k.starts_with("post_bokeh_"),
+        )
+    };
+    let ordinary = include_str!("../../../fixtures/translation-only.flame");
+    let parse_ordinary = |xml: &str| {
+        let doc = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
+        crate::scene::parse_still_root(
+            doc.root_element(),
+            crate::scene::StillContract::LINUX_CORPUS,
+            false,
+            |_, _| false,
+        )
+    };
+
+    let run_xml = |attrs: &str, preserve_z: bool, input: [f64; 3]| -> ([u64; 3], u64, u64) {
+        let xml = base
+            .replace(
+                "preserve_z=\"1\"",
+                if preserve_z {
+                    "preserve_z=\"1\""
+                } else {
+                    "preserve_z=\"0\""
+                },
+            )
+            .replacen("linear3D=\"1\"", attrs, 1);
+        let mut scene = parse_solid(&xml).unwrap_or_else(|e| panic!("failed parsing {attrs}: {e}"));
+        let mut xf = scene.layers.remove(0).transforms.remove(2);
+        let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        xf.affine = identity;
+        xf.affine_yz_zx = [identity, identity];
+        xf.post = [identity, identity, identity];
+        xf.color = 0.0;
+        xf.symmetry = 1.0;
+        let mut rng = Marsaglia::seeded(741103597);
+        let mut st = VariationState::new(&xf, &mut rng);
+        let mut pt = Point {
+            x: input[0],
+            y: input[1],
+            z: input[2],
+            color: 0.25,
+            palette_color: None,
+            material: 0.0,
+            hidden: false,
+        };
+        pt.apply(&xf, &mut rng, &mut st, preserve_z);
+        (
+            [pt.x.to_bits(), pt.y.to_bits(), pt.z.to_bits()],
+            pt.color.to_bits(),
+            rng.next().to_bits(),
+        )
+    };
+
+    // 1. Pin all 10 PR 3 variations (15 modes/priorities) bit-for-bit against JWildfire 9.20.
+    assert_eq!(
+        run_xml(
+            "bwrands=\"0.8\" bwrands_cellsize=\"1.0\" bwrands_loonie_chance=\"1.0\" bwrands_petals_chance=\"0.0\" bwrands_inner_twist=\"0.3\" bwrands_outer_twist=\"-0.2\"",
+            true,
+            [0.45, 0.55, 0.8],
+        ),
+        (
+            [0x3fe6490288bb62d5, 0x3fe32ca69bc97327, 0x3fe47ae147ae147c],
+            0x3fd0000000000000,
+            0x3fe80d55fb701aac,
+        )
+    );
+    assert_eq!(
+        run_xml(
+            "bwrands=\"0.8\" bwrands_cellsize=\"1.0\" bwrands_loonie_chance=\"0.0\" bwrands_petals_chance=\"1.0\" bwrands_minpetals=\"4\" bwrands_maxpetals=\"9\"",
+            true,
+            [0.45, 0.55, 0.8],
+        ),
+        (
+            [0x3fe565be6e674ba7, 0x3fe16baae726476c, 0x3fe47ae147ae147c],
+            0x3fd0000000000000,
+            0x3fec20edfc3841dc,
+        )
+    );
+    assert_eq!(
+        run_xml(
+            "linear3D=\"0.5\" bwrands=\"0.7\" bwrands_fx_priority=\"1\" bwrands_cellsize=\"1.0\" bwrands_loonie_chance=\"0.0\" bwrands_petals_chance=\"0.0\" bwrands_gain=\"1.5\" bwrands_space=\"0.2\"",
+            true,
+            [0.9, 1.1, 0.8],
+        ),
+        (
+            [0x3feca32d83ab8ec4, 0x3fee6eb2dd845076, 0x3fe5c28f5c28f5c2],
+            0x3fd0000000000000,
+            0x3fe80d55fb701aac,
+        )
+    );
+    assert_eq!(
+        run_xml(
+            "juliascope=\"0.85\" juliascope_power=\"3\" juliascope_dist=\"1.25\"",
+            true,
+            [0.4, -0.6, 0.8],
+        ),
+        (
+            [0xbfe1d9d6f6ef9399, 0xbfdf49a5d57c41e1, 0x3fe5c28f5c28f5c3],
+            0x3fd0000000000000,
+            0x3fec20edfc3841dc,
+        )
+    );
+    assert_eq!(
+        run_xml(
+            "voron=\"0.4\" voron_k=\"2.75\" voron_step=\"0.51\" voron_num=\"3\" voron_xseed=\"5\" voron_yseed=\"7\"",
+            true,
+            [0.4, -0.6, 0.8],
+        ),
+        (
+            [0x3fc7f915bba46d0d, 0xbfc39a3d6f24e6a5, 0x3fd47ae147ae147c],
+            0x3fd0000000000000,
+            0x3fe80d55fb701aac,
+        )
+    );
+    assert_eq!(
+        run_xml(
+            "linear3D=\"0.5\" voron=\"0.4\" voron_fx_priority=\"1\" voron_k=\"2.75\" voron_step=\"0.51\" voron_num=\"3\" voron_xseed=\"5\" voron_yseed=\"7\"",
+            true,
+            [0.4, -0.6, 0.8],
+        ),
+        (
+            [0x3fd0e88206223352, 0xbfe06f8046d9b3fe, 0x3fe1eb851eb851ec],
+            0x3fd0000000000000,
+            0x3fe80d55fb701aac,
+        )
+    );
+    assert_eq!(
+        run_xml(
+            "dc_cube=\"0.75\" dc_cube_c1=\"0.15\" dc_cube_c2=\"0.28\" dc_cube_c3=\"0.35\" dc_cube_c4=\"0.45\" dc_cube_c5=\"0.55\" dc_cube_c6=\"0.65\" dc_cube_x=\"1.2\" dc_cube_y=\"0.8\" dc_cube_z=\"1.5\"",
+            true,
+            [0.4, -0.6, 0.8],
+        ),
+        (
+            [0x3feccccccccccccc, 0x3fd35334c1d9d99d, 0x3feb4a17777e942f],
+            0x3fd1eb851eb851ec,
+            0x3feb0239a9f60473,
+        )
+    );
+    assert_eq!(
+        run_xml(
+            "split=\"0.7\" split_xsize=\"0.45\" split_ysize=\"0.65\"",
+            true,
+            [0.4, -0.6, 0.8],
+        ),
+        (
+            [0x3fd1eb851eb851eb, 0xbfdae147ae147ae1, 0x3fe1eb851eb851eb],
+            0x3fd0000000000000,
+            0x3fe80d55fb701aac,
+        )
+    );
+    assert_eq!(
+        run_xml(
+            "hypertile3D1=\"0.78\" hypertile3D1_p=\"4\" hypertile3D1_q=\"5\"",
+            false,
+            [0.4, -0.6, 0.8],
+        ),
+        (
+            [0x3fc06e0f476c941b, 0xbfe81374b7d47665, 0x3fd06e0ebcd98f0e],
+            0x3fd0000000000000,
+            0x3fec20edfc3841dc,
+        )
+    );
+    assert_eq!(
+        run_xml(
+            "bubble2=\"-0.412\" bubble2_x=\"1.2\" bubble2_y=\"0.9\" bubble2_z=\"0.35\"",
+            false,
+            [0.4, -0.6, -0.8],
+        ),
+        (
+            [0xbfc39f691d62ec53, 0x3fc61356410f49df, 0x3fe205f347b975bb],
+            0x3fd0000000000000,
+            0x3fe80d55fb701aac,
+        )
+    );
+    assert_eq!(
+        run_xml(
+            "linear3D=\"0.5\" pre_wave3D_wf=\"0.9\" pre_wave3D_wf_fx_priority=\"-1\" pre_wave3D_wf_axis=\"2\" pre_wave3D_wf_wavelen=\"0.6\" pre_wave3D_wf_phase=\"0.25\" pre_wave3D_wf_damping=\"0.05\"",
+            false,
+            [0.4, -0.6, 0.8],
+        ),
+        (
+            [0x3fc999999999999a, 0xbfd84aa359b131b8, 0x3fd999999999999a],
+            0x3fd0000000000000,
+            0x3fe80d55fb701aac,
+        )
+    );
+    assert_eq!(
+        run_xml(
+            "linear3D=\"0.5\" pre_wave3D_wf=\"0.9\" pre_wave3D_wf_fx_priority=\"-1\" pre_wave3D_wf_axis=\"3\" pre_wave3D_wf_wavelen=\"0.6\" pre_wave3D_wf_phase=\"0.25\" pre_wave3D_wf_damping=\"0.05\" pre_wave3D_wf_centre_x=\"0.1\" pre_wave3D_wf_centre_y=\"-0.2\" pre_wave3D_wf_centre_z=\"0.15\"",
+            false,
+            [0.4, -0.6, 0.8],
+        ),
+        (
+            [0x3fd2403d5aeb210a, 0xbfda77c946064e2e, 0x3fe2b486bc1852b9],
+            0x3fd0000000000000,
+            0x3fe80d55fb701aac,
+        )
+    );
+    assert_eq!(
+        run_xml(
+            "linear3D=\"0.5\" pre_wave3D_wf=\"0.948\" pre_wave3D_wf_fx_priority=\"1\" pre_wave3D_wf_axis=\"2\" pre_wave3D_wf_wavelen=\"2.78\" pre_wave3D_wf_phase=\"0.0\" pre_wave3D_wf_damping=\"0.01\"",
+            false,
+            [0.4, -0.6, 0.8],
+        ),
+        (
+            [0x3fc999999999999a, 0xbfd3333333333333, 0x3fd999999999999a],
+            0x3fd0000000000000,
+            0x3fe80d55fb701aac,
+        )
+    );
+    assert_eq!(
+        run_xml(
+            "curl_sp=\"1.0\" curl_sp_pow=\"0.94\" curl_sp_c1=\"-0.01\" curl_sp_c2=\"0.03\" curl_sp_sx=\"0.1\" curl_sp_sy=\"-0.05\" curl_sp_dc=\"0.4\"",
+            false,
+            [0.4, -0.6, 0.8],
+        ),
+        (
+            [0x3fe0722fe18b8e19, 0xbfe55fffbd1d54a4, 0x3ff0329b196a48cc],
+            0x3fd20cdeb5150f9e,
+            0x3fe80d55fb701aac,
+        )
+    );
+    assert_eq!(
+        run_xml(
+            "post_zscale_wf=\"0.9\" post_zscale_wf_fx_priority=\"0\" post_zscale_wf_ztranslate=\"0.25\" linear3D=\"0.5\"",
+            false,
+            [0.4, -0.6, 0.8],
+        ),
+        (
+            [0x3fc999999999999a, 0xbfd3333333333333, 0x3fe4cccccccccccd],
+            0x3fd0000000000000,
+            0x3fe80d55fb701aac,
+        )
+    );
+    assert_eq!(
+        run_xml(
+            "post_zscale_wf=\"0.9\" post_zscale_wf_fx_priority=\"1\" post_zscale_wf_ztranslate=\"0.25\" linear3D=\"0.5\"",
+            false,
+            [0.4, -0.6, 0.8],
+        ),
+        (
+            [0x3fc999999999999a, 0xbfd3333333333333, 0x3fe3851eb851eb86],
+            0x3fd0000000000000,
+            0x3fe80d55fb701aac,
+        )
+    );
+    // Zero wavelength in pre_wave3D_wf canonicalizes NaN to Java's positive quiet NaN (0x7ff8...).
+    assert_eq!(
+        run_xml(
+            "pre_wave3D_wf=\"0.9\" pre_wave3D_wf_fx_priority=\"-1\" pre_wave3D_wf_axis=\"2\" pre_wave3D_wf_wavelen=\"0.0\" pre_wave3D_wf_phase=\"0.0\" pre_wave3D_wf_damping=\"0.0\" linear3D=\"0.5\"",
+            false,
+            [0.4, -0.6, 0.8],
+        ),
+        (
+            [0x3fc999999999999a, 0x7ff8000000000000, 0x3fd999999999999a],
+            0x3fd0000000000000,
+            0x3fe80d55fb701aac,
+        )
+    );
+    // bwrands with preserve_z=false leaves accumulated -0.0 untouched (matching Java).
+    assert_eq!(
+        run_xml(
+            "post_zscale_wf=\"-0.0\" post_zscale_wf_ztranslate=\"-0.0\" bwrands=\"0.8\" bwrands_cellsize=\"1.0\"",
+            false,
+            [0.45, 0.55, 0.8],
+        )
+        .0[2],
+        (-0.0_f64).to_bits()
+    );
+
+    // 2. Fail-closed guards: juliascope missing/zero power, bad priorities, FAST/ordinary/weighted/non-canonical/orphan params.
+    for bad in [
+        base.replacen("linear3D=\"1\"", "juliascope=\"0.5\"", 1),
+        base.replacen(
+            "linear3D=\"1\"",
+            "juliascope=\"0.5\" juliascope_power=\"0\"",
+            1,
+        ),
+        base.replacen(
+            "linear3D=\"1\"",
+            "linear3D=\"0.5\" pre_wave3D_wf=\"0.5\" pre_wave3D_wf_fx_priority=\"0\"",
+            1,
+        ),
+        base.replacen(
+            "linear3D=\"1\"",
+            "bwrands=\"0.5\" bwrands_fx_priority=\"-1\"",
+            1,
+        ),
+        base.replacen(
+            "linear3D=\"1\"",
+            "voron=\"0.5\" voron_fx_priority=\"-1\"",
+            1,
+        ),
+        base.replacen(
+            "linear3D=\"1\"",
+            "dc_cube=\"0.5\" dc_cube_fx_priority=\"1\"",
+            1,
+        ),
+        base.replacen("linear3D=\"1\"", "split=\"0.5\" split_fx_priority=\"1\"", 1),
+        base.replacen(
+            "linear3D=\"1\"",
+            "hypertile3D1=\"0.5\" hypertile3D1_fx_priority=\"1\"",
+            1,
+        ),
+        base.replacen(
+            "linear3D=\"1\"",
+            "bubble2=\"0.5\" bubble2_fx_priority=\"1\"",
+            1,
+        ),
+        base.replacen(
+            "linear3D=\"1\"",
+            "curl_sp=\"0.5\" curl_sp_fx_priority=\"1\"",
+            1,
+        ),
+        base.replacen(
+            "linear3D=\"1\"",
+            "post_zscale_wf=\"0.5\" post_zscale_wf_fx_priority=\"-1\"",
+            1,
+        ),
+        base.replace(
+            "sld_render_enabled=\"1\"",
+            "sld_render_enabled=\"1\" sld_render_shadow_type=\"FAST\"",
+        )
+        .replacen("linear3D=\"1\"", "bwrands=\"0.5\"", 1),
+        base.replacen(
+            "linear3D=\"1\"",
+            "wfield_type=\"VALUE_NOISE\" voron=\"0.5\"",
+            1,
+        ),
+        base.replacen("linear3D=\"1\"", "dc_cube='0.5'", 1),
+        base.replacen("linear3D=\"1\"", "linear3D=\"1\" curl_sp_pow=\"1.2\"", 1),
+    ] {
+        assert!(parse_solid(&bad).is_err(), "expected err for: {bad}");
+    }
+    for ordinary_bad in [
+        "bwrands=\"0.5\"",
+        "juliascope=\"0.5\" juliascope_power=\"2\"",
+        "voron=\"0.5\"",
+        "dc_cube=\"0.5\"",
+        "split=\"0.5\"",
+        "hypertile3D1=\"0.5\"",
+        "bubble2=\"0.5\"",
+        "pre_wave3D_wf=\"0.5\"",
+        "curl_sp=\"0.5\"",
+        "post_zscale_wf=\"0.5\"",
+    ] {
+        assert!(
+            parse_ordinary(&ordinary.replace(
+                "linear3D=\"0.75\"",
+                &format!("{ordinary_bad} linear3D=\"0.75\"")
+            ))
+            .is_err(),
+            "expected ordinary err for: {ordinary_bad}"
+        );
+    }
+}
+
 impl Point {
     fn circlize(
         [x, y]: [f64; 2],
@@ -4459,6 +5000,46 @@ impl Point {
                     ay += radius * sinb * sina;
                     az += radius * cosb;
                 }
+                VariationKind::PreWave3DWf {
+                    axis,
+                    wavelen,
+                    phase,
+                    damping,
+                    centre: [cx, cy, cz],
+                } => {
+                    let dx = ax - cx;
+                    let dy = ay - cy;
+                    let dz = az - cz;
+                    let r = match axis {
+                        3 => crate::fast_sqrt::sqrt(dx * dx + dy * dy + dz * dz),
+                        1 => crate::fast_sqrt::sqrt(dy * dy + dz * dz),
+                        2 => crate::fast_sqrt::sqrt(dz * dz + dx * dx),
+                        _ => crate::fast_sqrt::sqrt(dx * dx + dy * dy),
+                    };
+                    let dl = r / wavelen;
+                    let mut amplitude = v.amount;
+                    if damping.abs() > 1.0e-300 {
+                        amplitude *= crate::fast_ejulia::exp(-dl * damping);
+                    }
+                    let wave_sin = crate::fast_sin::sin(2.0 * std::f64::consts::PI * dl + phase);
+                    let wave_sin = if wave_sin.is_nan() {
+                        f64::from_bits(0x7ff8_0000_0000_0000)
+                    } else {
+                        wave_sin
+                    };
+                    let amp = amplitude * wave_sin;
+                    match axis {
+                        3 => {
+                            let l = crate::fast_sqrt::sqrt(dx * dx + dy * dy + dz * dz) + 1.0e-16;
+                            ax += (dx / l) * amp;
+                            ay += (dy / l) * amp;
+                            az += (dz / l) * amp;
+                        }
+                        1 => ax += amp,
+                        2 => ay += amp,
+                        _ => az += amp,
+                    }
+                }
                 VariationKind::Crop {
                     post: false,
                     bounds,
@@ -4507,6 +5088,7 @@ impl Point {
             match variation.kind {
                 VariationKind::PreBlur
                 | VariationKind::PreBlur3D
+                | VariationKind::PreWave3DWf { .. }
                 | VariationKind::PreWaves22(_)
                 | VariationKind::PreCurl { .. }
                 | VariationKind::PreSpherical
@@ -4532,6 +5114,10 @@ impl Point {
                 | VariationKind::PostBlob3D { .. }
                 | VariationKind::PostHypertile3D2 { .. }
                 | VariationKind::PostSplits { .. }
+                | VariationKind::PostBWRands(_)
+                | VariationKind::PostVoron { .. }
+                | VariationKind::PostNoopPreWave3DWf
+                | VariationKind::PostZScaleWf { .. }
                 | VariationKind::PostPointSymmetry { .. } => continue,
                 VariationKind::StrangeAttractor => {
                     let [u, v, w] = t
@@ -4650,6 +5236,158 @@ impl Point {
                         x += dx;
                         y += dy;
                     }
+                }
+                VariationKind::BWRands(bw) => {
+                    let [dx, dy] = bwrands_step(&bw, ax, ay, amount, rng);
+                    x += dx;
+                    y += dy;
+                    if preserve_z {
+                        z += amount * az;
+                    }
+                }
+                VariationKind::JuliaScope {
+                    power,
+                    abs_power,
+                    c_power,
+                } => {
+                    let rnd = ((rng.next() * f64::from(abs_power)) as i32).min(abs_power - 1);
+                    let atan = crate::fast_atan::atan2(ay, ax);
+                    let a = if (rnd & 1) == 0 {
+                        (2.0 * std::f64::consts::PI * f64::from(rnd) + atan) / f64::from(power)
+                    } else {
+                        (2.0 * std::f64::consts::PI * f64::from(rnd) - atan) / f64::from(power)
+                    };
+                    let r = amount * crate::formula::fast_math_pow(ax * ax + ay * ay, c_power);
+                    x += r * crate::fast_sin::cos(a);
+                    y += r * crate::fast_sin::sin(a);
+                }
+                VariationKind::Voron {
+                    k,
+                    step,
+                    num,
+                    xseed,
+                    yseed,
+                } => {
+                    let [dx, dy] = voron_step(k, step, num, xseed, yseed, ax, ay, amount);
+                    x += dx;
+                    y += dy;
+                }
+                VariationKind::DcCube {
+                    colors: [c1, c2, c3, c4, c5, c6],
+                    scale: [sx, sy, sz],
+                } => {
+                    let p = 2.0 * rng.next() - 1.0;
+                    let q = 2.0 * rng.next() - 1.0;
+                    let i = (((rng.next() * f64::from(i32::MAX)) as i32).min(i32::MAX - 1)) % 3;
+                    let j =
+                        ((((rng.next() * f64::from(i32::MAX)) as i32).min(i32::MAX - 1)) & 1) == 1;
+                    let (cx, cy, cz) = match i {
+                        0 => {
+                            color = if j { c1 } else { c2 };
+                            (amount * if j { -1.0 } else { 1.0 }, amount * p, amount * q)
+                        }
+                        1 => {
+                            color = if j { c3 } else { c4 };
+                            (amount * p, amount * if j { -1.0 } else { 1.0 }, amount * q)
+                        }
+                        2 => {
+                            color = if j { c5 } else { c6 };
+                            (amount * p, amount * q, amount * if j { -1.0 } else { 1.0 })
+                        }
+                        _ => (0.0, 0.0, 0.0),
+                    };
+                    x += cx * sx;
+                    y += cy * sy;
+                    z += cz * sz;
+                }
+                VariationKind::Split { xsize, ysize } => {
+                    if crate::fast_sin::cos(ax * xsize * std::f64::consts::PI) >= 0.0 {
+                        y += amount * ay;
+                    } else {
+                        y -= amount * ay;
+                    }
+                    if crate::fast_sin::cos(ay * ysize * std::f64::consts::PI) >= 0.0 {
+                        x += amount * ax;
+                    } else {
+                        x -= amount * ax;
+                    }
+                }
+                VariationKind::Hypertile3D1 { pa, r, c2, s2z } => {
+                    let rint = ((rng.next() * f64::from(i32::MAX)) as i32).min(i32::MAX - 1);
+                    let a = f64::from(rint) * pa;
+                    let sina = crate::fast_sin::sin(a);
+                    let cosa = crate::fast_sin::cos(a);
+                    let cx = r * cosa;
+                    let cy = r * sina;
+                    let s2x = 1.0 + cx * cx - cy * cy;
+                    let s2y = 1.0 + cy * cy - cx * cx;
+                    let r2 = ax * ax + ay * ay + az * az;
+                    let x2cx = 2.0 * cx * ax;
+                    let y2cy = 2.0 * cy * ay;
+                    let d = amount / (c2 * r2 + x2cx - y2cy + 1.0);
+                    x += d * (ax * s2x - cx * (y2cy - r2 - 1.0));
+                    y += d * (ay * s2y + cy * (-x2cx - r2 - 1.0));
+                    z += d * (az * s2z);
+                }
+                VariationKind::Bubble2 {
+                    x: bx,
+                    y: by,
+                    z: bz,
+                } => {
+                    let t_den = (ax * ax + ay * ay + az * az) / 4.0 + 1.0;
+                    let r = amount / t_den;
+                    x += ax * r * bx;
+                    y += ay * r * by;
+                    if az >= 0.0 {
+                        z += amount * (az + bz);
+                    } else {
+                        z += amount * (az - bz);
+                    }
+                    z += az * r * bz;
+                }
+                VariationKind::CurlSp {
+                    power,
+                    power_inv,
+                    c1,
+                    c2,
+                    c2_x2,
+                    sx,
+                    sy,
+                    dc_adjust,
+                } => {
+                    let powq4c = |val: f64, exp: f64| {
+                        if exp == 1.0 {
+                            val
+                        } else {
+                            let sgn = if val > 0.0 {
+                                1.0
+                            } else if val < 0.0 {
+                                -1.0
+                            } else {
+                                0.0
+                            };
+                            crate::formula::fast_math_pow(val.abs(), exp) * sgn
+                        }
+                    };
+                    let spread = |a: f64, b: f64| {
+                        crate::fast_sqrt::sqrt(a * a + b * b) * if a > 0.0 { 1.0 } else { -1.0 }
+                    };
+                    let cx = powq4c(ax, power);
+                    let cy = powq4c(ay, power);
+                    let cz = powq4c(az, power);
+                    let d = cx * cx - cy * cy;
+                    let re = spread(c1 * cx + c2 * d, sx) + 1.0;
+                    let im = spread(c1 * cy + c2_x2 * cx * cy, sy);
+                    let c_val = powq4c(re * re + im * im, power_inv);
+                    let r = amount / c_val;
+                    x += (cx * re + cy * im) * r;
+                    y += (cy * re - cx * im) * r;
+                    z += (cz * amount) / c_val;
+                    let col = color + dc_adjust * c_val;
+                    color = col.clamp(0.0, 1.0);
+                }
+                VariationKind::ZScaleWf { ztranslate } => {
+                    z = amount * z + ztranslate;
                 }
                 VariationKind::Affine3D(ref affine) => {
                     let [u, v, w] = affine3d([ax, ay, az], affine, amount);
@@ -6397,6 +7135,34 @@ impl Point {
                     if preserve_z {
                         z += v.amount * tz;
                     }
+                }
+                VariationKind::PostBWRands(bw) => {
+                    let (tx, ty, tz) = (x, y, z);
+                    let [dx, dy] = bwrands_step(&bw, tx, ty, v.amount, rng);
+                    x += dx;
+                    y += dy;
+                    if preserve_z {
+                        z += v.amount * tz;
+                    }
+                }
+                VariationKind::PostVoron {
+                    k,
+                    step,
+                    num,
+                    xseed,
+                    yseed,
+                } => {
+                    let (tx, ty, tz) = (x, y, z);
+                    let [dx, dy] = voron_step(k, step, num, xseed, yseed, tx, ty, v.amount);
+                    x += dx;
+                    y += dy;
+                    if preserve_z {
+                        z += v.amount * tz;
+                    }
+                }
+                VariationKind::PostNoopPreWave3DWf => {}
+                VariationKind::PostZScaleWf { ztranslate } => {
+                    z = v.amount * z + ztranslate;
                 }
                 VariationKind::NativePostCurl3D { cx, cy, cz } => {
                     let c_x = v.amount * cx;

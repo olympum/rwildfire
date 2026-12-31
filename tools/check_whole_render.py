@@ -219,9 +219,16 @@ def check_solid(jdk, runtime_cp, work, export):
     if any(row[4] or row[15] or row[16] for row in bindings.iter_unpack(native_off[0][12:])):
         raise oracle.OracleError("unexpected shadow data for OFF")
 
+    subprocess.run(["cargo", "build", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu",
+                    "--example", "capture_whole_render"], cwd=oracle.ROOT, check=True, timeout=300)
+    capture_bin = (
+        Path(os.environ.get("CARGO_TARGET_DIR") or (oracle.ROOT / "target"))
+        / "release" / "examples"
+        / ("capture_whole_render.exe" if platform.system() == "Windows" else "capture_whole_render")
+    )
+
     def rust_capture(source, prefix, **kwargs):
-        return subprocess.run(["cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu", "--example",
-                               "capture_whole_render", "--", str(source), str(prefix),
+        return subprocess.run([str(capture_bin), str(source), str(prefix),
                                *map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS)), "--corpus"],
                               cwd=oracle.ROOT, timeout=120, **kwargs)
 
@@ -3332,6 +3339,100 @@ def check_solid(jdk, runtime_cp, work, export):
             raise oracle.OracleError(f"OFF-DOF/crackle/linear must reject unsupported {tag} before writing output")
     print("solid OFF-DOF (legacy+BUBBLE/RECT/CLOVERLEAF/SINEBLUR) + crackle + linear: "
           "Rust matches Java across 4 positive controls; 11 invalid/non-canonical controls rejected", flush=True)
+    # Long-tail shadow-free solid batch: bwrands (prio 0/1), juliascope, voron (prio 0/1),
+    # dc_cube, split, hypertile3D1, bubble2, pre_wave3D_wf (pre & prio-1 noop), curl_sp, post_zscale_wf (prio 0/1).
+    lt_bwrands_julia_voron = unscaled_text.replace(
+        'linear3D="1"',
+        'bwrands="0.65" bwrands_cellsize="0.8" bwrands_loonie_chance="0.35" bwrands_petals_chance="0.35" '
+        'bwrands_inner_twist="0.2" bwrands_outer_twist="-0.15" '
+        'juliascope="0.4" juliascope_power="3" juliascope_dist="1.1" '
+        'voron="0.2" voron_fx_priority="1" voron_k="2.1" voron_step="0.45" voron_num="3" voron_xseed="5" voron_yseed="7"',
+        1,
+    ).replace(
+        'xerf="0.2"',
+        'xerf="0.2" voron="0.25" voron_fx_priority="0" voron_k="1.6" voron_step="0.4" voron_num="2"',
+        1,
+    )
+    lt_cube_split_ht1_bubble2 = unscaled_text.replace(
+        'linear3D="1"',
+        'dc_cube="0.45" dc_cube_c1="0.1" dc_cube_c2="0.25" dc_cube_c3="0.4" dc_cube_c4="0.55" '
+        'dc_cube_c5="0.7" dc_cube_c6="0.85" dc_cube_x="1.1" dc_cube_y="0.9" dc_cube_z="1.2" '
+        'split="0.3" split_xsize="0.35" split_ysize="0.45" '
+        'hypertile3D1="0.35" hypertile3D1_p="4" hypertile3D1_q="5" '
+        'bubble2="-0.25" bubble2_x="1.1" bubble2_y="0.9" bubble2_z="0.3" '
+        'bwrands="0.2" bwrands_fx_priority="1" bwrands_cellsize="1.2"',
+        1,
+    )
+    lt_prewave_curlsp_zscale = explicit_off_text.replace(
+        'linear3D="1"',
+        'linear3D="0.55" pre_wave3D_wf="0.35" pre_wave3D_wf_fx_priority="-1" pre_wave3D_wf_axis="3" '
+        'pre_wave3D_wf_wavelen="0.7" pre_wave3D_wf_phase="0.2" pre_wave3D_wf_damping="0.04" '
+        'curl_sp="0.45" curl_sp_pow="0.92" curl_sp_c1="-0.02" curl_sp_c2="0.04" curl_sp_sx="0.08" curl_sp_sy="-0.05" curl_sp_dc="0.3" '
+        'post_zscale_wf="0.85" post_zscale_wf_fx_priority="0" post_zscale_wf_ztranslate="0.15"',
+        1,
+    ).replace(
+        'xerf="0.2"',
+        'xerf="0.2" pre_wave3D_wf="0.6" pre_wave3D_wf_fx_priority="1" '
+        'post_zscale_wf="0.9" post_zscale_wf_fx_priority="1" post_zscale_wf_ztranslate="-0.1"',
+        1,
+    ).replace(
+        '</flame>',
+        '  <finalxform weight="0.0" color="0.0" symmetry="0.0" linear3D="1.0" '
+        'post_zscale_wf="0.95" post_zscale_wf_fx_priority="1" post_zscale_wf_ztranslate="0.05" coefs="1 0 0 1 0 0" />\n</flame>',
+        1,
+    )
+    if (lt_bwrands_julia_voron == unscaled_text or lt_cube_split_ht1_bubble2 == unscaled_text
+            or lt_prewave_curlsp_zscale == explicit_off_text):
+        raise oracle.OracleError("missing synthetic long-tail solid batch fixture anchor")
+    for lt_tag, lt_xml in (
+        ("lt-bwrands-julia-voron", lt_bwrands_julia_voron),
+        ("lt-cube-split-ht1-bubble2", lt_cube_split_ht1_bubble2),
+        ("lt-prewave-curlsp-zscale", lt_prewave_curlsp_zscale),
+    ):
+        src = work / f"solid-{lt_tag}.flame"
+        src.write_text(lt_xml, encoding="utf-8")
+        exp = run(f"{lt_tag}-a", src)
+        if exp != run(f"{lt_tag}-b", src) or any(a == b for a, b in zip(exp, native_off)):
+            raise oracle.OracleError(f"{lt_tag}: must repeat across JVMs and differ from baseline in raster and RGB")
+        prefix = work / f"solid-{lt_tag}-rust"
+        rust_capture(src, prefix, check=True)
+        if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
+            raise oracle.OracleError(f"{lt_tag}: Rust solid raster or RGB differs from pinned Java")
+    for tag, invalid, diagnostic in (
+        ("julia-no-power", unscaled_text.replace('linear3D="1"', 'juliascope="0.5"', 1),
+         b"missing juliascope_power"),
+        ("julia-zero-power", unscaled_text.replace('linear3D="1"', 'juliascope="0.5" juliascope_power="0"', 1),
+         b"juliascope_power must round to a nonzero power"),
+        ("prewave-prio0", unscaled_text.replace('linear3D="1"', 'linear3D="0.5" pre_wave3D_wf="0.5" pre_wave3D_wf_fx_priority="0"', 1),
+         b"unsupported pre_wave3D_wf priority override"),
+        ("bwrands-fast", unscaled_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1).replace('linear3D="1"', 'bwrands="0.65"', 1),
+         b"bwrands requires a shadow-free solid xform"),
+        ("voron-weighted", lt_bwrands_julia_voron.replace('voron="0.2"', 'wfield_type="VALUE_NOISE" voron="0.2"', 1),
+         b"does not support weighting fields"),
+        ("dccube-non-canonical", lt_cube_split_ht1_bubble2.replace('dc_cube="0.45"', "dc_cube='0.45'", 1),
+         b"dc_cube requires canonical double-quoted attributes"),
+        ("split-bad-prio", lt_cube_split_ht1_bubble2.replace('split="0.3"', 'split="0.3" split_fx_priority="1"', 1),
+         b"unsupported split priority override"),
+        ("ht1-bad-prio", lt_cube_split_ht1_bubble2.replace('hypertile3D1="0.35"', 'hypertile3D1="0.35" hypertile3D1_fx_priority="1"', 1),
+         b"unsupported hypertile3D1 priority override"),
+        ("bubble2-bad-prio", lt_cube_split_ht1_bubble2.replace('bubble2="-0.25"', 'bubble2="-0.25" bubble2_fx_priority="1"', 1),
+         b"unsupported bubble2 priority override"),
+        ("curlsp-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" curl_sp_pow="1.2"', 1),
+         b"curl_sp parameters require a curl_sp variation"),
+        ("zscale-bad-prio", unscaled_text.replace('linear3D="1"', 'linear3D="0.5" post_zscale_wf="0.5" post_zscale_wf_fx_priority="-1"', 1),
+         b"unsupported post_zscale_wf priority override"),
+        ("non-solid-curlsp", (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8").replace(
+            'linear3D="0.75"', 'linear3D="0.75" curl_sp="0.5"', 1),
+         b"curl_sp requires a shadow-free solid xform"),
+    ):
+        source = work / f"solid-lt-bad-{tag}.flame"
+        source.write_text(invalid, encoding="utf-8")
+        rejected = work / f"solid-lt-bad-{tag}-rust"
+        refusal = rust_capture(source, rejected, capture_output=True)
+        if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
+            raise oracle.OracleError(f"long-tail solid batch must reject unsupported {tag} before writing output")
+    print("solid long-tail batch (bwrands, juliascope, voron, dc_cube, split, hypertile3D1, bubble2, pre_wave3D_wf, curl_sp, post_zscale_wf): "
+          "Rust matches Java across 3 positive controls; 12 invalid/non-canonical controls rejected", flush=True)
     trace_cp, trace_provenance = compile_trace_raster(export, jdk, work, runtime_cp)
     batch_traces = []
     for tag in ("a", "b"):
