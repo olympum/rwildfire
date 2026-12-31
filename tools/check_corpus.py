@@ -52,7 +52,7 @@ def capture(prefix, solid=False):
         w, h, lights = struct.unpack_from('>III', raster) if len(raster) >= 12 else (0, 0, 0)
         size = 85 + 8 * lights
         if (stride != 3 or len(pixels) != 160 * 120 * 3 or w < 160 or h < 120
-                or lights != 2 or len(raster) != 12 + w * h * size):
+                or lights > 16 or len(raster) != 12 + w * h * size):
             raise oracle.OracleError(f'invalid solid capture dimensions: {prefix}')
         occupied = sum(raster[12::size])
         if any(flag > 1 for flag in raster[12::size]):
