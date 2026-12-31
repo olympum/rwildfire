@@ -1,8 +1,14 @@
 import java.awt.image.BufferedImage;
 import java.io.BufferedOutputStream;
+import java.io.BufferedReader;
 import java.io.DataOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStreamReader;
+import java.io.PrintStream;
+import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import javax.imageio.ImageIO;
 import javax.xml.parsers.DocumentBuilderFactory;
 import org.w3c.dom.Element;
@@ -12,19 +18,76 @@ import org.jwildfire.create.tina.base.raster.AbstractRaster;
 import org.jwildfire.create.tina.base.raster.RasterCreator;
 import org.jwildfire.create.tina.base.raster.RasterFloatInt;
 import org.jwildfire.create.tina.base.raster.RasterFloatIntForSolidRendering;
+import org.jwildfire.create.tina.base.solidrender.ShadowCalculator;
 import org.jwildfire.create.tina.io.FlameReader;
 import org.jwildfire.create.tina.random.RandomGeneratorFactory;
 import org.jwildfire.create.tina.random.RandomGeneratorType;
 import org.jwildfire.base.Tools;
 import org.jwildfire.create.tina.render.denoiser.AIPostDenoiserType;
 import org.jwildfire.create.tina.render.FlameRenderer;
+import org.jwildfire.create.tina.render.LogDensityFilterKernelProvider;
 import org.jwildfire.create.tina.render.RenderInfo;
 import org.jwildfire.create.tina.render.RenderMode;
 import org.jwildfire.create.tina.render.RenderedFlame;
 import org.jwildfire.create.tina.base.raster.RasterPoint;
+import org.jwildfire.create.tina.variation.RessourceManager;
 
 public final class WholeRenderProbe {
   public static void main(String[] args) throws Exception {
+    if (args.length == 1 && "--server".equals(args[0])) {
+      runServer();
+      return;
+    }
+    runOne(args);
+  }
+
+  private static void clearStaticMap(Class<?> owner, String fieldName) throws Exception {
+    Field field = owner.getDeclaredField(fieldName);
+    field.setAccessible(true);
+    Object value = field.get(null);
+    if (!(value instanceof Map<?, ?>)) {
+      throw new IllegalStateException("expected Map for " + owner.getName() + "." + fieldName);
+    }
+    ((Map<?, ?>) value).clear();
+  }
+
+  private static void resetStaticState() throws Exception {
+    RessourceManager.clearAll();
+    clearStaticMap(RessourceManager.class, "hashMap");
+    RandomGeneratorFactory.cleanup();
+    clearStaticMap(RandomGeneratorFactory.class, "generatorMap");
+    clearStaticMap(LogDensityFilterKernelProvider.class, "filterStore");
+    clearStaticMap(ShadowCalculator.class, "shadowSmoothKernelMap");
+  }
+
+  private static void runServer() throws Exception {
+    final PrintStream protoOut = new PrintStream(System.out, true, "UTF-8");
+    System.setOut(System.err);
+    BufferedReader reader = new BufferedReader(
+        new InputStreamReader(System.in, StandardCharsets.UTF_8));
+    String line;
+    while ((line = reader.readLine()) != null) {
+      if (line.isEmpty()) {
+        continue;
+      }
+      String[] jobArgs = line.split("\t", -1);
+      try {
+        resetStaticState();
+        runOne(jobArgs);
+        protoOut.print("OK\n");
+        protoOut.flush();
+      } catch (Exception | AssertionError ex) {
+        ex.printStackTrace(System.err);
+        System.err.flush();
+        String msg = ex.getClass().getName() + ": " + String.valueOf(ex.getMessage());
+        msg = msg.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ');
+        protoOut.print("ERR\t" + msg + "\n");
+        protoOut.flush();
+      }
+    }
+  }
+
+  private static void runOne(String[] args) throws Exception {
     int width = Integer.parseInt(args[2]), height = Integer.parseInt(args[3]);
     int quality = Integer.parseInt(args[4]);
     long seed = Long.parseLong(args[5]);
