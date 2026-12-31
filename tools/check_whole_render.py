@@ -1152,6 +1152,141 @@ def check_pr3_legacy_smartcrop_ztrio(probe_pool, work, capture_bin):
     }
 
 
+def check_pr4_compact_vars(probe_pool, work, capture_bin):
+    """Verify bTransform, loonie, eyefish, rays, bSwirl, sphericalN, whorl, shredlin, eMotion, butterfly across ordinary and solid scenes."""
+    base_tr = (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8")
+    base_solid = (oracle.ROOT / "fixtures/solid-waves22.flame").read_text(encoding="utf-8")
+    args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS))) + ["--corpus"]
+    solid_args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS))) + ["--solid"]
+
+    def run_ord(tag, flame_text):
+        scene = work / f"pr4-{tag}.flame"
+        scene.write_text(flame_text, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"pr4-{tag}-{rep}"
+            probe_pool.run([str(scene), str(pref), *args], slot=rep)
+            j_caps.append(read_capture(pref, QUALITY, oversample=3, radius=0))
+        compare(j_caps[0], j_caps[1], f"pr4 {tag} Java repeatability")
+        rpref = work / f"pr4-{tag}-rust"
+        _run_cmd([str(capture_bin), str(scene), str(rpref), *args],
+                 cwd=oracle.ROOT, check=True, timeout=120)
+        rcap = read_capture(rpref, QUALITY, oversample=3, radius=0)
+        compare(j_caps[0], rcap, f"pr4 {tag} Rust vs Java")
+        return j_caps[0], rpref
+
+    def run_solid(tag, flame_text):
+        scene = work / f"pr4-solid-{tag}.flame"
+        scene.write_text(flame_text, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"pr4-solid-{tag}-{rep}"
+            probe_pool.run([str(scene), str(pref), *solid_args], slot=rep)
+            j_caps.append(tuple(pref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")))
+        if j_caps[0] != j_caps[1]:
+            raise oracle.OracleError(f"pr4 solid {tag}: Java did not repeat")
+        rpref = work / f"pr4-solid-{tag}-rust"
+        _run_cmd([str(capture_bin), str(scene), str(rpref), *args],
+                 cwd=oracle.ROOT, check=True, timeout=120)
+        rcap = tuple(rpref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb"))
+        if rcap != j_caps[0]:
+            raise oracle.OracleError(f"pr4 solid {tag}: Rust solid raster or RGB differs from pinned Java")
+        return j_caps[0], rpref
+
+    tr_base, _ = run_ord("base", base_tr)
+
+    # 1. Ordinary pack A: bTransform (+ #1#), loonie, eyefish, rays, bSwirl.
+    ord_a_xml = base_tr.replace(
+        'linear3D="0.75" bubble="0.25"',
+        'bTransform="0.35" bTransform_rotate="0.25" bTransform_power="3" bTransform_move="0.1" bTransform_split="0.08" '
+        'bTransform#1#="0.15" bTransform#1#_power="2" loonie="0.3" eyefish="0.25" rays="0.15" '
+        'bSwirl="0.2" bSwirl_in="0.12" bSwirl_out="-0.18"',
+        1,
+    )
+    ord_a_cap, ord_a_pref = run_ord("ord-a", ord_a_xml)
+    if ord_a_cap[0] == tr_base[0] or ord_a_cap[1] == tr_base[1]:
+        raise oracle.OracleError("pr4: ordinary pack A must change raster and RGB")
+
+    # 2. Ordinary pack B: linear3D BEFORE shredlin (distinguishing assignment from addition),
+    #    sphericalN (primary + indexed legacy alias), whorl, eMotion, butterfly.
+    ord_b_xml = base_tr.replace(
+        'linear3D="0.75" bubble="0.25"',
+        'linear3D="0.75" shredlin="0.4" shredlin_xdistance="0.8" shredlin_xwidth="0.45" shredlin_ydistance="1.1" shredlin_ywidth="-0.3" '
+        'sphericalN="0.25" sphericalN_power="3.5" sphericalN_dist="1.2" '
+        'sphericalN#1#="0.15" SphericalN_Power="4" SphericalN_Dist="1.1" '
+        'whorl="0.25" whorl_inside="0.2" whorl_outside="-0.3" '
+        'eMotion="0.2" eMotion_move="0.3" eMotion_rotate="0.4" butterfly="0.25"',
+        1,
+    )
+    ord_b_cap, ord_b_pref = run_ord("ord-b", ord_b_xml)
+    if ord_b_cap[0] == tr_base[0] or ord_b_cap[1] == tr_base[1]:
+        raise oracle.OracleError("pr4: ordinary pack B must change raster and RGB")
+
+    # 3. Transient non-finite point before post_smartcrop recovers every 1,000 iterations and matches 2x Java.
+    scrop_rec_xml = base_tr.replace(
+        'weight="1.2" color="0.9" coefs="0.52 -0.16 0.16 0.52 0.45 -0.25" linear3D="1"',
+        'weight="0.01" color="0.9" coefs="0 0 0 0 0 0" bSwirl="0.5" bSwirl_in="1" post_smartcrop="1" post_smartcrop_power="4" post_smartcrop_radius="1"',
+        1,
+    )
+    scrop_rec_cap, scrop_rec_pref = run_ord("scrop-recover", scrop_rec_xml)
+    if scrop_rec_cap[0] == tr_base[0] or scrop_rec_cap[1] == tr_base[1]:
+        raise oracle.OracleError("pr4: post_smartcrop transient-nonfinite recovery must change raster and RGB")
+
+    # 4. Solid (OFF shadow + preserve_z=1) exercising all 10 PR 4 variations with unchanged linear3D="1".
+    solid_off_xml = base_solid.replace('sld_render_shadow_type="FAST"', 'sld_render_shadow_type="OFF"', 1)
+    solid_base_cap, _ = run_solid("base", solid_off_xml)
+    solid_pr4_xml = solid_off_xml.replace(
+        'linear3D="1"',
+        'shredlin="0.15" shredlin_xdistance="0.9" shredlin_xwidth="0.5" '
+        'linear3D="1" bTransform="0.2" bTransform_power="2" loonie="0.15" eyefish="0.15" '
+        'rays="0.08" bSwirl="0.12" bSwirl_in="0.05" bSwirl_out="0.1" '
+        'sphericalN="0.1" SphericalN_Power="3" whorl="0.12" eMotion="0.15" eMotion_move="0.2" butterfly="0.15"',
+        1,
+    )
+    solid_pr4_cap, solid_pr4_pref = run_solid("all10", solid_pr4_xml)
+    if any(a == b for a, b in zip(solid_pr4_cap, solid_base_cap)):
+        raise oracle.OracleError("pr4: solid 10-variation pack must change raster and RGB")
+
+    # 5. Fail-closed negative controls.
+    for tag, bad_xml, diag in (
+        ("btransform-orphan", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" bTransform_power="3"', 1),
+         b"bTransform parameters require a bTransform variation"),
+        ("sphericaln-orphan-alias", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" SphericalN_Power="4"', 1),
+         b"sphericalN parameters require a sphericalN variation"),
+        ("sphericaln-indexed-alias", base_tr.replace('linear3D="0.75"', 'sphericalN#1#="1" SphericalN_Power#1#="4"', 1),
+         b"sphericalN parameters require a sphericalN variation"),
+        ("sphericaln-name-delimiter", base_tr.replace('linear3D="0.75"', 'name="hello/>world" sphericalN="0.5"', 1),
+         b"sphericalN requires canonical double-quoted attributes"),
+        ("sphericaln-sibling-close-tag", base_tr.replace('linear3D="0.75"', 'sphericalN="0.5"', 1).replace(
+            'linear3D="1" post="1 0 0 1 0.00000001 0" />', 'linear3D="1" post="1 0 0 1 0.00000001 0"></xform>', 1),
+         b"sphericalN requires canonical double-quoted attributes"),
+        ("whorl-bad-prio", base_tr.replace('linear3D="0.75"', 'whorl="0.5" whorl_fx_priority="1"', 1),
+         b"unsupported whorl priority override"),
+        ("shredlin-wfield", base_tr.replace('linear3D="0.75"', 'wfield_type="VALUE_NOISE" shredlin="0.5"', 1),
+         b"shredlin does not support weighting fields"),
+        ("emotion-sibling-single-quote", base_tr.replace('linear3D="0.75"', "linear3D='0.75' eMotion=\"0.5\"", 1),
+         b"eMotion requires canonical double-quoted attributes"),
+        ("rays-bad-prio", base_tr.replace('linear3D="0.75"', 'rays="0.5" rays_fx_priority="-1"', 1),
+         b"unsupported rays priority override"),
+    ):
+        src = work / f"pr4-bad-{tag}.flame"
+        src.write_text(bad_xml, encoding="utf-8")
+        rej = work / f"pr4-bad-{tag}-rust"
+        res = _run_cmd([str(capture_bin), str(src), str(rej), *args],
+                       cwd=oracle.ROOT, capture_output=True, timeout=120)
+        if res.returncode != 21 or diag not in res.stderr or list(work.glob(rej.name + ".*")):
+            raise oracle.OracleError(f"pr4: must reject {tag} before writing output (rc={res.returncode}, stderr={res.stderr!r})")
+
+    print("PR4 (bTransform, loonie, eyefish, rays, bSwirl, sphericalN, whorl, shredlin, eMotion, butterfly): "
+          "Rust matches 2x Java across 4 positive controls; 9 invalid controls rejected", flush=True)
+    return {
+        "ord_a_rgb_sha256": oracle.sha256_file(ord_a_pref.with_suffix(".rgb")),
+        "ord_b_rgb_sha256": oracle.sha256_file(ord_b_pref.with_suffix(".rgb")),
+        "scrop_rec_rgb_sha256": oracle.sha256_file(scrop_rec_pref.with_suffix(".rgb")),
+        "solid_pr4_rgb_sha256": oracle.sha256_file(solid_pr4_pref.with_suffix(".rgb")),
+    }
+
+
 def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
     java = jdk["java"]
     capture_bin = rust_bins["capture_whole_render"]
@@ -5996,6 +6131,7 @@ def _check_scenes_and_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool
             ("indexed_and_nblur", lambda: check_indexed_and_nblur(probe_pool, work, capture_bin)),
             ("ordinary_dof_and_vars", lambda: check_ordinary_dof_and_vars(probe_pool, work, capture_bin)),
             ("pr3_legacy_smartcrop_ztrio", lambda: check_pr3_legacy_smartcrop_ztrio(probe_pool, work, capture_bin)),
+            ("pr4_compact_vars", lambda: check_pr4_compact_vars(probe_pool, work, capture_bin)),
         ]
         _aux_results = _run_pool(_aux_tasks, workers, on_abort=probe_pool.close)
         for _k, _ in _aux_tasks:
