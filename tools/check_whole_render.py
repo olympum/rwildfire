@@ -331,7 +331,7 @@ def check_solid(jdk, runtime_cp, work, export):
     if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != expected_default:
         raise oracle.OracleError("blob3D defaults: Rust solid raster or RGB differs from pinned Java")
     for tag, invalid, diagnostic in (
-        ("priority", blob3d_text.replace('blob3D_fx_priority="0"', 'blob3D_fx_priority="1"'),
+        ("priority", blob3d_text.replace('blob3D_fx_priority="0"', 'blob3D_fx_priority="-1"'),
          b"unsupported blob3D priority override"),
         ("fast", blob3d_text.replace('sld_render_enabled="1"',
                                      'sld_render_enabled="1" sld_render_shadow_type="FAST"'),
@@ -2071,7 +2071,7 @@ def check_solid(jdk, runtime_cp, work, export):
         if any(a == b for a, b in zip(ht_captures[left], ht_captures[right])):
             raise oracle.OracleError(f"hypertile3D2 cluster {reason} must change raster and RGB")
     for tag, invalid, diagnostic in (
-        ("ht-prio", ht_explicit_off.replace('hypertile3D2_fx_priority="0"', 'hypertile3D2_fx_priority="1"', 1),
+        ("ht-prio", ht_explicit_off.replace('hypertile3D2_fx_priority="0"', 'hypertile3D2_fx_priority="-1"', 1),
          b"unsupported hypertile3D2 priority override"),
         ("ht-fast", ht_default_text.replace('sld_render_enabled="1"',
                                             'sld_render_enabled="1" sld_render_shadow_type="FAST"', 1),
