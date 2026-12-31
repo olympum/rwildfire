@@ -645,6 +645,38 @@ pub enum VariationKind {
     PreZTranslate,
     ZCone,
     ZScale,
+    BTransform {
+        rotate: f64,
+        power: i32,
+        r#move: f64,
+        split: f64,
+    },
+    Loonie,
+    Eyefish,
+    Rays,
+    BSwirl {
+        r#in: f64,
+        out: f64,
+    },
+    SphericalN {
+        power: f64,
+        dist: f64,
+    },
+    Whorl {
+        inside: f64,
+        outside: f64,
+    },
+    Shredlin {
+        xdistance: f64,
+        xwidth: f64,
+        ydistance: f64,
+        ywidth: f64,
+    },
+    EMotion {
+        r#move: f64,
+        rotate: f64,
+    },
+    Butterfly,
     Flatten,
     Inversion {
         shape_id: u8,
@@ -1085,6 +1117,15 @@ impl VariationKind {
             | Self::TruchetAE(_)
             | Self::ECollide { .. }
             | Self::Wedge { .. }
+            | Self::BTransform { .. }
+            | Self::Loonie
+            | Self::Eyefish
+            | Self::Rays
+            | Self::SphericalN { .. }
+            | Self::Whorl { .. }
+            | Self::Shredlin { .. }
+            | Self::EMotion { .. }
+            | Self::Butterfly
             | Self::Cylinder
             | Self::NBlur { .. }
             | Self::Scry
@@ -1210,6 +1251,7 @@ impl VariationKind {
             | Self::PreZTranslate
             | Self::ZCone
             | Self::ZScale
+            | Self::BSwirl { .. }
             | Self::PreAuger { .. }
             | Self::Waves23D { .. }
             | Self::Spherical3DWf { .. }
@@ -1296,6 +1338,16 @@ impl VariationKind {
             Self::PreZTranslate => "pre_ztranslate",
             Self::ZCone => "zcone",
             Self::ZScale => "zscale",
+            Self::BTransform { .. } => "bTransform",
+            Self::Loonie => "loonie",
+            Self::Eyefish => "eyefish",
+            Self::Rays => "rays",
+            Self::BSwirl { .. } => "bSwirl",
+            Self::SphericalN { .. } => "sphericalN",
+            Self::Whorl { .. } => "whorl",
+            Self::Shredlin { .. } => "shredlin",
+            Self::EMotion { .. } => "eMotion",
+            Self::Butterfly => "butterfly",
             Self::PlusRecip { .. } => "plusrecip",
             Self::PrePostCirclize { .. } => "prepost_circlize",
             Self::Modulus { .. } => "modulus",
@@ -2778,6 +2830,12 @@ fn canonical_opening_tag(elem: Element<'_, '_>) -> bool {
     if !after_tag.starts_with(' ') {
         return false;
     }
+    let is_xform = matches!(tag, "xform" | "finalxform");
+    if is_xform
+        && (!raw.ends_with("/>") || text.contains("</xform>") || text.contains("</finalxform>"))
+    {
+        return false;
+    }
     let mut cursor = range.start + 1 + tag.len();
     for a in elem.attributes() {
         let arange = a.range();
@@ -2800,6 +2858,9 @@ fn canonical_opening_tag(elem: Element<'_, '_>) -> bool {
             return false;
         }
         let inner = &ar[k.len() + 2..ar.len() - 1];
+        if inner.contains('>') {
+            return false;
+        }
         if k != "name" && !k.starts_with("meta_info_") && inner != a.value() {
             return false;
         }
@@ -2807,7 +2868,11 @@ fn canonical_opening_tag(elem: Element<'_, '_>) -> bool {
     }
     let tail = &text[cursor..range.end];
     let after_ws = tail.trim_start_matches(|c: char| c.is_ascii_whitespace());
-    after_ws.starts_with('>') || after_ws.starts_with("/>")
+    if is_xform {
+        after_ws == "/>"
+    } else {
+        after_ws.starts_with('>') || after_ws.starts_with("/>")
+    }
 }
 
 fn canonical_attr_tokens(elem: Element<'_, '_>, keys: &[&str]) -> bool {
@@ -5101,6 +5166,207 @@ fn read_layer_inner(
                 }
                 if matches!(
                     key,
+                    "bTransform"
+                        | "bTransform_fx_priority"
+                        | "bTransform_rotate"
+                        | "bTransform_power"
+                        | "bTransform_move"
+                        | "bTransform_split"
+                ) {
+                    if c.attribute("bTransform").is_none() {
+                        return Err("bTransform parameters require a bTransform variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("bTransform requires a supported solid xform".into());
+                    }
+                    if !is_canonical_tag() {
+                        return Err("bTransform requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("bTransform does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(key, "loonie" | "loonie_fx_priority") {
+                    if c.attribute("loonie").is_none() {
+                        return Err("loonie parameters require a loonie variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("loonie requires a supported solid xform".into());
+                    }
+                    if !is_canonical_tag() {
+                        return Err("loonie requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("loonie does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(key, "eyefish" | "eyefish_fx_priority") {
+                    if c.attribute("eyefish").is_none() {
+                        return Err("eyefish parameters require an eyefish variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("eyefish requires a supported solid xform".into());
+                    }
+                    if !is_canonical_tag() {
+                        return Err("eyefish requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("eyefish does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(key, "rays" | "rays_fx_priority") {
+                    if c.attribute("rays").is_none() {
+                        return Err("rays parameters require a rays variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("rays requires a supported solid xform".into());
+                    }
+                    if !is_canonical_tag() {
+                        return Err("rays requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("rays does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "bSwirl" | "bSwirl_fx_priority" | "bSwirl_in" | "bSwirl_out"
+                ) {
+                    if c.attribute("bSwirl").is_none() {
+                        return Err("bSwirl parameters require a bSwirl variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("bSwirl requires a supported solid xform".into());
+                    }
+                    if !is_canonical_tag() {
+                        return Err("bSwirl requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("bSwirl does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "sphericalN"
+                        | "sphericalN_fx_priority"
+                        | "sphericalN_power"
+                        | "sphericalN_dist"
+                ) {
+                    if c.attribute("sphericalN").is_none() {
+                        return Err("sphericalN parameters require a sphericalN variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("sphericalN requires a supported solid xform".into());
+                    }
+                    if !is_canonical_tag() {
+                        return Err("sphericalN requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("sphericalN does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(key, "SphericalN_Power" | "SphericalN_Dist") {
+                    if c.inst.is_some()
+                        || !c
+                            .elem
+                            .attributes()
+                            .any(|a| strip_index(a.name()).0 == "sphericalN")
+                    {
+                        return Err("sphericalN parameters require a sphericalN variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("sphericalN requires a supported solid xform".into());
+                    }
+                    if !is_canonical_tag() {
+                        return Err("sphericalN requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("sphericalN does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "whorl" | "whorl_fx_priority" | "whorl_inside" | "whorl_outside"
+                ) {
+                    if c.attribute("whorl").is_none() {
+                        return Err("whorl parameters require a whorl variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("whorl requires a supported solid xform".into());
+                    }
+                    if !is_canonical_tag() {
+                        return Err("whorl requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("whorl does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "shredlin"
+                        | "shredlin_fx_priority"
+                        | "shredlin_xdistance"
+                        | "shredlin_xwidth"
+                        | "shredlin_ydistance"
+                        | "shredlin_ywidth"
+                ) {
+                    if c.attribute("shredlin").is_none() {
+                        return Err("shredlin parameters require a shredlin variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("shredlin requires a supported solid xform".into());
+                    }
+                    if !is_canonical_tag() {
+                        return Err("shredlin requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("shredlin does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
+                    "eMotion" | "eMotion_fx_priority" | "eMotion_move" | "eMotion_rotate"
+                ) {
+                    if c.attribute("eMotion").is_none() {
+                        return Err("eMotion parameters require an eMotion variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("eMotion requires a supported solid xform".into());
+                    }
+                    if !is_canonical_tag() {
+                        return Err("eMotion requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("eMotion does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(key, "butterfly" | "butterfly_fx_priority") {
+                    if c.attribute("butterfly").is_none() {
+                        return Err("butterfly parameters require a butterfly variation".into());
+                    }
+                    if !shadow_free_solid {
+                        return Err("butterfly requires a supported solid xform".into());
+                    }
+                    if !is_canonical_tag() {
+                        return Err("butterfly requires canonical double-quoted attributes".into());
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err("butterfly does not support weighting fields".into());
+                    }
+                    return Ok(true);
+                }
+                if matches!(
+                    key,
                     "blob3D" | "blob3D_fx_priority" | "blob3D_low" | "blob3D_high" | "blob3D_waves"
                 ) {
                     if c.attribute("blob3D").is_none() {
@@ -5944,6 +6210,49 @@ fn read_layer_inner(
                 "pre_ztranslate" => VariationKind::PreZTranslate,
                 "zcone" => VariationKind::ZCone,
                 "zscale" => VariationKind::ZScale,
+                "bTransform" => VariationKind::BTransform {
+                    rotate: number(c, "bTransform_rotate", 0.0)?,
+                    power: ftoi(number(c, "bTransform_power", 1.0)?).clamp(1, i32::MAX),
+                    r#move: number(c, "bTransform_move", 0.0)?,
+                    split: number(c, "bTransform_split", 0.0)?,
+                },
+                "loonie" => VariationKind::Loonie,
+                "eyefish" => VariationKind::Eyefish,
+                "rays" => VariationKind::Rays,
+                "bSwirl" => VariationKind::BSwirl {
+                    r#in: number(c, "bSwirl_in", 0.0)?,
+                    out: number(c, "bSwirl_out", 0.0)?,
+                },
+                "sphericalN" => {
+                    let sp_num = |primary: &str, alt: &str, default: f64| -> Result<f64, String> {
+                        if let Some(raw) = c.attribute(primary) {
+                            return finite(raw, primary);
+                        }
+                        if let Some(raw) = elem.attribute(alt) {
+                            return finite(raw, alt);
+                        }
+                        Ok(default)
+                    };
+                    VariationKind::SphericalN {
+                        power: sp_num("sphericalN_power", "SphericalN_Power", 3.0)?,
+                        dist: sp_num("sphericalN_dist", "SphericalN_Dist", 1.0)?,
+                    }
+                }
+                "whorl" => VariationKind::Whorl {
+                    inside: number(c, "whorl_inside", 0.10)?,
+                    outside: number(c, "whorl_outside", 0.20)?,
+                },
+                "shredlin" => VariationKind::Shredlin {
+                    xdistance: number(c, "shredlin_xdistance", 1.0)?,
+                    xwidth: number(c, "shredlin_xwidth", 0.5)?.clamp(-1.0, 1.0),
+                    ydistance: number(c, "shredlin_ydistance", 1.0)?,
+                    ywidth: number(c, "shredlin_ywidth", 0.5)?.clamp(-1.0, 1.0),
+                },
+                "eMotion" => VariationKind::EMotion {
+                    r#move: number(c, "eMotion_move", 0.0)?,
+                    rotate: number(c, "eMotion_rotate", 0.0)?,
+                },
+                "butterfly" => VariationKind::Butterfly,
                 "w" => {
                     if c.attribute("w_angle").is_none() || c.attribute("w_hypergon").is_none() {
                         return Err(

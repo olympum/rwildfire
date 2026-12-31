@@ -6335,6 +6335,374 @@ fn pr3_legacy_attrs_post_smartcrop_and_ztrio_pin_java_bits_and_guards() {
 }
 
 #[test]
+fn pr4_compact_deterministic_vars_pin_java_bits_and_guards() {
+    let base_tr = include_str!("../../../fixtures/translation-only.flame");
+    let run_case = |attrs: &str, input: [f64; 3], preserve_z: bool, seed: i64| -> ([u64; 3], u64) {
+        let xml = base_tr.replacen("linear3D=\"0.75\" bubble=\"0.25\"", attrs, 1);
+        let mut sc = crate::scene::parse(&xml).unwrap_or_else(|e| panic!("parse {attrs}: {e}"));
+        let mut xf = sc.layers.remove(0).transforms.remove(0);
+        let id = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        xf.affine = id;
+        xf.affine_yz_zx = [id, id];
+        xf.post = [id, id, id];
+        xf.color = 0.0;
+        xf.symmetry = 1.0;
+        let mut rng = Marsaglia::seeded(seed);
+        let mut st = VariationState::new(&xf, &mut rng);
+        let mut p = Point {
+            x: input[0],
+            y: input[1],
+            z: input[2],
+            color: 0.0,
+            palette_color: None,
+            material: 0.0,
+            color_mods: [0.0; 4],
+            hidden: false,
+        };
+        p.apply(&xf, &mut rng, &mut st, preserve_z);
+        assert_eq!(st.abort_error, None);
+        (
+            [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()],
+            rng.next().to_bits(),
+        )
+    };
+
+    // Pinned Temurin 8u512-b09 JWildfire 9.20 reference bits across all 10 PR 4 variations.
+    type Pr4Case<'a> = (&'a str, [f64; 3], bool, i64, [u64; 3], u64);
+    let cases: &[Pr4Case<'_>] = &[
+        (
+            "bTransform=\"0.85\" bTransform_rotate=\"0.35\" bTransform_power=\"3\" bTransform_move=\"-0.2\" bTransform_split=\"0.15\"",
+            [0.45, -0.7, 0.3],
+            true,
+            1001,
+            [0x3ff04ff33b65c246_u64, 0xc00963554229112a_u64, 0x3fd051eb851eb852_u64],
+            0x3fedd0044c3ba009_u64,
+        ),
+        (
+            "bTransform=\"0.85\" bTransform_rotate=\"0.35\" bTransform_power=\"3\" bTransform_move=\"-0.2\" bTransform_split=\"0.15\"",
+            [-0.45, 0.7, -0.2],
+            false,
+            1002,
+            [0xbfcdd525e0f4c194_u64, 0x3fc10ab25affa4e8_u64, 0x0000000000000000_u64],
+            0x3fd616e5702c2dcb_u64,
+        ),
+        (
+            "loonie=\"1.5\"",
+            [0.4, -0.5, 0.25],
+            true,
+            1003,
+            [0x3ff45649b4c5820d_u64, 0xbff96bdc21f6e290_u64, 0x3fd8000000000000_u64],
+            0x3fda4e7e0ab49cfc_u64,
+        ),
+        (
+            "loonie=\"0.5\"",
+            [0.8, -0.6, 0.25],
+            false,
+            1004,
+            [0x3fd999999999999a_u64, 0xbfd3333333333333_u64, 0x0000000000000000_u64],
+            0x3fe6f300fb2de602_u64,
+        ),
+        (
+            "loonie=\"1.2\"",
+            [0.0, 0.0, 0.3],
+            true,
+            1005,
+            [0x0000000000000000_u64, 0x0000000000000000_u64, 0x3fd70a3d70a3d70a_u64],
+            0x3fc3cafc132795f8_u64,
+        ),
+        (
+            "eyefish=\"0.9\"",
+            [-0.6, 0.8, -0.4],
+            true,
+            1006,
+            [0xbfe147ae147ae148_u64, 0x3fe70a3d70a3d70b_u64, 0xbfd70a3d70a3d70b_u64],
+            0x3fef2780fbbe4f02_u64,
+        ),
+        (
+            "eyefish=\"0.9\"",
+            [0.0, 0.0, 0.5],
+            false,
+            1007,
+            [0x0000000000000000_u64, 0x0000000000000000_u64, 0x0000000000000000_u64],
+            0x3fba0e07de341c10_u64,
+        ),
+        (
+            "rays=\"0.7\"",
+            [0.55, -0.35, 0.2],
+            true,
+            1008,
+            [0xc01feae0580ad94b_u64, 0x4009ace437f021a2_u64, 0x3fc1eb851eb851eb_u64],
+            0x3fea70c94034e192_u64,
+        ),
+        (
+            "rays=\"0.7\"",
+            [0.0, 0.0, -0.1],
+            false,
+            1009,
+            [0x7e278574bcee3750_u64, 0x0000000000000000_u64, 0x0000000000000000_u64],
+            0x3fceb0deb03d61bd_u64,
+        ),
+        (
+            "bSwirl=\"0.8\" bSwirl_in=\"0.25\" bSwirl_out=\"-0.4\"",
+            [0.6, -0.5, 0.35],
+            true,
+            1010,
+            [0x3fdcf4d8e4dad29b_u64, 0xbfd6c43879ab0ff8_u64, 0x3fd1eb851eb851eb_u64],
+            0x3fe06f7f03a0defe_u64,
+        ),
+        (
+            "sphericalN=\"0.95\" sphericalN_power=\"3.7\" sphericalN_dist=\"1.4\"",
+            [-0.45, 0.85, 0.25],
+            true,
+            1012,
+            [0xbfde0b0e5c6e9a7b_u64, 0x3fec5fc673bdcac7_u64, 0x3fce666666666666_u64],
+            0x3fdebe05e03d7c0c_u64,
+        ),
+        (
+            "sphericalN#1#=\"0.95\" SphericalN_Power=\"3.7\" SphericalN_Dist=\"1.4\"",
+            [-0.45, 0.85, 0.25],
+            true,
+            1012,
+            [0xbfde0b0e5c6e9a7b_u64, 0x3fec5fc673bdcac7_u64, 0x3fce666666666666_u64],
+            0x3fdebe05e03d7c0c_u64,
+        ),
+        (
+            "sphericalN=\"0.95\" sphericalN_power=\"3.7\" sphericalN_dist=\"1.4\"",
+            [0.0, 0.0, 0.25],
+            true,
+            1013,
+            [0x0000000000000000_u64, 0x0000000000000000_u64, 0x3fce666666666666_u64],
+            0x3fbb2c75203658ea_u64,
+        ),
+        (
+            "whorl=\"1.2\" whorl_inside=\"0.3\" whorl_outside=\"-0.45\"",
+            [0.4, -0.3, 0.5],
+            true,
+            1014,
+            [0x3fe2c21bac892522_u64, 0xbfc0613afb3b725c_u64, 0x3fe3333333333333_u64],
+            0x3f49fc0a0033f814_u64,
+        ),
+        (
+            "whorl=\"0.4\" whorl_inside=\"0.3\" whorl_outside=\"-0.45\"",
+            [0.4, -0.3, 0.5],
+            false,
+            1015,
+            [0xbfc354fb5e59477e_u64, 0xbfc0c830b7044ae4_u64, 0x0000000000000000_u64],
+            0x3febec3f0277d87e_u64,
+        ),
+        (
+            "shredlin=\"0.9\" shredlin_xdistance=\"0.75\" shredlin_xwidth=\"0.4\" shredlin_ydistance=\"1.25\" shredlin_ywidth=\"-0.6\"",
+            [1.1, -0.8, 0.35],
+            true,
+            1016,
+            [0x3ff00e5604189375_u64, 0xbfddf3b645a1cac1_u64, 0x3fd428f5c28f5c29_u64],
+            0x3fd05c01fc20b804_u64,
+        ),
+        (
+            "shredlin=\"0.9\" shredlin_xdistance=\"0.75\" shredlin_xwidth=\"0.4\" shredlin_ydistance=\"1.25\" shredlin_ywidth=\"-0.6\"",
+            [-1.6, 0.4, -0.2],
+            false,
+            1017,
+            [0xbff96a7ef9db22d1_u64, 0x3fe5e353f7ced918_u64, 0x0000000000000000_u64],
+            0x3fe3b7bf01e76f7e_u64,
+        ),
+        (
+            "eMotion=\"0.8\" eMotion_move=\"0.45\" eMotion_rotate=\"-0.6\"",
+            [0.7, 0.5, 0.25],
+            true,
+            1018,
+            [0x3fe86989c0a3e885_u64, 0x3fa2858aeb0106ef_u64, 0x3fc999999999999a_u64],
+            0x3fe06280fea0c502_u64,
+        ),
+        (
+            "eMotion=\"0.8\" eMotion_move=\"0.45\" eMotion_rotate=\"-0.6\"",
+            [-0.3, -0.2, -0.4],
+            false,
+            1019,
+            [0xbfe882d1ac27dad4_u64, 0xbfd687ee8bbb2f92_u64, 0x0000000000000000_u64],
+            0x3fd7067e02ae0cfc_u64,
+        ),
+        (
+            "butterfly=\"0.85\"",
+            [-0.6, 0.45, 0.3],
+            true,
+            1020,
+            [0xbfd46e0590d261fa_u64, 0x3fdea508593b92f8_u64, 0x3fd051eb851eb852_u64],
+            0x3fe89700ff312e02_u64,
+        ),
+        (
+            "butterfly=\"0.85\"",
+            [0.0, 0.0, 0.3],
+            false,
+            1021,
+            [0x0000000000000000_u64, 0x0000000000000000_u64, 0x0000000000000000_u64],
+            0x3fba75f80634ebf0_u64,
+        ),
+    ];
+    for &(attrs, input, pz, seed, exp_xyz, exp_next) in cases {
+        let (xyz, next) = run_case(attrs, input, pz, seed);
+        assert_eq!(xyz, exp_xyz, "xyz mismatch for {attrs} at {input:?}");
+        assert_eq!(next, exp_next, "rng mismatch for {attrs} at {input:?}");
+    }
+
+    // shredlin overwrites (assigns) pVarTP.x and pVarTP.y rather than adding, while still adding preserve_z.
+    let (shred_over, _) = run_case(
+        "linear3D=\"2\" shredlin=\"0.9\" shredlin_xdistance=\"0.75\" shredlin_xwidth=\"0.4\" shredlin_ydistance=\"1.25\" shredlin_ywidth=\"-0.6\"",
+        [1.1, -0.8, 0.35],
+        true,
+        1016,
+    );
+    assert_eq!(shred_over[0], 0x3ff00e5604189375_u64);
+    assert_eq!(shred_over[1], 0xbfddf3b645a1cac1_u64);
+    assert_eq!(shred_over[2], (2.0_f64 * 0.35 + 0.9 * 0.35).to_bits());
+
+    // whorl adds SMALL_EPSILON (1e-300) in getPrecalcSqrt(): pin (0, 0) at amount=1 and equality boundary amount=1e-300.
+    let (whorl_zero, _) = run_case("whorl=\"1\"", [0.0, 0.0, 0.25], true, 1);
+    assert_eq!(
+        whorl_zero,
+        [
+            0x01a552b75f6a7b41_u64,
+            0x01711d968c609ae7_u64,
+            0x3fd0000000000000_u64,
+        ]
+    );
+    let (whorl_eq, _) = run_case("whorl=\"1e-300\"", [0.0, 0.0, 0.25], true, 1);
+    assert!(f64::from_bits(whorl_eq[0]).is_nan());
+    assert!(f64::from_bits(whorl_eq[1]).is_nan());
+    assert_eq!(whorl_eq[2], 0x01856e1fc2f8f359_u64);
+
+    // bSwirl with temp == 0 early return leaves nonzero accumulator (including Z with preserve_z=true) untouched.
+    let (bs_early, _) = run_case(
+        "linear3D=\"1\" bSwirl=\"0.8\" bSwirl_in=\"0\" bSwirl_out=\"-15707961968.266365\"",
+        [1.0e-10, 1.0, 0.35],
+        true,
+        1,
+    );
+    assert_eq!(
+        bs_early,
+        [
+            0x3ddb7cdfd9d7bdbb_u64,
+            0x3ff0000000000000_u64,
+            0x3fd6666666666666_u64,
+        ]
+    );
+
+    // bSwirl with tau == 0 and in != 0 produces NaN denominator (non-zero) and still adds preserve_z.
+    let (bs_zero, _) = run_case(
+        "bSwirl=\"0.8\" bSwirl_in=\"0.25\" bSwirl_out=\"-0.4\"",
+        [0.0, 0.5, 0.35],
+        true,
+        1011,
+    );
+    assert!(f64::from_bits(bs_zero[0]).is_nan());
+    assert!(f64::from_bits(bs_zero[1]).is_nan());
+    assert_eq!(bs_zero[2], 0x3fd1eb851eb851eb_u64);
+
+    // Primary sphericalN_power and sphericalN_dist override legacy SphericalN_Power/SphericalN_Dist aliases.
+    let (sp_prim, _) = run_case(
+        "sphericalN=\"0.95\" sphericalN_power=\"3.7\" SphericalN_Power=\"9\" sphericalN_dist=\"1.4\" SphericalN_Dist=\"9\"",
+        [-0.45, 0.85, 0.25],
+        true,
+        1012,
+    );
+    assert_eq!(
+        sp_prim,
+        [
+            0xbfde0b0e5c6e9a7b_u64,
+            0x3fec5fc673bdcac7_u64,
+            0x3fce666666666666_u64
+        ]
+    );
+
+    // PostSmartCrop passes incoming non-finite XY through without aborting (allowing 1000-iter orbit recovery).
+    let (sc_nonfin, _) = run_case(
+        "linear3D=\"1\" post_smartcrop=\"1\" post_smartcrop_power=\"4\" post_smartcrop_radius=\"1\"",
+        [f64::NAN, 0.0, 0.1],
+        false,
+        1,
+    );
+    assert!(f64::from_bits(sc_nonfin[0]).is_nan());
+
+    // Early indexed-instance cap boundary: 128 accepted, 129 rejected.
+    let loonie_128: String = (1..=128)
+        .map(|i| format!("loonie#{i}#=\"0.01\""))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let loonie_129: String = (1..=129)
+        .map(|i| format!("loonie#{i}#=\"0.01\""))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(crate::scene::parse(&base_tr.replacen(
+        "linear3D=\"0.75\" bubble=\"0.25\"",
+        &loonie_128,
+        1
+    ))
+    .is_ok());
+    assert!(crate::scene::parse(&base_tr.replacen(
+        "linear3D=\"0.75\" bubble=\"0.25\"",
+        &loonie_129,
+        1
+    ))
+    .is_err());
+
+    // Fail-closed guards (including JWildfire scanner delimiter edge cases).
+    let explicit_close_sibling = base_tr
+        .replacen("linear3D=\"0.75\"", "sphericalN=\"0.5\"", 1)
+        .replacen(
+            "linear3D=\"1\" post=\"1 0 0 1 0.00000001 0\" />",
+            "linear3D=\"1\" post=\"1 0 0 1 0.00000001 0\"></xform>",
+            1,
+        );
+    for bad in [
+        explicit_close_sibling,
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "name=\"hello/>world\" sphericalN=\"0.5\"",
+        ),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.75\" bTransform_power=\"3\"",
+        ),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.75\" SphericalN_Power=\"4\"",
+        ),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "sphericalN#1#=\"1\" SphericalN_Power#1#=\"4\"",
+        ),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "loonie=\"0.5\" loonie_fx_priority=\"1\"",
+        ),
+        base_tr.replace("linear3D=\"0.75\"", "eyefish='0.5'"),
+        base_tr.replace("linear3D=\"0.75\"", "linear3D='0.75' rays=\"0.5\""),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "wfield_type=\"VALUE_NOISE\" bSwirl=\"0.5\"",
+        ),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "whorl=\"0.5\" whorl_fx_priority=\"-1\"",
+        ),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "shredlin=\"0.5\" shredlin_xdistance=\"NaN\"",
+        ),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "eMotion=\"0.5\" eMotion_rotate=\"Infinity\"",
+        ),
+        base_tr.replace(
+            "linear3D=\"0.75\"",
+            "butterfly=\"0.5\" butterfly_fx_priority=\"1\"",
+        ),
+    ] {
+        assert!(crate::scene::parse(&bad).is_err(), "expected err: {bad}");
+    }
+}
+
+#[test]
 fn longtail_solid_batch_pins_java_bits_and_guards() {
     let base = include_str!("../../../fixtures/solid-waves22.flame")
         .replace(" sld_render_shadow_type=\"FAST\"", "");
@@ -7805,6 +8173,172 @@ impl Point {
                 }
                 VariationKind::ZScale => {
                     z += amount * az;
+                }
+                VariationKind::BTransform {
+                    rotate,
+                    power,
+                    r#move,
+                    split,
+                } => {
+                    let p = f64::from(power);
+                    let mut tau = 0.5
+                        * (crate::java_log::log((ax + 1.0) * (ax + 1.0) + ay * ay)
+                            - crate::java_log::log((ax - 1.0) * (ax - 1.0) + ay * ay))
+                        / p
+                        + r#move;
+                    let mut sigma = std::f64::consts::PI
+                        - crate::fast_atan::atan2(ay, ax + 1.0)
+                        - crate::fast_atan::atan2(ay, 1.0 - ax)
+                        + rotate;
+                    sigma = sigma / p + std::f64::consts::TAU / p * (rng.next() * p).floor();
+                    if ax >= 0.0 {
+                        tau += split;
+                    } else {
+                        tau -= split;
+                    }
+                    let sinht = crate::fast_ejulia::sinh(tau);
+                    let cosht = crate::fast_ejulia::cosh(tau);
+                    let sins = crate::fast_sin::sin(sigma);
+                    let coss = crate::fast_sin::cos(sigma);
+                    let temp = cosht - coss;
+                    x += amount * sinht / temp;
+                    y += amount * sins / temp;
+                }
+                VariationKind::Loonie => {
+                    let r2 = ax * ax + ay * ay;
+                    let w2 = amount * amount;
+                    if r2 < w2 && r2 != 0.0 {
+                        let r = amount * crate::fast_sqrt::sqrt(w2 / r2 - 1.0);
+                        x += r * ax;
+                        y += r * ay;
+                    } else {
+                        x += amount * ax;
+                        y += amount * ay;
+                    }
+                }
+                VariationKind::Eyefish => {
+                    let r = 2.0 * amount / (crate::fast_sqrt::sqrt(ax * ax + ay * ay) + 1.0);
+                    x += r * ax;
+                    y += r * ay;
+                }
+                VariationKind::Rays => {
+                    let ang = amount * rng.next() * std::f64::consts::PI;
+                    let r = amount / (ax * ax + ay * ay + 1.0e-300);
+                    let tanr = amount * crate::fast_tan::tan(ang) * r;
+                    x += tanr * crate::fast_sin::cos(ax);
+                    y += tanr * crate::fast_sin::sin(ay);
+                }
+                VariationKind::BSwirl { r#in, out } => {
+                    let tau = 0.5
+                        * (crate::java_log::log((ax + 1.0) * (ax + 1.0) + ay * ay)
+                            - crate::java_log::log((ax - 1.0) * (ax - 1.0) + ay * ay));
+                    let mut sigma = std::f64::consts::PI
+                        - crate::fast_atan::atan2(ay, ax + 1.0)
+                        - crate::fast_atan::atan2(ay, 1.0 - ax);
+                    sigma = sigma + tau * out + r#in / tau;
+                    let sinht = crate::fast_ejulia::sinh(tau);
+                    let cosht = crate::fast_ejulia::cosh(tau);
+                    let sins = crate::fast_sin::sin(sigma);
+                    let coss = crate::fast_sin::cos(sigma);
+                    let temp = cosht - coss;
+                    if temp != 0.0 {
+                        x += amount * sinht / temp;
+                        y += amount * sins / temp;
+                        if preserve_z {
+                            z += amount * az;
+                        }
+                    }
+                }
+                VariationKind::SphericalN { power, dist } => {
+                    let r = crate::formula::fast_math_pow(
+                        crate::fast_sqrt::sqrt(ax * ax + ay * ay),
+                        dist,
+                    );
+                    let n = (power * rng.next()).floor() as i32;
+                    let alpha = crate::fast_atan::atan2(ay, ax)
+                        + f64::from(n) * std::f64::consts::TAU / power.floor();
+                    let sina = crate::fast_sin::sin(alpha);
+                    let cosa = crate::fast_sin::cos(alpha);
+                    if r > 1.0e-300 {
+                        x += amount * cosa / r;
+                        y += amount * sina / r;
+                    }
+                }
+                VariationKind::Whorl { inside, outside } => {
+                    let r = crate::fast_sqrt::sqrt(ax * ax + ay * ay) + 1.0e-300;
+                    let atan_yx = crate::fast_atan::atan2(ay, ax);
+                    let a = if r < amount {
+                        atan_yx + inside / (amount - r)
+                    } else {
+                        atan_yx + outside / (amount - r)
+                    };
+                    let sa = crate::fast_sin::sin(a);
+                    let ca = crate::fast_sin::cos(a);
+                    x += amount * r * ca;
+                    y += amount * r * sa;
+                }
+                VariationKind::Shredlin {
+                    xdistance,
+                    xwidth,
+                    ydistance,
+                    ywidth,
+                } => {
+                    let xpos = if ax < 0.0 { 1.0 } else { 0.0 };
+                    let ypos = if ay < 0.0 { 1.0 } else { 0.0 };
+                    let xrng = ax / xdistance;
+                    let yrng = ay / ydistance;
+                    let xi = f64::from(xrng as i32);
+                    let yi = f64::from(yrng as i32);
+                    x = amount
+                        * xdistance
+                        * ((xrng - xi) * xwidth + xi + (0.5 - xpos) * (1.0 - xwidth));
+                    y = amount
+                        * ydistance
+                        * ((yrng - yi) * ywidth + yi + (0.5 - ypos) * (1.0 - ywidth));
+                }
+                VariationKind::EMotion { r#move, rotate } => {
+                    let tmp = ay * ay + ax * ax + 1.0;
+                    let tmp2 = 2.0 * ax;
+                    let sqrt_safe = |v: f64| {
+                        if v <= 0.0 {
+                            0.0
+                        } else {
+                            crate::fast_sqrt::sqrt(v)
+                        }
+                    };
+                    let mut xmax = (sqrt_safe(tmp + tmp2) + sqrt_safe(tmp - tmp2)) * 0.5;
+                    if xmax < 1.0 {
+                        xmax = 1.0;
+                    }
+                    let mut mu =
+                        crate::java_log::log(crate::fast_sqrt::sqrt(xmax * xmax - 1.0) + xmax);
+                    let t = (ax / xmax).clamp(-1.0, 1.0);
+                    let mut nu = crate::fast_ejulia::acos(t);
+                    if ay < 0.0 {
+                        nu *= -1.0;
+                    }
+                    if nu < 0.0 {
+                        mu += r#move;
+                    } else {
+                        mu -= r#move;
+                    }
+                    if mu <= 0.0 {
+                        mu *= -1.0;
+                        nu *= -1.0;
+                    }
+                    nu += rotate;
+                    let sinhmu = crate::fast_ejulia::sinh(mu);
+                    let coshmu = crate::fast_ejulia::cosh(mu);
+                    x += amount * coshmu * crate::fast_sin::cos(nu);
+                    y += amount * sinhmu * crate::fast_sin::sin(nu);
+                }
+                VariationKind::Butterfly => {
+                    let wx = amount * 1.302_940_031_741_119_7;
+                    let y2 = ay * 2.0;
+                    let r = wx
+                        * crate::fast_sqrt::sqrt((ay * ax).abs() / (1.0e-300 + ax * ax + y2 * y2));
+                    x += r * ax;
+                    y += r * y2;
                 }
                 VariationKind::Affine3D(ref affine) => {
                     let [u, v, w] = affine3d([ax, ay, az], affine, amount);
@@ -9431,10 +9965,9 @@ impl Point {
                         let edge = sc.edge * (rng.next() - 0.5);
                         let mut xang = ang / std::f64::consts::TAU + 1.0 + edge;
                         xang = (xang - f64::from(xang as i32)) * std::f64::consts::TAU;
-                        if !rad.is_finite()
-                            || !ang.is_finite()
-                            || !edge.is_finite()
-                            || !xang.is_finite()
+                        if xi.is_finite()
+                            && yi.is_finite()
+                            && (!ang.is_finite() || !edge.is_finite() || !xang.is_finite())
                         {
                             variation_state.abort_error =
                                 Some("post_smartcrop produced non-finite crop geometry");
@@ -9507,10 +10040,9 @@ impl Point {
                             } else {
                                 sc.workradius
                             };
-                        if !rad.is_finite()
-                            || !ang.is_finite()
-                            || !coeff.is_finite()
-                            || !xr.is_finite()
+                        if xi.is_finite()
+                            && yi.is_finite()
+                            && (!ang.is_finite() || !coeff.is_finite() || !xr.is_finite())
                         {
                             variation_state.abort_error =
                                 Some("post_smartcrop produced non-finite crop geometry");
