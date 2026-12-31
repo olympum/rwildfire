@@ -220,7 +220,7 @@ def check_solid(jdk, runtime_cp, work, export):
         raise oracle.OracleError("unexpected shadow data for OFF")
 
     def rust_capture(source, prefix, **kwargs):
-        return subprocess.run(["cargo", "run", "--locked", "-p", "rwildfire-cpu", "--example",
+        return subprocess.run(["cargo", "run", "--quiet", "--locked", "--release", "-p", "rwildfire-cpu", "--example",
                                "capture_whole_render", "--", str(source), str(prefix),
                                *map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS)), "--corpus"],
                               cwd=oracle.ROOT, timeout=120, **kwargs)
