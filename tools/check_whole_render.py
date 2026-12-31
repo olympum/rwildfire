@@ -954,8 +954,8 @@ def check_ordinary_dof_and_vars(probe_pool, work, capture_bin):
          b"unsupported flame attribute: cam_dof_param2"),
         ("nblur-dof-edges", base_tr.replace('size="', 'cam_dof="0.3" cam_dof_shape="NBLUR" cam_dof_param1="16385" size="', 1),
          b"16384 edges"),
-        ("de-filter-radius", base_tr.replace('size="', 'de_filter_radius="1.0" size="', 1),
-         b"unsupported flame attribute: de_filter_radius"),
+        ("de-filter-radius-nan", base_tr.replace('size="', 'de_filter_radius="NaN" size="', 1),
+         b"invalid de_filter_radius"),
         ("ecollide-orphan", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" eCollide_num="3"', 1),
          b"eCollide parameters require an eCollide variation"),
         ("wedge-single-quote", base_tr.replace('linear3D="0.75"', "wedge='0.5'", 1),
@@ -980,6 +980,175 @@ def check_ordinary_dof_and_vars(probe_pool, work, capture_bin):
         **{f"dof_{k}_rgb_sha256": v for k, v in dof_caps.items()},
         "vars_ord_rgb_sha256": oracle.sha256_file(vars_ord_pref.with_suffix(".rgb")),
         "vars_solid_rgb_sha256": oracle.sha256_file(solid_vars_pref.with_suffix(".rgb")),
+    }
+
+
+def check_pr3_legacy_smartcrop_ztrio(probe_pool, work, capture_bin):
+    """Verify inert de_filter_radius, legacy xform antialias_amount/radius, full post_smartcrop, and zcone/zscale/pre_ztranslate."""
+    base_tr = (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8")
+    base_solid = (oracle.ROOT / "fixtures/solid-waves22.flame").read_text(encoding="utf-8")
+    args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS))) + ["--corpus"]
+    doc_args = [str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), "document", "document",
+                "1", "3", "0", "MITCHELL_SMOOTH", "false"]
+    solid_args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS))) + ["--solid"]
+
+    def run_ord(tag, flame_text, *, use_doc_aa=False):
+        scene = work / f"pr3-{tag}.flame"
+        scene.write_text(flame_text, encoding="utf-8")
+        j_args = doc_args if use_doc_aa else args
+        r_args = [str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), "document", "document"] if use_doc_aa else args
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"pr3-{tag}-{rep}"
+            probe_pool.run([str(scene), str(pref), *j_args], slot=rep)
+            j_caps.append(read_capture(pref, QUALITY, oversample=3, radius=0))
+        compare(j_caps[0], j_caps[1], f"pr3 {tag} Java repeat")
+        rpref = work / f"pr3-{tag}-rust"
+        _run_cmd([str(capture_bin), str(scene), str(rpref), *r_args],
+                 cwd=oracle.ROOT, check=True, timeout=120)
+        rcap = read_capture(rpref, QUALITY, oversample=3, radius=0)
+        compare(j_caps[0], rcap, f"pr3 {tag} Rust")
+        return j_caps[0], rpref
+
+    def run_solid(tag, flame_text):
+        scene = work / f"pr3-solid-{tag}.flame"
+        scene.write_text(flame_text, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"pr3-solid-{tag}-{rep}"
+            probe_pool.run([str(scene), str(pref), *solid_args], slot=rep)
+            j_caps.append(tuple(pref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")))
+        if j_caps[0] != j_caps[1]:
+            raise oracle.OracleError(f"pr3 solid {tag}: Java did not repeat")
+        rpref = work / f"pr3-solid-{tag}-rust"
+        _run_cmd([str(capture_bin), str(scene), str(rpref), *args],
+                 cwd=oracle.ROOT, check=True, timeout=120)
+        rcap = tuple(rpref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb"))
+        if rcap != j_caps[0]:
+            raise oracle.OracleError(f"pr3 solid {tag}: Rust solid raster or RGB differs from pinned Java")
+        return j_caps[0], rpref
+
+    # 1. Inert de_filter_radius="7" matches baseline byte-for-byte in 2x Java and Rust.
+    tr_base, _ = run_ord("base", base_tr)
+    de_cap, de_pref = run_ord("de-inert", base_tr.replace('size="', 'de_filter_radius="7" size="', 1))
+    compare(tr_base, de_cap, "pr3 de_filter_radius inertness")
+
+    # 2. Legacy xform antialias_amount/radius: matches baseline under --corpus override,
+    #    updates document AA under document AA mode, and preserves ordinary-then-final precedence.
+    xf_aa_xml = base_tr.replace(
+        'linear3D="0.75"',
+        'antialias_amount="0.75" antialias_radius="0.36" linear3D="0.75"',
+        1,
+    )
+    xf_aa_corpus, _ = run_ord("xform-aa-corpus", xf_aa_xml, use_doc_aa=False)
+    compare(tr_base, xf_aa_corpus, "pr3 xform antialias --corpus override")
+    xf_aa_doc, xf_aa_pref = run_ord("xform-aa-doc", xf_aa_xml, use_doc_aa=True)
+    if xf_aa_doc[0] == tr_base[0] or xf_aa_doc[1] == tr_base[1]:
+        raise oracle.OracleError("pr3: xform antialias_amount/radius must change document-AA raster and RGB")
+
+    xf_aa_inter_xml = base_tr.replace(
+        '<xform ',
+        '<finalxform antialias_amount="0.75" antialias_radius="0.36" color="0" symmetry="1" '
+        'linear3D="1" coefs="1 0 0 1 0 0"/>\n  <xform ',
+        1,
+    ).replace(
+        'linear3D="0.75"',
+        'antialias_amount="0.4" antialias_radius="0.2" linear3D="0.75"',
+        1,
+    )
+    xf_aa_inter_doc, _ = run_ord("xform-aa-inter-doc", xf_aa_inter_xml, use_doc_aa=True)
+    if xf_aa_inter_doc[0] == tr_base[0] or xf_aa_inter_doc[1] == tr_base[1]:
+        raise oracle.OracleError("pr3: interleaved final/ordinary xform AA must change document-AA raster and RGB")
+
+    # 3. Full post_smartcrop (polygon roundstr/roundwidth/distortion/edge/scatter/offset + radial + cropmode=2 carry + post_scrop_* alias).
+    sc_poly_xml = base_tr.replace(
+        'linear3D="0.75"',
+        'linear3D="0.75" post_smartcrop="0.9" post_smartcrop_fx_priority="1" post_smartcrop_power="5" '
+        'post_smartcrop_radius="0.65" post_smartcrop_roundstr="0.35" post_smartcrop_roundwidth="1.4" '
+        'post_smartcrop_distortion="1.25" post_smartcrop_edge="0.12" post_smartcrop_scatter="0.2" '
+        'post_smartcrop_offset="0.05" post_smartcrop_cropmode="1" post_smartcrop_static="2"',
+        1,
+    )
+    sc_poly_cap, sc_poly_pref = run_ord("scrop-poly", sc_poly_xml)
+    if sc_poly_cap[0] == tr_base[0] or sc_poly_cap[1] == tr_base[1]:
+        raise oracle.OracleError("pr3: post_smartcrop polygon must change raster and RGB")
+
+    sc_rad_carry_xml = base_tr.replace(
+        'linear3D="0.75"',
+        'linear3D="0.75" post_smartcrop="0.85" post_scrop_power="1.25" post_scrop_radius="0.8" '
+        'post_scrop_edge="0.15" post_scrop_scatter="0.3" post_scrop_offset="0.08" '
+        'post_scrop_cropmode="0" post_scrop_static="0" '
+        'post_smartcrop#1#="0.9" post_smartcrop#1#_power="4" post_smartcrop#1#_radius="0.7" '
+        'post_smartcrop#1#_cropmode="2" post_smartcrop#1#_static="-1"',
+        1,
+    )
+    sc_rc_cap, sc_rc_pref = run_ord("scrop-radial-carry", sc_rad_carry_xml)
+    if sc_rc_cap[0] == tr_base[0] or sc_rc_cap[1] == tr_base[1]:
+        raise oracle.OracleError("pr3: post_smartcrop radial + carry must change raster and RGB")
+
+    # 4. 3D z-trio (zcone, zscale, pre_ztranslate + #1# duplicate) on ordinary (with 3D camera) and solid.
+    ord_3d_base = base_tr.replace('center="0 0"', 'center="0 0" cam_pitch="35" cam_persp="0.25"', 1)
+    ord_3d_cap, _ = run_ord("3d-base", ord_3d_base)
+    ztrio_ord_xml = ord_3d_base.replace(
+        'linear3D="0.75"',
+        'pre_ztranslate="0.3" pre_ztranslate_fx_priority="-1" linear3D="0.75" '
+        'zcone="0.4" zcone_fx_priority="0" zscale="0.6" zscale#1#="-0.2"',
+        1,
+    )
+    ztrio_ord_cap, ztrio_ord_pref = run_ord("ztrio-ord", ztrio_ord_xml)
+    if ztrio_ord_cap[0] == ord_3d_cap[0] or ztrio_ord_cap[1] == ord_3d_cap[1]:
+        raise oracle.OracleError("pr3: ordinary zcone/zscale/pre_ztranslate must change 3D raster and RGB")
+
+    solid_off_xml = base_solid.replace('sld_render_shadow_type="FAST"', 'sld_render_shadow_type="OFF"', 1)
+    solid_base_cap, _ = run_solid("base", solid_off_xml)
+    solid_pr3_xml = solid_off_xml.replace(
+        'linear3D="1"',
+        'pre_ztranslate="0.25" linear3D="1" zcone="0.35" zscale="0.4" '
+        'post_smartcrop="0.95" post_smartcrop_power="5" post_smartcrop_radius="0.9" post_smartcrop_distortion="1.15"',
+        1,
+    )
+    solid_pr3_cap, solid_pr3_pref = run_solid("ztrio-scrop", solid_pr3_xml)
+    if any(a == b for a, b in zip(solid_pr3_cap, solid_base_cap)):
+        raise oracle.OracleError("pr3: solid z-trio + post_smartcrop must change raster and RGB")
+
+    # 5. Fail-closed negative controls.
+    for tag, bad_xml, diag in (
+        ("de-single-quote", base_tr.replace('size="', "de_filter_radius='7' size=\"", 1),
+         b"de_filter_radius requires canonical double-quoted attributes"),
+        ("xf-aa-single-quote", base_tr.replace('linear3D="0.75"', "antialias_amount='0.75' linear3D=\"0.75\"", 1),
+         b"xform antialias_amount requires canonical double-quoted attributes"),
+        ("scrop-orphan-alias", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" post_scrop_power="5"', 1),
+         b"post_smartcrop"),
+        ("scrop-bad-prio", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" post_smartcrop="1" post_smartcrop_fx_priority="0"', 1),
+         b"unsupported post_smartcrop priority override"),
+        ("scrop-inf-roundcoeff", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" post_smartcrop="1" post_smartcrop_power="10" post_smartcrop_roundstr="1e308"', 1),
+         b"post_smartcrop derived parameters must be finite"),
+        ("zcone-sibling-single-quote", base_tr.replace('linear3D="0.75"', "linear3D='0.75' zcone=\"0.5\"", 1),
+         b"zcone requires canonical double-quoted attributes"),
+        ("zcone-bad-prio", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" zcone="0.5" zcone_fx_priority="1"', 1),
+         b"unsupported zcone priority override"),
+        ("zscale-wfield", base_tr.replace('linear3D="0.75"', 'wfield_type="VALUE_NOISE" zscale="0.5"', 1),
+         b"zscale does not support weighting fields"),
+        ("prez-single-quote", base_tr.replace('linear3D="0.75"', "pre_ztranslate='0.5' linear3D=\"0.75\"", 1),
+         b"pre_ztranslate requires canonical double-quoted attributes"),
+    ):
+        src = work / f"pr3-bad-{tag}.flame"
+        src.write_text(bad_xml, encoding="utf-8")
+        rej = work / f"pr3-bad-{tag}-rust"
+        res = _run_cmd([str(capture_bin), str(src), str(rej), *args],
+                       cwd=oracle.ROOT, capture_output=True, timeout=120)
+        if res.returncode != 21 or diag not in res.stderr or list(work.glob(rej.name + ".*")):
+            raise oracle.OracleError(f"pr3: must reject {tag} before writing output (rc={res.returncode}, stderr={res.stderr!r})")
+
+    print("PR3 (inert de_filter_radius, xform antialias_amount/radius, full post_smartcrop, zcone/zscale/pre_ztranslate): "
+          "Rust matches 2x Java across 8 positive controls; 9 invalid controls rejected", flush=True)
+    return {
+        "de_inert_rgb_sha256": oracle.sha256_file(de_pref.with_suffix(".rgb")),
+        "xform_aa_doc_rgb_sha256": oracle.sha256_file(xf_aa_pref.with_suffix(".rgb")),
+        "scrop_poly_rgb_sha256": oracle.sha256_file(sc_poly_pref.with_suffix(".rgb")),
+        "scrop_radial_carry_rgb_sha256": oracle.sha256_file(sc_rc_pref.with_suffix(".rgb")),
+        "ztrio_ord_rgb_sha256": oracle.sha256_file(ztrio_ord_pref.with_suffix(".rgb")),
+        "solid_pr3_rgb_sha256": oracle.sha256_file(solid_pr3_pref.with_suffix(".rgb")),
     }
 
 
@@ -5826,6 +5995,7 @@ def _check_scenes_and_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool
             ("ordinary_generalization", lambda: check_ordinary_generalization(probe_pool, work, capture_bin)),
             ("indexed_and_nblur", lambda: check_indexed_and_nblur(probe_pool, work, capture_bin)),
             ("ordinary_dof_and_vars", lambda: check_ordinary_dof_and_vars(probe_pool, work, capture_bin)),
+            ("pr3_legacy_smartcrop_ztrio", lambda: check_pr3_legacy_smartcrop_ztrio(probe_pool, work, capture_bin)),
         ]
         _aux_results = _run_pool(_aux_tasks, workers, on_abort=probe_pool.close)
         for _k, _ in _aux_tasks:

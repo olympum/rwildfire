@@ -21,6 +21,9 @@ pub(crate) fn pow(base: f64, exponent: f64) -> f64 {
 }
 
 pub(crate) fn log(mut x: f64) -> f64 {
+    if x < 0.0 {
+        return f64::NAN;
+    }
     if x == 0.0 {
         return f64::NEG_INFINITY;
     }

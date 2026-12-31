@@ -549,8 +549,8 @@ fn background_and_inversion_reject_unsupported_modes() {
         ),
         (
             r#"post_smartcrop_radius="-0.42" post_smartcrop_distortion="0""#,
-            r#"post_smartcrop_radius="-0.42" post_smartcrop_distortion="1""#,
-            "unsupported post_smartcrop settings",
+            r#"post_smartcrop_radius="-0.42" post_smartcrop_distortion="NaN""#,
+            "invalid post_smartcrop_distortion",
         ),
     ] {
         assert_eq!(source.matches(old).count(), 1);
