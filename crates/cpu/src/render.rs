@@ -79,6 +79,14 @@ impl DcCylinder2State {
 
 struct NBlurGeometry {
     mid: f64,
+    ang_stripes: f64,
+    ang_start: f64,
+    has_stripes: bool,
+    neg_stripes: bool,
+    ratio_complement: f64,
+    speed_calc1: f64,
+    speed_calc2: f64,
+    max_stripes: i32,
     edge_tangent: f64,
     sin: f64,
     cos: f64,
@@ -88,11 +96,26 @@ struct NBlurGeometry {
 }
 
 impl NBlurGeometry {
-    fn new(edges: i32, highlight: f64, linear: bool) -> Self {
+    fn new(edges: i32, stripes: i32, ratio_stripes: f64, highlight: f64, linear: bool) -> Self {
+        let edges = edges.max(3);
+        let has_stripes = stripes != 0;
+        let neg_stripes = stripes < 0;
+        let abs_stripes = stripes.abs();
         let n = f64::from(edges);
         let mid = std::f64::consts::TAU / n;
+        let (ang_stripes, ang_start, ratio_complement) = if has_stripes {
+            let ang_stripes = mid / f64::from(2 * abs_stripes);
+            let ang_start = ang_stripes / 2.0;
+            (ang_stripes, ang_start, 2.0 - ratio_stripes)
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+        let speed_calc1 = ratio_complement * ang_start;
+        let speed_calc2 = ratio_stripes * ang_start;
+        let max_stripes = 2 * abs_stripes;
         let half = mid / 2.0;
-        let arc_scale = (13.0 / crate::fast_pow::pow(n, 1.3)) * highlight;
+        let arc_scale =
+            ((if neg_stripes { 7.5 } else { 13.0 }) / crate::fast_pow::pow(n, 1.3)) * highlight;
         let width = if linear {
             let edge = if edges % 4 == 0 {
                 n / 2.0 - 1.0
@@ -105,6 +128,14 @@ impl NBlurGeometry {
         };
         Self {
             mid,
+            ang_stripes,
+            ang_start,
+            has_stripes,
+            neg_stripes,
+            ratio_complement,
+            speed_calc1,
+            speed_calc2,
+            max_stripes,
             edge_tangent: crate::fast_tan::tan(std::f64::consts::FRAC_PI_2 + half),
             sin: crate::fast_sin::sin(half),
             cos: crate::fast_sin::cos(half),
@@ -114,27 +145,214 @@ impl NBlurGeometry {
         }
     }
 
-    fn sample(
+    const MAX_WORK_STEPS: usize = 4_000_000;
+
+    #[allow(clippy::too_many_arguments)]
+    fn rand_xy(
         &self,
         rng: &mut Marsaglia,
         edges: i32,
+        ratio_stripes: f64,
         hole: f64,
         circle: bool,
         equal: bool,
-    ) -> [f64; 2] {
-        let arc = crate::fast_atan::atan(self.arc_scale * (rng.next() - 0.5));
-        let sector = (((rng.next() * 32767.0) as i32).min(32766)) % edges;
-        let angle = (arc / self.arc_divisor + 0.5 + f64::from(sector)) * self.mid;
-        let mut edge_angle = angle;
-        while edge_angle > self.mid {
-            edge_angle -= self.mid;
+        exact_calc: bool,
+        work_steps: &mut usize,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<(f64, f64, f64, f64, f64), &'static str> {
+        let step_work = |steps: &mut usize| -> Result<(), &'static str> {
+            *steps += 1;
+            if *steps & 1023 == 0 && cancelled() {
+                return Err("render cancelled");
+            }
+            if *steps > Self::MAX_WORK_STEPS {
+                return Err("nBlur exactCalc work limit exceeded");
+            }
+            Ok(())
+        };
+        step_work(work_steps)?;
+        let mut ang_xy = if exact_calc {
+            rng.next() * std::f64::consts::TAU
+        } else {
+            let arc = crate::fast_atan::atan(self.arc_scale * (rng.next() - 0.5));
+            let sector = (((rng.next() * 32767.0) as i32).min(32766)) % edges;
+            (arc / self.arc_divisor + 0.5 + f64::from(sector)) * self.mid
+        };
+        let mut x = crate::fast_sin::sin(ang_xy);
+        let mut y = crate::fast_sin::cos(ang_xy);
+        let mut ang_mem = ang_xy;
+
+        while ang_xy > self.mid {
+            ang_xy -= self.mid;
+            step_work(work_steps)?;
         }
-        let tangent = crate::fast_tan::tan(edge_angle);
+
+        if self.has_stripes {
+            let mut ang_tmp = self.ang_start;
+            let mut count = 0_i32;
+            while ang_xy > ang_tmp {
+                ang_tmp += self.ang_stripes;
+                if ang_tmp > self.mid {
+                    ang_tmp = self.mid;
+                }
+                count += 1;
+                step_work(work_steps)?;
+            }
+            if ang_tmp != self.mid {
+                ang_tmp -= self.ang_start;
+            }
+
+            if !self.neg_stripes {
+                if (count % 2) != 0 {
+                    if ang_xy > ang_tmp {
+                        ang_xy += self.ang_start;
+                        ang_mem += self.ang_start;
+                        x = crate::fast_sin::sin(ang_mem);
+                        y = crate::fast_sin::cos(ang_mem);
+                        ang_tmp += self.ang_stripes;
+                        count += 1;
+                    } else {
+                        ang_xy -= self.ang_start;
+                        ang_mem -= self.ang_start;
+                        x = crate::fast_sin::sin(ang_mem);
+                        y = crate::fast_sin::cos(ang_mem);
+                        ang_tmp -= self.ang_stripes;
+                        count -= 1;
+                    }
+                }
+                if (count % 2) == 0 && ratio_stripes > 1.0 {
+                    if ang_xy > ang_tmp && count != self.max_stripes {
+                        ang_mem = ang_mem - ang_xy
+                            + ang_tmp
+                            + (ang_xy - ang_tmp) / self.ang_start * ratio_stripes * self.ang_start;
+                        ang_xy = ang_tmp
+                            + (ang_xy - ang_tmp) / self.ang_start * ratio_stripes * self.ang_start;
+                        x = crate::fast_sin::sin(ang_mem);
+                        y = crate::fast_sin::cos(ang_mem);
+                    } else {
+                        ang_mem = ang_mem - ang_xy + ang_tmp
+                            - (ang_tmp - ang_xy) / self.ang_start * ratio_stripes * self.ang_start;
+                        ang_xy = ang_tmp
+                            + (ang_xy - ang_tmp) / self.ang_start * ratio_stripes * self.ang_start;
+                        x = crate::fast_sin::sin(ang_mem);
+                        y = crate::fast_sin::cos(ang_mem);
+                    }
+                }
+                if (count % 2) == 0 && ratio_stripes < 1.0 {
+                    if (ang_xy - ang_tmp).abs() > self.speed_calc2 && count != self.max_stripes {
+                        if (ang_xy - ang_tmp) > self.speed_calc2 {
+                            let ratio_tmp_num =
+                                (ang_xy - (ang_tmp + self.speed_calc2)) * self.speed_calc2;
+                            let ratio_tmp_den = self.ang_start - self.speed_calc2;
+                            let ratio_tmp = ratio_tmp_num / ratio_tmp_den;
+                            let a = ang_mem - ang_xy + ang_tmp + ratio_tmp;
+                            x = crate::fast_sin::sin(a);
+                            y = crate::fast_sin::cos(a);
+                            ang_xy = ang_tmp + ratio_tmp;
+                        }
+                        if (ang_tmp - ang_xy) > self.speed_calc2 {
+                            let ratio_tmp_num =
+                                (ang_tmp - self.speed_calc2 - ang_xy) * self.speed_calc2;
+                            let ratio_tmp_den = self.ang_start - self.speed_calc2;
+                            let ratio_tmp = ratio_tmp_num / ratio_tmp_den;
+                            let a = ang_mem - ang_xy + ang_tmp - ratio_tmp;
+                            x = crate::fast_sin::sin(a);
+                            y = crate::fast_sin::cos(a);
+                            ang_xy = ang_tmp - ratio_tmp;
+                        }
+                    }
+                    if count == self.max_stripes && (ang_tmp - ang_xy) > self.speed_calc2 {
+                        let ratio_tmp_num =
+                            (ang_tmp - self.speed_calc2 - ang_xy) * self.speed_calc2;
+                        let ratio_tmp_den = self.ang_start - self.speed_calc2;
+                        let ratio_tmp = ratio_tmp_num / ratio_tmp_den;
+                        let a = ang_mem - ang_xy + ang_tmp - ratio_tmp;
+                        x = crate::fast_sin::sin(a);
+                        y = crate::fast_sin::cos(a);
+                        ang_xy = ang_tmp - ratio_tmp;
+                    }
+                }
+            } else {
+                // Swap ratioStripes <-> ratioComplement and speedCalc1 <-> speedCalc2 locally.
+                let rs = self.ratio_complement;
+                let sc2 = self.speed_calc1;
+                if (count % 2) == 0 {
+                    if ang_xy > ang_tmp && count != self.max_stripes {
+                        ang_xy += self.ang_start;
+                        ang_mem += self.ang_start;
+                        x = crate::fast_sin::sin(ang_mem);
+                        y = crate::fast_sin::cos(ang_mem);
+                        ang_tmp += self.ang_stripes;
+                        count += 1;
+                    } else {
+                        ang_xy -= self.ang_start;
+                        ang_mem -= self.ang_start;
+                        x = crate::fast_sin::sin(ang_mem);
+                        y = crate::fast_sin::cos(ang_mem);
+                        ang_tmp -= self.ang_stripes;
+                        count -= 1;
+                    }
+                }
+                if (count % 2) != 0 && rs > 1.0 {
+                    if ang_xy > ang_tmp && count != self.max_stripes {
+                        ang_mem = ang_mem - ang_xy
+                            + ang_tmp
+                            + (ang_xy - ang_tmp) / self.ang_start * rs * self.ang_start;
+                        ang_xy =
+                            ang_tmp + (ang_xy - ang_tmp) / self.ang_start * rs * self.ang_start;
+                        x = crate::fast_sin::sin(ang_mem);
+                        y = crate::fast_sin::cos(ang_mem);
+                    } else {
+                        ang_mem = ang_mem - ang_xy + ang_tmp
+                            - (ang_tmp - ang_xy) / self.ang_start * rs * self.ang_start;
+                        ang_xy =
+                            ang_tmp + (ang_xy - ang_tmp) / self.ang_start * rs * self.ang_start;
+                        x = crate::fast_sin::sin(ang_mem);
+                        y = crate::fast_sin::cos(ang_mem);
+                    }
+                }
+                if (count % 2) != 0 && rs < 1.0 {
+                    if (ang_xy - ang_tmp).abs() > sc2 && count != self.max_stripes {
+                        if (ang_xy - ang_tmp) > sc2 {
+                            let ratio_tmp_num = (ang_xy - (ang_tmp + sc2)) * sc2;
+                            let ratio_tmp_den = self.ang_start - sc2;
+                            let ratio_tmp = ratio_tmp_num / ratio_tmp_den;
+                            let a = ang_mem - ang_xy + ang_tmp + ratio_tmp;
+                            x = crate::fast_sin::sin(a);
+                            y = crate::fast_sin::cos(a);
+                            ang_xy = ang_tmp + ratio_tmp;
+                        }
+                        if (ang_tmp - ang_xy) > sc2 {
+                            let ratio_tmp_num = (ang_tmp - sc2 - ang_xy) * sc2;
+                            let ratio_tmp_den = self.ang_start - sc2;
+                            let ratio_tmp = ratio_tmp_num / ratio_tmp_den;
+                            let a = ang_mem - ang_xy + ang_tmp - ratio_tmp;
+                            x = crate::fast_sin::sin(a);
+                            y = crate::fast_sin::cos(a);
+                            ang_xy = ang_tmp - ratio_tmp;
+                        }
+                    }
+                    if count == self.max_stripes {
+                        ang_tmp = self.mid;
+                        if (ang_tmp - ang_xy) > sc2 {
+                            let ratio_tmp_num = (ang_tmp - sc2 - ang_xy) * sc2;
+                            let ratio_tmp_den = self.ang_start - sc2;
+                            let ratio_tmp = ratio_tmp_num / ratio_tmp_den;
+                            let a = ang_mem - ang_xy + ang_tmp - ratio_tmp;
+                            x = crate::fast_sin::sin(a);
+                            y = crate::fast_sin::cos(a);
+                            ang_xy = ang_tmp - ratio_tmp;
+                        }
+                    }
+                }
+            }
+        }
+
+        let tangent = crate::fast_tan::tan(ang_xy);
         let ex = self.edge_tangent / (self.edge_tangent - tangent);
         let ey = ex * tangent;
         let outer = crate::fast_sqrt::sqrt(ex * ex + ey * ey);
-        let inner = hole * outer;
-        let outer_radius = if circle { 1.0 } else { outer };
+
         let draw = |rng: &mut Marsaglia| {
             let u = rng.next();
             if equal {
@@ -143,8 +361,13 @@ impl NBlurGeometry {
                 u
             }
         };
-        let mut radius = draw(rng) * outer_radius;
-        if radius < inner {
+        let mut radius = if exact_calc || circle {
+            draw(rng)
+        } else {
+            draw(rng) * outer
+        };
+        let inner = hole * outer;
+        if !exact_calc && radius < inner {
             let width = if circle {
                 1.0 - inner + 1.0e-300
             } else {
@@ -152,9 +375,56 @@ impl NBlurGeometry {
             };
             radius = inner + draw(rng) * width;
         }
-        let x = crate::fast_sin::sin(angle) * radius;
-        let y = crate::fast_sin::cos(angle) * radius;
-        [self.cos * x - self.sin * y, self.sin * x + self.cos * y]
+        x *= radius;
+        y *= radius;
+        let len_xy = crate::fast_sqrt::sqrt(x * x + y * y);
+        Ok((x, y, len_xy, outer, inner))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sample(
+        &self,
+        rng: &mut Marsaglia,
+        edges: i32,
+        ratio_stripes: f64,
+        hole: f64,
+        circle: bool,
+        equal: bool,
+        exact_calc: bool,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<[f64; 2], &'static str> {
+        let mut work_steps = 0_usize;
+        let mut data = self.rand_xy(
+            rng,
+            edges,
+            ratio_stripes,
+            hole,
+            circle,
+            equal,
+            exact_calc,
+            &mut work_steps,
+            cancelled,
+        )?;
+        if exact_calc && !circle {
+            while data.2 < data.4 || data.2 > data.3 {
+                data = self.rand_xy(
+                    rng,
+                    edges,
+                    ratio_stripes,
+                    hole,
+                    circle,
+                    equal,
+                    exact_calc,
+                    &mut work_steps,
+                    cancelled,
+                )?;
+            }
+        }
+        let (x_tmp, y_tmp) = (data.0, data.1);
+        Ok([
+            self.cos * x_tmp - self.sin * y_tmp,
+            self.sin * x_tmp + self.cos * y_tmp,
+        ])
     }
 }
 
@@ -261,11 +531,11 @@ impl BrownianCanvas {
 struct VariationState {
     affine: AffinePath,
     post: AffinePath,
-    blur3d: Option<BlurState<4>>,
-    dc_cylinder2: Option<DcCylinder2State>,
-    radial_blur: Option<BlurState<4>>,
-    nblur: Option<NBlurGeometry>,
-    pre_blur: Option<BlurState<6>>,
+    blur3d: Vec<(usize, BlurState<4>)>,
+    dc_cylinder2: Vec<(usize, DcCylinder2State)>,
+    radial_blur: Vec<(usize, BlurState<4>)>,
+    nblur: Vec<(usize, NBlurGeometry)>,
+    pre_blur: Vec<(usize, BlurState<6>)>,
     pre_blur3d: Vec<(usize, BlurState<6>)>,
     post_point_symmetry: Vec<(usize, Vec<[f64; 2]>)>,
     brownian_js: Vec<(usize, BrownianCanvas)>,
@@ -273,7 +543,22 @@ struct VariationState {
     crackle: Vec<(usize, Box<crate::crackle::CrackleCache>)>,
     truchet_ae: Vec<(usize, [f64; 4])>,
     subflames: Vec<(usize, SubFlameState)>,
-    point_crop_previous: [f64; 4],
+    point_crop_previous: Vec<(usize, [f64; 4])>,
+    abort_error: Option<&'static str>,
+}
+
+fn slot_get<T>(slots: &[(usize, T)], index: usize) -> Option<&T> {
+    slots
+        .binary_search_by_key(&index, |(i, _)| *i)
+        .ok()
+        .map(|pos| &slots[pos].1)
+}
+
+fn slot_get_mut<T>(slots: &mut [(usize, T)], index: usize) -> Option<&mut T> {
+    slots
+        .binary_search_by_key(&index, |(i, _)| *i)
+        .ok()
+        .map(|pos| &mut slots[pos].1)
 }
 
 struct SubFlameState {
@@ -535,18 +820,30 @@ impl VariationState {
             match variation.kind {
                 VariationKind::NBlur {
                     edges,
+                    stripes,
+                    ratio_stripes,
                     highlight,
                     linear,
                     ..
                 } => {
-                    state.nblur = Some(NBlurGeometry::new(edges, highlight, linear));
+                    state.nblur.push((
+                        index,
+                        NBlurGeometry::new(edges, stripes, ratio_stripes, highlight, linear),
+                    ));
                 }
-                VariationKind::Blur3D => state.blur3d = Some(BlurState::new(rng)),
+                VariationKind::Blur3D => state.blur3d.push((index, BlurState::new(rng))),
                 VariationKind::DcCylinder2 { scale, .. } => {
-                    state.dc_cylinder2 = Some(DcCylinder2State::new(scale, rng));
+                    state
+                        .dc_cylinder2
+                        .push((index, DcCylinder2State::new(scale, rng)));
                 }
-                VariationKind::RadialBlur { .. } => state.radial_blur = Some(BlurState::new(rng)),
-                VariationKind::PreBlur => state.pre_blur = Some(BlurState::new(rng)),
+                VariationKind::RadialBlur { .. } => {
+                    state.radial_blur.push((index, BlurState::new(rng)));
+                }
+                VariationKind::PreBlur => state.pre_blur.push((index, BlurState::new(rng))),
+                VariationKind::PostPointCrop { .. } => {
+                    state.point_crop_previous.push((index, [0.0; 4]));
+                }
                 VariationKind::PreBlur3D => state.pre_blur3d.push((index, BlurState::new(rng))),
                 VariationKind::PostPointSymmetry { order, .. } => {
                     let order = order.max(1);
@@ -651,35 +948,72 @@ impl VariationState {
         cancelled: &impl Fn() -> bool,
     ) {
         if fresh_subflame {
-            self.point_crop_previous = [0.0; 4];
+            for (_, prev) in &mut self.point_crop_previous {
+                *prev = [0.0; 4];
+            }
         }
         for (index, variation) in transform.variations.iter().enumerate() {
             match variation.kind {
-                VariationKind::Blur3D => self.blur3d = Some(BlurState::new(rng)),
-                VariationKind::DcCylinder2 { scale, .. } => {
-                    self.dc_cylinder2 = Some(DcCylinder2State::new(scale, rng));
+                VariationKind::NBlur {
+                    edges,
+                    stripes,
+                    ratio_stripes,
+                    highlight,
+                    linear,
+                    ..
+                } => {
+                    if let Some(geom) = slot_get_mut(&mut self.nblur, index) {
+                        let effective_stripes = if fresh_subflame {
+                            stripes
+                        } else {
+                            stripes.abs()
+                        };
+                        *geom = NBlurGeometry::new(
+                            edges,
+                            effective_stripes,
+                            ratio_stripes,
+                            highlight,
+                            linear,
+                        );
+                    }
                 }
-                VariationKind::RadialBlur { .. } => self.radial_blur = Some(BlurState::new(rng)),
-                VariationKind::PreBlur => self.pre_blur = Some(BlurState::new(rng)),
+                VariationKind::Blur3D => {
+                    if let Some(st) = slot_get_mut(&mut self.blur3d, index) {
+                        *st = BlurState::new(rng);
+                    }
+                }
+                VariationKind::DcCylinder2 { scale, .. } => {
+                    if let Some(st) = slot_get_mut(&mut self.dc_cylinder2, index) {
+                        *st = DcCylinder2State::new(scale, rng);
+                    }
+                }
+                VariationKind::RadialBlur { .. } => {
+                    if let Some(st) = slot_get_mut(&mut self.radial_blur, index) {
+                        *st = BlurState::new(rng);
+                    }
+                }
+                VariationKind::PreBlur => {
+                    if let Some(st) = slot_get_mut(&mut self.pre_blur, index) {
+                        *st = BlurState::new(rng);
+                    }
+                }
                 VariationKind::PreBlur3D => {
-                    if let Some((_, st)) = self.pre_blur3d.iter_mut().find(|(i, _)| *i == index) {
+                    if let Some(st) = slot_get_mut(&mut self.pre_blur3d, index) {
                         *st = BlurState::new(rng);
                     }
                 }
                 VariationKind::BrownianJs { .. } if fresh_subflame => {
-                    if let Some((_, canvas)) =
-                        self.brownian_js.iter_mut().find(|(i, _)| *i == index)
-                    {
+                    if let Some(canvas) = slot_get_mut(&mut self.brownian_js, index) {
                         canvas.next_segment = 0;
                     }
                 }
                 VariationKind::TruchetAE(_) if fresh_subflame => {
-                    if let Some((_, st)) = self.truchet_ae.iter_mut().find(|(i, _)| *i == index) {
+                    if let Some(st) = slot_get_mut(&mut self.truchet_ae, index) {
                         *st = [0.0; 4];
                     }
                 }
                 VariationKind::SubFlameWf { plan, .. } => {
-                    if let Some((_, sub)) = self.subflames.iter_mut().find(|(i, _)| *i == index) {
+                    if let Some(sub) = slot_get_mut(&mut self.subflames, index) {
                         if fresh_subflame {
                             sub.reset_fresh(&transform.subflames[plan], rng, cancelled);
                         } else {
@@ -4884,6 +5218,301 @@ fn ordinary_color_mods_pin_java_bits_and_prefinal_semantics() {
 }
 
 #[test]
+fn nblur_full_and_indexed_multi_instance_pin_java_bits_and_guards() {
+    let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    #[allow(clippy::too_many_arguments)]
+    let run_nblur = |edges: i32,
+                     stripes: i32,
+                     ratio_stripes: f64,
+                     mut hole: f64,
+                     circle: bool,
+                     linear: bool,
+                     equal: bool,
+                     mut exact_calc: bool,
+                     mut highlight: f64,
+                     amount: f64,
+                     preserve_z: bool| {
+        if circle {
+            exact_calc = false;
+            highlight = 0.1;
+        } else {
+            highlight = highlight.max(0.1);
+        }
+        if hole > 0.95 && exact_calc && !circle {
+            hole = 0.95;
+        }
+        let xf = Transform {
+            draw_mode: DrawMode::Normal,
+            diffuse_color: false,
+            weight: 1.0,
+            chaos: None,
+            color: 0.0,
+            symmetry: 0.0,
+            affine: identity,
+            affine_yz_zx: [identity, identity],
+            post: [identity, identity, identity],
+            variations: vec![crate::scene::Variation {
+                amount,
+                kind: VariationKind::NBlur {
+                    edges: edges.max(3),
+                    stripes,
+                    ratio_stripes: ratio_stripes.clamp(0.0, 2.0),
+                    hole: hole.clamp(0.0, 1.0),
+                    circle,
+                    linear,
+                    equal,
+                    exact_calc,
+                    highlight,
+                },
+            }],
+            affine_weight: None,
+            simplex_amount: None,
+            cellular_color: None,
+            cubic_color: None,
+            attractor: None,
+            plot_formulas: Vec::new(),
+            color_mods: [[0.5, 0.0]; 4],
+            subflames: Vec::new(),
+        };
+        let mut rng = Marsaglia::seeded(741103597);
+        let mut st = VariationState::new(&xf, &mut rng);
+        let mut out = [0u64; 3];
+        for _ in 0..4 {
+            let mut p = Point {
+                x: 0.3,
+                y: -0.4,
+                z: 1.25,
+                color: 0.5,
+                palette_color: None,
+                material: 0.0,
+                color_mods: [0.0; 4],
+                hidden: false,
+            };
+            p.apply(&xf, &mut rng, &mut st, preserve_z);
+            out = [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()];
+        }
+        (out, rng.next().to_bits())
+    };
+    // Independent JWildfire 9.20 (Temurin 8u512-b09) reference bits for NBlurFunc.
+    assert_eq!(
+        run_nblur(3000, 0, 1.0, 0.2, false, true, true, false, 1.0, 0.85, true),
+        (
+            [0xbfe41442bba162c3, 0x3fdf851ec619f551, 0x3ff100009c62aac5],
+            0x3fed70df6d7ae1bf
+        )
+    );
+    assert_eq!(
+        run_nblur(6, 3, 1.4, 0.15, false, true, true, false, 1.2, 0.75, false),
+        (
+            [0xbfc320389c6576db, 0x3fe38149b6f769b0, 0x0000000000000000],
+            0x3fed70df6d7ae1bf
+        )
+    );
+    assert_eq!(
+        run_nblur(5, 4, 0.55, 0.2, false, false, false, false, 0.8, 0.6, true),
+        (
+            [0xbfc1880eea37ff99, 0xbfdb72e20373c246, 0x3fe8000000000000],
+            0x3fed70df6d7ae1bf
+        )
+    );
+    assert_eq!(
+        run_nblur(7, -3, 1.4, 0.1, false, true, true, false, 1.5, 0.9, false),
+        (
+            [0xbfcde6f04b2abc1e, 0x3fe8fa07100a3750, 0x0000000000000000],
+            0x3fed70df6d7ae1bf
+        )
+    );
+    assert_eq!(
+        run_nblur(8, -4, 0.5, 0.25, false, true, false, false, 0.5, 0.7, true),
+        (
+            [0xbfc352886ada17d9, 0x3fe3ba124f210dbf, 0x3fee4e9658bfa304],
+            0x3fed70df6d7ae1bf
+        )
+    );
+    assert_eq!(
+        run_nblur(5, 2, 1.3, 0.99, false, true, true, true, 1.0, 1.1, true),
+        (
+            [0x3fdb4e22f2798419, 0xbfea1c08acf10395, 0x3ff721d5d2bdd233],
+            0x3fdd35e9f63a6bd4
+        )
+    );
+    assert_eq!(
+        run_nblur(5, -2, 0.7, 0.4, true, true, false, true, 2.0, 0.8, false),
+        (
+            [0xbfcb02c488868f99, 0xbfe6b918e6f9d2e4, 0x0000000000000000],
+            0x3fed70df6d7ae1bf
+        )
+    );
+
+    // Multi-instance #N# variation parsing, per-instance parameter binding, state isolation, and fail-closed guards.
+    let base = include_str!("../../../fixtures/translation-only.flame");
+    let multi = base.replace(
+        "linear3D=\"0.75\"",
+        "nBlur=\"0.4\" nBlur_numEdges=\"5\" nBlur_numStripes=\"2\" \
+         nBlur#1#=\"0.35\" nBlur#1#_numEdges=\"8\" nBlur#1#_numStripes=\"-3\" \
+         pre_blur=\"0.1\" pre_blur#1#=\"0.2\" \
+         post_point_crop=\"1\" post_point_crop_x_offset=\"0.1\" post_point_crop_x_width=\"0.2\" post_point_crop_point_crop_enable=\"1\" \
+         post_point_crop#1#=\"1\" post_point_crop#1#_y_offset=\"-0.1\" post_point_crop#1#_y_width=\"0.2\" post_point_crop#1#_point_crop_enable=\"1\" \
+         waves2=\"0.2\" waves2_scalex=\"0.1\" waves2#1#=\"0.15\" waves2#1#_scalex=\"0.3\" waves2#1#_fx_priority=\"1\"",
+    );
+    let scene = crate::scene::parse(&multi).expect("valid multi-instance #N# scene");
+    let vars = &scene.layers[0].transforms[0].variations;
+    let nblurs: Vec<_> = vars
+        .iter()
+        .filter_map(|v| match v.kind {
+            VariationKind::NBlur { edges, stripes, .. } => Some((edges, stripes)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(nblurs, vec![(5, 2), (8, -3)]);
+    let mut rng = Marsaglia::seeded(741103597);
+    let st = VariationState::new(&scene.layers[0].transforms[0], &mut rng);
+    assert_eq!(st.nblur.len(), 2);
+    assert_eq!(st.pre_blur.len(), 2);
+    assert_eq!(st.point_crop_previous.len(), 2);
+    assert_ne!(st.pre_blur[0].1.draws, st.pre_blur[1].1.draws);
+
+    // Solid scene with #N# indexed variations also parses cleanly.
+    let solid_base = include_str!("../../../fixtures/solid-waves22.flame");
+    let solid_multi = solid_base.replace(
+        "linear3D=\"1\"",
+        "linear3D=\"0.6\" linear3D#1#=\"0.4\" linear3D#1#_fx_priority=\"1\"",
+    );
+    assert!(
+        crate::solid_still::prepare(&solid_multi, crate::scene::StillContract::LINUX_CORPUS)
+            .is_ok()
+    );
+
+    // Primary-over-alias precedence and indexed fallback to unindexed nb_* aliases.
+    let prec_xml = base.replace(
+        "linear3D=\"0.75\"",
+        "linear3D=\"0.2\" nBlur=\"0.4\" nBlur_numEdges=\"7\" nb_numEdges=\"5\" nBlur#1#=\"0.3\" nb_numStripes=\"-2\" nb_ratioStripes=\"0\" nb_ratioHole=\"-0.5\"",
+    );
+    let prec_scene = crate::scene::parse(&prec_xml).expect("primary-over-alias + indexed fallback");
+    assert!(matches!(
+        prec_scene.layers[0].transforms[0].variations[1].kind,
+        VariationKind::NBlur {
+            edges: 7,
+            stripes: -2,
+            ratio_stripes,
+            hole,
+            ..
+        } if ratio_stripes == 0.0 && hole == 0.0
+    ));
+    assert!(matches!(
+        prec_scene.layers[0].transforms[0].variations[2].kind,
+        VariationKind::NBlur {
+            edges: 5,
+            stripes: -2,
+            ratio_stripes,
+            hole,
+            ..
+        } if ratio_stripes == 0.0 && hole == 0.0
+    ));
+
+    // Negative stripes in-place reinit flips neg_stripes to false (matching Java NBlurFunc.init),
+    // while fresh_subflame reinit restores neg_stripes to true.
+    let neg_xf = &prec_scene.layers[0].transforms[0];
+    let mut neg_rng = Marsaglia::seeded(42);
+    let mut neg_st = VariationState::new(neg_xf, &mut neg_rng);
+    assert!(neg_st.nblur[0].1.neg_stripes);
+    neg_st.reinit(neg_xf, &mut neg_rng, false, &|| false);
+    assert!(!neg_st.nblur[0].1.neg_stripes);
+    neg_st.reinit(neg_xf, &mut neg_rng, true, &|| false);
+    assert!(neg_st.nblur[0].1.neg_stripes);
+
+    // Indexed eclipse + eclipse#1# with active weighting field succeeds.
+    let ecl_xml = base.replace(
+        "linear3D=\"0.75\"",
+        "wfield_type=\"VALUE_NOISE\" wfield_var_param1_var_name=\"eclipse\" wfield_var_param1_param_name=\"shift\" wfield_var_param1_intensity=\"0.5\" eclipse=\"0.5\" eclipse_shift=\"0.2\" eclipse#1#=\"0.4\" eclipse#1#_shift=\"-0.3\"",
+    );
+    assert!(crate::scene::parse(&ecl_xml).is_ok());
+
+    // Reserved marker text in comments, CDATA, or flame name does not collide with attribute names.
+    let safe_marker_xml = base
+        .replace("name=\"", "name=\"__rwf_idx_9__ ")
+        .replace("</flame>", "<!-- __rwf_idx_1__ --></flame>");
+    assert!(crate::scene::parse(&safe_marker_xml).is_ok());
+
+    // Solid nBlur cancellation terminates promptly during warm-up/sampling.
+    let solid_nblur = solid_base.replace(
+        "linear3D=\"1\"",
+        "linear3D=\"0.2\" nBlur=\"0.8\" nBlur_numEdges=\"1000\" nBlur_exactCalc=\"1\" nBlur_ratioHole=\"0.95\"",
+    );
+    let cancel_err = crate::solid_still::render_solid_preview(&solid_nblur, || true);
+    assert!(cancel_err.is_err());
+
+    // Per-transform variation count cap fails closed.
+    let mut many = String::from("linear3D=\"0.1\"");
+    for idx in 1..=130 {
+        many.push_str(&format!(" linear3D#{idx}#=\"0.01\""));
+    }
+    assert!(crate::scene::parse(&base.replace("linear3D=\"0.75\"", &many)).is_err());
+
+    // Fail-closed guards for malformed #N# syntax, orphans, reserved tokens, non-canonical quoting, and indexed non-variations.
+    for bad in [
+        base.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.75\" linear3D#1#=\"0.2\" linear3D#1#_bogus=\"1\"",
+        ),
+        base.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.75\" linear3D#1#=\"0.2\" linear3D#1#=\"0.3\"",
+        ),
+        base.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.75\" nBlur#1#_numEdges=\"5\"",
+        ),
+        base.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.75\" linear3D#1#_fx_priority=\"1\"",
+        ),
+        base.replace("linear3D=\"0.75\"", "linear3D=\"0.75\" linear3D##=\"0.2\""),
+        base.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.75\" linear3D#abc#=\"0.2\"",
+        ),
+        base.replace("linear3D=\"0.75\"", "linear3D=\"0.75\" linear3D#1=\"0.2\""),
+        base.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.75\" linear3D#1#extra=\"0.2\"",
+        ),
+        base.replace("linear3D=\"0.75\"", "linear3D=\"0.75\" linear3D#1#_='0.2'"),
+        base.replace("linear3D=\"0.75\"", "linear3D=\"0.75\" linear3D#1#='0.2'"),
+        base.replace("linear3D=\"0.75\"", "linear3D='0.75' linear3D#1#=\"0.2\""),
+        base.replace("<xform ", "<xform\n ")
+            .replace("linear3D=\"0.75\"", "linear3D=\"0.75\" linear3D#1#=\"0.2\""),
+        base.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.75\" linear3D#1#=\"&#48;.2\"",
+        ),
+        base.replace("linear3D=\"0.75\"", "linear3D=\"0.75\" weight#1#=\"0.5\""),
+        base.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.75\" nBlur_numEdges#1#=\"5\"",
+        ),
+        base.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.75\" linear3D__rwf_idx_1__=\"0.2\"",
+        ),
+        base.replace("linear3D=\"0.75\"", "linear3D=\"0.75\" nb_numEdges=\"5\""),
+        base.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.5\" nBlur=\"0.5\" nBlur_circumCircle=\"1\" nBlur_exactCalc=\"bogus\"",
+        ),
+        base.replace(
+            "linear3D=\"0.75\"",
+            "linear3D=\"0.5\" nBlur=\"0.5\" nBlur_circumCircle=\"1\" nBlur_highlightEdges=\"NaN\"",
+        ),
+    ] {
+        assert!(
+            crate::scene::parse(&bad).is_err(),
+            "expected err for: {bad}"
+        );
+    }
+}
+
+#[test]
 fn off_dof_crackle_and_linear_pin_java_bits_and_guards() {
     let run_var = |kind: VariationKind, amount: f64, preserve_z: bool| -> ([u64; 3], u64) {
         let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -5993,9 +6622,7 @@ impl Point {
                     [ax, ay] = curl(ax, ay, c1, c2, v.amount);
                 }
                 VariationKind::PreBlur => {
-                    let state = variation_state
-                        .pre_blur
-                        .as_mut()
+                    let state = slot_get_mut(&mut variation_state.pre_blur, index)
                         .expect("initialized pre-blur state");
                     let angle = rng.next() * 2.0 * std::f64::consts::PI;
                     let [a, b, c, d, e, f] = state.draws;
@@ -6007,10 +6634,7 @@ impl Point {
                     ay += radius * crate::fast_sin::sin(angle);
                 }
                 VariationKind::PreBlur3D => {
-                    let (_, state) = variation_state
-                        .pre_blur3d
-                        .iter_mut()
-                        .find(|(i, _)| *i == index)
+                    let state = slot_get_mut(&mut variation_state.pre_blur3d, index)
                         .expect("initialized pre_blur3D state");
                     let azimuth = rng.next() * 2.0 * std::f64::consts::PI;
                     let sina = crate::fast_sin::sin(azimuth);
@@ -6253,10 +6877,7 @@ impl Point {
                     scale,
                     z: crackle_z,
                 } => {
-                    let (_, cache) = variation_state
-                        .crackle
-                        .iter()
-                        .find(|(i, _)| *i == var_index)
+                    let cache = slot_get(&variation_state.crackle, var_index)
                         .expect("initialized crackle cache");
                     if let Some([dx, dy]) = cache.evaluate(
                         cellsize, power, distort, scale, crackle_z, ax, ay, amount, rng,
@@ -6496,10 +7117,7 @@ impl Point {
                     z += amount * (rng.next() - 0.5);
                 }
                 VariationKind::TruchetAE(tae) => {
-                    let (_, st) = variation_state
-                        .truchet_ae
-                        .iter_mut()
-                        .find(|(i, _)| *i == var_index)
+                    let st = slot_get_mut(&mut variation_state.truchet_ae, var_index)
                         .expect("initialized truchet_ae state");
                     let (u1, v1, col) = truchet_ae_step(&tae, st, rng);
                     x += u1;
@@ -6542,9 +7160,7 @@ impl Point {
                     y += radius * crate::fast_sin::sin(angle);
                 }
                 VariationKind::RadialBlur { angle } => {
-                    let state = variation_state
-                        .radial_blur
-                        .as_mut()
+                    let state = slot_get_mut(&mut variation_state.radial_blur, var_index)
                         .expect("initialized radial blur state");
                     let [a, b, c, d] = state.draws;
                     let gaussian = a + b + c + d - 2.0;
@@ -6568,17 +7184,32 @@ impl Point {
                 }
                 VariationKind::NBlur {
                     edges,
+                    ratio_stripes,
                     hole,
                     circle,
                     equal,
+                    exact_calc,
                     ..
                 } => {
-                    let geometry = variation_state
-                        .nblur
-                        .as_ref()
+                    let geometry = slot_get(&variation_state.nblur, var_index)
                         .expect("initialized nBlur geometry");
                     amount /= geometry.width;
-                    let [nx, ny] = geometry.sample(rng, edges, hole, circle, equal);
+                    let [nx, ny] = match geometry.sample(
+                        rng,
+                        edges,
+                        ratio_stripes,
+                        hole,
+                        circle,
+                        equal,
+                        exact_calc,
+                        cancelled,
+                    ) {
+                        Ok(pt) => pt,
+                        Err(err) => {
+                            variation_state.abort_error = Some(err);
+                            return;
+                        }
+                    };
                     x += amount * nx;
                     y += amount * ny;
                 }
@@ -6823,9 +7454,7 @@ impl Point {
                     y += radius * crate::fast_sin::sin(angle);
                 }
                 VariationKind::Blur3D => {
-                    let state = variation_state
-                        .blur3d
-                        .as_mut()
+                    let state = slot_get_mut(&mut variation_state.blur3d, var_index)
                         .expect("initialized blur3D state");
                     let azimuth = rng.next() * 2.0 * std::f64::consts::PI;
                     let [a, b, c, d] = state.draws;
@@ -7092,9 +7721,7 @@ impl Point {
                     y: py,
                     blur,
                 } => {
-                    let state = variation_state
-                        .dc_cylinder2
-                        .as_mut()
+                    let state = slot_get_mut(&mut variation_state.dc_cylinder2, var_index)
                         .expect("initialized dc_cylinder2 state");
                     let a = rng.next() * std::f64::consts::TAU;
                     let sr = crate::fast_sin::sin(a);
@@ -7823,12 +8450,8 @@ impl Point {
                     point_threshold,
                     ..
                 } => {
-                    let canvas = &mut variation_state
-                        .brownian_js
-                        .iter_mut()
-                        .find(|(idx, _)| *idx == var_index)
-                        .expect("validated brownian_js state")
-                        .1;
+                    let canvas = slot_get_mut(&mut variation_state.brownian_js, var_index)
+                        .expect("validated brownian_js state");
                     let [x1, y1, x2, y2] = canvas.next_line();
                     let rnd = rng.next();
                     let (ox, oy) = if rnd < line_threshold {
@@ -7870,12 +8493,8 @@ impl Point {
                 }
                 VariationKind::ObjMeshWf { scale, offset }
                 | VariationKind::ObjMeshPrimitiveWf { scale, offset, .. } => {
-                    let mesh = &variation_state
-                        .obj_meshes
-                        .iter()
-                        .find(|(idx, _)| *idx == var_index)
-                        .expect("validated obj_mesh state")
-                        .1;
+                    let mesh = slot_get(&variation_state.obj_meshes, var_index)
+                        .expect("validated obj_mesh state");
                     if let Some([mx, my, mz]) = mesh.sample(rng, scale, offset) {
                         x += amount * mx;
                         y += amount * my;
@@ -8057,10 +8676,7 @@ impl Point {
                     colorscale_z,
                     direct_color,
                 } => {
-                    let (_, sub) = variation_state
-                        .subflames
-                        .iter_mut()
-                        .find(|(i, _)| *i == var_index)
+                    let sub = slot_get_mut(&mut variation_state.subflames, var_index)
                         .expect("initialized subflame_wf state");
                     sub.step(
                         &t.subflames[plan],
@@ -8072,6 +8688,15 @@ impl Point {
                         rng,
                         cancelled,
                     );
+                    if let Some(err) = sub
+                        .variations
+                        .iter()
+                        .chain(&sub.final_variations)
+                        .find_map(|st| st.abort_error)
+                    {
+                        variation_state.abort_error = Some(err);
+                        return;
+                    }
                     x += sub.q.x;
                     y += sub.q.y;
                     z += sub.q.z;
@@ -8314,11 +8939,8 @@ impl Point {
                     let dx = (x - cx) * v.amount;
                     let dy = (y - cy) * v.amount;
                     let idx = ((rng.next() * order as f64) as usize).min(order - 1);
-                    let [s, c] = variation_state
-                        .post_point_symmetry
-                        .iter()
-                        .find(|(i, _)| *i == index)
-                        .map(|(_, table)| table[idx])
+                    let [s, c] = slot_get(&variation_state.post_point_symmetry, index)
+                        .map(|table| table[idx])
                         .unwrap_or([0.0, 1.0]);
                     x = cx + dx * c + dy * s;
                     y = cy + dy * c - dx * s;
@@ -8369,11 +8991,16 @@ impl Point {
                     }
                     if hit {
                         if restore {
-                            [x, y, z, color] = variation_state.point_crop_previous;
+                            let prev = slot_get(&variation_state.point_crop_previous, index)
+                                .expect("initialized post_point_crop state");
+                            [x, y, z, color] = *prev;
                         }
                     } else {
                         if restore {
-                            variation_state.point_crop_previous = [x, y, z, color];
+                            let prev =
+                                slot_get_mut(&mut variation_state.point_crop_previous, index)
+                                    .expect("initialized post_point_crop state");
+                            *prev = [x, y, z, color];
                         }
                         if preserve_z {
                             z += v.amount * az;
@@ -8508,6 +9135,7 @@ struct Orbit<'a> {
     tables: Vec<Option<[usize; TABLE_SIZE]>>,
     previous: usize,
     null_transitions: usize,
+    abort_error: Option<&'static str>,
 }
 
 impl<'a> Orbit<'a> {
@@ -8548,6 +9176,7 @@ impl<'a> Orbit<'a> {
             tables,
             previous: 0,
             null_transitions: 0,
+            abort_error: None,
         })
     }
 
@@ -8574,6 +9203,10 @@ impl<'a> Orbit<'a> {
             self.preserve_z,
             cancelled,
         );
+        if let Some(err) = self.variations[0].abort_error {
+            self.abort_error = Some(err);
+            return;
+        }
         for _ in 0..=42 {
             if cancelled() {
                 break;
@@ -8590,13 +9223,13 @@ impl<'a> Orbit<'a> {
                 self.preserve_z,
                 cancelled,
             );
+            if let Some(err) = self.variations[index].abort_error {
+                self.abort_error = Some(err);
+                return;
+            }
         }
         self.state = state;
         self.previous = previous;
-    }
-
-    fn advance(&mut self, rng: &mut Marsaglia) -> (usize, Option<Point>) {
-        self.advance_cancellable(rng, &|| false)
     }
 
     fn advance_cancellable(
@@ -8618,6 +9251,10 @@ impl<'a> Orbit<'a> {
             self.preserve_z,
             cancelled,
         );
+        if let Some(err) = self.variations[transform].abort_error {
+            self.abort_error = Some(err);
+            return (transform, None);
+        }
         if cancelled() {
             return (transform, None);
         }
@@ -8640,6 +9277,10 @@ impl<'a> Orbit<'a> {
                     break;
                 }
                 plot.apply_inner(final_xform, rng, state, self.preserve_z, cancelled);
+                if let Some(err) = state.abort_error {
+                    self.abort_error = Some(err);
+                    break;
+                }
             }
             plot
         });
@@ -9171,6 +9812,9 @@ impl ResolvedStill<'_> {
             .collect::<Result<Vec<_>, _>>()?;
         for orbit in &mut orbits {
             orbit.warm_up_cancellable(&mut rng, &cancelled);
+            if let Some(err) = orbit.abort_error {
+                return Err(err.into());
+            }
             check_cancelled(&cancelled)?;
         }
         let max_fanout = self
@@ -9211,6 +9855,9 @@ impl ResolvedStill<'_> {
                     let Point { x, y, z, .. } = orbit.state;
                     if !x.is_finite() || !y.is_finite() || !z.is_finite() {
                         orbit.warm_up_cancellable(&mut rng, &cancelled);
+                        if let Some(err) = orbit.abort_error {
+                            return Err(err.into());
+                        }
                         check_cancelled(&cancelled)?;
                     }
                 }
@@ -9223,6 +9870,9 @@ impl ResolvedStill<'_> {
                 }
                 let prior_errors = orbit.null_transitions;
                 let sample = orbit.step_cancellable(view, &mut rng, &cancelled);
+                if let Some(err) = orbit.abort_error {
+                    return Err(err.into());
+                }
                 if max_fanout > 1 {
                     check_cancelled(&cancelled)?;
                 }
@@ -9809,7 +10459,11 @@ pub(crate) fn sample_solid(
         return Err("expected one layer".into());
     };
     let mut orbit = Orbit::new(layer, &mut rng, scene.preserve_z, &cancelled)?;
-    orbit.warm_up(&mut rng);
+    orbit.warm_up_cancellable(&mut rng, &cancelled);
+    if let Some(err) = orbit.abort_error {
+        return Err(err.into());
+    }
+    check_cancelled(&cancelled)?;
     let mut camera = Vec::new();
     let mut light_buffers: Vec<Vec<[f64; 3]>> = vec![Vec::new(); lights.len()];
 
@@ -9822,12 +10476,20 @@ pub(crate) fn sample_solid(
                 .iter()
                 .all(|v| v.is_finite())
         {
-            orbit.warm_up(&mut rng);
+            orbit.warm_up_cancellable(&mut rng, &cancelled);
+            if let Some(err) = orbit.abort_error {
+                return Err(err.into());
+            }
+            check_cancelled(&cancelled)?;
         }
         if layer.density < 1.0 && rng.next() > layer.density * layer.density {
             continue;
         }
-        if let (_, Some(point)) = orbit.advance(&mut rng) {
+        let (_, maybe_point) = orbit.advance_cancellable(&mut rng, &cancelled);
+        if let Some(err) = orbit.abort_error {
+            return Err(err.into());
+        }
+        if let Some(point) = maybe_point {
             let world = [point.x, point.y, point.z];
             if let Some(sample) = plotter.route(
                 PlotPoint {

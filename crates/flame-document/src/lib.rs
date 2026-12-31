@@ -424,7 +424,8 @@ impl FlameDocument {
             return Err(DocumentError::UnknownTransform(id));
         }
 
-        let document = Document::parse(&self.source)
+        let parsed_xml = sanitize_indexed_xform_attrs(&self.source);
+        let document = Document::parse(&parsed_xml)
             .map_err(|error| DocumentError::MalformedXml(error.to_string()))?;
         let root = document
             .root()
@@ -509,9 +510,137 @@ struct Analysis {
     diagnostics: Vec<Diagnostic>,
 }
 
+/// Replace `#` with `-` in validated JWildfire `#N#` indexed variation attribute
+/// names inside `<xform>` and `<finalxform>` opening tags so `roxmltree` can
+/// parse them while preserving exact 1-to-1 byte offsets into the original XML.
+fn sanitize_indexed_xform_attrs(xml: &str) -> std::borrow::Cow<'_, str> {
+    if !xml.contains('#') {
+        return std::borrow::Cow::Borrowed(xml);
+    }
+    let bytes = xml.as_bytes();
+    let len = bytes.len();
+    let mut out = bytes.to_vec();
+    let mut modified = false;
+    let mut i = 0;
+    while i < len {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        if xml[i..].starts_with("<!--") {
+            i = xml[i + 4..].find("-->").map_or(len, |p| i + 4 + p + 3);
+            continue;
+        }
+        if xml[i..].starts_with("<![CDATA[") {
+            i = xml[i + 9..].find("]]>").map_or(len, |p| i + 9 + p + 3);
+            continue;
+        }
+        if xml[i..].starts_with("<?") {
+            i = xml[i + 2..].find("?>").map_or(len, |p| i + 2 + p + 2);
+            continue;
+        }
+        if i + 1 < len && (bytes[i + 1] == b'/' || bytes[i + 1] == b'!') {
+            while i < len && bytes[i] != b'>' {
+                i += 1;
+            }
+            if i < len {
+                i += 1;
+            }
+            continue;
+        }
+        i += 1;
+        let name_start = i;
+        while i < len && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' && bytes[i] != b'/' {
+            i += 1;
+        }
+        let is_xform = matches!(&xml[name_start..i], "xform" | "finalxform");
+        while i < len {
+            while i < len && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= len {
+                break;
+            }
+            if bytes[i] == b'>' {
+                i += 1;
+                break;
+            }
+            if bytes[i] == b'/' {
+                i += 1;
+                if i < len && bytes[i] == b'>' {
+                    i += 1;
+                    break;
+                }
+                continue;
+            }
+            let attr_start = i;
+            while i < len
+                && !bytes[i].is_ascii_whitespace()
+                && bytes[i] != b'='
+                && bytes[i] != b'>'
+                && bytes[i] != b'/'
+            {
+                i += 1;
+            }
+            if is_xform {
+                let attr_name = &xml[attr_start..i];
+                if let Some(first_hash) = attr_name.find('#') {
+                    let base = &attr_name[..first_hash];
+                    let after = &attr_name[first_hash + 1..];
+                    if let Some(second_rel) = after.find('#') {
+                        let digits = &after[..second_rel];
+                        let tail = &after[second_rel + 1..];
+                        let valid_ident = |s: &str| {
+                            !s.is_empty()
+                                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                        };
+                        let valid_digits = !digits.is_empty()
+                            && digits.len() <= 4
+                            && digits.bytes().all(|b| b.is_ascii_digit());
+                        let valid_tail =
+                            tail.is_empty() || (tail.starts_with('_') && valid_ident(&tail[1..]));
+                        if valid_ident(base) && valid_digits && valid_tail {
+                            out[attr_start + first_hash] = b'-';
+                            out[attr_start + first_hash + 1 + second_rel] = b'-';
+                            modified = true;
+                        }
+                    }
+                }
+            }
+            while i < len && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < len && bytes[i] == b'=' {
+                i += 1;
+                while i < len && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if i < len && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                    let quote = bytes[i];
+                    i += 1;
+                    while i < len && bytes[i] != quote {
+                        i += 1;
+                    }
+                    if i < len {
+                        i += 1;
+                    }
+                }
+            }
+        }
+    }
+    if modified {
+        std::borrow::Cow::Owned(
+            String::from_utf8(out).expect("ASCII byte replacement preserves UTF-8"),
+        )
+    } else {
+        std::borrow::Cow::Borrowed(xml)
+    }
+}
+
 fn analyze(xml: &str) -> Result<Analysis, DocumentError> {
-    let document =
-        Document::parse(xml).map_err(|error| DocumentError::MalformedXml(error.to_string()))?;
+    let parsed_xml = sanitize_indexed_xform_attrs(xml);
+    let document = Document::parse(&parsed_xml)
+        .map_err(|error| DocumentError::MalformedXml(error.to_string()))?;
     let root = document
         .root()
         .first_element_child()
@@ -801,5 +930,20 @@ mod tests {
         assert!(parse_coefs("1 2 3 4 5 6 7").is_err());
         assert!(parse_coefs("1 2 3 4 5 NaN").is_err());
         assert!(parse_coefs("1 2 3 4 5 inf").is_err());
+    }
+
+    #[test]
+    fn indexed_xform_attributes_open_edit_and_undo_byte_preserving() {
+        let xml = r#"<flame name="idx" size="100 100"><xform weight="1" color="0" coefs="1 0 0 1 0.5 -0.25" nBlur="0.5" nBlur#1#="0.3" nBlur#1#_numEdges="5" /></flame>"#;
+        let mut doc = super::FlameDocument::open(xml).expect("open indexed flame");
+        assert_eq!(doc.transforms().len(), 1);
+        let id = doc.transforms()[0].id;
+        assert!(doc.translate(id, 0.25, 0.5).expect("translate indexed"));
+        assert!(doc
+            .source
+            .contains(r#"nBlur#1#="0.3" nBlur#1#_numEdges="5""#));
+        assert!(doc.source.contains(r#"coefs="1 0 0 1 0.75 0.25""#));
+        assert!(doc.undo());
+        assert_eq!(doc.source, xml);
     }
 }

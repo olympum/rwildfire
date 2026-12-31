@@ -19,7 +19,8 @@ pub(super) fn resolve(
     xml: &str,
     focus_validated: bool,
 ) -> Result<PixelSettings, Box<dyn std::error::Error>> {
-    let doc = roxmltree::Document::parse(xml)?;
+    let normalized = crate::indexed_xml::normalize_indexed_attrs(xml)?;
+    let doc = roxmltree::Document::parse(&normalized)?;
     let n = doc.root_element();
     for a in n.attributes() {
         if a.name().starts_with("sld_render_") {

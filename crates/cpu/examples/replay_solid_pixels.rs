@@ -21,6 +21,9 @@ mod fast_sqrt;
 #[path = "../src/filter.rs"]
 mod filter;
 #[allow(dead_code)]
+#[path = "../src/indexed_xml.rs"]
+mod indexed_xml;
+#[allow(dead_code)]
 #[path = "../src/marsaglia.rs"]
 mod marsaglia;
 #[path = "../src/pixel_xml.rs"]

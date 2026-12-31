@@ -301,7 +301,8 @@ pub(crate) fn prepare(xml: &str, contract: scene::StillContract) -> Result<Prepa
     )) {
         return Err("solid still verification requires Linux or Windows x86-64".into());
     }
-    let doc = roxmltree::Document::parse(xml)?;
+    let normalized = scene::normalize_indexed_attrs(xml)?;
+    let doc = roxmltree::Document::parse(&normalized)?;
     let root = doc.root_element();
     for attr in root.attributes() {
         if attr.name().starts_with("sld_render_") && doc.input_text()[attr.range()].contains('&') {
@@ -519,8 +520,9 @@ fn render_solid(
             raster_lights.push(None);
         }
     }
+    let normalized = scene::normalize_indexed_attrs(xml)?;
     let pixels = pixel_xml::resolve(xml, true)?;
-    let doc = roxmltree::Document::parse(xml)?;
+    let doc = roxmltree::Document::parse(&normalized)?;
     let root = doc.root_element();
     let bokeh = if config.dof > 1e-8 {
         if !matches!(

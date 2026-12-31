@@ -53,9 +53,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             == ["160", "120", "20", "741103597", "0.25", "0.5"]
         {
             if let Ok(xml) = std::str::from_utf8(&bytes) {
-                if roxmltree::Document::parse(xml).is_ok_and(|doc| {
-                    doc.root_element().attribute("sld_render_enabled") == Some("1")
-                }) {
+                if scene::is_solid_flame_xml(xml) {
                     let mut raster = Vec::new();
                     let pixels = match rwildfire_cpu::render_solid_oracle(xml, &mut raster) {
                         Ok(pixels) => pixels,
