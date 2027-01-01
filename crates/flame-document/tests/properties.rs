@@ -748,3 +748,311 @@ fn nested_children_inside_transforms_and_error_display_are_reported() {
     .contains("coefs"));
     assert!(!DocumentError::EditNotApplied.to_string().is_empty());
 }
+
+fn synthetic_palette_hex(uppercase: bool) -> String {
+    let mut out = String::new();
+    for i in 0..256u32 {
+        let r = i as u8;
+        let g = (255 - i) as u8;
+        let b = ((i * 37) % 256) as u8;
+        if uppercase {
+            out.push_str(&format!("{r:02X}{g:02X}{b:02X}"));
+        } else {
+            out.push_str(&format!("{r:02x}{g:02x}{b:02x}"));
+        }
+        if i % 8 == 7 && i < 255 {
+            out.push_str("\n    ");
+        }
+    }
+    out
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    #[test]
+    fn root_camera_tone_and_palette_rotation_splicing_are_lossless_and_invertible(
+        cx in -50.0_f64..=50.0,
+        cy in -50.0_f64..=50.0,
+        scale in 1.0_f64..=500.0,
+        rotate in -360.0_f64..=360.0,
+        pitch in -3.0_f64..=3.0,
+        yaw in -3.0_f64..=3.0,
+        persp in -2.0_f64..=2.0,
+        brightness in 0.0_f64..=50.0,
+        gamma in 0.1_f64..=20.0,
+        threshold in 0.0_f64..=2.0,
+        vibrancy in 0.0_f64..=5.0,
+        saturation in 0.0_f64..=5.0,
+        bgr in 0.0_f64..=1.0,
+        bgg in 0.0_f64..=1.0,
+        bgb in 0.0_f64..=1.0,
+        shift in -1024_i32..=1024,
+    ) {
+        let pal_hex = synthetic_palette_hex(true);
+        let prefix = "<?xml version=\"1.0\"?>\n<!-- keep comment -->\n";
+        let xform_and_pal = format!(
+            "\n  <xform weight=\"1\" color=\"0\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" />\n  <palette count=\"256\" format=\"RGB\">\n    <!-- keep inner comment -->\n    {pal_hex}\n  </palette>\n</flame>\n"
+        );
+        let xml = format!(
+            "{prefix}<flame name=\"cam\" size=\"100 100\" center=\"0   0\" scale=\"100\" background=\"0  0  0\" custom_keep=\"exact\">{xform_and_pal}"
+        );
+        let mut doc = FlameDocument::open(&xml).unwrap();
+        let orig_cam = doc.camera();
+        let orig_pal = doc.palette_rgb(None).unwrap();
+
+        // No-op set_camera must not dirty or mutate XML.
+        prop_assert!(!doc.set_camera(orig_cam).unwrap());
+        prop_assert_eq!(doc.xml(), xml.as_str());
+
+        let _ = doc.set_center([cx, cy]).unwrap();
+        let _ = doc.set_scale(scale).unwrap();
+        let _ = doc.set_rotate(rotate).unwrap();
+        let _ = doc.set_cam_pitch(pitch).unwrap();
+        let _ = doc.set_cam_yaw(yaw).unwrap();
+        let _ = doc.set_cam_perspective(persp).unwrap();
+        let _ = doc.set_brightness(brightness).unwrap();
+        let _ = doc.set_gamma(gamma).unwrap();
+        let _ = doc.set_gamma_threshold(threshold).unwrap();
+        let _ = doc.set_vibrancy(vibrancy).unwrap();
+        let _ = doc.set_saturation(saturation).unwrap();
+        let _ = doc.set_background([bgr, bgg, bgb]).unwrap();
+
+        // Non-root bytes and unknown attributes remain untouched!
+        prop_assert!(doc.xml().starts_with(prefix));
+        prop_assert!(doc.xml().contains("custom_keep=\"exact\""));
+        prop_assert!(doc.xml().ends_with(&xform_and_pal));
+
+        let c2 = doc.camera();
+        prop_assert_eq!(c2.center, [cx, cy]);
+        prop_assert_eq!(c2.scale, scale);
+        prop_assert_eq!(c2.rotate, rotate);
+        prop_assert_eq!(c2.cam_pitch, pitch);
+        prop_assert_eq!(c2.cam_yaw, yaw);
+        prop_assert_eq!(c2.cam_perspective, persp);
+
+        let t2 = doc.tone();
+        prop_assert_eq!(t2.brightness, brightness);
+        prop_assert_eq!(t2.gamma, gamma);
+        prop_assert_eq!(t2.gamma_threshold, threshold);
+        prop_assert_eq!(t2.vibrancy, vibrancy);
+        prop_assert_eq!(t2.saturation, saturation);
+        prop_assert_eq!(t2.background, [bgr, bgg, bgb]);
+
+        // Palette rotation is invertible and preserves all comments, indentation & casing.
+        let before_rot = doc.xml().to_owned();
+        let changed = doc.rotate_palette(None, shift).unwrap();
+        let norm_shift = shift.rem_euclid(256) as usize;
+        prop_assert_eq!(changed, norm_shift != 0);
+        let shifted_pal = doc.palette_rgb(None).unwrap();
+        for i in 0..256 {
+            prop_assert_eq!(shifted_pal[i], orig_pal[(i + 256 - norm_shift) % 256]);
+        }
+        prop_assert!(doc.xml().contains("<!-- keep inner comment -->"));
+        let _ = doc.rotate_palette(None, -shift).unwrap();
+        prop_assert_eq!(doc.xml(), before_rot.as_str());
+
+        // Full undo restores original XML byte-for-byte.
+        while doc.undo() {}
+        prop_assert_eq!(doc.xml(), xml.as_str());
+    }
+}
+
+#[test]
+fn solid_lighting_layered_palette_and_fail_closed_root_guards() {
+    use rwildfire_flame_document::SolidShadowType;
+
+    // 1. Ordinary flame rejects solid lighting edits fail-closed.
+    let pal_lo = synthetic_palette_hex(false);
+    let ord_xml = format!(
+        "<flame size=\"100 100\" center=\"0   0\" scale=\"100\"><xform weight=\"1\" color=\"0\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /><palette count=\"256\" format=\"RGB\">{pal_lo}</palette></flame>"
+    );
+    let mut ord = FlameDocument::open(&ord_xml).unwrap();
+    assert!(ord.solid_lighting().is_none());
+    assert_eq!(
+        ord.set_solid_shadow_type(SolidShadowType::Fast),
+        Err(DocumentError::NotSolidDocument)
+    );
+    assert_eq!(
+        ord.set_solid_ao_enabled(false),
+        Err(DocumentError::NotSolidDocument)
+    );
+    // Token-preserving center splice keeps internal triple space when only x changes.
+    assert!(ord.set_center([1.25, 0.0]).unwrap());
+    assert!(ord.xml().contains("center=\"1.25   0\""));
+    // Fail-closed domain bounds.
+    assert!(ord.set_scale(0.0).is_err());
+    assert!(ord.set_scale(-5.0).is_err());
+    assert!(ord.set_scale(f64::NAN).is_err());
+    assert!(ord.zoom_camera(0.0).is_err());
+    assert!(ord.set_brightness(-0.1).is_err());
+    assert!(ord.set_gamma(-0.1).is_err());
+    assert!(ord.set_gamma_threshold(-0.1).is_err());
+    assert!(ord.set_vibrancy(-0.1).is_err());
+    assert!(ord.set_saturation(-0.1).is_err());
+    assert!(ord.set_background([1.1, 0.0, 0.0]).is_err());
+    assert!(ord.set_background([-0.1, 0.0, 0.0]).is_err());
+    assert!(ord.set_cam_pitch(f64::INFINITY).is_err());
+    assert!(ord.rotate_palette(Some(0), 1).is_err());
+
+    // 2. Solid flame with omitted sld_render_ligtht_count materializes 2 default lights cleanly.
+    let solid_default_xml = format!(
+        "<flame size=\"100 100\" center=\"0 0\" scale=\"100\" sld_render_enabled=\"1\" sld_render_ao_enabled='1'><xform weight=\"1\" color=\"0\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /><palette count=\"256\" format=\"RGB\">{pal_lo}</palette></flame>"
+    );
+    let mut sld = FlameDocument::open(&solid_default_xml).unwrap();
+    let cfg = sld.solid_lighting().unwrap();
+    assert_eq!(cfg.shadow_type, SolidShadowType::Off);
+    assert!(cfg.ao_enabled);
+    assert_eq!(cfg.explicit_light_count, None);
+    assert_eq!(cfg.lights.len(), 2);
+    assert_eq!(cfg.lights[0].altitude, 55.0);
+    // No-op edits on defaults do not mutate XML.
+    assert!(!sld.set_solid_shadow_type(SolidShadowType::Off).unwrap());
+    assert!(!sld.set_solid_light_altitude(0, 55.0).unwrap());
+    assert_eq!(sld.xml(), solid_default_xml);
+    // Editing light 0 materializes sld_render_ligtht_count="2" atomically (no orphan light).
+    assert!(sld.set_solid_light_altitude(0, 42.5).unwrap());
+    assert!(sld.xml().contains("sld_render_ligtht_count=\"2\""));
+    assert!(sld.xml().contains("sld_render_light_altitude0=\"42.5\""));
+    assert!(sld.xml().contains("sld_render_light_altitude1=\"64\""));
+    assert_eq!(
+        sld.set_solid_light_altitude(2, 10.0),
+        Err(DocumentError::InvalidLightIndex { index: 2, count: 2 })
+    );
+    // Switching single-quoted sld_render_ao_enabled='1' to false writes canonical double quotes.
+    assert!(sld.set_solid_ao_enabled(false).unwrap());
+    assert!(sld.xml().contains("sld_render_ao_enabled=\"0\""));
+    assert!(sld.set_solid_shadow_type(SolidShadowType::Smooth).unwrap());
+    assert!(sld.set_solid_shadow_smooth_radius(2.5).unwrap());
+    assert!(sld.set_solid_ao_intensity(0.85).unwrap());
+    assert!(sld.set_solid_light_azimuth(1, 30.0).unwrap());
+    assert!(sld.set_solid_light_intensity(1, 0.9).unwrap());
+    assert!(sld.set_solid_light_cast_shadows(1, true).unwrap());
+    assert!(sld.set_solid_ao_intensity(-0.1).is_err());
+    assert!(sld.set_solid_shadow_smooth_radius(-1.0).is_err());
+    assert!(sld.set_solid_light_intensity(0, -0.5).is_err());
+    let cfg2 = sld.solid_lighting().unwrap();
+    assert_eq!(cfg2.shadow_type, SolidShadowType::Smooth);
+    assert!(!cfg2.ao_enabled);
+    assert_eq!(cfg2.ao_intensity, 0.85);
+    assert_eq!(cfg2.shadow_smooth_radius, 2.5);
+    assert_eq!(cfg2.lights[0].altitude, 42.5);
+    assert_eq!(cfg2.lights[1].azimuth, 30.0);
+    assert_eq!(cfg2.lights[1].intensity, 0.9);
+    assert!(cfg2.lights[1].cast_shadows);
+    while sld.undo() {}
+    assert_eq!(sld.xml(), solid_default_xml);
+
+    // 3. Malformed solid with orphan light attribute fails closed (returns None / Err).
+    let orphan_xml = "<flame size=\"100 100\" center=\"0 0\" scale=\"100\" sld_render_enabled=\"1\" sld_render_light_altitude0=\"20\"><xform weight=\"1\" color=\"0\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /></flame>";
+    let mut orphan = FlameDocument::open(orphan_xml).unwrap();
+    assert!(orphan.solid_lighting().is_none());
+    assert!(orphan.set_solid_light_altitude(0, 30.0).is_err());
+
+    // 4. Layered palette rotation only modifies the addressed layer's palette.
+    let layered_xml = format!(
+        "<jwf-flame size=\"100 100\" center=\"0 0\" scale=\"100\"><layer weight=\"1\" density=\"1\"><xform weight=\"1\" color=\"0\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /><palette count=\"256\" format=\"RGB\">{pal_lo}</palette></layer><layer weight=\"1\" density=\"1\"><xform weight=\"1\" color=\"0\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /><palette count=\"256\" format=\"RGB\">{pal_lo}</palette></layer></jwf-flame>"
+    );
+    let mut layered = FlameDocument::open(&layered_xml).unwrap();
+    let p0_before = layered.palette_rgb(Some(0)).unwrap();
+    let p1_before = layered.palette_rgb(Some(1)).unwrap();
+    assert!(layered.rotate_palette(None, 3).is_err());
+    assert!(layered.rotate_palette(Some(1), 5).unwrap());
+    assert_eq!(layered.palette_rgb(Some(0)).unwrap(), p0_before);
+    assert_eq!(layered.palette_rgb(Some(1)).unwrap()[5], p1_before[0]);
+    assert!(layered.rotate_palette(Some(1), -5).unwrap());
+    assert_eq!(layered.xml(), layered_xml);
+
+    // 5. Palette containing XML entity is displayable via palette_rgb, but rotate_palette fails closed.
+    let ent_pal = pal_lo.replacen('0', "&#48;", 1);
+    let ent_xml = format!(
+        "<flame size=\"100 100\" center=\"0 0\" scale=\"100\"><xform weight=\"1\" color=\"0\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /><palette count=\"256\" format=\"RGB\">{ent_pal}</palette></flame>"
+    );
+    let mut ent = FlameDocument::open(&ent_xml).unwrap();
+    assert!(ent.palette_rgb(None).is_some());
+    assert!(ent.palette_rotatable(None).is_err());
+    assert!(ent.rotate_palette(None, 1).is_err());
+
+    // 6. CRLF mixed-case palette is both readable AND losslessly rotatable while preserving CRLF.
+    let pal_crlf = synthetic_palette_hex(false).replace('\n', "\r\n");
+    let crlf_xml = format!(
+        "<flame size=\"100 100\" center=\"0 0\" scale=\"100\"><xform weight=\"1\" color=\"0\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /><palette count=\"256\" format=\"RGB\">\r\n{pal_crlf}\r\n</palette></flame>"
+    );
+    let mut crlf_doc = FlameDocument::open(&crlf_xml).unwrap();
+    let crlf_orig = crlf_doc.palette_rgb(None).unwrap();
+    assert!(crlf_doc.palette_rotatable(None).is_ok());
+    assert!(crlf_doc.rotate_palette(None, 7).unwrap());
+    assert!(crlf_doc.xml().contains("\r\n"));
+    assert_eq!(crlf_doc.palette_rgb(None).unwrap()[7], crlf_orig[0]);
+    assert!(crlf_doc.rotate_palette(None, -7).unwrap());
+    assert_eq!(crlf_doc.xml(), crlf_xml);
+
+    // 7. Namespaced root attributes are never overwritten or stripped.
+    let ns_xml = "<flame xmlns:meta=\"urn:metadata\" meta:scale=\"7\" scale=\"50\" center=\"0 0\" size=\"100 100\"><xform weight=\"1\" color=\"0\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /></flame>";
+    let mut ns_doc = FlameDocument::open(ns_xml).unwrap();
+    assert!(ns_doc.set_scale(60.0).unwrap());
+    assert!(ns_doc.xml().contains("meta:scale=\"7\""));
+    assert!(ns_doc.xml().contains(" scale=\"60\""));
+
+    // 8. Vector splicing preserves entity-encoded & whitespace-separated untouched tokens.
+    let vec_xml = "<flame size=\"100 100\" center='0   &#x31;.00' scale=\"100\"><xform weight=\"1\" color=\"0\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /></flame>";
+    let mut vec_doc = FlameDocument::open(vec_xml).unwrap();
+    assert!(vec_doc.set_center([2.5, 1.0]).unwrap());
+    assert!(vec_doc.xml().contains("center='2.5   &#x31;.00'"));
+
+    // 9. Self-closing root tag splices cleanly.
+    let self_close = "<flame size=\"100 100\" scale=\"50\" />";
+    let mut sc_doc = FlameDocument::open(self_close).unwrap();
+    assert!(sc_doc.set_scale(75.0).unwrap());
+    assert!(sc_doc.set_rotate(12.5).unwrap());
+    assert!(sc_doc.xml().contains("scale=\"75\""));
+    assert!(sc_doc.xml().contains("rotate=\"12.5\""));
+    assert!(sc_doc.xml().ends_with("/>"));
+
+    // 10. Perspective aliases: edit existing cam_persp without creating duplicate cam_perspective,
+    //     and prefer cam_perspective when both exist; no-op on default 0 when absent.
+    let persp_old = "<flame size=\"100 100\" scale=\"50\" cam_persp=\"0.2\"><xform weight=\"1\" color=\"0\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /></flame>";
+    let mut p_old = FlameDocument::open(persp_old).unwrap();
+    assert!(!p_old.set_cam_perspective(0.2).unwrap());
+    assert!(p_old.set_cam_perspective(0.4).unwrap());
+    assert!(p_old.xml().contains("cam_persp=\"0.4\""));
+    assert!(!p_old.xml().contains("cam_perspective="));
+    let persp_both = "<flame size=\"100 100\" scale=\"50\" cam_persp=\"0.1\" cam_perspective=\"0.3\"><xform weight=\"1\" color=\"0\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /></flame>";
+    let mut p_both = FlameDocument::open(persp_both).unwrap();
+    assert_eq!(p_both.camera().cam_perspective, 0.3);
+    assert!(p_both.set_cam_perspective(0.5).unwrap());
+    assert!(p_both.xml().contains("cam_persp=\"0.1\""));
+    assert!(p_both.xml().contains("cam_perspective=\"0.5\""));
+
+    // 11. Composed scale * cam_zoom overflow rejected; gamma=0 allowed ordinary, rejected solid.
+    let zoom_xml = "<flame size=\"100 100\" scale=\"8e307\" cam_zoom=\"2\"><xform weight=\"1\" color=\"0\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /></flame>";
+    let mut z_doc = FlameDocument::open(zoom_xml).unwrap();
+    assert!(z_doc.zoom_camera(1.25).is_err());
+    assert!(ord.set_gamma(0.0).unwrap());
+    assert!(sld.set_gamma(0.0).is_err());
+
+    // 12. Shadow guards: OFF with shadowmap_size=0 rejects FAST; negative smooth radius rejects SMOOTH
+    //     until repaired via set_solid_shadow_smooth_radius.
+    let sm_zero = "<flame size=\"100 100\" scale=\"50\" sld_render_enabled=\"1\" sld_render_shadow_type=\"OFF\" sld_render_shadowmap_size=\"0\" sld_render_shadow_smooth_radius=\"-2\"><xform weight=\"1\" color=\"0\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /></flame>";
+    let mut sm_doc = FlameDocument::open(sm_zero).unwrap();
+    assert!(sm_doc.set_solid_shadow_type(SolidShadowType::Fast).is_err());
+    assert!(sm_doc
+        .set_solid_shadow_type(SolidShadowType::Smooth)
+        .is_err());
+    let neg_rad = "<flame size=\"100 100\" scale=\"50\" sld_render_enabled=\"1\" sld_render_shadow_type=\"FAST\" sld_render_shadow_smooth_radius=\"-2\"><xform weight=\"1\" color=\"0\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /></flame>";
+    let mut nr_doc = FlameDocument::open(neg_rad).unwrap();
+    assert!(nr_doc
+        .set_solid_shadow_type(SolidShadowType::Smooth)
+        .is_err());
+    assert!(nr_doc.set_solid_shadow_smooth_radius(1.5).unwrap());
+    assert!(nr_doc
+        .set_solid_shadow_type(SolidShadowType::Smooth)
+        .unwrap());
+
+    // 13. Single-color background mode switch.
+    let grad_xml = "<flame size=\"100 100\" scale=\"50\" background_type=\"GRADIENT_2X2_C\"><xform weight=\"1\" color=\"0\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /></flame>";
+    let mut g_doc = FlameDocument::open(grad_xml).unwrap();
+    assert!(g_doc.set_single_color_background_mode().unwrap());
+    assert!(g_doc.xml().contains("background_type=\"SINGLE_COLOR\""));
+    assert!(!g_doc.set_single_color_background_mode().unwrap());
+}

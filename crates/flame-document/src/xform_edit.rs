@@ -542,7 +542,7 @@ fn collect_chaos_splices(
 }
 
 /// Applies non-overlapping `(range, replacement)` splices from highest start offset down.
-fn apply_splices(
+pub(crate) fn apply_splices(
     source: &str,
     mut splices: Vec<(Range<usize>, String)>,
 ) -> Result<String, DocumentError> {
