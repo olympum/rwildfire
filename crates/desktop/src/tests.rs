@@ -747,4 +747,105 @@ mod proptest_specs {
             assert_eq!(solid_optix_draft.size, [96, 72]);
         }
     }
+
+    #[test]
+    fn variation_catalog_is_sorted_unique_valid_and_every_recipe_validates_in_cpu_renderer() {
+        use crate::catalog::{filter_variations, SUPPORTED_VARIATIONS};
+        use crate::document::AttrDrag;
+
+        assert!(SUPPORTED_VARIATIONS.len() >= 190);
+        for pair in SUPPORTED_VARIATIONS.windows(2) {
+            assert!(
+                pair[0].name < pair[1].name,
+                "SUPPORTED_VARIATIONS not strictly sorted: {} >= {}",
+                pair[0].name,
+                pair[1].name
+            );
+        }
+        // Prefix matches rank ahead of inner substring matches, case-insensitively.
+        let wave_hits = filter_variations("WAVES2", false);
+        assert!(wave_hits.first().is_some_and(|s| s.name == "waves2"));
+        assert!(wave_hits.iter().any(|s| s.name == "waves22"));
+        let blur_hits = filter_variations("blur", false);
+        let first_inner = blur_hits.iter().position(|s| !s.name.starts_with("blur"));
+        let last_prefix = blur_hits.iter().rposition(|s| s.name.starts_with("blur"));
+        if let (Some(fi), Some(lp)) = (first_inner, last_prefix) {
+            assert!(lp < fi, "prefix matches must precede inner matches");
+        }
+
+        // Every available catalog recipe MUST insert cleanly and pass CPU renderer validation
+        // on both ordinary and (when x86_64) solid flames!
+        let id0 = TransformId::ordinary(0);
+        let path = Path::new("catalog.flame");
+        let mut ord_failures = Vec::new();
+        for spec in filter_variations("", false) {
+            let mut doc = FlameDocument::open(ORDINARY).unwrap();
+            if let Err(e) =
+                doc.add_xform_variation(id0, spec.name, spec.default_amount, spec.extra_params)
+            {
+                ord_failures.push(format!("{}: doc err {e}", spec.name));
+                continue;
+            }
+            let snap = Snapshot::new(&doc, path).with_threads(1);
+            if let Err(e) = preview::validate_snapshot(&snap) {
+                ord_failures.push(format!("{}: {e}", spec.name));
+            }
+        }
+        let mut solid_failures = Vec::new();
+        #[cfg(all(
+            any(target_os = "linux", target_os = "windows"),
+            target_arch = "x86_64"
+        ))]
+        for spec in filter_variations("", true) {
+            let mut doc = FlameDocument::open(SOLID).unwrap();
+            if let Err(e) =
+                doc.add_xform_variation(id0, spec.name, spec.default_amount, spec.extra_params)
+            {
+                solid_failures.push(format!("{}: doc err {e}", spec.name));
+                continue;
+            }
+            let snap = Snapshot::new(&doc, path).with_threads(1);
+            if let Err(e) = preview::validate_snapshot(&snap) {
+                solid_failures.push(format!("{}: {e}", spec.name));
+            }
+        }
+        assert!(
+            ord_failures.is_empty() && solid_failures.is_empty(),
+            "ORDINARY FAILURES ({}):\n{}\n\nSOLID FAILURES ({}):\n{}",
+            ord_failures.len(),
+            ord_failures.join("\n"),
+            solid_failures.len(),
+            solid_failures.join("\n")
+        );
+
+        // AttrDrag previews without mutating authoritative doc and commits in one undo step.
+        let mut doc = FlameDocument::open(ORDINARY).unwrap();
+        let drag = AttrDrag {
+            id: id0,
+            attr: "swirl".to_owned(),
+            value: 0.75,
+        };
+        let draft = drag.preview(&doc).unwrap();
+        assert!(draft.xml().contains("swirl=\"0.75\""));
+        assert_eq!(doc.xml(), ORDINARY);
+        assert!(drag.apply(&mut doc).unwrap());
+        assert_eq!(doc.revision(), 1);
+        assert!(doc.xml().contains("swirl=\"0.75\""));
+
+        // Edited flame with added transform + variation still renders cleanly in CPU preview.
+        let added = doc.add_transform(None).unwrap();
+        assert!(doc.set_weight(added, 0.8).unwrap());
+        let frame = preview::render(
+            Snapshot::new(&doc, Path::new("edited.flame"))
+                .with_threads(4)
+                .with_stage(preview::PreviewStage::Draft),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(frame.size, [160, 120]);
+        assert!(frame.rgb.iter().any(|&v| v > 16));
+
+        while doc.undo() {}
+        assert_eq!(doc.xml(), ORDINARY);
+    }
 }
