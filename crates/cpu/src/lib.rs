@@ -3,10 +3,8 @@ mod antialias;
 pub mod backdrop;
 mod camera_matrix;
 pub use backdrop::BackdropImage;
-mod cellular_noise;
 mod channel_mixer;
 mod crackle;
-mod cubic_noise;
 mod direct_perlin;
 mod dragon_tanh;
 mod fast_atan;
@@ -21,12 +19,10 @@ mod indexed_xml;
 mod java_log;
 mod marsaglia;
 mod obj_mesh;
-mod perlin_noise;
 mod render;
 mod saturation;
 pub mod scene;
-mod simplex_noise;
-mod value_noise;
+mod weighting_field;
 pub use render::{
     render, render_quality_500_with_raster, render_with_raster, Antialias, Bin, RenderRequest,
     ResolvedStill, Sample, Sampler, StillSettings, PREVIEW_SEED,

@@ -462,54 +462,11 @@ pub struct Transform {
     pub(crate) affine_yz_zx: [[f64; 6]; 2],
     pub(crate) post: [[f64; 6]; 3],
     pub variations: Vec<Variation>,
-    pub(crate) affine_weight: Option<AffineWeight>,
-    pub(crate) simplex_amount: Option<SimplexAmount>,
-    pub(crate) cellular_color: Option<CellularColor>,
-    pub(crate) cubic_color: Option<CubicColor>,
+    pub(crate) weighting_field: Option<crate::weighting_field::WeightingField>,
     pub(crate) attractor: Option<crate::strange_attractor::Attractor>,
     pub(crate) plot_formulas: Vec<crate::formula::CompiledFormula>,
     pub(crate) color_mods: [[f64; 2]; 4],
     pub(crate) subflames: Vec<SubFlamePlan>,
-}
-pub(crate) struct AffineWeight {
-    pub(crate) sample: fn([f64; 3], i32, f64) -> f64,
-    pub(crate) seed: i32,
-    pub(crate) frequency: f64,
-    pub(crate) amount: f64,
-    pub(crate) color: f64,
-    pub(crate) jitter: f64,
-    pub(crate) eclipse_shift: f64,
-}
-
-impl AffineWeight {
-    pub(crate) fn at(&self, point: [f64; 3]) -> f64 {
-        (self.sample)(point, self.seed, self.frequency)
-    }
-}
-
-pub(crate) struct CellularColor {
-    pub(crate) scale: f64,
-    pub(crate) seed: i32,
-    pub(crate) frequency: f64,
-    pub(crate) manhattan: bool,
-}
-
-pub(crate) struct CubicColor {
-    pub(crate) scale: f64,
-    pub(crate) seed: i32,
-    pub(crate) frequency: f64,
-    pub(crate) gain: f64,
-    pub(crate) lacunarity: f64,
-    pub(crate) octaves: i32,
-}
-
-pub(crate) struct SimplexAmount {
-    pub intensity: f64,
-    pub seed: i32,
-    pub frequency: f64,
-    pub gain: f64,
-    pub lacunarity: f64,
-    pub octaves: i32,
 }
 
 pub struct Variation {

@@ -658,8 +658,8 @@ def check_ordinary_generalization(probe_pool, work, capture_bin):
          b"unsupported subflame_wf_color_mode"),
         ("waves2-pre", lifted_a.replace('waves2_fx_priority="1"', 'waves2_fx_priority="-1"', 1),
          b"unsupported waves2 priority override"),
-        ("extrude-wfield", base_tr.replace('linear3D="0.75"', 'wfield_type="VALUE_NOISE" extrude="0.4" linear3D="0.75"', 1),
-         b"extrude does not support weighting fields"),
+        ("extrude-wfield", base_tr.replace('linear3D="0.75"', 'wfield_type="IMAGE_MAP" extrude="0.4" linear3D="0.75"', 1),
+         b"unsupported weighting field type: IMAGE_MAP"),
         ("extrude-single-quote", base_tr.replace('linear3D="0.75"', "linear3D=\"0.75\" extrude='0.4'", 1),
          b"extrude requires canonical double-quoted attributes"),
         ("mod-nan", base_wl.replace('mod_gamma="0.0"', 'mod_gamma="NaN"', 1),
@@ -962,8 +962,8 @@ def check_ordinary_dof_and_vars(probe_pool, work, capture_bin):
          b"wedge requires canonical double-quoted attributes"),
         ("wedge-prio", base_tr.replace('linear3D="0.75"', 'linear3D="0.5" wedge="0.5" wedge_fx_priority="1"', 1),
          b"unsupported wedge priority override"),
-        ("epispiral-wfield", base_tr.replace('linear3D="0.75"', 'wfield_type="VALUE_NOISE" epispiral="0.5"', 1),
-         b"epispiral does not support weighting fields"),
+        ("epispiral-wfield", base_tr.replace('linear3D="0.75"', 'wfield_type="IMAGE_MAP" epispiral="0.5"', 1),
+         b"unsupported weighting field type: IMAGE_MAP"),
     ):
         src = work / f"ord-dof-bad-{tag}.flame"
         src.write_text(bad_xml, encoding="utf-8")
@@ -1127,8 +1127,8 @@ def check_pr3_legacy_smartcrop_ztrio(probe_pool, work, capture_bin):
          b"zcone requires canonical double-quoted attributes"),
         ("zcone-bad-prio", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" zcone="0.5" zcone_fx_priority="1"', 1),
          b"unsupported zcone priority override"),
-        ("zscale-wfield", base_tr.replace('linear3D="0.75"', 'wfield_type="VALUE_NOISE" zscale="0.5"', 1),
-         b"zscale does not support weighting fields"),
+        ("zscale-wfield", base_tr.replace('linear3D="0.75"', 'wfield_type="IMAGE_MAP" zscale="0.5"', 1),
+         b"unsupported weighting field type: IMAGE_MAP"),
         ("prez-single-quote", base_tr.replace('linear3D="0.75"', "pre_ztranslate='0.5' linear3D=\"0.75\"", 1),
          b"pre_ztranslate requires canonical double-quoted attributes"),
     ):
@@ -1262,8 +1262,8 @@ def check_pr4_compact_vars(probe_pool, work, capture_bin):
          b"sphericalN requires canonical double-quoted attributes"),
         ("whorl-bad-prio", base_tr.replace('linear3D="0.75"', 'whorl="0.5" whorl_fx_priority="1"', 1),
          b"unsupported whorl priority override"),
-        ("shredlin-wfield", base_tr.replace('linear3D="0.75"', 'wfield_type="VALUE_NOISE" shredlin="0.5"', 1),
-         b"shredlin does not support weighting fields"),
+        ("shredlin-wfield", base_tr.replace('linear3D="0.75"', 'wfield_type="IMAGE_MAP" shredlin="0.5"', 1),
+         b"unsupported weighting field type: IMAGE_MAP"),
         ("emotion-sibling-single-quote", base_tr.replace('linear3D="0.75"', "linear3D='0.75' eMotion=\"0.5\"", 1),
          b"eMotion requires canonical double-quoted attributes"),
         ("rays-bad-prio", base_tr.replace('linear3D="0.75"', 'rays="0.5" rays_fx_priority="-1"', 1),
@@ -1395,10 +1395,10 @@ def check_pr5_post_pre_julia_complex(probe_pool, work, capture_bin):
          b"post_curl parameters require a post_curl variation"),
         ("post-curl-indexed-orphan", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" post_curl#1#_c1="0.2"', 1),
          b"indexed attribute post_curl#1#_c1 requires matching post_curl#1# variation"),
-        ("post-log-tile2-wfield", base_tr.replace('linear3D="0.75"', 'wfield_type="VALUE_NOISE" linear3D="0.75" post_log_tile2="1"', 1),
-         b"post_log_tile2 does not support weighting fields"),
-        ("post-log-tile2-indexed-wfield", base_tr.replace('linear3D="0.75"', 'wfield_type="VALUE_NOISE" linear3D="0.75" post_log_tile2#1#="1"', 1),
-         b"post_log_tile2 does not support weighting fields"),
+        ("post-log-tile2-wfield", base_tr.replace('linear3D="0.75"', 'wfield_type="IMAGE_MAP" linear3D="0.75" post_log_tile2="1"', 1),
+         b"unsupported weighting field type: IMAGE_MAP"),
+        ("post-log-tile2-indexed-wfield", base_tr.replace('linear3D="0.75"', 'wfield_type="IMAGE_MAP" linear3D="0.75" post_log_tile2#1#="1"', 1),
+         b"unsupported weighting field type: IMAGE_MAP"),
         ("cpow-single-quote", base_tr.replace('linear3D="0.75"', "cpow='0.5' linear3D=\"0.75\"", 1),
          b"cpow requires canonical double-quoted attributes"),
         ("flux-bad-prio", base_tr.replace('linear3D="0.75"', 'flux="0.5" flux_fx_priority="1"', 1),
@@ -1569,8 +1569,8 @@ def check_pr2_quick_wins(probe_pool, work, capture_bin):
          b"channel mixer curve subdivision exceeds limit"),
         ("auger-bad-prio", base_tr.replace('linear3D="0.75"', 'auger="0.5" auger_fx_priority="2"', 1),
          b"unsupported auger priority override"),
-        ("auger-weighted", base_tr.replace('linear3D="0.75"', 'wfield_type="VALUE_NOISE" auger="0.5"', 1),
-         b"auger does not support weighting fields"),
+        ("auger-weighted", base_tr.replace('linear3D="0.75"', 'wfield_type="IMAGE_MAP" auger="0.5"', 1),
+         b"unsupported weighting field type: IMAGE_MAP"),
         ("jwf-solid-tab", jwf_solid_xml.replace('<jwf-flame ', '<jwf-flame\t', 1),
          b"layered solid flames require canonical double-quoted attributes"),
         ("jwf-solid-single-quote-layer", jwf_solid_xml.replace('weight="0.65"', "weight='0.65'", 1),
@@ -1699,8 +1699,8 @@ def check_pr3_cluster_a(probe_pool, work, capture_bin):
          b"unsupported polar#1# priority override"),
         ("post-zt-bad-prio", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" post_ztranslate_wf="0.5" post_ztranslate_wf_fx_priority="0"', 1),
          b"unsupported post_ztranslate_wf priority override"),
-        ("acosech-weighted", base_tr.replace('linear3D="0.75"', 'wfield_type="VALUE_NOISE" acosech="0.5"', 1),
-         b"acosech does not support weighting fields"),
+        ("acosech-weighted", base_tr.replace('linear3D="0.75"', 'wfield_type="IMAGE_MAP" acosech="0.5"', 1),
+         b"unsupported weighting field type: IMAGE_MAP"),
         ("arch-single-quote", base_tr.replace('linear3D="0.75"', "arch='0.5' linear3D=\"0.75\"", 1),
          b"arch requires canonical double-quoted attributes"),
     ):
@@ -1833,8 +1833,8 @@ def check_pr4_cluster_b(probe_pool, work, capture_bin):
          b"truchet parameters require a truchet variation"),
         ("postrotx-bad-prio", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" post_rotate_x="0.5" post_rotate_x_fx_priority="0"', 1),
          b"unsupported post_rotate_x priority override"),
-        ("julia-weighted", base_tr.replace('linear3D="0.75"', 'wfield_type="VALUE_NOISE" julia="0.5"', 1),
-         b"julia does not support weighting fields"),
+        ("julia-weighted", base_tr.replace('linear3D="0.75"', 'wfield_type="IMAGE_MAP" julia="0.5"', 1),
+         b"unsupported weighting field type: IMAGE_MAP"),
     ):
         src = work / f"pr4b-bad-{tag}.flame"
         src.write_text(bad_xml, encoding="utf-8")
@@ -1952,8 +1952,8 @@ def check_o4_pr1_falloff_family(probe_pool, work, capture_bin):
          b"falloff3 parameters require a falloff3 variation"),
         ("pf3-single-quote", base_tr.replace('linear3D="0.75"', "linear3D=\"0.75\" post_falloff3='0.5'", 1),
          b"post_falloff3 requires canonical double-quoted attributes"),
-        ("f3-weighted", base_tr.replace('linear3D="0.75"', 'wfield_type="VALUE_NOISE" falloff3="0.5"', 1),
-         b"falloff3 does not support weighting fields"),
+        ("f3-weighted", base_tr.replace('linear3D="0.75"', 'wfield_type="IMAGE_MAP" falloff3="0.5"', 1),
+         b"unsupported weighting field type: IMAGE_MAP"),
         ("spaced-attr-smush", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" smush rod="1.0"', 1),
          b"expected '='"),
     ):
@@ -2107,6 +2107,165 @@ def check_o4_pr2_procedural_3d_cluster(probe_pool, work, capture_bin):
         "ord_a_rgb_sha256": oracle.sha256_file(ord_a_pref.with_suffix(".rgb")),
         "ord_b_rgb_sha256": oracle.sha256_file(ord_b_pref.with_suffix(".rgb")),
         "solid_3d_rgb_sha256": oracle.sha256_file(solid_3d_pref.with_suffix(".rgb")),
+    }
+
+
+def check_o4_pr3_weighting_fields(probe_pool, work, capture_bin):
+    """O4 PR3: unified procedural wfield_* weighting fields across ordinary, solid, finalxform, and staged variations."""
+    args = [str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--corpus"]
+    solid_args = [str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--solid"]
+    base_tr = (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8")
+    base_solid = (oracle.ROOT / "fixtures/solid-waves22.flame").read_text(encoding="utf-8")
+
+    def run_ord(tag, xml):
+        src = work / f"o4p3-{tag}.flame"
+        src.write_text(xml, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"o4p3-{tag}-{rep}"
+            probe_pool.run([str(src), str(pref), *args], slot=rep)
+            j_caps.append(tuple(pref.with_suffix(ext).read_bytes() for ext in (".raster", ".rgb")))
+        if j_caps[0] != j_caps[1]:
+            raise oracle.OracleError(f"o4p3-{tag}: Java repeat differed")
+        rust = work / f"o4p3-{tag}-rust"
+        _run_cmd([str(capture_bin), str(src), str(rust), *args], cwd=oracle.ROOT, check=True, timeout=180)
+        cand = tuple(rust.with_suffix(ext).read_bytes() for ext in (".raster", ".rgb"))
+        if cand != j_caps[0]:
+            raise oracle.OracleError(f"o4p3-{tag}: Rust differed from Java")
+        return j_caps[0], rust
+
+    def run_solid(tag, xml):
+        src = work / f"o4p3-solid-{tag}.flame"
+        src.write_text(xml, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"o4p3-solid-{tag}-{rep}"
+            probe_pool.run([str(src), str(pref), *solid_args], slot=rep)
+            j_caps.append(tuple(pref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")))
+        if j_caps[0] != j_caps[1]:
+            raise oracle.OracleError(f"o4p3-solid-{tag}: Java repeat differed")
+        rust = work / f"o4p3-solid-{tag}-rust"
+        _run_cmd([str(capture_bin), str(src), str(rust), *args], cwd=oracle.ROOT, check=True, timeout=180)
+        cand = tuple(rust.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb"))
+        if cand != j_caps[0]:
+            raise oracle.OracleError(f"o4p3-solid-{tag}: Rust differed from Java")
+        return j_caps[0], rust
+
+    tr_base, _ = run_ord("base", base_tr)
+
+    # 1. Ordinary pack A: CELLULAR_NOISE (NATURAL + CELL_VALUE, POSITION, amount+color+jitter),
+    #    SIMPLEX_NOISE (xform 2), WHITE_NOISE (xform 3), plus finalxform PERLIN_FRACTAL_NOISE (BILLOW).
+    ord_a_xml = base_tr.replace(
+        'linear3D="0.75"',
+        'wfield_type="CELLULAR_NOISE" wfield_input="POSITION" wfield_noise_seed="2027" wfield_noise_frequency="1.4" '
+        'wfield_cell_noise_dist_function="NATURAL" wfield_cell_noise_return_type="CELL_VALUE" '
+        'wfield_var_amount_intensity="0.45" wfield_color_intensity="1.5" wfield_jitter_intensity="0.35" '
+        'wfield_var_param1_intensity="0.5" wfield_var_param1_var_name="" wfield_var_param1_param_name="" '
+        'linear3D="0.75"',
+        1,
+    ).replace(
+        'linear3D="0.7"',
+        'wfield_type="SIMPLEX_NOISE" wfield_input="AFFINE" wfield_noise_seed="42" wfield_noise_frequency="1.8" '
+        'wfield_var_amount_intensity="0.4" wfield_color_intensity="1.2" linear3D="0.7"',
+        1,
+    ).replace(
+        'linear3D="1"',
+        'wfield_type="WHITE_NOISE" wfield_input="AFFINE" wfield_noise_seed="99" wfield_noise_frequency="2.0" '
+        'wfield_var_amount_intensity="0.25" linear3D="1"',
+        1,
+    ).replace(
+        '</flame>',
+        '  <finalxform color="0.4" symmetry="0.5" coefs="1 0 0 1 0 0" '
+        'wfield_type="PERLIN_FRACTAL_NOISE" wfield_input="AFFINE" wfield_noise_seed="77" wfield_noise_frequency="1.3" '
+        'wfield_fract_noise_fract_type="BILLOW" wfield_fract_noise_octaves="4" wfield_fract_noise_gain="0.45" '
+        'wfield_fract_noise_lacunarity="2.1" wfield_var_amount_intensity="0.35" wfield_color_intensity="1.1" '
+        'linear3D="0.95"/>\n</flame>',
+        1,
+    )
+    ord_a, ord_a_pref = run_ord("ord-a", ord_a_xml)
+    if ord_a[0] == tr_base[0] or ord_a[1] == tr_base[1]:
+        raise oracle.OracleError("o4p3: ordinary pack A must change raster and RGB")
+
+    # 2. Ordinary pack B: VALUE_FRACTAL_NOISE (RIGID_MULTI) with init-cached-pAmount variations
+    #    (elliptic, glynnia, loonie2, waffle, unpolar), native pre/post (pre_zscale, post_crop,
+    #    post_ztranslate_wf), and enforced post (linear3D#1#_fx_priority="1", post_zscale_wf_fx_priority="1").
+    ord_b_xml = base_tr.replace(
+        'linear3D="0.75"',
+        'wfield_type="VALUE_FRACTAL_NOISE" wfield_input="AFFINE" wfield_noise_seed="515" wfield_noise_frequency="1.6" '
+        'wfield_fract_noise_fract_type="RIGID_MULTI" wfield_fract_noise_octaves="4" wfield_fract_noise_gain="0.5" '
+        'wfield_fract_noise_lacunarity="2.0" wfield_var_amount_intensity="0.55" '
+        'pre_zscale="0.85" elliptic="0.2" glynnia="0.2" loonie2="0.2" waffle="0.15" unpolar="0.2" '
+        'linear3D#1#="0.2" linear3D#1#_fx_priority="1" post_zscale_wf="0.9" post_zscale_wf_fx_priority="1" '
+        'post_crop="0.95" post_crop_left="-4" post_crop_right="4" post_crop_top="-4" post_crop_bottom="4" '
+        'post_ztranslate_wf="0.15"',
+        1,
+    )
+    ord_b, ord_b_pref = run_ord("ord-b", ord_b_xml)
+    ord_b_off, _ = run_ord("ord-b-off", ord_b_xml.replace('wfield_var_amount_intensity="0.55"', 'wfield_var_amount_intensity="0"', 1))
+    if ord_b[0] == ord_b_off[0] or ord_b[1] == ord_b_off[1]:
+        raise oracle.OracleError("o4p3: toggling wfield_var_amount_intensity on pack B must change raster and RGB")
+
+    # 3. Solid (FAST shadow): CELLULAR_NOISE (EUCLIDIAN + DISTANCE_SUB) + CUBIC_FRACTAL_NOISE (RIGID_MULTI).
+    solid_base, _ = run_solid("base", base_solid)
+    solid_wf_xml = base_solid.replace(
+        'linear3D="1"',
+        'wfield_type="CELLULAR_NOISE" wfield_input="AFFINE" wfield_noise_seed="1337" wfield_noise_frequency="1.5" '
+        'wfield_cell_noise_dist_function="EUCLIDIAN" wfield_cell_noise_return_type="DISTANCE_SUB" '
+        'wfield_var_amount_intensity="0.35" wfield_color_intensity="1.4" linear3D="1"',
+        1,
+    ).replace(
+        'waves22="0.75"',
+        'wfield_type="CUBIC_FRACTAL_NOISE" wfield_input="POSITION" wfield_noise_seed="303" wfield_noise_frequency="1.2" '
+        'wfield_fract_noise_fract_type="RIGID_MULTI" wfield_fract_noise_octaves="3" '
+        'wfield_jitter_intensity="0.3" waves22="0.75"',
+        1,
+    )
+    solid_wf, solid_wf_pref = run_solid("solid", solid_wf_xml)
+    if any(a == b for a, b in zip(solid_wf, solid_base)):
+        raise oracle.OracleError("o4p3: solid weighting pack must change raster and RGB")
+
+    # 4. Fail-closed negative controls.
+    for tag, bad_xml, diag in (
+        ("image-map", base_tr.replace('linear3D="0.75"', 'wfield_type="IMAGE_MAP" wfield_var_amount_intensity="0.5" linear3D="0.75"', 1),
+         b"unsupported weighting field type: IMAGE_MAP"),
+        ("bad-type", base_tr.replace('linear3D="0.75"', 'wfield_type="BOGUS_NOISE" linear3D="0.75"', 1),
+         b"unsupported weighting field type: BOGUS_NOISE"),
+        ("bad-input", base_tr.replace('linear3D="0.75"', 'wfield_type="VALUE_NOISE" wfield_input="WORLD" linear3D="0.75"', 1),
+         b"unsupported weighting field input: WORLD"),
+        ("bad-fractal", base_tr.replace('linear3D="0.75"', 'wfield_type="SIMPLEX_FRACTAL_NOISE" wfield_fract_noise_fract_type="BAD" linear3D="0.75"', 1),
+         b"unsupported weighting field fractal type: BAD"),
+        ("bad-octaves", base_tr.replace('linear3D="0.75"', 'wfield_type="SIMPLEX_FRACTAL_NOISE" wfield_fract_noise_octaves="33" wfield_var_amount_intensity="0.5" linear3D="0.75"', 1),
+         b"unsupported weighting field octaves: 33"),
+        ("bad-cell-dist", base_tr.replace('linear3D="0.75"', 'wfield_type="CELLULAR_NOISE" wfield_cell_noise_dist_function="LINF" linear3D="0.75"', 1),
+         b"unsupported weighting field cellular distance function: LINF"),
+        ("bad-cell-ret", base_tr.replace('linear3D="0.75"', 'wfield_type="CELLULAR_NOISE" wfield_cell_noise_return_type="NOISE_LOOKUP" linear3D="0.75"', 1),
+         b"unsupported weighting field cellular return type: NOISE_LOOKUP"),
+        ("bad-var-param", base_tr.replace('linear3D="0.75"', 'wfield_type="PERLIN_NOISE" wfield_var_param2_intensity="0.5" wfield_var_param2_var_name="linear3D" wfield_var_param2_param_name="amount" linear3D="0.75"', 1),
+         b"unsupported active weighting field parameter target: linear3D.amount"),
+        ("bad-freq", base_tr.replace('linear3D="0.75"', 'wfield_type="NONE" wfield_noise_frequency="1e40" linear3D="0.75"', 1),
+         b"wfield_noise_frequency must fit Java float"),
+        ("wfield-curve", base_tr.replace('linear3D="0.75"', 'wfield_type="PERLIN_NOISE" weightingFieldColorIntensityCurve_enabled="true" linear3D="0.75"', 1),
+         b"unsupported xform attribute: weightingFieldColorIntensityCurve_enabled"),
+        ("canonical-entity", base_tr.replace('linear3D="0.75"', 'wfield_type="VALUE&#95;NOISE" linear3D="0.75"', 1),
+         b"weighting fields require canonical double-quoted attributes"),
+        ("canonical-single-quote", base_tr.replace('linear3D="0.75"', "wfield_type='VALUE_NOISE' linear3D=\"0.75\"", 1),
+         b"weighting fields require canonical double-quoted attributes"),
+        ("canonical-space-eq", base_tr.replace('linear3D="0.75"', 'wfield_type = "VALUE_NOISE" linear3D="0.75"', 1),
+         b"weighting fields require canonical double-quoted attributes"),
+    ):
+        src = work / f"o4p3-bad-{tag}.flame"
+        src.write_text(bad_xml, encoding="utf-8")
+        rej = work / f"o4p3-bad-{tag}-rust"
+        res = _run_cmd([str(capture_bin), str(src), str(rej), *args],
+                       cwd=oracle.ROOT, capture_output=True, timeout=120)
+        if res.returncode != 21 or diag not in res.stderr or list(work.glob(rej.name + ".*")):
+            raise oracle.OracleError(f"o4p3: must reject {tag} before writing output (rc={res.returncode}, stderr={res.stderr!r})")
+
+    print("O4 PR3 (procedural wfield_* weighting fields): Rust matches 2x Java across 4 positive controls; 13 invalid controls rejected", flush=True)
+    return {
+        "ord_a_rgb_sha256": oracle.sha256_file(ord_a_pref.with_suffix(".rgb")),
+        "ord_b_rgb_sha256": oracle.sha256_file(ord_b_pref.with_suffix(".rgb")),
+        "solid_wf_rgb_sha256": oracle.sha256_file(solid_wf_pref.with_suffix(".rgb")),
     }
 
 
@@ -2272,8 +2431,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
                                          'sld_render_enabled="1" sld_render_shadow_type="BOGUS"'),
              b"unsupported solid shadow type"),
             ("weighted", inflate_text.replace('inflateZ_1="0.125"',
-                                             'wfield_type="VALUE_NOISE" inflateZ_1="0.125"'),
-             b"inflateZ_1 does not support weighting fields"),
+                                             'wfield_type="IMAGE_MAP" inflateZ_1="0.125"'),
+             b"unsupported weighting field type: IMAGE_MAP"),
         ):
             source = work / f"solid-inflate-z-bad-{tag}.flame"
             source.write_text(invalid, encoding="utf-8")
@@ -2320,8 +2479,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
                                          'sld_render_enabled="1" sld_render_shadow_type="BOGUS"'),
              b"unsupported solid shadow type"),
             ("weighted", blob3d_text.replace('blob3D="0.25"',
-                                             'wfield_type="VALUE_NOISE" blob3D="0.25"'),
-             b"blob3D does not support weighting fields"),
+                                             'wfield_type="IMAGE_MAP" blob3D="0.25"'),
+             b"unsupported weighting field type: IMAGE_MAP"),
             ("orphan", unscaled_text.replace('yzCoefs="1 0 0 1 0 2.4"',
                                              'yzCoefs="1 0 0 1 0 2.4" blob3D_low="0.2"', 1),
              b"blob3D parameters require a blob3D variation"),
@@ -2525,8 +2684,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
                                         'sld_render_enabled="1" sld_render_shadow_type="BOGUS"'),
              b"unsupported solid shadow type"),
             ("weighted", auger_text.replace('auger="0.236"',
-                                            'wfield_type="VALUE_NOISE" auger="0.236"'),
-             b"auger does not support weighting fields"),
+                                            'wfield_type="IMAGE_MAP" auger="0.236"'),
+             b"unsupported weighting field type: IMAGE_MAP"),
             ("orphan", unscaled_text.replace('yzCoefs="1 0 0 1 0 2.4"',
                                              'yzCoefs="1 0 0 1 0 2.4" auger_freq="3.62"', 1),
              b"auger parameters require an auger variation"),
@@ -2893,8 +3052,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
                                             'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
              b"unsupported solid shadow type"),
             ("weighted", pps_ordinary_color_text.replace('post_point_symmetry_wf="0.85"',
-                                                         'wfield_type="VALUE_NOISE" post_point_symmetry_wf="0.85"', 1),
-             b"post_point_symmetry_wf does not support weighting fields"),
+                                                         'wfield_type="IMAGE_MAP" post_point_symmetry_wf="0.85"', 1),
+             b"unsupported weighting field type: IMAGE_MAP"),
             ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" post_point_symmetry_wf_order="4"', 1),
              b"post_point_symmetry_wf parameters require a post_point_symmetry_wf variation"),
             ("order-over-cap", pps_final_text.replace('post_point_symmetry_wf_order="4"',
@@ -3041,8 +3200,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             ("bad-shadow", ext_pos_text.replace('sld_render_enabled="1"',
                                           'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
              b"unsupported solid shadow type"),
-            ("weighted", ext_pos_text.replace('extrude="0.504"', 'wfield_type="VALUE_NOISE" extrude="0.504"', 1),
-             b"extrude does not support weighting fields"),
+            ("weighted", ext_pos_text.replace('extrude="0.504"', 'wfield_type="IMAGE_MAP" extrude="0.504"', 1),
+             b"unsupported weighting field type: IMAGE_MAP"),
             ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" extrude_root_face="0.5"', 1),
              b"extrude parameters require an extrude variation"),
             ("non-finite", ext_neg_text.replace('extrude_root_face="0.5"', 'extrude_root_face="NaN"', 1),
@@ -3196,8 +3355,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             ("bad-shadow", fdb_default_text.replace('sld_render_enabled="1"',
                                               'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
              b"unsupported solid shadow type"),
-            ("weighted", fdb_default_text.replace('flower_db="0.26"', 'wfield_type="VALUE_NOISE" flower_db="0.26"', 1),
-             b"flower_db does not support weighting fields"),
+            ("weighted", fdb_default_text.replace('flower_db="0.26"', 'wfield_type="IMAGE_MAP" flower_db="0.26"', 1),
+             b"unsupported weighting field type: IMAGE_MAP"),
             ("orphan-petals", unscaled_text.replace('linear3D="1"', 'linear3D="1" flower_db_petals="6.0"', 1),
              b"flower_db parameters require a flower_db variation"),
             ("orphan-fold", unscaled_text.replace('linear3D="1"', 'linear3D="1" flower_db_petal_fold_radius="1.0"', 1),
@@ -3334,8 +3493,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             ("bad-shadow", gs2_default_text.replace('sld_render_enabled="1"',
                                               'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
              b"unsupported solid shadow type"),
-            ("weighted", gs2_default_text.replace('glynnSim2="0.75"', 'wfield_type="VALUE_NOISE" glynnSim2="0.75"', 1),
-             b"glynnSim2 does not support weighting fields"),
+            ("weighted", gs2_default_text.replace('glynnSim2="0.75"', 'wfield_type="IMAGE_MAP" glynnSim2="0.75"', 1),
+             b"unsupported weighting field type: IMAGE_MAP"),
             ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" glynnSim2_radius="1.0"', 1),
              b"glynnSim2 parameters require a glynnSim2 variation"),
             ("alt-name", gs2_default_text.replace('glynnSim2="0.75"', 'glynnSim2="0.75" GlynnSim2_radius="1.0"', 1),
@@ -3458,8 +3617,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             ("bad-shadow", lj_default_text.replace('sld_render_enabled="1"',
                                              'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
              b"unsupported solid shadow type"),
-            ("weighted", lj_default_text.replace('lazyjess="0.55"', 'wfield_type="VALUE_NOISE" lazyjess="0.55"', 1),
-             b"lazyjess does not support weighting fields"),
+            ("weighted", lj_default_text.replace('lazyjess="0.55"', 'wfield_type="IMAGE_MAP" lazyjess="0.55"', 1),
+             b"unsupported weighting field type: IMAGE_MAP"),
             ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" lazyjess_n="2"', 1),
              b"lazyjess parameters require a lazyjess variation"),
             ("non-finite", lj_default_text.replace('lazyjess="0.55"', 'lazyjess="0.55" lazyjess_spin="NaN"', 1),
@@ -3589,8 +3748,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             ("bad-shadow", fj_default_text.replace('sld_render_enabled="1"',
                                              'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
              b"unsupported solid shadow type"),
-            ("weighted", fj_default_text.replace('fract_julia_wf="0.5"', 'wfield_type="VALUE_NOISE" fract_julia_wf="0.5"', 1),
-             b"fract_julia_wf does not support weighting fields"),
+            ("weighted", fj_default_text.replace('fract_julia_wf="0.5"', 'wfield_type="IMAGE_MAP" fract_julia_wf="0.5"', 1),
+             b"unsupported weighting field type: IMAGE_MAP"),
             ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" fract_julia_wf_power="3"', 1),
              b"fract_julia_wf parameters require a fract_julia_wf variation"),
             ("buddhabrot", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_buddhabrot_mode="1"', 1),
@@ -3711,8 +3870,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             ("bad-shadow", fd_default_text.replace('sld_render_enabled="1"',
                                              'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
              b"unsupported solid shadow type"),
-            ("weighted", fd_default_text.replace('fract_dragon_wf="0.5"', 'wfield_type="VALUE_NOISE" fract_dragon_wf="0.5"', 1),
-             b"fract_dragon_wf does not support weighting fields"),
+            ("weighted", fd_default_text.replace('fract_dragon_wf="0.5"', 'wfield_type="IMAGE_MAP" fract_dragon_wf="0.5"', 1),
+             b"unsupported weighting field type: IMAGE_MAP"),
             ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" fract_dragon_wf_xseed="1.4"', 1),
              b"fract_dragon_wf parameters require a fract_dragon_wf variation"),
             ("unknown-power", fd_default_text.replace('fract_dragon_wf="0.5"', 'fract_dragon_wf="0.5" fract_dragon_wf_power="2"', 1),
@@ -3840,8 +3999,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             ("bad-shadow", fp_default_text.replace('sld_render_enabled="1"',
                                              'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
              b"unsupported solid shadow type"),
-            ("weighted", fp_default_text.replace('fract_pearls_wf="0.5"', 'wfield_type="VALUE_NOISE" fract_pearls_wf="0.5"', 1),
-             b"fract_pearls_wf does not support weighting fields"),
+            ("weighted", fp_default_text.replace('fract_pearls_wf="0.5"', 'wfield_type="IMAGE_MAP" fract_pearls_wf="0.5"', 1),
+             b"unsupported weighting field type: IMAGE_MAP"),
             ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" fract_pearls_wf_xseed="0.0"', 1),
              b"fract_pearls_wf parameters require a fract_pearls_wf variation"),
             ("unknown-power", fp_default_text.replace('fract_pearls_wf="0.5"', 'fract_pearls_wf="0.5" fract_pearls_wf_power="2"', 1),
@@ -3885,8 +4044,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             ("post-curl3d-bad-shadow", fp_post_curl_linear.replace('sld_render_enabled="1"',
                                                              'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
              b"unsupported solid shadow type"),
-            ("post-curl3d-weighted", fp_post_curl_linear.replace('curl3D="0.25"', 'wfield_type="VALUE_NOISE" curl3D="0.25"', 1),
-             b"post curl3D does not support weighting fields"),
+            ("post-curl3d-weighted", fp_post_curl_linear.replace('curl3D="0.25"', 'wfield_type="IMAGE_MAP" curl3D="0.25"', 1),
+             b"unsupported weighting field type: IMAGE_MAP"),
             ("post-curl3d-pre", fp_post_curl_linear.replace('curl3D_fx_priority="1"', 'curl3D_fx_priority="-1"', 1),
              b"unsupported curl3D priority override"),
             ("post-curl3d-solo", unscaled_text.replace('linear3D="1"', 'curl3D="0.25" curl3D_fx_priority="1"', 1),
@@ -4036,8 +4195,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             ("ht-bad-shadow", ht_default_text.replace('sld_render_enabled="1"',
                                                 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
              b"unsupported solid shadow type"),
-            ("ht-weighted", ht_default_text.replace('hypertile3D2="0.6"', 'wfield_type="VALUE_NOISE" hypertile3D2="0.6"', 1),
-             b"hypertile3D2 does not support weighting fields"),
+            ("ht-weighted", ht_default_text.replace('hypertile3D2="0.6"', 'wfield_type="IMAGE_MAP" hypertile3D2="0.6"', 1),
+             b"unsupported weighting field type: IMAGE_MAP"),
             ("ht-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" hypertile3D2_p="4"', 1),
              b"hypertile3D2 parameters require a hypertile3D2 variation"),
             ("ht-unknown-param", ht_default_text.replace('hypertile3D2="0.6"', 'hypertile3D2="0.6" hypertile3D2_bogus="1"', 1),
@@ -4183,8 +4342,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             ("bad-shadow", bt_default_text.replace('sld_render_enabled="1"',
                                              'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
              b"unsupported solid shadow type"),
-            ("weighted", bt_default_text.replace('bubbleT3D="0.7"', 'wfield_type="VALUE_NOISE" bubbleT3D="0.7"', 1),
-             b"bubbleT3D does not support weighting fields"),
+            ("weighted", bt_default_text.replace('bubbleT3D="0.7"', 'wfield_type="IMAGE_MAP" bubbleT3D="0.7"', 1),
+             b"unsupported weighting field type: IMAGE_MAP"),
             ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" bubbleT3D_exponent_z="2.0"', 1),
              b"bubbleT3D parameters require a bubbleT3D variation"),
             ("alt-exponentZ", bt_default_text.replace('bubbleT3D="0.7"', 'bubbleT3D="0.7" exponentZ="2.0"', 1),
@@ -4333,8 +4492,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             ("bad-shadow", br_default_text.replace('sld_render_enabled="1"',
                                              'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
              b"unsupported solid shadow type"),
-            ("weighted", br_default_text.replace('brownian_js="0.6"', 'wfield_type="VALUE_NOISE" brownian_js="0.6"', 1),
-             b"brownian_js does not support weighting fields"),
+            ("weighted", br_default_text.replace('brownian_js="0.6"', 'wfield_type="IMAGE_MAP" brownian_js="0.6"', 1),
+             b"unsupported weighting field type: IMAGE_MAP"),
             ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" brownian_js_seed="644"', 1),
              b"brownian_js parameters require a brownian_js variation"),
             ("unknown-param", br_default_text.replace('brownian_js="0.6"', 'brownian_js="0.6" brownian_js_bogus="1"', 1),
@@ -4425,8 +4584,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             ("bad-shadow", om_default_text.replace('sld_render_enabled="1"',
                                              'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
              b"unsupported solid shadow type"),
-            ("weighted", om_default_text.replace('obj_mesh_wf="0.65"', 'wfield_type="VALUE_NOISE" obj_mesh_wf="0.65"', 1),
-             b"obj_mesh_wf does not support weighting fields"),
+            ("weighted", om_default_text.replace('obj_mesh_wf="0.65"', 'wfield_type="IMAGE_MAP" obj_mesh_wf="0.65"', 1),
+             b"unsupported weighting field type: IMAGE_MAP"),
             ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" obj_mesh_wf_scale_x="1.2"', 1),
              b"obj_mesh_wf parameters require an obj_mesh_wf variation"),
             ("unknown-param", om_default_text.replace('obj_mesh_wf="0.65"', 'obj_mesh_wf="0.65" obj_mesh_wf_bogus="1"', 1),
@@ -4552,8 +4711,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             ("bad-shadow", omp_default_text.replace('sld_render_enabled="1"',
                                               'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
              b"unsupported solid shadow type"),
-            ("weighted", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'wfield_type="VALUE_NOISE" obj_mesh_primitive_wf="0.65"', 1),
-             b"obj_mesh_primitive_wf does not support weighting fields"),
+            ("weighted", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'wfield_type="IMAGE_MAP" obj_mesh_primitive_wf="0.65"', 1),
+             b"unsupported weighting field type: IMAGE_MAP"),
             ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" obj_mesh_primitive_wf_primitive="5"', 1),
              b"obj_mesh_primitive_wf parameters require an obj_mesh_primitive_wf variation"),
             ("unknown-param", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_bogus="1"', 1),
@@ -4669,8 +4828,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             ("bad-shadow", pp_preset_text.replace('sld_render_enabled="1"',
                                             'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
              b"unsupported solid shadow type"),
-            ("weighted", pp_preset_text.replace('parplot2d_wf="0.65"', 'wfield_type="VALUE_NOISE" parplot2d_wf="0.65"', 1),
-             b"parplot2d_wf does not support weighting fields"),
+            ("weighted", pp_preset_text.replace('parplot2d_wf="0.65"', 'wfield_type="IMAGE_MAP" parplot2d_wf="0.65"', 1),
+             b"unsupported weighting field type: IMAGE_MAP"),
             ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" parplot2d_wf_preset_id="12"', 1),
              b"parplot2d_wf parameters require a parplot2d_wf variation"),
         ):
@@ -4767,8 +4926,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"unsupported non-empty yplot3d_wf_displ_map_filename"),
             ("yplot-prio", yplot_preset_off.replace('yplot3d_wf_fx_priority="0"', 'yplot3d_wf_fx_priority="1"', 1),
              b"unsupported yplot3d_wf priority override"),
-            ("yplot-weighted", yplot_preset_off.replace('yplot3d_wf="0.65"', 'wfield_type="VALUE_NOISE" yplot3d_wf="0.65"', 1),
-             b"yplot3d_wf does not support weighting fields"),
+            ("yplot-weighted", yplot_preset_off.replace('yplot3d_wf="0.65"', 'wfield_type="IMAGE_MAP" yplot3d_wf="0.65"', 1),
+             b"unsupported weighting field type: IMAGE_MAP"),
         ):
             source = work / f"solid-py-bad-{tag}.flame"
             source.write_text(invalid, encoding="utf-8")
@@ -4856,8 +5015,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"unsupported waves2b priority override"),
             ("bad-shadow", w2b_default_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
              b"unsupported solid shadow type"),
-            ("weighted", w2b_default_text.replace('waves2b="0.65"', 'wfield_type="VALUE_NOISE" waves2b="0.65"', 1),
-             b"waves2b does not support weighting fields"),
+            ("weighted", w2b_default_text.replace('waves2b="0.65"', 'wfield_type="IMAGE_MAP" waves2b="0.65"', 1),
+             b"unsupported weighting field type: IMAGE_MAP"),
             ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" waves2b_freqx="2"', 1),
              b"waves2b parameters require a waves2b variation"),
             ("unknown-param", w2b_default_text.replace('waves2b="0.65"', 'waves2b="0.65" waves2b_bogus="1"', 1),
@@ -4966,8 +5125,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"unsupported waves3_wf priority override"),
             ("bad-shadow", sb_single_ztrans.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
              b"unsupported solid shadow type"),
-            ("weighted", sb_waves3_postcurl.replace('waves3_wf="0.65"', 'wfield_type="VALUE_NOISE" waves3_wf="0.65"', 1),
-             b"waves3_wf does not support weighting fields"),
+            ("weighted", sb_waves3_postcurl.replace('waves3_wf="0.65"', 'wfield_type="IMAGE_MAP" waves3_wf="0.65"', 1),
+             b"unsupported weighting field type: IMAGE_MAP"),
             ("orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" post_curl3D_cz="0.5"', 1),
              b"post_curl3D parameters require a post_curl3D variation"),
             ("unknown-param", sb_waves23d_sph_inv.replace('waves2_3D="0.45"', 'waves2_3D="0.45" waves2_3D_bogus="1"', 1),
@@ -5098,8 +5257,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"unsupported subflame_wf priority override"),
             ("bad-shadow", sf_default_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
              b"unsupported solid shadow type"),
-            ("weighted", sf_default_text.replace('subflame_wf="1.0"', 'wfield_type="VALUE_NOISE" subflame_wf="1.0"', 1),
-             b"subflame_wf does not support weighting fields"),
+            ("weighted", sf_default_text.replace('subflame_wf="1.0"', 'wfield_type="IMAGE_MAP" subflame_wf="1.0"', 1),
+             b"unsupported weighting field type: IMAGE_MAP"),
             ("non-canonical", sf_default_text.replace('subflame_wf="1.0"', "subflame_wf='1.0'", 1),
              b"subflame_wf requires canonical double-quoted attributes"),
         ):
@@ -5167,8 +5326,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"mod_gamma requires canonical double-quoted attributes"),
             ("post-waves2-bad-shadow", post_prio_a.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
              b"unsupported solid shadow type"),
-            ("post-waves2-weighted", post_prio_a.replace('waves2="0.45"', 'wfield_type="VALUE_NOISE" waves2="0.45"', 1),
-             b"post waves2 does not support weighting fields"),
+            ("post-waves2-weighted", post_prio_a.replace('waves2="0.45"', 'wfield_type="IMAGE_MAP" waves2="0.45"', 1),
+             b"unsupported weighting field type: IMAGE_MAP"),
             ("post-waves2-non-canonical", post_prio_a.replace('waves2_fx_priority="1"', "waves2_fx_priority='1'", 1),
              b"post waves2 requires canonical double-quoted attributes"),
             ("post-waves2-bad-prio", post_prio_a.replace('waves2_fx_priority="1"', 'waves2_fx_priority="-1"', 1),
@@ -5255,8 +5414,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"active camera depth of field requires cam_dof in (1e-8, 1.0]"),
             ("crackle-bad-shadow", unscaled_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1).replace('linear3D="1"', 'crackle="0.8"', 1),
              b"unsupported solid shadow type"),
-            ("crackle-weighted", off_dof_rect_crackle.replace('crackle="0.85"', 'wfield_type="VALUE_NOISE" crackle="0.85"', 1),
-             b"crackle does not support weighting fields"),
+            ("crackle-weighted", off_dof_rect_crackle.replace('crackle="0.85"', 'wfield_type="IMAGE_MAP" crackle="0.85"', 1),
+             b"unsupported weighting field type: IMAGE_MAP"),
             ("crackle-bad-prio", off_dof_rect_crackle.replace('crackle="0.85"', 'crackle="0.85" crackle_fx_priority="1"', 1),
              b"unsupported crackle priority override"),
             ("linear-bad-prio", off_dof_rect_crackle.replace('linear="0.25"', 'linear="0.25" linear_fx_priority="1"', 1),
@@ -5340,8 +5499,8 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"unsupported pre_wave3D_wf priority override"),
             ("bwrands-bad-shadow", unscaled_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1).replace('linear3D="1"', 'bwrands="0.65"', 1),
              b"unsupported solid shadow type"),
-            ("voron-weighted", lt_bwrands_julia_voron.replace('voron="0.2"', 'wfield_type="VALUE_NOISE" voron="0.2"', 1),
-             b"does not support weighting fields"),
+            ("voron-weighted", lt_bwrands_julia_voron.replace('voron="0.2"', 'wfield_type="IMAGE_MAP" voron="0.2"', 1),
+             b"unsupported weighting field type: IMAGE_MAP"),
             ("dccube-non-canonical", lt_cube_split_ht1_bubble2.replace('dc_cube="0.45"', "dc_cube='0.45'", 1),
              b"dc_cube requires canonical double-quoted attributes"),
             ("split-bad-prio", lt_cube_split_ht1_bubble2.replace('split="0.3"', 'split="0.3" split_fx_priority="1"', 1),
@@ -6958,6 +7117,7 @@ def _check_scenes_and_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool
             ("pr4_cluster_b", lambda: check_pr4_cluster_b(probe_pool, work, capture_bin)),
             ("o4_pr1_falloff_family", lambda: check_o4_pr1_falloff_family(probe_pool, work, capture_bin)),
             ("o4_pr2_procedural_3d_cluster", lambda: check_o4_pr2_procedural_3d_cluster(probe_pool, work, capture_bin)),
+            ("o4_pr3_weighting_fields", lambda: check_o4_pr3_weighting_fields(probe_pool, work, capture_bin)),
         ]
         _aux_results = _run_pool(_aux_tasks, workers, on_abort=probe_pool.close)
         for _k, _ in _aux_tasks:

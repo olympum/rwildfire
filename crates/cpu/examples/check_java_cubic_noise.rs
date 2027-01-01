@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#[path = "../src/cubic_noise.rs"]
-mod cubic_noise;
+#[allow(dead_code)]
+#[path = "../src/weighting_field.rs"]
+mod weighting_field;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let input = std::env::args_os()
@@ -16,7 +17,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             (1289, 1.7304, 0.012, 0.524, 3)
         };
-        let actual = cubic_noise::fbm([x, y, z], seed, frequency, gain, lacunarity, octaves);
+        let params = weighting_field::FractalParams::new(
+            weighting_field::FractalKind::Fbm,
+            octaves,
+            gain as f32,
+            lacunarity as f32,
+        );
+        let actual = weighting_field::sample_noise(
+            weighting_field::NoiseKind::CubicFractal(params),
+            [x, y, z],
+            seed,
+            frequency as f32,
+        );
         assert_eq!(
             actual.to_bits(),
             expected.to_bits(),

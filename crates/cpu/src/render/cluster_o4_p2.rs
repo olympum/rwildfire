@@ -595,15 +595,17 @@ pub(super) fn eval_synth(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn eval_loonie2(
     sides: i32,
     star: f64,
     circle_param: f64,
     ax: f64,
     ay: f64,
+    init_amount: f64,
     amount: f64,
 ) -> [f64; 2] {
-    let sqrvvar = amount * amount;
+    let sqrvvar = init_amount * init_amount;
     let a = TAU / f64::from(sides);
     let sina = crate::fast_sin::sin(a);
     let cosa = crate::fast_sin::cos(a);

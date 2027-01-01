@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#[path = "../src/cellular_noise.rs"]
-mod cellular_noise;
+#[allow(dead_code)]
+#[path = "../src/weighting_field.rs"]
+mod weighting_field;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let input = std::env::args_os()
@@ -16,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             (1331, 11.6184)
         };
-        let actual = cellular_noise::distance2([x, y, z], seed, frequency, i >= 8192);
+        let actual = weighting_field::cellular_distance2([x, y, z], seed, frequency, i >= 8192);
         assert_eq!(
             actual.to_bits(),
             expected.to_bits(),

@@ -44,24 +44,34 @@ fn circlize_rejects_non_native_priority_and_staged_peers() {
 }
 
 #[test]
-fn simplex_amount_weighting_rejects_unimplemented_modes() {
+fn simplex_amount_weighting_accepts_generalized_modes_and_rejects_invalid() {
     let source = include_str!("../../../fixtures/weighted-rhodonea.flame");
     assert!(parse(source).is_ok());
-    for (old, new, diagnostic) in [
-        (
-            r#"wfield_input="AFFINE""#,
-            r#"wfield_input="POSITION""#,
-            "unsupported xform attribute: wfield_input",
-        ),
+    for (old, new) in [
+        (r#"wfield_input="AFFINE""#, r#"wfield_input="POSITION""#),
         (
             r#"wfield_fract_noise_fract_type="FBM""#,
             r#"wfield_fract_noise_fract_type="BILLOW""#,
-            "unsupported xform attribute: wfield_fract_noise_fract_type",
         ),
         (
             r#"wfield_input="AFFINE""#,
             r#"wfield_input="AFFINE" wfield_color_intensity="0.4""#,
-            "unsupported xform attribute: wfield_color_intensity",
+        ),
+        (r#"inversion="0.16""#, r#"inversion="0.16" linear3D="0.2""#),
+    ] {
+        assert_eq!(source.matches(old).count(), 1);
+        assert!(parse(&source.replace(old, new)).is_ok(), "rejected {new}");
+    }
+    for (old, new, diagnostic) in [
+        (
+            r#"wfield_input="AFFINE""#,
+            r#"wfield_input="BOGUS""#,
+            "unsupported weighting field input: BOGUS",
+        ),
+        (
+            r#"wfield_fract_noise_fract_type="FBM""#,
+            r#"wfield_fract_noise_fract_type="UNKNOWN""#,
+            "unsupported weighting field fractal type: UNKNOWN",
         ),
         (
             r#"inversion_a="0.16" inversion_b="0.78" inversion_c="0.99""#,
@@ -77,11 +87,6 @@ fn simplex_amount_weighting_rejects_unimplemented_modes() {
             r#"inversion_b="0.78""#,
             r#"inversion_b="0""#,
             "unsupported Rhodonea period or p-norm",
-        ),
-        (
-            r#"inversion="0.16""#,
-            r#"inversion="0.16" linear3D="0.2""#,
-            "simplex amount weighting requires a sole Rhodonea variation",
         ),
     ] {
         assert_eq!(source.matches(old).count(), 1);
@@ -243,7 +248,7 @@ fn solid_waves22_remains_unsupported() {
 }
 
 #[test]
-fn cubic_color_rejects_other_inputs_modes_and_channels() {
+fn cubic_color_accepts_generalized_modes_and_rejects_invalid() {
     let source = include_str!("../../../fixtures/cubic-color.flame");
     assert!(parse(source).is_ok());
     for (old, new) in [
@@ -253,12 +258,26 @@ fn cubic_color_rejects_other_inputs_modes_and_channels() {
             r#"wfield_fract_noise_fract_type="BILLOW""#,
         ),
         (
-            r#"wfield_fract_noise_octaves="3""#,
-            r#"wfield_fract_noise_octaves="17""#,
-        ),
-        (
             r#"wfield_color_intensity="4.2""#,
             r#"wfield_color_intensity="4.2" wfield_jitter_intensity="0.2""#,
+        ),
+    ] {
+        assert_eq!(source.matches(old).count(), 1);
+        assert!(parse(&source.replace(old, new)).is_ok(), "rejected {new}");
+    }
+    for (old, new) in [
+        (r#"wfield_input="POSITION""#, r#"wfield_input="UNKNOWN""#),
+        (
+            r#"wfield_fract_noise_fract_type="FBM""#,
+            r#"wfield_fract_noise_fract_type="INVALID""#,
+        ),
+        (
+            r#"wfield_fract_noise_octaves="3""#,
+            r#"wfield_fract_noise_octaves="33""#,
+        ),
+        (
+            r#"wfield_type="CUBIC_FRACTAL_NOISE""#,
+            r#"wfield_type="IMAGE_MAP""#,
         ),
     ] {
         assert_eq!(source.matches(old).count(), 1);
@@ -267,45 +286,44 @@ fn cubic_color_rejects_other_inputs_modes_and_channels() {
 }
 
 #[test]
-fn cellular_color_accepts_affine_and_rejects_amount_weighting() {
+fn cellular_weighting_accepts_generalized_modes_and_rejects_invalid() {
     let source = include_str!("../../../fixtures/waves22.flame");
     assert!(parse(source).is_ok());
     assert_eq!(source.matches(r#"wfield_color_intensity="0""#).count(), 1);
     let colored = include_str!("../../../fixtures/cellular-color.flame");
     assert!(parse(colored).is_ok());
-    for (old, new, diagnostic) in [
-        (
-            r#"wfield_input="AFFINE""#,
-            r#"wfield_input="POSITION""#,
-            "unsupported xform attribute: wfield_input",
-        ),
+    for (old, new) in [
+        (r#"wfield_input="AFFINE""#, r#"wfield_input="POSITION""#),
         (
             r#"wfield_cell_noise_return_type="DISTANCE2""#,
             r#"wfield_cell_noise_return_type="DISTANCE""#,
-            "unsupported xform attribute: wfield_cell_noise_return_type",
         ),
         (
             r#"<xform weight="1""#,
             r#"<xform color_type="NONE" weight="1""#,
-            "cellular color weighting requires a diffuse ordinary xform",
         ),
     ] {
         assert_eq!(colored.matches(old).count(), 1);
-        assert_eq!(
-            parse(&colored.replace(old, new)).err().as_deref(),
-            Some(diagnostic)
-        );
+        assert!(parse(&colored.replace(old, new)).is_ok(), "rejected {new}");
     }
     let active = source.replace(
         r#"wfield_var_amount_intensity="0""#,
         r#"wfield_var_amount_intensity="0.1""#,
     );
+    assert!(parse(&active).is_ok());
+    let image_map = source.replace("CELLULAR_NOISE", "IMAGE_MAP");
     assert_eq!(
-        parse(&active).err().as_deref(),
-        Some("unsupported active weighting field: wfield_var_amount_intensity")
+        parse(&image_map).err().as_deref(),
+        Some("unsupported weighting field type: IMAGE_MAP")
     );
-    let unknown = source.replace("CELLULAR_NOISE", "CUBIC_FRACTAL_NOISE");
-    assert!(parse(&unknown).is_err());
+    let bad_ret = colored.replace(
+        r#"wfield_cell_noise_return_type="DISTANCE2""#,
+        r#"wfield_cell_noise_return_type="NOISE_LOOKUP""#,
+    );
+    assert_eq!(
+        parse(&bad_ret).err().as_deref(),
+        Some("unsupported weighting field cellular return type: NOISE_LOOKUP")
+    );
 }
 
 #[test]
@@ -335,15 +353,22 @@ fn affine_value_and_perlin_reject_unsupported_input_and_parameter_slot() {
             r#"wfield_input="AFFINE" wfield_var_amount_intensity="0.3""#
         ))
         .is_ok());
+        assert!(parse(&with_field(
+            r#"wfield_input="POSITION" wfield_var_amount_intensity="0.3""#
+        ))
+        .is_ok());
         for (attributes, diagnostic) in [
-            (r#"wfield_input="POSITION""#, "requires AFFINE input"),
             (
-                r#"wfield_var_param2_intensity="0.5""#,
-                "supports only parameter slot 1",
+                r#"wfield_input="BOGUS""#,
+                "unsupported weighting field input",
+            ),
+            (
+                r#"wfield_var_param2_intensity="0.5" wfield_var_param2_var_name="linear3D" wfield_var_param2_param_name="amount""#,
+                "unsupported active weighting field parameter target",
             ),
             (
                 r#"wfield_var_param1_intensity="0.5" wfield_var_param1_var_name="eclipse" wfield_var_param1_param_name="shift""#,
-                "requires an eclipse variation",
+                "unsupported active weighting field parameter target",
             ),
         ] {
             assert!(parse(&with_field(attributes)).is_err_and(|error| error.contains(diagnostic)));

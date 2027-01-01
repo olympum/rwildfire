@@ -321,13 +321,6 @@ fn allowed_xform_attrs<'a, 'i>(
                     display_attr_name(inst_prefix)
                 ));
             }
-            if n.attribute("wfield_var_param1_var_name")
-                .is_some_and(|w| w == base && w != "eclipse")
-            {
-                return Err(format!(
-                    "unsupported weighting field parameter target on indexed variation: {base}"
-                ));
-            }
         }
         let scope = VarScope { elem: n, inst };
         if !keys.contains(&canon.as_ref()) && !extra(canon.as_ref(), a.value(), scope)? {
@@ -1920,6 +1913,168 @@ fn parse_subflame_xml(raw_hex: &str, budget: &mut SubFlameBudget) -> Result<SubF
     })
 }
 
+fn parse_weighting_field(
+    c: Element<'_, '_>,
+    variations: &[Variation],
+) -> Result<Option<crate::weighting_field::WeightingField>, String> {
+    use crate::weighting_field::{
+        CellularDistance, CellularReturn, FractalKind, FractalParams, NoiseKind, WeightingField,
+        WeightingFieldInput,
+    };
+
+    let Some(wtype) = c.attribute("wfield_type") else {
+        return Ok(None);
+    };
+    if wtype == "NONE" {
+        return Ok(None);
+    }
+    if wtype == "IMAGE_MAP" {
+        return Err("unsupported weighting field type: IMAGE_MAP".into());
+    }
+    let input = match c.attribute("wfield_input") {
+        None | Some("AFFINE") => WeightingFieldInput::Affine,
+        Some("POSITION") => WeightingFieldInput::Position,
+        Some(other) => return Err(format!("unsupported weighting field input: {other}")),
+    };
+    let integer = |key, default| -> Result<i32, String> {
+        c.attribute(key).map_or(Ok(default), |v| {
+            v.parse::<i32>().map_err(|_| format!("invalid {key}"))
+        })
+    };
+    let seed = integer("wfield_noise_seed", 1337)?;
+    let frequency = number(c, "wfield_noise_frequency", 1.0)?;
+    let frequency_f32 = frequency as f32;
+    if !frequency_f32.is_finite() {
+        return Err("weighting noise frequency must fit Java float".into());
+    }
+
+    let parse_fractal = || -> Result<FractalParams, String> {
+        let kind = match c.attribute("wfield_fract_noise_fract_type") {
+            None | Some("FBM") => FractalKind::Fbm,
+            Some("BILLOW") => FractalKind::Billow,
+            Some("RIGID_MULTI") => FractalKind::RigidMulti,
+            Some(other) => {
+                return Err(format!("unsupported weighting field fractal type: {other}"))
+            }
+        };
+        let octaves = integer("wfield_fract_noise_octaves", 3)?;
+        if !(1..=32).contains(&octaves) {
+            return Err(format!("unsupported weighting field octaves: {octaves}"));
+        }
+        let gain = number(c, "wfield_fract_noise_gain", 0.5)? as f32;
+        let lacunarity = number(c, "wfield_fract_noise_lacunarity", 2.0)? as f32;
+        if !gain.is_finite() || !lacunarity.is_finite() {
+            return Err("weighting fractal gain/lacunarity must fit Java float".into());
+        }
+        Ok(FractalParams::new(kind, octaves, gain, lacunarity))
+    };
+
+    let noise = match wtype {
+        "VALUE_NOISE" => NoiseKind::Value,
+        "VALUE_FRACTAL_NOISE" => NoiseKind::ValueFractal(parse_fractal()?),
+        "PERLIN_NOISE" => NoiseKind::Perlin,
+        "PERLIN_FRACTAL_NOISE" => NoiseKind::PerlinFractal(parse_fractal()?),
+        "SIMPLEX_NOISE" => NoiseKind::Simplex,
+        "SIMPLEX_FRACTAL_NOISE" => NoiseKind::SimplexFractal(parse_fractal()?),
+        "CUBIC_NOISE" => NoiseKind::Cubic,
+        "CUBIC_FRACTAL_NOISE" => NoiseKind::CubicFractal(parse_fractal()?),
+        "CELLULAR_NOISE" => {
+            let distance = match c.attribute("wfield_cell_noise_dist_function") {
+                None | Some("EUCLIDIAN") => CellularDistance::Euclidian,
+                Some("MANHATTAN") => CellularDistance::Manhattan,
+                Some("NATURAL") => CellularDistance::Natural,
+                Some(other) => {
+                    return Err(format!(
+                        "unsupported weighting field cellular distance function: {other}"
+                    ))
+                }
+            };
+            let ret = match c.attribute("wfield_cell_noise_return_type") {
+                None | Some("DISTANCE2") => CellularReturn::Distance2,
+                Some("CELL_VALUE") => CellularReturn::CellValue,
+                Some("DISTANCE") => CellularReturn::Distance,
+                Some("DISTANCE_ADD") => CellularReturn::DistanceAdd,
+                Some("DISTANCE_SUB") => CellularReturn::DistanceSub,
+                Some("DISTANCE_MUL") => CellularReturn::DistanceMul,
+                Some("DISTANCE_DIV") => CellularReturn::DistanceDiv,
+                Some(other) => {
+                    return Err(format!(
+                        "unsupported weighting field cellular return type: {other}"
+                    ))
+                }
+            };
+            NoiseKind::Cellular { distance, ret }
+        }
+        "WHITE_NOISE" => NoiseKind::WhiteNoise,
+        other => return Err(format!("unsupported weighting field type: {other}")),
+    };
+
+    let var_amount_intensity = number(c, "wfield_var_amount_intensity", 0.0)?;
+    let color_intensity = number(c, "wfield_color_intensity", 0.0)?;
+    let jitter_intensity = number(c, "wfield_jitter_intensity", 0.0)?;
+    // Java's Variation.addWeightingFieldParam gates per-variation param modulation on
+    // VariationFuncList.isValidVariationForWeightingFields (backed by variation_costs.txt).
+    // Admit verified eclipse.shift (deduplicating across slots 1..=3, first match wins) and
+    // fail closed on other active non-empty parameter targets rather than guessing cost eligibility.
+    let mut eclipse_shift_intensity = 0.0;
+    for (ikey, vkey, pkey) in [
+        (
+            "wfield_var_param1_intensity",
+            "wfield_var_param1_var_name",
+            "wfield_var_param1_param_name",
+        ),
+        (
+            "wfield_var_param2_intensity",
+            "wfield_var_param2_var_name",
+            "wfield_var_param2_param_name",
+        ),
+        (
+            "wfield_var_param3_intensity",
+            "wfield_var_param3_var_name",
+            "wfield_var_param3_param_name",
+        ),
+    ] {
+        let intensity = number(c, ikey, 0.0)?;
+        let var_name = c.attribute(vkey).unwrap_or("");
+        let param_name = c.attribute(pkey).unwrap_or("");
+        if intensity.abs() > 1e-8 && !var_name.is_empty() {
+            if var_name == "eclipse"
+                && param_name == "shift"
+                && variations
+                    .iter()
+                    .any(|v| matches!(v.kind, VariationKind::Eclipse { .. }))
+            {
+                if eclipse_shift_intensity == 0.0 {
+                    eclipse_shift_intensity = intensity;
+                }
+            } else {
+                return Err(format!(
+                    "unsupported active weighting field parameter target: {var_name}.{param_name}"
+                ));
+            }
+        }
+    }
+
+    if var_amount_intensity.abs() <= 1e-8
+        && color_intensity.abs() <= 1e-8
+        && jitter_intensity.abs() <= 1e-8
+        && eclipse_shift_intensity.abs() <= 1e-8
+    {
+        return Ok(None);
+    }
+
+    Ok(Some(WeightingField {
+        input,
+        noise,
+        seed,
+        frequency: frequency_f32,
+        var_amount_intensity,
+        color_intensity,
+        jitter_intensity,
+        eclipse_shift_intensity,
+    }))
+}
+
 fn read_layer(
     n: Element<'_, '_>,
     weight: f64,
@@ -2118,175 +2273,7 @@ fn read_layer_inner(
         } else {
             DrawMode::Normal
         };
-        let affine_weight = match c.attribute("wfield_type") {
-            Some("VALUE_NOISE" | "PERLIN_NOISE") => {
-                if is_final
-                    || !diffuse_color
-                    || c.attribute("wfield_input").unwrap_or("AFFINE") != "AFFINE"
-                    || !variations.iter().all(|v| v.kind.is_ordinary())
-                {
-                    return Err("Value/Perlin weighting requires AFFINE input on a diffuse ordinary xform without pre/post variations".into());
-                }
-                let frequency = number(c, "wfield_noise_frequency", 1.0)?;
-                if !(frequency as f32).is_finite() {
-                    return Err("weighting noise frequency must fit Java float".into());
-                }
-                if number(c, "wfield_var_param2_intensity", 0.0)? != 0.0
-                    || number(c, "wfield_var_param3_intensity", 0.0)? != 0.0
-                {
-                    return Err(
-                        "Value/Perlin weighting supports only parameter slot 1 (eclipse.shift)"
-                            .into(),
-                    );
-                }
-                let eclipse_shift = number(c, "wfield_var_param1_intensity", 0.0)?;
-                if eclipse_shift != 0.0
-                    && (c.attribute("wfield_var_param1_var_name") != Some("eclipse")
-                        || c.attribute("wfield_var_param1_param_name") != Some("shift")
-                        || !variations
-                            .iter()
-                            .any(|v| matches!(v.kind, VariationKind::Eclipse { .. })))
-                {
-                    return Err("active weighting parameter slot 1 requires an eclipse variation and parameter shift".into());
-                }
-                let amount = number(c, "wfield_var_amount_intensity", 0.0)?;
-                // Only admit weighted amounts on kernels that use the runtime amount,
-                // rather than caching a function of the original amount during init.
-                if amount.abs() > 1e-8
-                    && !variations.iter().all(|v| {
-                        matches!(
-                            v.kind,
-                            VariationKind::Linear3D
-                                | VariationKind::Eclipse { .. }
-                                | VariationKind::DcCylinder2 { .. }
-                                | VariationKind::Foci
-                        )
-                    })
-                {
-                    return Err(
-                        "Value/Perlin amount weighting is not supported for this variation".into(),
-                    );
-                }
-                Some(AffineWeight {
-                    sample: if c.attribute("wfield_type") == Some("VALUE_NOISE") {
-                        crate::value_noise::value
-                    } else {
-                        crate::perlin_noise::perlin
-                    },
-                    seed: c
-                        .attribute("wfield_noise_seed")
-                        .unwrap_or("1337")
-                        .parse()
-                        .map_err(|_| "invalid weighting noise seed")?,
-                    frequency,
-                    amount,
-                    color: number(c, "wfield_color_intensity", 0.0)?,
-                    jitter: number(c, "wfield_jitter_intensity", 0.0)?,
-                    eclipse_shift,
-                })
-            }
-            _ => None,
-        };
-        let simplex_amount = if c.attribute("wfield_type") == Some("SIMPLEX_FRACTAL_NOISE") {
-            if !matches!(
-                variations.as_slice(),
-                [Variation {
-                    kind: VariationKind::Inversion(Inversion { shape_id: 4, .. }),
-                    ..
-                }]
-            ) {
-                return Err("simplex amount weighting requires a sole Rhodonea variation".into());
-            }
-            let integer = |key, default| -> Result<i32, String> {
-                c.attribute(key).map_or(Ok(default), |v| {
-                    v.parse::<i32>().map_err(|_| format!("invalid {key}"))
-                })
-            };
-            let octaves = integer("wfield_fract_noise_octaves", 3)?;
-            let frequency = number(c, "wfield_noise_frequency", 1.0)?;
-            let gain = number(c, "wfield_fract_noise_gain", 0.5)?;
-            let lacunarity = number(c, "wfield_fract_noise_lacunarity", 2.0)?;
-            if !(1..=16).contains(&octaves)
-                || !(0.0..=1.0).contains(&gain)
-                || !(0.0..=16.0).contains(&lacunarity)
-                || !(0.0..=1024.0).contains(&frequency)
-            {
-                return Err(
-                    "unsupported simplex octave, gain, lacunarity or frequency range".into(),
-                );
-            }
-            Some(SimplexAmount {
-                intensity: number(c, "wfield_var_amount_intensity", 0.0)?,
-                seed: integer("wfield_noise_seed", 1337)?,
-                frequency,
-                gain,
-                lacunarity,
-                octaves,
-            })
-        } else {
-            None
-        };
-        let cellular_color = if c.attribute("wfield_type") == Some("CELLULAR_NOISE") {
-            let intensity = number(c, "wfield_color_intensity", 0.0)?;
-            if intensity.abs() > 1e-8 {
-                if is_final || !diffuse_color {
-                    return Err("cellular color weighting requires a diffuse ordinary xform".into());
-                }
-                let frequency = number(c, "wfield_noise_frequency", 1.0)?;
-                if !(frequency as f32).is_finite() {
-                    return Err("cellular noise frequency must fit Java float".into());
-                }
-                Some(CellularColor {
-                    scale: intensity * 0.1,
-                    seed: c
-                        .attribute("wfield_noise_seed")
-                        .unwrap_or("1337")
-                        .parse::<i32>()
-                        .map_err(|_| "invalid cellular noise seed")?,
-                    frequency,
-                    manhattan: c.attribute("wfield_cell_noise_dist_function") == Some("MANHATTAN"),
-                })
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        let cubic_color = if c.attribute("wfield_type") == Some("CUBIC_FRACTAL_NOISE") {
-            if is_final || !diffuse_color || c.attribute("wfield_input") != Some("POSITION") {
-                return Err(
-                    "cubic color weighting requires POSITION on a diffuse ordinary xform".into(),
-                );
-            }
-            let integer = |key, default| -> Result<i32, String> {
-                c.attribute(key).map_or(Ok(default), |v| {
-                    v.parse::<i32>().map_err(|_| format!("invalid {key}"))
-                })
-            };
-            let octaves = integer("wfield_fract_noise_octaves", 3)?;
-            let frequency = number(c, "wfield_noise_frequency", 1.0)?;
-            let gain = number(c, "wfield_fract_noise_gain", 0.5)?;
-            let lacunarity = number(c, "wfield_fract_noise_lacunarity", 2.0)?;
-            if !(1..=16).contains(&octaves)
-                || !(0.0..=1.0).contains(&gain)
-                || !(0.0..=16.0).contains(&lacunarity)
-                || !(0.0..=1024.0).contains(&frequency)
-            {
-                return Err("unsupported cubic octave, gain, lacunarity or frequency range".into());
-            }
-            let seed = integer("wfield_noise_seed", 1337)?;
-            let intensity = number(c, "wfield_color_intensity", 0.0)?;
-            (intensity.abs() > 1e-8).then_some(CubicColor {
-                scale: intensity * 0.1,
-                seed,
-                frequency,
-                gain,
-                lacunarity,
-                octaves,
-            })
-        } else {
-            None
-        };
+        let weighting_field = parse_weighting_field(c, &variations)?;
         target.push(Transform {
             draw_mode,
             diffuse_color,
@@ -2298,10 +2285,7 @@ fn read_layer_inner(
             affine_yz_zx,
             post,
             variations,
-            affine_weight,
-            simplex_amount,
-            cellular_color,
-            cubic_color,
+            weighting_field,
             attractor: c
                 .attribute("sattractor3D")
                 .map(|_| read_attractor(c))
