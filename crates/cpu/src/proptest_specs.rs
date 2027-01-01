@@ -11,10 +11,14 @@ use proptest::prelude::*;
     target_arch = "x86_64"
 ))]
 use crate::java_half_power::half_power;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
 use crate::java_log;
 use crate::{
     antialias::Antialias,
+    channel_mixer::{ChannelMixer, CurveInterpolation, MixerCurve, FILTER_SCALE},
     fast_atan::atan2,
     fast_pow::{exp, log},
     fast_sin::{cos, sin},
@@ -1850,4 +1854,797 @@ fn solid_pixels_shade_and_render_apply_oversampling_weights_distances_and_bokeh(
     );
     assert_eq!(with_bokeh.len(), 9);
     assert_ne!(plain, with_bokeh);
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
+proptest! {
+    #![proptest_config(config())]
+
+    /// Scanner-safety invariants for `canonical_opening_tag` and `has_non_element_angle_brackets`
+    /// exercised through `scene::parse` (no test-only production seams).
+    #[test]
+    fn canonical_opening_tag_and_non_element_angle_bracket_invariants(
+        comment_body in "[A-Za-z0-9 _.:;/]{0,24}",
+        pi_body in "[A-Za-z0-9 _.:;/]{0,16}",
+        var_name in prop_oneof![Just("polar"), Just("cross2"), Just("julia"), Just("arch")],
+        angle_char in prop_oneof![Just('<'), Just('>')],
+        amount in prop_oneof![-1.5_f64..-0.1_f64, 0.1_f64..=1.5_f64],
+    ) {
+        let pal = "808080".repeat(256);
+        let mk_doc = |prolog: &str, body: &str| {
+            format!(
+                "{prolog}<flame name=\"ok\" version=\"JWildfire 9.20\" size=\"32 32\" center=\"0 0\" scale=\"10\">\n  \
+                 {body}\n  <palette count=\"256\" format=\"RGB\">{pal}</palette>\n</flame>"
+            )
+        };
+        let good_xf = format!(
+            "<xform weight=\"1\" color=\"0.5\" symmetry=\"0\" {var_name}=\"{amount}\" coefs=\"1 0 0 1 0 0\"/>"
+        );
+        // Valid XML declaration + plain comment + plain PI + separated sibling xforms must pass.
+        let valid = mk_doc(
+            &format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><!-- {comment_body} --><?note {pi_body}?>"),
+            &format!("{good_xf} <xform weight=\"1\" color=\"0.5\" symmetry=\"0\" linear3D=\"1\" coefs=\"1 0 0 1 0 0\"/>"),
+        );
+        prop_assert!(scene::parse(&valid).is_ok(), "valid canonical doc rejected: {valid}");
+
+        // 1. Single-quoted attribute value must fail closed.
+        let single_quote = mk_doc(
+            "",
+            &good_xf.replacen(&format!("{var_name}=\"{amount}\""), &format!("{var_name}='{amount}'"), 1),
+        );
+        prop_assert!(scene::parse(&single_quote).is_err());
+
+        // 2. Non-space separator after `<xform` (newline) must fail closed.
+        let nl_opener = mk_doc("", &good_xf.replacen("<xform ", "<xform\n", 1));
+        prop_assert!(scene::parse(&nl_opener).is_err());
+
+        // 3. Literal `>` inside an attribute value must fail closed.
+        let gt_in_attr = mk_doc("", &good_xf.replacen("coefs=", "name=\"a>b\" coefs=", 1));
+        prop_assert!(scene::parse(&gt_in_attr).is_err());
+
+        // 4. Explicit closing `</xform>` tag must fail closed.
+        let explicit_close = mk_doc(
+            "",
+            &format!("{}</xform>", good_xf.trim_end_matches("/>").to_owned() + ">"),
+        );
+        prop_assert!(scene::parse(&explicit_close).is_err());
+
+        // 5. `<` or `>` inside prolog comment or PI must fail closed (`has_non_element_angle_brackets`).
+        let bad_comment = mk_doc(&format!("<!-- {comment_body}{angle_char}x -->"), &good_xf);
+        prop_assert!(scene::parse(&bad_comment).is_err());
+        let bad_pi = mk_doc(&format!("<?note {pi_body}{angle_char}x?>"), &good_xf);
+        prop_assert!(scene::parse(&bad_pi).is_err());
+
+        // 6. Double space inside vector attribute `coefs` must fail closed.
+        let dbl_space = mk_doc(
+            "",
+            &good_xf.replacen("coefs=\"1 0 0 1 0 0\"", "coefs=\"1  0 0 1 0 0\"", 1),
+        );
+        prop_assert!(scene::parse(&dbl_space).is_err());
+
+        // 7. Adjacent `<xform .../><xform .../>` and `<finalxform .../><finalxform .../>` (0 separating bytes)
+        //    must fail closed because Java's AbstractFlameReader advances to `pe + 3`.
+        let adj_xf = mk_doc(
+            "",
+            &format!("{good_xf}<xform weight=\"1\" color=\"0.5\" symmetry=\"0\" linear3D=\"1\" coefs=\"1 0 0 1 0 0\"/>"),
+        );
+        prop_assert!(scene::parse(&adj_xf).is_err());
+        let adj_final = mk_doc(
+            "",
+            &format!(
+                "<xform weight=\"1\" color=\"0.5\" symmetry=\"0\" linear3D=\"1\" coefs=\"1 0 0 1 0 0\"/> \
+                 <finalxform color=\"0\" symmetry=\"1\" {var_name}=\"{amount}\" coefs=\"1 0 0 1 0 0\"/>\
+                 <finalxform color=\"0\" symmetry=\"1\" linear3D=\"1\" coefs=\"1 0 0 1 0 0\"/>"
+            ),
+        );
+        prop_assert!(scene::parse(&adj_final).is_err());
+    }
+
+    /// `post_smartcrop` radial/polygon/carry/alias contracts, legacy ordinary-then-final AA
+    /// precedence, and inert `de_filter_*` root attributes.
+    #[test]
+    fn post_smartcrop_modes_alias_precedence_and_legacy_inert_attrs(
+        px in prop_oneof![-3.0_f64..-0.2_f64, 0.2_f64..=3.0_f64],
+        py in prop_oneof![-3.0_f64..-0.2_f64, 0.2_f64..=3.0_f64],
+        radius in 0.4_f64..=2.0_f64,
+        power in prop_oneof![Just(0.0_f64), Just(3.0_f64), Just(4.0_f64), Just(6.0_f64)],
+        de_rad in finite_param(),
+        de_amt in finite_param(),
+        de_curve in finite_param(),
+        de_adj in finite_param(),
+        root_aa in 0.05_f64..=1.0_f64,
+        ord_aa in 0.05_f64..=1.5_f64,
+        fin_aa in 0.05_f64..=2.0_f64,
+    ) {
+        let pal = "808080".repeat(256);
+        let mk_sc = |flame_extra: &str, xf_extra: &str, tail_extra: &str| {
+            format!(
+                "<flame name=\"sc\" version=\"JWildfire 9.20\" size=\"64 64\" center=\"0 0\" scale=\"10\" {flame_extra}>\n  \
+                 <xform weight=\"1\" color=\"0.5\" symmetry=\"0\" linear3D=\"1\" {xf_extra} coefs=\"0 0 0 0 {px} {py}\"/>\n  \
+                 {tail_extra}<palette count=\"256\" format=\"RGB\">{pal}</palette>\n</flame>"
+            )
+        };
+
+        // 1. Alias `post_scrop_*` matches canonical `post_smartcrop_*` bit-for-bit using non-default
+        //    `cropmode="0"`, and canonical takes precedence when both appear on the same transform.
+        let canonical = scene::parse(&mk_sc(
+            "",
+            &format!("post_smartcrop=\"1\" post_smartcrop_power=\"{power}\" post_smartcrop_radius=\"{radius}\" post_smartcrop_cropmode=\"0\""),
+            "",
+        ))
+        .unwrap();
+        let aliased = scene::parse(&mk_sc(
+            "",
+            &format!("post_smartcrop=\"1\" post_scrop_power=\"{power}\" post_scrop_radius=\"{radius}\" post_scrop_cropmode=\"0\""),
+            "",
+        ))
+        .unwrap();
+        let both = scene::parse(&mk_sc(
+            "",
+            &format!("post_smartcrop=\"1\" post_smartcrop_power=\"{power}\" post_smartcrop_radius=\"{radius}\" post_smartcrop_cropmode=\"0\" post_scrop_radius=\"9.5\" post_scrop_cropmode=\"1\""),
+            "",
+        ))
+        .unwrap();
+        let s_can = Sampler::new(&canonical, 64, 64).step();
+        let s_ali = Sampler::new(&aliased, 64, 64).step();
+        let s_both = Sampler::new(&both, 64, 64).step();
+        prop_assert_eq!(s_can.point[0].to_bits(), s_ali.point[0].to_bits());
+        prop_assert_eq!(s_can.point[1].to_bits(), s_ali.point[1].to_bits());
+        prop_assert_eq!(s_can.point[0].to_bits(), s_both.point[0].to_bits());
+        prop_assert_eq!(s_can.point[1].to_bits(), s_both.point[1].to_bits());
+
+        // 2. Polygon mode with `distortion == 0` (`power == 4`, `cropmode == 1`, `static == 2`)
+        //    is a pure circle of radius `radius`: interior points stay unchanged, exterior points
+        //    snap onto radius `radius`.
+        let circ_sc = scene::parse(&mk_sc(
+            "",
+            &format!("post_smartcrop=\"1\" post_smartcrop_power=\"4\" post_smartcrop_distortion=\"0\" post_smartcrop_radius=\"{radius}\" post_smartcrop_cropmode=\"1\" post_smartcrop_static=\"2\""),
+            "",
+        ))
+        .unwrap();
+        let r_in = px.hypot(py);
+        let circ_pt = Sampler::new(&circ_sc, 64, 64).step().point;
+        if r_in < radius - 1.0e-6 {
+            prop_assert!((circ_pt[0] - px).abs() <= 1.0e-12 && (circ_pt[1] - py).abs() <= 1.0e-12);
+        } else if r_in > radius + 1.0e-6 {
+            prop_assert!(
+                (circ_pt[0].hypot(circ_pt[1]) - radius).abs() <= 1.0e-9 * (1.0 + radius),
+                "cropped circle point off boundary: got={} radius={radius}",
+                circ_pt[0].hypot(circ_pt[1])
+            );
+        }
+
+        // 3. Negative radius flips inside/outside cropping (`radius < 0`, `cropmode == 0` zeroes
+        //    interior points while keeping exterior points unchanged), `cropmode == 2` carries the
+        //    last uncropped point (initially `(0, 0)`), and radial sector mode (`power == 0`,
+        //    `radius == -1`, `workpower == pi`) crops angles `< pi` onto `{0, pi}` while preserving radius.
+        let neg_sc = scene::parse(&mk_sc(
+            "",
+            &format!("post_smartcrop=\"1\" post_smartcrop_power=\"4\" post_smartcrop_distortion=\"0\" post_smartcrop_radius=\"-{radius}\" post_smartcrop_cropmode=\"0\" post_smartcrop_static=\"2\""),
+            "",
+        ))
+        .unwrap();
+        let neg_pt = Sampler::new(&neg_sc, 64, 64).step().point;
+        if r_in < radius - 1.0e-6 {
+            prop_assert_eq!(neg_pt, [0.0, 0.0]);
+        } else if r_in > radius + 1.0e-6 {
+            prop_assert!((neg_pt[0] - px).abs() <= 1.0e-12 && (neg_pt[1] - py).abs() <= 1.0e-12);
+        }
+        let carry_sc = scene::parse(&mk_sc(
+            "",
+            "post_smartcrop=\"1\" post_smartcrop_power=\"4\" post_smartcrop_distortion=\"0\" post_smartcrop_radius=\"0.05\" post_smartcrop_cropmode=\"2\" post_smartcrop_static=\"2\"",
+            "",
+        ))
+        .unwrap();
+        // Every input has r_in >= 0.2 > 0.05, so cropmode=2 always carries initial (0, 0).
+        prop_assert_eq!(Sampler::new(&carry_sc, 64, 64).step().point, [0.0, 0.0]);
+        let sector_sc = scene::parse(&mk_sc(
+            "",
+            "post_smartcrop=\"1\" post_smartcrop_power=\"0\" post_smartcrop_radius=\"-1.0\" post_smartcrop_cropmode=\"1\" post_smartcrop_static=\"2\"",
+            "",
+        ))
+        .unwrap();
+        let sector_pt = Sampler::new(&sector_sc, 64, 64).step().point;
+        prop_assert!(
+            (sector_pt[0].hypot(sector_pt[1]) - r_in).abs() <= 1.0e-9 * (1.0 + r_in),
+            "radial sector mode altered radius: got={} expected={r_in}",
+            sector_pt[0].hypot(sector_pt[1])
+        );
+        // For py > 0 (angle in (0, pi)), `xang > pi` is false so `(xang > pi) == false` crops onto y == 0.
+        if py > 0.2 {
+            prop_assert!(
+                sector_pt[1].abs() <= 1.0e-9 * (1.0 + r_in),
+                "negative-radius radial sector failed to crop upper half-plane: pt={sector_pt:?}"
+            );
+        }
+
+        // 4. Legacy ordinary-then-final `antialias_amount` precedence: positive xform AA overrides
+        //    root AA, `0` leaves it unchanged, and finalxform AA wins over ordinary xform AA even
+        //    when written before `<xform>` in XML; inert `de_filter_*` root attrs leave output invariant.
+        let clean = scene::parse(&mk_sc(&format!("antialias_amount=\"{root_aa}\""), "", "")).unwrap();
+        prop_assert_eq!(clean.antialias.amount.to_bits(), root_aa.to_bits());
+        let with_zero_xf_aa = scene::parse(&mk_sc(
+            &format!("antialias_amount=\"{root_aa}\" de_filter_radius=\"{de_rad}\" de_filter_amount=\"{de_amt}\" de_filter_curve=\"{de_curve}\" de_filter_adjust=\"{de_adj}\""),
+            "antialias_amount=\"0\"",
+            "",
+        ))
+        .unwrap();
+        prop_assert_eq!(with_zero_xf_aa.antialias.amount.to_bits(), root_aa.to_bits());
+        let p0 = Sampler::new(&clean, 64, 64).step().point;
+        let p1 = Sampler::new(&with_zero_xf_aa, 64, 64).step().point;
+        prop_assert_eq!(p0[0].to_bits(), p1[0].to_bits());
+        prop_assert_eq!(p0[1].to_bits(), p1[1].to_bits());
+
+        let with_ord_aa = scene::parse(&mk_sc(
+            &format!("antialias_amount=\"{root_aa}\""),
+            &format!("antialias_amount=\"{ord_aa}\""),
+            "",
+        ))
+        .unwrap();
+        prop_assert_eq!(with_ord_aa.antialias.amount.to_bits(), ord_aa.to_bits());
+        // Finalxform placed BEFORE ordinary xform still wins because JWildfire reads ordinary then final.
+        let fin_before_ord = format!(
+            "<flame name=\"aa\" version=\"JWildfire 9.20\" size=\"64 64\" center=\"0 0\" scale=\"10\" antialias_amount=\"{root_aa}\">\n  \
+             <finalxform color=\"0\" symmetry=\"1\" linear3D=\"1\" antialias_amount=\"{fin_aa}\" coefs=\"1 0 0 1 0 0\"/>\n  \
+             <xform weight=\"1\" color=\"0.5\" symmetry=\"0\" linear3D=\"1\" antialias_amount=\"{ord_aa}\" coefs=\"0 0 0 0 {px} {py}\"/>\n  \
+             <palette count=\"256\" format=\"RGB\">{pal}</palette>\n</flame>"
+        );
+        let fin_wins = scene::parse(&fin_before_ord).unwrap();
+        prop_assert_eq!(fin_wins.antialias.amount.to_bits(), fin_aa.to_bits());
+    }
+
+    /// `ChannelMixer` / `Envelope` nonlinear interpolation & black-pixel NaN contracts,
+    /// plus exact analytical `auger` stage-priority (`-1`/`0`/`1`) verification.
+    #[test]
+    fn channel_mixer_envelope_and_auger_priority_invariants(
+        r_raw in 100.0_f64..=23000.0_f64,
+        g_raw in 100.0_f64..=23000.0_f64,
+        b_raw in 100.0_f64..=23000.0_f64,
+        ax in prop_oneof![-2.5_f64..-0.2_f64, 0.2_f64..=2.5_f64],
+        ay in prop_oneof![-2.5_f64..-0.2_f64, 0.2_f64..=2.5_f64],
+        freq in 0.5_f64..=4.0_f64,
+        weight in 0.1_f64..=1.5_f64,
+    ) {
+        // 1. Off mode preserves raw RGB bit-for-bit including -0.0 and NaN payloads.
+        let off = ChannelMixer::Off;
+        prop_assert!(!off.is_active());
+        let raw_special = [-0.0_f64, f64::from_bits(0x7ff8_0000_0000_1234), b_raw];
+        let mapped_off = off.map_rgb(raw_special);
+        for c in 0..3 {
+            prop_assert_eq!(mapped_off[c].to_bits(), raw_special[c].to_bits());
+        }
+
+        // 2. Black `[0, 0, 0]` produces `[NaN, NaN, NaN]` under Brightness (Java 0.0 / 0.0),
+        //    whereas positive brightness yields finite outputs; zero curve collapses positive RGB to 0.
+        let zero_mix = ChannelMixer::Brightness(Box::new(MixerCurve::default_zero()));
+        prop_assert!(zero_mix.map_rgb([0.0, 0.0, 0.0]).iter().all(|v| v.is_nan()));
+        prop_assert_eq!(zero_mix.map_rgb([r_raw, g_raw, b_raw]), [0.0, 0.0, 0.0]);
+
+        // 3. Nonlinear 5-knot curve distinguishes Linear, Spline, and Bezier across interior knots
+        //    while agreeing on exact endpoints [0, 25600].
+        let xs = vec![0, 6400, 12800, 19200, 25600];
+        let ys = vec![0.0, 1000.0, 24000.0, 18000.0, 25600.0];
+        let c_lin = MixerCurve::new(xs.clone(), ys.clone(), CurveInterpolation::Linear).unwrap();
+        let c_spl = MixerCurve::new(xs.clone(), ys.clone(), CurveInterpolation::Spline).unwrap();
+        let c_bez = MixerCurve::new(xs.clone(), ys.clone(), CurveInterpolation::Bezier).unwrap();
+        let m_lin = ChannelMixer::Rgb(Box::new([c_lin.clone(), c_lin.clone(), c_lin.clone()]));
+        let m_spl = ChannelMixer::Rgb(Box::new([c_spl.clone(), c_spl.clone(), c_spl.clone()]));
+        let m_bez = ChannelMixer::Rgb(Box::new([c_bez.clone(), c_bez.clone(), c_bez.clone()]));
+        prop_assert!(m_lin.is_active() && m_spl.is_active() && m_bez.is_active());
+        // Exact endpoint agreement at 0 and 25600:
+        prop_assert_eq!(m_lin.map_rgb([0.0, 25600.0, 0.0]), [0.0, 25600.0, 0.0]);
+        prop_assert_eq!(m_spl.map_rgb([0.0, 25600.0, 0.0]), [0.0, 25600.0, 0.0]);
+        prop_assert_eq!(m_bez.map_rgb([0.0, 25600.0, 0.0]), [0.0, 25600.0, 0.0]);
+        // At interior query 8000 (between knots 6400 and 12800), Linear != Spline != Bezier!
+        let v_lin = m_lin.map_rgb([8000.0, r_raw, g_raw])[0];
+        let v_spl = m_spl.map_rgb([8000.0, r_raw, g_raw])[0];
+        let v_bez = m_bez.map_rgb([8000.0, r_raw, g_raw])[0];
+        prop_assert!((v_lin - v_spl).abs() > 10.0, "Linear vs Spline collapsed: {v_lin} vs {v_spl}");
+        prop_assert!((v_lin - v_bez).abs() > 10.0, "Linear vs Bezier collapsed: {v_lin} vs {v_bez}");
+        prop_assert!((v_spl - v_bez).abs() > 10.0, "Spline vs Bezier collapsed: {v_spl} vs {v_bez}");
+        // Positive input under identity Brightness stays close to identity across the
+        // non-zero bisectable prefix [100, 23000], while queries past the 3.75*subdiv
+        // midpoint (e.g. 24500) reproduce JWildfire 9.20's zero-padded vSX.length tail.
+        let id_curve = MixerCurve::new(
+            xs.clone(),
+            vec![0.0, 64.0 * FILTER_SCALE, 128.0 * FILTER_SCALE, 192.0 * FILTER_SCALE, 256.0 * FILTER_SCALE],
+            CurveInterpolation::Linear,
+        )
+        .unwrap();
+        prop_assert_eq!(id_curve.evaluate(24500.0).to_bits(), 0.0_f64.to_bits());
+        let bright_id = ChannelMixer::Brightness(Box::new(id_curve));
+        let mb = bright_id.map_rgb([r_raw, g_raw, b_raw]);
+        for c in 0..3 {
+            let raw = [r_raw, g_raw, b_raw][c];
+            prop_assert!((mb[c] - raw).abs() <= 1.0e-6 * (1.0 + raw), "brightness id drift: raw={raw} got={}", mb[c]);
+        }
+
+        // 4. Aggregate interpolation budget decrements across multiple curves and rejects when exhausted.
+        let mut budget = 1500usize;
+        let small_xs = vec![0, 100, 200];
+        let small_ys = vec![0.0, 150.0, 200.0];
+        prop_assert!(MixerCurve::new_with_budget(small_xs.clone(), small_ys.clone(), CurveInterpolation::Spline, &mut budget).is_ok());
+        prop_assert!(budget < 1500, "budget was not decremented");
+        // Second curve with much larger span exhausts the remaining budget and fails closed.
+        prop_assert!(MixerCurve::new_with_budget(xs, ys, CurveInterpolation::Spline, &mut budget).is_err());
+
+        // 5. Exact analytical `auger` stage-priority separation (`-1` pre vs `0` normal vs `1` post)
+        //    composed with `spherical` (kills stage misrouting with zero flaky collisions).
+        let pal = "808080".repeat(256);
+        let sym = 0.25_f64;
+        let scale = 0.9_f64;
+        let amt = 0.6_f64;
+        let auger_delta = |x: f64, y: f64| -> (f64, f64) {
+            let s = (freq * x).sin();
+            let t = (freq * y).sin();
+            let dy = y + weight * (scale * s * 0.5 + y.abs() * s);
+            let dx = x + weight * (scale * t * 0.5 + x.abs() * t);
+            (amt * (x + sym * (dx - x)), amt * dy)
+        };
+        let spherical_fn = |x: f64, y: f64| -> (f64, f64) {
+            let inv_r2 = 1.0 / (x * x + y * y + 1.0e-300);
+            (x * inv_r2, y * inv_r2)
+        };
+        let mk_auger = |prio: i32| {
+            format!(
+                "<flame name=\"aug\" version=\"JWildfire 9.20\" size=\"64 64\" center=\"0 0\" scale=\"10\">\n  \
+                 <xform weight=\"1\" color=\"0.5\" symmetry=\"0\" spherical=\"1\" \
+                 auger=\"{amt}\" auger_fx_priority=\"{prio}\" auger_freq=\"{freq}\" auger_weight=\"{weight}\" \
+                 auger_sym=\"{sym}\" auger_scale=\"{scale}\" coefs=\"0 0 0 0 {ax} {ay}\"/>\n  \
+                 <palette count=\"256\" format=\"RGB\">{pal}</palette>\n</flame>"
+            )
+        };
+        let p_pre = Sampler::new(&scene::parse(&mk_auger(-1)).unwrap(), 64, 64).step().point;
+        let p_norm = Sampler::new(&scene::parse(&mk_auger(0)).unwrap(), 64, 64).step().point;
+        let p_post = Sampler::new(&scene::parse(&mk_auger(1)).unwrap(), 64, 64).step().point;
+
+        let (adx, ady) = auger_delta(ax, ay);
+        let (pre_ax, pre_ay) = (ax + adx, ay + ady);
+        let (exp_pre_x, exp_pre_y) = spherical_fn(pre_ax, pre_ay);
+        let (sx, sy) = spherical_fn(ax, ay);
+        let (exp_norm_x, exp_norm_y) = (sx + adx, sy + ady);
+        let (pad_x, pad_y) = auger_delta(sx, sy);
+        let (exp_post_x, exp_post_y) = (sx + pad_x, sy + pad_y);
+
+        if exp_pre_x.is_finite() && exp_pre_y.is_finite() && pre_ax.hypot(pre_ay) > 0.05 {
+            prop_assert!(
+                (p_pre[0] - exp_pre_x).abs() <= 1.0e-8 * (1.0 + exp_pre_x.abs())
+                    && (p_pre[1] - exp_pre_y).abs() <= 1.0e-8 * (1.0 + exp_pre_y.abs()),
+                "auger pre mismatch: got={p_pre:?} exp=({exp_pre_x},{exp_pre_y})"
+            );
+        }
+        prop_assert!(
+            (p_norm[0] - exp_norm_x).abs() <= 1.0e-8 * (1.0 + exp_norm_x.abs())
+                && (p_norm[1] - exp_norm_y).abs() <= 1.0e-8 * (1.0 + exp_norm_y.abs()),
+            "auger normal mismatch: got={p_norm:?} exp=({exp_norm_x},{exp_norm_y})"
+        );
+        prop_assert!(
+            (p_post[0] - exp_post_x).abs() <= 1.0e-8 * (1.0 + exp_post_x.abs())
+                && (p_post[1] - exp_post_y).abs() <= 1.0e-8 * (1.0 + exp_post_y.abs()),
+            "auger post mismatch: got={p_post:?} exp=({exp_post_x},{exp_post_y})"
+        );
+        prop_assert!(scene::parse(&mk_auger(2)).is_err());
+        prop_assert!(scene::parse(&mk_auger(-2)).is_err());
+    }
+
+    /// Analytical and boundary invariants for `#293` and `#294` variations:
+    /// `whorl`, `shredlin`, `bSwirl`, `pre_circlecrop`, `post_log_tile2`, and `julian2` / `julia3Dz`.
+    #[test]
+    fn compact_and_complex_variation_boundary_invariants(
+        ax in prop_oneof![-3.0_f64..-0.15_f64, 0.15_f64..=3.0_f64],
+        ay in prop_oneof![-3.0_f64..-0.15_f64, 0.15_f64..=3.0_f64],
+        amount in 0.2_f64..=2.0_f64,
+        w_in in -1.5_f64..=1.5_f64,
+        w_out in -1.5_f64..=1.5_f64,
+        xwidth in 0.1_f64..=0.95_f64,
+        ywidth in 0.1_f64..=0.95_f64,
+        xdistance in 0.25_f64..=2.0_f64,
+        ydistance in 0.25_f64..=2.0_f64,
+        power in prop_oneof![-6i32..=-1i32, 1i32..=6i32],
+    ) {
+        let pal = "808080".repeat(256);
+        let mk_one = |attrs: &str, px: f64, py: f64| {
+            format!(
+                "<flame name=\"c\" version=\"JWildfire 9.20\" size=\"64 64\" center=\"0 0\" scale=\"10\">\n  \
+                 <xform weight=\"1\" color=\"0.5\" symmetry=\"0\" {attrs} coefs=\"0 0 0 0 {px} {py}\"/>\n  \
+                 <palette count=\"256\" format=\"RGB\">{pal}</palette>\n</flame>"
+            )
+        };
+
+        // 1. Whorl exact analytical formula (verifies both `inside` and `outside` and strict `<` vs `>=` switch).
+        let r_in = ax.hypot(ay);
+        if (r_in - amount).abs() > 0.05 {
+            let whorl_sc = scene::parse(&mk_one(
+                &format!("whorl=\"{amount}\" whorl_inside=\"{w_in}\" whorl_outside=\"{w_out}\""),
+                ax,
+                ay,
+            ))
+            .unwrap();
+            let wp = Sampler::new(&whorl_sc, 64, 64).step().point;
+            let a_exp = if r_in < amount {
+                ay.atan2(ax) + w_in / (amount - r_in)
+            } else {
+                ay.atan2(ax) + w_out / (amount - r_in)
+            };
+            let exp_wx = amount * r_in * a_exp.cos();
+            let exp_wy = amount * r_in * a_exp.sin();
+            prop_assert!(
+                (wp[0] - exp_wx).abs() <= 1.0e-8 * (1.0 + exp_wx.abs())
+                    && (wp[1] - exp_wy).abs() <= 1.0e-8 * (1.0 + exp_wy.abs()),
+                "whorl analytical mismatch: got={wp:?} exp=({exp_wx},{exp_wy})"
+            );
+        }
+
+        // 2. Shredlin exact analytical check with DISTINCT X and Y parameters.
+        let fx = (ax / xdistance).fract().abs();
+        let fy = (ay / ydistance).fract().abs();
+        if fx > 0.05 && fx < 0.95 && fy > 0.05 && fy < 0.95 {
+            let attrs = format!(
+                "shredlin=\"{amount}\" shredlin_xdistance=\"{xdistance}\" shredlin_xwidth=\"{xwidth}\" \
+                 shredlin_ydistance=\"{ydistance}\" shredlin_ywidth=\"{ywidth}\""
+            );
+            let sp = Sampler::new(&scene::parse(&mk_one(&attrs, ax, ay)).unwrap(), 64, 64).step().point;
+            let shred_axis = |v: f64, dist: f64, width: f64| {
+                let s = if v < 0.0 { 1.0 } else { 0.0 };
+                let q = v / dist;
+                let qi = q.trunc();
+                amount * dist * ((q - qi) * width + qi + (0.5 - s) * (1.0 - width))
+            };
+            let exp_sx = shred_axis(ax, xdistance, xwidth);
+            let exp_sy = shred_axis(ay, ydistance, ywidth);
+            prop_assert!(
+                (sp[0] - exp_sx).abs() <= 1.0e-10 * (1.0 + exp_sx.abs())
+                    && (sp[1] - exp_sy).abs() <= 1.0e-10 * (1.0 + exp_sy.abs()),
+                "shredlin mismatch: got={sp:?} exp=({exp_sx},{exp_sy})"
+            );
+        }
+
+        // 3. bSwirl exact analytical check for non-singular points (kills deleted/zeroed kernel).
+        let bs_in = 0.2_f64;
+        let bs_out = -0.1_f64;
+        let bs_sc = scene::parse(&mk_one(
+            &format!("bSwirl=\"{amount}\" bSwirl_in=\"{bs_in}\" bSwirl_out=\"{bs_out}\""),
+            ax,
+            ay,
+        ))
+        .unwrap();
+        let bs_pt = Sampler::new(&bs_sc, 64, 64).step().point;
+        let tau = 0.5 * (((ax + 1.0).powi(2) + ay * ay).ln() - ((ax - 1.0).powi(2) + ay * ay).ln());
+        if tau.abs() > 1.0e-4 {
+            let sigma = std::f64::consts::PI - ay.atan2(ax + 1.0) - ay.atan2(1.0 - ax) + tau * bs_out + bs_in / tau;
+            let temp = tau.cosh() - sigma.cos();
+            if temp.abs() > 1.0e-4 {
+                let exp_bx = amount * tau.sinh() / temp;
+                let exp_by = amount * sigma.sin() / temp;
+                prop_assert!(
+                    (bs_pt[0] - exp_bx).abs() <= 1.0e-8 * (1.0 + exp_bx.abs())
+                        && (bs_pt[1] - exp_by).abs() <= 1.0e-8 * (1.0 + exp_by.abs()),
+                    "bSwirl mismatch: got={bs_pt:?} exp=({exp_bx},{exp_by})"
+                );
+            }
+        }
+
+        // 4. pre_circlecrop: `zero="0"` projects exterior points radially along `(ax/r, ay/r) * radius`,
+        //    while `zero="1"` hides exterior points (`Sample::hidden == true`) and keeps interior unhidden.
+        let cc_r = 1.0;
+        let cc0_sc = scene::parse(&mk_one(
+            &format!("pre_circlecrop=\"1\" pre_circlecrop_radius=\"{cc_r}\" pre_circlecrop_x=\"0\" pre_circlecrop_y=\"0\" pre_circlecrop_scatter_area=\"0\" pre_circlecrop_zero=\"0\" linear3D=\"1\""),
+            ax,
+            ay,
+        ))
+        .unwrap();
+        let cc0 = Sampler::new(&cc0_sc, 64, 64).step();
+        if r_in <= cc_r - 1.0e-6 {
+            prop_assert!((cc0.point[0] - ax).abs() <= 1.0e-12 && (cc0.point[1] - ay).abs() <= 1.0e-12);
+        } else if r_in >= cc_r + 1.0e-6 {
+            let exp_cx = cc_r * (ax / r_in);
+            let exp_cy = cc_r * (ay / r_in);
+            prop_assert!(
+                (cc0.point[0] - exp_cx).abs() <= 1.0e-9 && (cc0.point[1] - exp_cy).abs() <= 1.0e-9,
+                "pre_circlecrop exterior projection mismatch: got={:?} exp=({exp_cx},{exp_cy})",
+                cc0.point
+            );
+        }
+        let cc1_sc = scene::parse(&mk_one(
+            &format!("pre_circlecrop=\"1\" pre_circlecrop_radius=\"{cc_r}\" pre_circlecrop_x=\"0\" pre_circlecrop_y=\"0\" pre_circlecrop_scatter_area=\"0\" pre_circlecrop_zero=\"1\" linear3D=\"1\""),
+            ax,
+            ay,
+        ))
+        .unwrap();
+        let cc1 = Sampler::new(&cc1_sc, 64, 64).step();
+        if r_in <= cc_r - 1.0e-6 {
+            prop_assert!((cc1.point[0] - ax).abs() <= 1.0e-12 && (cc1.point[1] - ay).abs() <= 1.0e-12);
+        } else if r_in >= cc_r + 1.0e-6 {
+            prop_assert_eq!(cc1.point, [0.0, 0.0]);
+        }
+
+        // 5. post_log_tile2: nonzero spread shifts each coordinate by an integer multiple of `spread`
+        //    before scaling by `amount` (`(got / amount - a) / spread` is an integer), and zero spread
+        //    reduces strictly to linear scaling.
+        let spread_x = 0.75_f64;
+        let spread_y = 1.25_f64;
+        let plt_nz = scene::parse(&mk_one(
+            &format!("linear3D=\"1\" post_log_tile2=\"{amount}\" post_log_tile2_spreadx=\"{spread_x}\" post_log_tile2_spready=\"{spread_y}\" post_log_tile2_spreadz=\"0\""),
+            ax,
+            ay,
+        ))
+        .unwrap();
+        let plt_pt = Sampler::new(&plt_nz, 64, 64).step().point;
+        let kx = (plt_pt[0] / amount - ax) / spread_x;
+        let ky = (plt_pt[1] / amount - ay) / spread_y;
+        prop_assert!((kx - kx.round()).abs() <= 1.0e-9, "post_log_tile2 non-integer x tile step: kx={kx}");
+        prop_assert!((ky - ky.round()).abs() <= 1.0e-9, "post_log_tile2 non-integer y tile step: ky={ky}");
+
+        // 6. `julia3Dz` rejects `power == 0`; `julian2` handles `power == 0` without altering another
+        //    variation's contribution (`linear3D="1"` passes through unchanged); `julian2` and `julia3Dz`
+        //    at `i32::MIN` stay finite with radius `amount * r^(dist / -2^31) ≈ amount`!
+        prop_assert!(scene::parse(&mk_one("julia3Dz=\"1\" julia3Dz_power=\"0\"", ax, ay)).is_err());
+        let j2_zero = scene::parse(&mk_one("linear3D=\"1\" julian2=\"1\" julian2_power=\"0\"", ax, ay)).unwrap();
+        let j2_zero_pt = Sampler::new(&j2_zero, 64, 64).step().point;
+        prop_assert!((j2_zero_pt[0] - ax).abs() <= 1.0e-12 && (j2_zero_pt[1] - ay).abs() <= 1.0e-12);
+        let j2_min = scene::parse(&mk_one(&format!("julian2=\"{amount}\" julian2_power=\"-2147483648\""), ax, ay)).unwrap();
+        let j2_min_pt = Sampler::new(&j2_min, 64, 64).step().point;
+        prop_assert!((j2_min_pt[0].hypot(j2_min_pt[1]) - amount).abs() <= 1.0e-6 * (1.0 + amount));
+        let j3_min = scene::parse(&mk_one(&format!("julia3Dz=\"{amount}\" julia3Dz_power=\"-2147483648\""), ax, ay)).unwrap();
+        let j3_min_pt = Sampler::new(&j3_min, 64, 64).step().point;
+        prop_assert!((j3_min_pt[0].hypot(j3_min_pt[1]) - amount).abs() <= 1.0e-6 * (1.0 + amount));
+        let j2_sc = scene::parse(&mk_one(&format!("julian2=\"{amount}\" julian2_power=\"{power}\" julian2_dist=\"1\""), ax, ay)).unwrap();
+        let j2_pt = Sampler::new(&j2_sc, 64, 64).step().point;
+        let exp_j2_r = amount * r_in.powf(1.0 / f64::from(power));
+        prop_assert!(
+            (j2_pt[0].hypot(j2_pt[1]) - exp_j2_r).abs() <= 1.0e-9 * (1.0 + exp_j2_r),
+            "julian2 radius mismatch: got={} exp={exp_j2_r}",
+            j2_pt[0].hypot(j2_pt[1])
+        );
+    }
+
+    /// Analytical, boundary, and guard invariants for PR 3 & PR 4 families:
+    /// `java_log::{sin,cos,exp}`, `post_trig`, `polar`, `arch`, `pre_recip`, `pre_bwraps2`,
+    /// `post_rotate_x`/`post_rotate_y`, and generalized `inversion` (shapes 0, 1, 3).
+    #[test]
+    fn cluster_a_and_b_algebraic_and_boundary_invariants(
+        ax in prop_oneof![-2.5_f64..-0.2_f64, 0.2_f64..=2.5_f64],
+        ay in prop_oneof![-2.5_f64..-0.2_f64, 0.2_f64..=2.5_f64],
+        az in prop_oneof![-2.0_f64..-0.2_f64, 0.2_f64..=2.0_f64],
+        amount in 0.2_f64..=1.8_f64,
+        angle in -100.0_f64..=100.0_f64,
+        rot_amt in -2.0_f64..=2.0_f64,
+    ) {
+        // 1. `java_log::sin` / `cos` match std `sin`/`cos` to <= 1e-14 across both x87 (|x| <= pi/4)
+        //    and FDLIBM 5.3 medium range (|x| > pi/4) on both Linux and Windows x86-64.
+        let s = java_log::sin(angle);
+        let c = java_log::cos(angle);
+        prop_assert!((s - angle.sin()).abs() <= 1.0e-14, "java_log::sin drift at {angle}");
+        prop_assert!((c - angle.cos()).abs() <= 1.0e-14, "java_log::cos drift at {angle}");
+
+        let pal = "808080".repeat(256);
+        let mk_3d = |attrs: &str| {
+            format!(
+                "<flame name=\"ab\" version=\"JWildfire 9.20\" size=\"64 64\" center=\"0 0\" scale=\"10\" preserve_z=\"1\">\n  \
+                 <xform weight=\"1\" color=\"0.5\" symmetry=\"0\" {attrs} coefs=\"0 0 0 0 {ax} {ay}\" yzCoefs=\"1 0 0 0 0 {az}\"/>\n  \
+                 <palette count=\"256\" format=\"RGB\">{pal}</palette>\n</flame>"
+            )
+        };
+
+        // 2. Polar exact analytical formula using JWildfire's 8-digit R_PI = 0.31830989 constant.
+        let pol_pt = Sampler::new(&scene::parse(&mk_3d(&format!("polar=\"{amount}\""))).unwrap(), 64, 64).step().point;
+        #[allow(clippy::approx_constant)]
+        let exp_px = amount * (ax.atan2(ay) * 0.31830989);
+        let exp_py = amount * (ax.hypot(ay) - 1.0);
+        prop_assert!((pol_pt[0] - exp_px).abs() <= 1.0e-10 * (1.0 + exp_px.abs()));
+        prop_assert!((pol_pt[1] - exp_py).abs() <= 1.0e-10 * (1.0 + exp_py.abs()));
+
+        // 3. Arch algebraic curve invariant: non-zero finite sample on `(x/amount)^2 + (x^2/(amount*y))^2 == 1`.
+        let arch_scene = scene::parse(&mk_3d(&format!("arch=\"{amount}\""))).unwrap();
+        let mut arch_sampler = Sampler::new(&arch_scene, 64, 64);
+        let mut saw_nonzero_arch = false;
+        for _ in 0..4 {
+            let arch_pt = arch_sampler.step().point;
+            prop_assert!(arch_pt[0].is_finite() && arch_pt[1].is_finite());
+            if arch_pt[1].abs() > 1.0e-6 {
+                saw_nonzero_arch = true;
+                let sinr = arch_pt[0] / amount;
+                let cosr = (arch_pt[0] * arch_pt[0]) / (amount * arch_pt[1]);
+                prop_assert!(
+                    (sinr * sinr + cosr * cosr - 1.0).abs() <= 1.0e-9,
+                    "arch curve identity failed: pt={arch_pt:?} amount={amount}"
+                );
+            }
+        }
+        prop_assert!(saw_nonzero_arch, "arch produced zero across 4 consecutive draws");
+
+        // 4. `pre_bwraps2` reduces to linear scaling at `cellsize == 0` AND distorts points inside
+        //    a non-zero bubble cell (`gain == 2.5, inner_twist == 0.6`).
+        let pbw_lin = Sampler::new(
+            &scene::parse(&mk_3d(&format!("pre_bwraps2=\"{amount}\" pre_bwraps2_cellsize=\"0\" linear3D=\"1\""))).unwrap(),
+            64,
+            64,
+        )
+        .step()
+        .point;
+        prop_assert!((pbw_lin[0] - amount * ax).abs() <= 1.0e-12 * (1.0 + (amount * ax).abs()));
+        prop_assert!((pbw_lin[1] - amount * ay).abs() <= 1.0e-12 * (1.0 + (amount * ay).abs()));
+        let pbw_bub = Sampler::new(
+            &scene::parse(&format!(
+                "<flame name=\"b\" version=\"JWildfire 9.20\" size=\"64 64\" center=\"0 0\" scale=\"10\">\n  \
+                 <xform weight=\"1\" color=\"0.5\" symmetry=\"0\" pre_bwraps2=\"{amount}\" pre_bwraps2_cellsize=\"2.0\" pre_bwraps2_gain=\"2.5\" pre_bwraps2_inner_twist=\"0.6\" linear3D=\"1\" coefs=\"0 0 0 0 1.25 1.15\"/>\n  \
+                 <palette count=\"256\" format=\"RGB\">{pal}</palette>\n</flame>"
+            ))
+            .unwrap(),
+            64,
+            64,
+        )
+        .step()
+        .point;
+        prop_assert!(
+            (pbw_bub[0] - amount * 1.25).abs() > 1.0e-3 || (pbw_bub[1] - amount * 1.15).abs() > 1.0e-3,
+            "pre_bwraps2 inside-bubble distortion collapsed to linear: {pbw_bub:?}"
+        );
+
+        // 5. `post_rotate_x` and `post_rotate_y` match exact single-rotation formulas AND round-trip via `-rot_amt`.
+        let theta = rot_amt * std::f64::consts::FRAC_PI_2;
+        let rotx_one = Sampler::new(
+            &scene::parse(&mk_3d(&format!("linear3D=\"1\" post_rotate_x=\"{rot_amt}\""))).unwrap(),
+            64,
+            64,
+        )
+        .step()
+        .point;
+        let exp_ry = theta.sin() * az + theta.cos() * ay;
+        prop_assert!((rotx_one[0] - ax).abs() <= 1.0e-12 * (1.0 + ax.abs()));
+        prop_assert!((rotx_one[1] - exp_ry).abs() <= 1.0e-9 * (1.0 + exp_ry.abs()));
+        let roty_one = Sampler::new(
+            &scene::parse(&mk_3d(&format!("linear3D=\"1\" post_rotate_y=\"{rot_amt}\""))).unwrap(),
+            64,
+            64,
+        )
+        .step()
+        .point;
+        let exp_rx = theta.cos() * ax - theta.sin() * az;
+        prop_assert!((roty_one[0] - exp_rx).abs() <= 1.0e-9 * (1.0 + exp_rx.abs()));
+        prop_assert!((roty_one[1] - ay).abs() <= 1.0e-12 * (1.0 + ay.abs()));
+        let rotx_rt = Sampler::new(
+            &scene::parse(&mk_3d(&format!(
+                "linear3D=\"1\" post_rotate_x=\"{rot_amt}\" post_rotate_x#1#=\"{}\"",
+                -rot_amt
+            )))
+            .unwrap(),
+            64,
+            64,
+        )
+        .step()
+        .point;
+        prop_assert!(
+            (rotx_rt[0] - ax).abs() <= 1.0e-10 * (1.0 + ax.abs())
+                && (rotx_rt[1] - ay).abs() <= 1.0e-10 * (1.0 + ay.abs() + az.abs())
+        );
+        let roty_rt = Sampler::new(
+            &scene::parse(&mk_3d(&format!(
+                "linear3D=\"1\" post_rotate_y=\"{rot_amt}\" post_rotate_y#1#=\"{}\"",
+                -rot_amt
+            )))
+            .unwrap(),
+            64,
+            64,
+        )
+        .step()
+        .point;
+        prop_assert!(
+            (roty_rt[0] - ax).abs() <= 1.0e-10 * (1.0 + ax.abs() + az.abs())
+                && (roty_rt[1] - ay).abs() <= 1.0e-10 * (1.0 + ay.abs())
+        );
+
+        // 6. `post_trig` reciprocal checks BOTH exact XY complex reciprocal AND `preserve_z` using `az`
+        //    (NOT `z = 2 * az` from `linear3D="2"`), verified by rotating `z` into `y` via `post_rotate_x="1"`.
+        let pt_rot = Sampler::new(
+            &scene::parse(&mk_3d(&format!(
+                "linear3D=\"2\" post_trig=\"{amount}\" post_trig_reciprocalpow=\"1\" post_rotate_x=\"1\""
+            )))
+            .unwrap(),
+            64,
+            64,
+        )
+        .step()
+        .point;
+        let inv_m2 = 1.0 / ((2.0 * ax).powi(2) + (2.0 * ay).powi(2));
+        let exp_pt_x = amount * (2.0 * ax) * inv_m2;
+        let exp_pt_z = 2.0 * az + amount * az;
+        prop_assert!((pt_rot[0] - exp_pt_x).abs() <= 1.0e-10 * (1.0 + exp_pt_x.abs()));
+        prop_assert!(
+            (pt_rot[1] - exp_pt_z).abs() <= 1.0e-10 * (1.0 + exp_pt_z.abs()),
+            "post_trig preserve_z should add amount*az (not amount*z): got={} exp={exp_pt_z}",
+            pt_rot[1]
+        );
+
+        // 7. `pre_recip` checks BOTH exact XY complex reciprocal AND `preserve_z` accumulation across
+        //    the pre->normal stage boundary (`y' = (amount + 1) * az`).
+        let pr_rot = Sampler::new(
+            &scene::parse(&mk_3d(&format!(
+                "pre_recip=\"{amount}\" pre_recip_reciprocalpow=\"1\" linear3D=\"1\" post_rotate_x=\"1\""
+            )))
+            .unwrap(),
+            64,
+            64,
+        )
+        .step()
+        .point;
+        let exp_pr_x = amount * ax / (ax * ax + ay * ay);
+        let exp_pr_z = amount * az + az;
+        prop_assert!((pr_rot[0] - exp_pr_x).abs() <= 1.0e-10 * (1.0 + exp_pr_x.abs()));
+        prop_assert!(
+            (pr_rot[1] - exp_pr_z).abs() <= 1.0e-10 * (1.0 + exp_pr_z.abs()),
+            "pre_recip preserve_z lost across stage boundary: got={} exp={exp_pr_z}",
+            pr_rot[1]
+        );
+
+        // 8. Generalized `inversion` directional checks across shape 0 (Circle + imode=1), shape 1
+        //    (Ellipse), and shape 3 (RegularPolygon).
+        let r2 = ax * ax + ay * ay;
+        let r_in = r2.sqrt();
+        let inv_std = Sampler::new(
+            &scene::parse(&mk_3d("inversion=\"1\" inversion_shape=\"0\" inversion_scale=\"1\""))
+                .unwrap(),
+            64,
+            64,
+        )
+        .step()
+        .point;
+        prop_assert!(
+            (inv_std[0] - ax / r2).abs() <= 1.0e-9 && (inv_std[1] - ay / r2).abs() <= 1.0e-9,
+            "circle inversion directional mismatch: got={inv_std:?} exp=({},{})",
+            ax / r2,
+            ay / r2
+        );
+        let inv_ext = Sampler::new(
+            &scene::parse(&mk_3d("inversion=\"1\" inversion_shape=\"0\" inversion_scale=\"1\" inversion_imode=\"1\""))
+                .unwrap(),
+            64,
+            64,
+        )
+        .step()
+        .point;
+        if r_in < 1.0 - 1.0e-6 {
+            prop_assert!((inv_ext[0] - ax).abs() <= 1.0e-12 && (inv_ext[1] - ay).abs() <= 1.0e-12);
+        } else if r_in > 1.0 + 1.0e-6 {
+            prop_assert!((inv_ext[0] - inv_std[0]).abs() <= 1.0e-12 && (inv_ext[1] - inv_std[1]).abs() <= 1.0e-12);
+        }
+        // Shape 1 (Ellipse a=1.5, b=0.8): r_curve = (a*b) / sqrt((b*cos t)^2 + (a*sin t)^2).
+        let inv_ell = Sampler::new(
+            &scene::parse(&mk_3d("inversion=\"1\" inversion_shape=\"1\" inversion_a=\"1.5\" inversion_b=\"0.8\""))
+                .unwrap(),
+            64,
+            64,
+        )
+        .step()
+        .point;
+        let t_ang = ay.atan2(ax);
+        let r_ell = (1.5 * 0.8) / ((0.8 * t_ang.cos()).powi(2) + (1.5 * t_ang.sin()).powi(2)).sqrt();
+        let ell_ratio = (r_ell * r_ell) / r2;
+        prop_assert!(
+            (inv_ell[0] - ell_ratio * ax).abs() <= 1.0e-8 * (1.0 + (ell_ratio * ax).abs())
+                && (inv_ell[1] - ell_ratio * ay).abs() <= 1.0e-8 * (1.0 + (ell_ratio * ay).abs()),
+            "ellipse inversion mismatch: got={inv_ell:?}"
+        );
+        // Shape 3 (RegularPolygon n=5): r_curve = cos(pi/5) / cos(|t| % (2pi/5) - pi/5).
+        let inv_poly = Sampler::new(
+            &scene::parse(&mk_3d("inversion=\"1\" inversion_shape=\"3\" inversion_a=\"5\""))
+                .unwrap(),
+            64,
+            64,
+        )
+        .step()
+        .point;
+        let theta_p = (t_ang % std::f64::consts::TAU).abs();
+        let r_poly = (std::f64::consts::PI / 5.0).cos()
+            / (theta_p % (std::f64::consts::TAU / 5.0) - std::f64::consts::PI / 5.0).cos();
+        let poly_ratio = (r_poly * r_poly) / r2;
+        prop_assert!(
+            (inv_poly[0] - poly_ratio * ax).abs() <= 1.0e-8 * (1.0 + (poly_ratio * ax).abs())
+                && (inv_poly[1] - poly_ratio * ay).abs() <= 1.0e-8 * (1.0 + (poly_ratio * ay).abs()),
+            "polygon inversion mismatch: got={inv_poly:?}"
+        );
+    }
 }
