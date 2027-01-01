@@ -77,6 +77,13 @@ impl Point {
                 1.0 + value * field.scale
             })
         });
+        let affine_color = if t.diffuse_color {
+            let c1 = (1.0 + t.symmetry) * 0.5;
+            let c2 = t.color * (1.0 - t.symmetry) * 0.5;
+            self.color * c1 + c2
+        } else {
+            self.color
+        };
         // Pre-stage order also determines which variation consumes the next draw.
         let mut z = 0.0;
         for (index, v) in t.variations.iter().enumerate() {
@@ -426,6 +433,12 @@ impl Point {
                         }
                     }
                 }
+                VariationKind::PreFalloff3(f) => {
+                    let v_out = eval_falloff3(f, ax, ay, az, affine_color, rng);
+                    ax = v_out[0] * v.amount;
+                    ay = v_out[1] * v.amount;
+                    az = v_out[2] * v.amount;
+                }
                 VariationKind::Crop {
                     post: false,
                     bounds,
@@ -439,13 +452,7 @@ impl Point {
                 _ => {}
             }
         }
-        let mut color = if t.diffuse_color {
-            let c1 = (1.0 + t.symmetry) * 0.5;
-            let c2 = t.color * (1.0 - t.symmetry) * 0.5;
-            self.color * c1 + c2
-        } else {
-            self.color
-        };
+        let mut color = affine_color;
         let mut x = 0.0;
         let mut y = 0.0;
         for (var_index, variation) in t.variations.iter().enumerate() {
@@ -483,6 +490,9 @@ impl Point {
                 | VariationKind::PreAuger { .. }
                 | VariationKind::PreRecip(_)
                 | VariationKind::PreBWraps2 { .. }
+                | VariationKind::PreFalloff3(_)
+                | VariationKind::PostFalloff2(_)
+                | VariationKind::PostFalloff3(_)
                 | VariationKind::PostAuger { .. }
                 | VariationKind::Crop { .. }
                 | VariationKind::Flatten
@@ -1086,6 +1096,21 @@ impl Point {
                 VariationKind::Linear => {
                     x += amount * ax;
                     y += amount * ay;
+                }
+                VariationKind::Falloff2(f) => {
+                    let ([dx, dy, dz], next_color) =
+                        eval_falloff2(f, ax, ay, az, color, amount, rng);
+                    x += dx;
+                    y += dy;
+                    z += dz;
+                    color = next_color;
+                }
+                VariationKind::Falloff3(f) => {
+                    let v_out = eval_falloff3(f, ax, ay, az, affine_color, rng);
+                    x += v_out[0] * amount;
+                    y += v_out[1] * amount;
+                    z += v_out[2] * amount;
+                    color = (v_out[3] % 1.0).abs();
                 }
                 VariationKind::Crackle {
                     cellsize,
@@ -3736,6 +3761,21 @@ impl Point {
                     let nx = cosa * x - sina * z;
                     z = sina * x + cosa * z;
                     x = nx;
+                }
+                VariationKind::PostFalloff2(f) => {
+                    let ([dx, dy, dz], next_color) =
+                        eval_falloff2(f, x, y, z, color, v.amount, rng);
+                    x += dx;
+                    y += dy;
+                    z += dz;
+                    color = next_color;
+                }
+                VariationKind::PostFalloff3(f) => {
+                    let v_out = eval_falloff3(f, x, y, z, color, rng);
+                    x = v_out[0] * v.amount;
+                    y = v_out[1] * v.amount;
+                    z = v_out[2] * v.amount;
+                    color = (v_out[3] % 1.0).abs();
                 }
                 VariationKind::PostTrig(pt) => {
                     let m_2_pi = 2.0 / std::f64::consts::PI;

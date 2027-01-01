@@ -2,9 +2,9 @@
 use super::{
     display_attr_name, finite, ftoi, number, parse_subflame_xml, quat_div1, quat_mul, quat_sub,
     read_affine3d, read_waves22, required, strip_index, AttrLookup, BWRands, DcCarpet3D, Element,
-    EscapeFract, EscapeFractKind, Inversion, Mobiq, Mobius3DWithInverse, MobiusN, PostSmartCrop,
-    PostTrig, PreRecip, SubFlameBudget, SubFlamePlan, Truchet, TruchetAE, VarScope, Variation,
-    VariationKind, Waves2B, Waves3Wf, ZERO_PERLIN_SETTINGS,
+    EscapeFract, EscapeFractKind, Falloff2, Falloff3, Inversion, Mobiq, Mobius3DWithInverse,
+    MobiusN, PostSmartCrop, PostTrig, PreRecip, SubFlameBudget, SubFlamePlan, Truchet, TruchetAE,
+    VarScope, Variation, VariationKind, Waves2B, Waves3Wf, ZERO_PERLIN_SETTINGS,
 };
 
 pub(super) struct ParsedVariations {
@@ -440,6 +440,54 @@ pub(super) fn parse_xform_variations(
             "sineblur" => VariationKind::SineBlur {
                 power: number(c, "sineblur_power", 1.0)?,
             },
+            name @ ("falloff2" | "post_falloff2") => {
+                let p = |k, d| number(c, &format!("{name}_{k}"), d);
+                let scatter = p("scatter", 1.0)?.max(1.0e-6);
+                let mindist = p("mindist", 0.5)?.max(0.0);
+                let params = Falloff2 {
+                    rmax: 0.04 * scatter,
+                    mindist,
+                    mul_x: p("mul_x", 1.0)?.clamp(0.0, 1.0),
+                    mul_y: p("mul_y", 1.0)?.clamp(0.0, 1.0),
+                    mul_z: p("mul_z", 0.0)?.clamp(0.0, 1.0),
+                    mul_c: p("mul_c", 0.0)?.clamp(0.0, 1.0),
+                    x0: p("x0", 0.0)?,
+                    y0: p("y0", 0.0)?,
+                    z0: p("z0", 0.0)?,
+                    invert: ftoi(p("invert", 0.0)?).clamp(0, 1) != 0,
+                    kind: ftoi(p("type", 0.0)?).clamp(0, 2) as u8,
+                };
+                if name == "post_falloff2" {
+                    VariationKind::PostFalloff2(params)
+                } else {
+                    VariationKind::Falloff2(params)
+                }
+            }
+            name @ ("falloff3" | "pre_falloff3" | "post_falloff3") => {
+                let p = |k, d| number(c, &format!("{name}_{k}"), d);
+                let blur_strength = p("blur_strength", 1.0)?.max(1.0e-6);
+                let min_distance = p("min_distance", 0.5)?.max(0.0);
+                let params = Falloff3 {
+                    blur_type: ftoi(p("blur_type", 0.0)?).clamp(0, 2) as u8,
+                    blur_shape: ftoi(p("blur_shape", 0.0)?).clamp(0, 1) as u8,
+                    r_max: 0.04 * blur_strength,
+                    min_distance,
+                    invert_distance: ftoi(p("invert_distance", 0.0)?).clamp(0, 1) != 0,
+                    mul_x: p("mul_x", 1.0)?.clamp(0.0, 1.0),
+                    mul_y: p("mul_y", 1.0)?.clamp(0.0, 1.0),
+                    mul_z: p("mul_z", 0.0)?.clamp(0.0, 1.0),
+                    mul_c: p("mul_c", 0.0)?.clamp(0.0, 1.0),
+                    center_x: p("center_x", 0.0)?,
+                    center_y: p("center_y", 0.0)?,
+                    center_z: p("center_z", 0.0)?,
+                    alpha: p("alpha", 0.0)?,
+                };
+                match name {
+                    "pre_falloff3" => VariationKind::PreFalloff3(params),
+                    "post_falloff3" => VariationKind::PostFalloff3(params),
+                    _ => VariationKind::Falloff3(params),
+                }
+            }
             "w" => {
                 if c.attribute("w_angle").is_none() || c.attribute("w_hypergon").is_none() {
                     return Err(
@@ -2321,9 +2369,12 @@ pub(super) fn parse_xform_variations(
                 | VariationKind::PreAuger { .. }
                 | VariationKind::PreRecip(_)
                 | VariationKind::PreBWraps2 { .. }
+                | VariationKind::PreFalloff3(_)
                 | VariationKind::Crop { post: false, .. } => -1,
                 VariationKind::Crop { post: true, .. }
                 | VariationKind::Flatten
+                | VariationKind::PostFalloff2(_)
+                | VariationKind::PostFalloff3(_)
                 | VariationKind::PostSmartCrop(_)
                 | VariationKind::PostRBlur { .. }
                 | VariationKind::PostCurl { .. }

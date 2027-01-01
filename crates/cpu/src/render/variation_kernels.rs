@@ -967,3 +967,212 @@ impl JavaComplex {
         self.im = -self.im;
     }
 }
+
+#[inline]
+fn java_max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a > b {
+        a
+    } else if b > a {
+        b
+    } else if a == 0.0 && b == 0.0 {
+        if a.is_sign_positive() {
+            a
+        } else {
+            b
+        }
+    } else {
+        a
+    }
+}
+
+#[inline]
+fn java_frac(value: f64) -> f64 {
+    let trunc = if value < 0.0 {
+        value.ceil()
+    } else {
+        value.floor()
+    };
+    value - trunc
+}
+
+pub(super) fn eval_falloff2(
+    f: crate::scene::Falloff2,
+    in_x: f64,
+    in_y: f64,
+    in_z: f64,
+    in_color: f64,
+    amount: f64,
+    rng: &mut Marsaglia,
+) -> ([f64; 3], f64) {
+    let dx0 = in_x - f.x0;
+    let dy0 = in_y - f.y0;
+    let dz0 = in_z - f.z0;
+    let compute_d = || {
+        let mut d = crate::fast_sqrt::sqrt(dx0 * dx0 + dy0 * dy0 + dz0 * dz0);
+        if f.invert {
+            d = 1.0 - d;
+        }
+        if d < 0.0 {
+            d = 0.0;
+        }
+        d = (d - f.mindist) * f.rmax;
+        if d < 0.0 {
+            d = 0.0;
+        }
+        d
+    };
+    match f.kind {
+        1 => {
+            let r_in = crate::fast_sqrt::sqrt(in_x * in_x + in_y * in_y + in_z * in_z) + 1.0e-6;
+            let d = compute_d();
+            let sigma = crate::fast_ejulia::asin(in_z / r_in) + f.mul_z * rng.next() * d;
+            let phi = crate::fast_atan::atan2(in_y, in_x) + f.mul_y * rng.next() * d;
+            let r = r_in + f.mul_x * rng.next() * d;
+            let sins = crate::fast_sin::sin(sigma);
+            let coss = crate::fast_sin::cos(sigma);
+            let sinp = crate::fast_sin::sin(phi);
+            let cosp = crate::fast_sin::cos(phi);
+            let c = java_frac(in_color + f.mul_c * rng.next() * d).abs();
+            (
+                [
+                    amount * (r * coss * cosp),
+                    amount * (r * coss * sinp),
+                    amount * sins,
+                ],
+                c,
+            )
+        }
+        2 => {
+            let d = compute_d();
+            let sigma = d * rng.next() * 2.0 * std::f64::consts::PI;
+            let phi = d * rng.next() * std::f64::consts::PI;
+            let r = d * rng.next();
+            let sins = crate::fast_sin::sin(sigma);
+            let coss = crate::fast_sin::cos(sigma);
+            let sinp = crate::fast_sin::sin(phi);
+            let cosp = crate::fast_sin::cos(phi);
+            let c = java_frac(in_color + f.mul_c * rng.next() * d).abs();
+            (
+                [
+                    amount * (in_x + f.mul_x * r * coss * cosp),
+                    amount * (in_y + f.mul_y * r * coss * sinp),
+                    amount * (in_z + f.mul_z * r * sins),
+                ],
+                c,
+            )
+        }
+        _ => {
+            let d = compute_d();
+            let dx = amount * (in_x + f.mul_x * rng.next() * d);
+            let dy = amount * (in_y + f.mul_y * rng.next() * d);
+            let dz = amount * (in_z + f.mul_z * rng.next() * d);
+            let c = java_frac(in_color + f.mul_c * rng.next() * d).abs();
+            ([dx, dy, dz], c)
+        }
+    }
+}
+
+pub(super) fn eval_falloff3(
+    f: crate::scene::Falloff3,
+    in_x: f64,
+    in_y: f64,
+    in_z: f64,
+    in_c: f64,
+    rng: &mut Marsaglia,
+) -> [f64; 4] {
+    const M_E: f64 = std::f64::consts::E;
+    const M_2PI: f64 = 2.0 * std::f64::consts::PI;
+    const EPSILON: f64 = 0.00000001;
+    let rx = rng.next() - 0.5;
+    let ry = rng.next() - 0.5;
+    let rz = rng.next() - 0.5;
+    let rc = rng.next() - 0.5;
+
+    let radius = match f.blur_shape {
+        1 => java_max(
+            (in_x - f.center_x).abs(),
+            java_max((in_y - f.center_y).abs(), (in_z - f.center_z).abs()),
+        ),
+        _ => {
+            let dx = in_x - f.center_x;
+            let dy = in_y - f.center_y;
+            let dz = in_z - f.center_z;
+            crate::fast_sqrt::sqrt(dx * dx + dy * dy + dz * dz)
+        }
+    };
+    let base = if f.invert_distance {
+        java_max(1.0 - radius, 0.0)
+    } else {
+        java_max(radius, 0.0)
+    };
+    let dist = java_max((base - f.min_distance) * f.r_max, 0.0);
+
+    match f.blur_type {
+        1 => {
+            if in_x == 0.0 && in_y == 0.0 && in_z == 0.0 {
+                return [in_x, in_y, in_z, in_c];
+            }
+            let r_in = crate::fast_sqrt::sqrt(in_x * in_x + in_y * in_y + in_z * in_z);
+            let a = f.mul_y * dist + f.alpha * dist / crate::fast_sqrt::sqrt(f.r_max);
+            let b = f.mul_z * dist;
+            let sigma = crate::fast_ejulia::asin(in_z / r_in) + b * rz;
+            let phi = crate::fast_atan::atan2(in_y, in_x) + a * ry;
+            let r = r_in + f.mul_x * rx * dist;
+            let sigma_s = crate::fast_sin::sin(sigma);
+            let sigma_c = crate::fast_sin::cos(sigma);
+            let phi_s = crate::fast_sin::sin(phi);
+            let phi_c = crate::fast_sin::cos(phi);
+            [
+                r * sigma_c * phi_c,
+                r * sigma_c * phi_s,
+                r * sigma_s,
+                in_c + f.mul_c * rc * dist,
+            ]
+        }
+        2 => {
+            let sgnd = |x: f64| if x < 0.0 { -1.0 } else { 1.0 };
+            let log_scale = |x: f64| {
+                if x == 0.0 {
+                    0.0
+                } else {
+                    crate::java_log::log((x.abs() + 1.0) * M_E) * sgnd(x) / M_E
+                }
+            };
+            let log_map = |x: f64| {
+                if x == 0.0 {
+                    0.0
+                } else {
+                    (M_E + crate::java_log::log(x * M_E)) / 4.0 * sgnd(x)
+                }
+            };
+            let coeff = if f.r_max <= EPSILON {
+                dist
+            } else {
+                dist + f.alpha * (log_map(dist) - dist)
+            };
+            [
+                in_x + log_map(f.mul_x) * log_scale(rx) * coeff,
+                in_y + log_map(f.mul_y) * log_scale(ry) * coeff,
+                in_z + log_map(f.mul_z) * log_scale(rz) * coeff,
+                in_c + log_map(f.mul_c) * log_scale(rc) * coeff,
+            ]
+        }
+        _ => {
+            let sigma = dist * ry * M_2PI;
+            let phi = dist * rz * std::f64::consts::PI;
+            let rad = dist * rx;
+            let sigma_s = crate::fast_sin::sin(sigma);
+            let sigma_c = crate::fast_sin::cos(sigma);
+            let phi_s = crate::fast_sin::sin(phi);
+            let phi_c = crate::fast_sin::cos(phi);
+            [
+                in_x + f.mul_x * rad * sigma_c * phi_c,
+                in_y + f.mul_y * rad * sigma_c * phi_s,
+                in_z + f.mul_z * rad * sigma_s,
+                in_c + f.mul_c * dist * rc,
+            ]
+        }
+    }
+}

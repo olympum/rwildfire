@@ -293,6 +293,38 @@ pub(crate) fn quat_div1(lhs: [f64; 4], rhs: [f64; 4]) -> [f64; 4] {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Falloff2 {
+    pub(crate) rmax: f64,
+    pub(crate) mindist: f64,
+    pub(crate) mul_x: f64,
+    pub(crate) mul_y: f64,
+    pub(crate) mul_z: f64,
+    pub(crate) mul_c: f64,
+    pub(crate) x0: f64,
+    pub(crate) y0: f64,
+    pub(crate) z0: f64,
+    pub(crate) invert: bool,
+    pub(crate) kind: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Falloff3 {
+    pub(crate) blur_type: u8,
+    pub(crate) blur_shape: u8,
+    pub(crate) r_max: f64,
+    pub(crate) min_distance: f64,
+    pub(crate) invert_distance: bool,
+    pub(crate) mul_x: f64,
+    pub(crate) mul_y: f64,
+    pub(crate) mul_z: f64,
+    pub(crate) mul_c: f64,
+    pub(crate) center_x: f64,
+    pub(crate) center_y: f64,
+    pub(crate) center_z: f64,
+    pub(crate) alpha: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BWRands {
     pub(crate) cellsize: f64,
     pub(crate) inner_twist: f64,
@@ -842,6 +874,11 @@ pub enum VariationKind {
     SineBlur {
         power: f64,
     },
+    Falloff2(Falloff2),
+    PostFalloff2(Falloff2),
+    Falloff3(Falloff3),
+    PreFalloff3(Falloff3),
+    PostFalloff3(Falloff3),
     Flatten,
     Inversion(Inversion),
     PostSmartCrop(PostSmartCrop),
@@ -1253,6 +1290,9 @@ impl VariationKind {
                 | Self::PreAuger { .. }
                 | Self::PreRecip(_)
                 | Self::PreBWraps2 { .. }
+                | Self::PreFalloff3(_)
+                | Self::PostFalloff2(_)
+                | Self::PostFalloff3(_)
                 | Self::PostAuger { .. }
                 | Self::PostRotateX
                 | Self::PostRotateY
@@ -1405,6 +1445,11 @@ impl VariationKind {
             | Self::Truchet(_)
             | Self::PostRotateX
             | Self::PostRotateY
+            | Self::Falloff2(_)
+            | Self::PostFalloff2(_)
+            | Self::Falloff3(_)
+            | Self::PreFalloff3(_)
+            | Self::PostFalloff3(_)
             | Self::PostNoopPreWave3DWf
             | Self::PostZScaleWf { .. }
             | Self::PostMobiusN(_)
@@ -1588,6 +1633,11 @@ impl VariationKind {
             Self::Unpolar => "unpolar",
             Self::Julia => "julia",
             Self::SineBlur { .. } => "sineblur",
+            Self::Falloff2(_) => "falloff2",
+            Self::PostFalloff2(_) => "post_falloff2",
+            Self::Falloff3(_) => "falloff3",
+            Self::PreFalloff3(_) => "pre_falloff3",
+            Self::PostFalloff3(_) => "post_falloff3",
             Self::PlusRecip { .. } => "plusrecip",
             Self::PrePostCirclize { .. } => "prepost_circlize",
             Self::Modulus { .. } => "modulus",
