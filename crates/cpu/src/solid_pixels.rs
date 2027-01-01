@@ -47,6 +47,7 @@ pub(crate) struct SolidPixels<'a, 'b> {
     pub(crate) oversample: usize,
 }
 impl SolidPixels<'_, '_> {
+    #[allow(dead_code)]
     pub(crate) fn render(
         &self,
         [width, height]: [usize; 2],
@@ -68,6 +69,188 @@ impl SolidPixels<'_, '_> {
             crate::solid_post_dof::apply(width, height, &mut pixels, &distances, bokeh);
         }
         pixels
+    }
+
+    /// Multi-threaded solid pixel shading bit-identical to `render`.
+    #[allow(dead_code)]
+    pub(crate) fn render_cancellable_threads(
+        &self,
+        [width, height]: [usize; 2],
+        tone: &Tone,
+        bokeh: Option<&crate::solid_post_dof::Bokeh>,
+        threads: usize,
+        cancelled: &(impl Fn() -> bool + Sync),
+    ) -> Result<Vec<[u8; 3]>, String> {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+        if cancelled() {
+            return Err("render cancelled".into());
+        }
+        if threads <= 1 || height < 2 {
+            let mut pixels = Vec::with_capacity(width * height);
+            let mut distances = Vec::new();
+            for y in 0..height {
+                if cancelled() {
+                    return Err("render cancelled".into());
+                }
+                for x in 0..width {
+                    let (solid, distance) = self.shade(x, y);
+                    pixels.push(tone.pixel(solid));
+                    if bokeh.is_some() {
+                        distances.push(distance);
+                    }
+                }
+            }
+            if cancelled() {
+                return Err("render cancelled".into());
+            }
+            if let Some(bokeh) = bokeh {
+                crate::solid_post_dof::apply(width, height, &mut pixels, &distances, bokeh);
+                if cancelled() {
+                    return Err("render cancelled".into());
+                }
+            }
+            return Ok(pixels);
+        }
+
+        struct StopGuard<'a> {
+            flag: &'a AtomicBool,
+            armed: bool,
+        }
+        impl Drop for StopGuard<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    self.flag.store(true, Relaxed);
+                }
+            }
+        }
+
+        let workers = threads.min(height);
+        let rows_per_band = height.div_ceil(workers);
+        let band_elems = rows_per_band * width;
+        let mut pixels = vec![[0u8; 3]; width * height];
+        let mut distances = if bokeh.is_some() {
+            vec![0.0_f64; width * height]
+        } else {
+            Vec::new()
+        };
+        let failed = AtomicBool::new(false);
+        let mut spawn_err: Option<String> = None;
+        let worker_err = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            if bokeh.is_some() {
+                for (band_idx, (px_chunk, dist_chunk)) in pixels
+                    .chunks_mut(band_elems)
+                    .zip(distances.chunks_mut(band_elems))
+                    .enumerate()
+                {
+                    let y_start = band_idx * rows_per_band;
+                    let failed_ref = &failed;
+                    match std::thread::Builder::new().spawn_scoped(
+                        scope,
+                        move || -> Result<(), String> {
+                            let mut guard = StopGuard {
+                                flag: failed_ref,
+                                armed: true,
+                            };
+                            for (local_y, (px_row, dist_row)) in px_chunk
+                                .chunks_mut(width)
+                                .zip(dist_chunk.chunks_mut(width))
+                                .enumerate()
+                            {
+                                if cancelled() || failed_ref.load(Relaxed) {
+                                    if cancelled() {
+                                        guard.armed = false;
+                                    }
+                                    return Err("render cancelled".into());
+                                }
+                                let y = y_start + local_y;
+                                for x in 0..width {
+                                    let (solid, distance) = self.shade(x, y);
+                                    px_row[x] = tone.pixel(solid);
+                                    dist_row[x] = distance;
+                                }
+                            }
+                            guard.armed = false;
+                            Ok(())
+                        },
+                    ) {
+                        Ok(h) => handles.push(h),
+                        Err(err) => {
+                            failed.store(true, Relaxed);
+                            spawn_err = Some(format!("failed to spawn solid-shade worker: {err}"));
+                            break;
+                        }
+                    }
+                }
+            } else {
+                for (band_idx, px_chunk) in pixels.chunks_mut(band_elems).enumerate() {
+                    let y_start = band_idx * rows_per_band;
+                    let failed_ref = &failed;
+                    match std::thread::Builder::new().spawn_scoped(
+                        scope,
+                        move || -> Result<(), String> {
+                            let mut guard = StopGuard {
+                                flag: failed_ref,
+                                armed: true,
+                            };
+                            for (local_y, px_row) in px_chunk.chunks_mut(width).enumerate() {
+                                if cancelled() || failed_ref.load(Relaxed) {
+                                    if cancelled() {
+                                        guard.armed = false;
+                                    }
+                                    return Err("render cancelled".into());
+                                }
+                                let y = y_start + local_y;
+                                for (x, dst) in px_row.iter_mut().enumerate() {
+                                    let (solid, _) = self.shade(x, y);
+                                    *dst = tone.pixel(solid);
+                                }
+                            }
+                            guard.armed = false;
+                            Ok(())
+                        },
+                    ) {
+                        Ok(h) => handles.push(h),
+                        Err(err) => {
+                            failed.store(true, Relaxed);
+                            spawn_err = Some(format!("failed to spawn solid-shade worker: {err}"));
+                            break;
+                        }
+                    }
+                }
+            }
+            let mut first_non_cancel: Option<String> = None;
+            let mut first_cancel: Option<String> = None;
+            for h in handles {
+                let res = h
+                    .join()
+                    .unwrap_or_else(|_| Err("solid-shade worker panicked".into()));
+                if let Err(e) = res {
+                    if e == "render cancelled" {
+                        if first_cancel.is_none() {
+                            first_cancel = Some(e);
+                        }
+                    } else if first_non_cancel.is_none() {
+                        first_non_cancel = Some(e);
+                    }
+                }
+            }
+            first_non_cancel.or(first_cancel)
+        });
+        if let Some(e) = spawn_err.or(worker_err) {
+            return Err(e);
+        }
+        if cancelled() {
+            return Err("render cancelled".into());
+        }
+        if let Some(bokeh) = bokeh {
+            crate::solid_post_dof::apply(width, height, &mut pixels, &distances, bokeh);
+            if cancelled() {
+                return Err("render cancelled".into());
+            }
+        }
+        Ok(pixels)
     }
 
     pub(crate) fn shade(&self, x: usize, y: usize) -> (Option<([f64; 3], f64)>, f64) {

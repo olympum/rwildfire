@@ -28,7 +28,25 @@ DEFAULT_CASES = [
     ("ordinary-chaos", "fixtures/chaos-transitions.flame", 320, 240, 100, False),
     ("ordinary-waves22", "fixtures/waves22.flame", 320, 240, 100, False),
     ("solid-fast-waves22", "fixtures/solid-waves22.flame", 320, 240, 60, True),
+    ("solid-smooth-waves22", "__synthetic_solid_smooth__", 320, 240, 60, True),
 ]
+
+
+def resolve_case_path(rel_path: str, work: Path) -> Path:
+    if rel_path == "__synthetic_solid_smooth__":
+        dest = work / "solid-waves22-smooth.flame"
+        if not dest.is_file():
+            src = (ROOT / "fixtures/solid-waves22.flame").read_text(encoding="utf-8")
+            dest.write_text(
+                src.replace(
+                    'sld_render_shadow_type="FAST"',
+                    'sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="1.5"',
+                    1,
+                ),
+                encoding="utf-8",
+            )
+        return dest
+    return ROOT / rel_path
 
 
 def run_rust_bench(
@@ -120,7 +138,7 @@ def run_java_bench_warm(
         for name, rel_path, width, height, quality, solid in cases:
             if solid and sys.platform != "linux":
                 continue
-            flame = ROOT / rel_path
+            flame = resolve_case_path(rel_path, work)
             job = "\t".join(
                 [
                     str(flame),
@@ -221,31 +239,31 @@ def main() -> int:
             else {}
         )
 
-    results = []
-    for name, rel_path, width, height, quality, solid in DEFAULT_CASES:
-        flame = ROOT / rel_path
-        row: dict = {
-            "case": name,
-            "fixture": rel_path,
-            "width": width,
-            "height": height,
-            "quality": quality,
-            "solid": solid,
-            "rust": {},
-        }
-        for t in thread_counts:
-            row["rust"][str(t)] = run_rust_bench(
-                binary, flame, width, height, quality, t, solid, args.runs
-            )
-        if name in java_results:
-            j = java_results[name]
-            r1_hash = row["rust"]["1"]["fnv1a64"]
-            if j["fnv1a64"] != r1_hash:
-                raise RuntimeError(
-                    f"Rust 1T != Java 9.20 hash on {name}: rust={r1_hash} java={j['fnv1a64']}"
+        results = []
+        for name, rel_path, width, height, quality, solid in DEFAULT_CASES:
+            flame = resolve_case_path(rel_path, work)
+            row: dict = {
+                "case": name,
+                "fixture": rel_path,
+                "width": width,
+                "height": height,
+                "quality": quality,
+                "solid": solid,
+                "rust": {},
+            }
+            for t in thread_counts:
+                row["rust"][str(t)] = run_rust_bench(
+                    binary, flame, width, height, quality, t, solid, args.runs
                 )
-            row["java_9_20_1t_warm"] = j
-        results.append(row)
+            if name in java_results:
+                j = java_results[name]
+                r1_hash = row["rust"]["1"]["fnv1a64"]
+                if j["fnv1a64"] != r1_hash:
+                    raise RuntimeError(
+                        f"Rust 1T != Java 9.20 hash on {name}: rust={r1_hash} java={j['fnv1a64']}"
+                    )
+                row["java_9_20_1t_warm"] = j
+            results.append(row)
 
     if args.json:
         print(json.dumps({"cpu_count": cpu_count, "results": results}, indent=2))

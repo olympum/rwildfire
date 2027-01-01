@@ -18,6 +18,30 @@ pub(crate) fn render_resolved(
     settings: &pixel_xml::PixelSettings,
     bokeh: Option<&crate::solid_post_dof::Bokeh>,
 ) -> Vec<[u8; 3]> {
+    render_resolved_threads(
+        raster,
+        dimensions,
+        stride,
+        filter,
+        settings,
+        bokeh,
+        1,
+        &|| false,
+    )
+    .expect("infallible single-thread solid render")
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_resolved_threads(
+    raster: &solid_raster::ResolvedRaster,
+    dimensions: [usize; 2],
+    stride: usize,
+    filter: &filter::Kernel,
+    settings: &pixel_xml::PixelSettings,
+    bokeh: Option<&crate::solid_post_dof::Bokeh>,
+    threads: usize,
+    cancelled: &(impl Fn() -> bool + Sync),
+) -> Result<Vec<[u8; 3]>, String> {
     let nlights = settings.lighting.lights.len();
     let surfaces: Vec<_> = raster
         .bins
@@ -45,7 +69,7 @@ pub(crate) fn render_resolved(
         filter,
         oversample: settings.oversample,
     }
-    .render(dimensions, &settings.tone, bokeh)
+    .render_cancellable_threads(dimensions, &settings.tone, bokeh, threads, cancelled)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -753,22 +777,25 @@ fn render_solid_sized_threads(
         )?
     };
     render::check_cancelled(cancelled)?;
-    let raster = raster.finish_cancellable_with_shadows(
+    let raster = raster.finish_cancellable_with_shadows_threads(
         config.ao_enabled.then_some(&config.ao),
         config.dof,
         settings.oversample,
         (config.shadow_mode == ShadowMode::Smooth).then_some(config.smooth_radius),
+        threads,
         cancelled,
     )?;
     render::check_cancelled(cancelled)?;
-    let rgb = render_resolved(
+    let rgb = render_resolved_threads(
         &raster,
         [width, height],
         dims[0],
         &filter,
         &pixels,
         bokeh.as_ref(),
-    );
+        threads,
+        cancelled,
+    )?;
     render::check_cancelled(cancelled)?;
     Ok(rgb)
 }
@@ -1368,5 +1395,286 @@ mod tests {
         )
         .expect("extreme-coordinate FAST multi-thread repeat");
         assert_eq!(nan_a, nan_b);
+    }
+
+    #[test]
+    fn parallel_solid_ao_smooth_shadows_and_pixels_are_bit_identical_to_sequential() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        // 1. Marsaglia::skip matches calling next() N times bit-for-bit.
+        let mut r_step = crate::marsaglia::Marsaglia::seeded(32851137);
+        let mut r_skip = crate::marsaglia::Marsaglia::seeded(32851137);
+        for _ in 0..10_321 {
+            let _ = r_step.next();
+        }
+        r_skip.skip(10_321);
+        for _ in 0..64 {
+            assert_eq!(r_step.next().to_bits(), r_skip.next().to_bits());
+        }
+
+        // 2. solid_ao::calculate_cancellable_threads is bit-identical to sequential across
+        //    1-row, odd, and even dimensions, blurred (blur >= 0.42) & unblurred (blur < 0.42),
+        //    mixed empty/present pixels.
+        let ao_blur = solid_ao::AoSettings {
+            search_radius: 4.0,
+            blur_radius: 8.0,
+            falloff: 0.5,
+            radial_samples: 4,
+            azimuth_samples: 5,
+        };
+        let ao_noblur = solid_ao::AoSettings {
+            search_radius: 4.0,
+            blur_radius: 0.25,
+            falloff: 0.5,
+            radial_samples: 4,
+            azimuth_samples: 5,
+        };
+        let mut verified_blur_active = false;
+        for ([w, h], settings) in [
+            ([19, 1], &ao_blur),
+            ([37, 23], &ao_blur),
+            ([37, 23], &ao_noblur),
+            ([40, 32], &ao_blur),
+        ] {
+            let n = w * h;
+            let mut depth = vec![-f32::MAX; n];
+            let mut normals = vec![[-f32::MAX; 3]; n];
+            for i in 0..n {
+                if i % 3 != 0 {
+                    let x = (i % w) as f32 / w as f32;
+                    let y = (i / w) as f32 / h as f32;
+                    depth[i] = 0.5 * x - 0.3 * y + 0.1;
+                    let len = (x * x + y * y + 1.0).sqrt();
+                    normals[i] = [x / len, y / len, 1.0 / len];
+                }
+            }
+            let seq = solid_ao::calculate_cancellable(w, h, &depth, &normals, settings, &|| false)
+                .unwrap();
+            if w == 40 && h == 32 {
+                let seq_noblur =
+                    solid_ao::calculate_cancellable(w, h, &depth, &normals, &ao_noblur, &|| false)
+                        .unwrap();
+                assert_ne!(
+                    seq, seq_noblur,
+                    "AO blur test must exercise the blur >= 0.42 smoothing branch"
+                );
+                verified_blur_active = true;
+            }
+            for threads in [1, 2, 4, 8, render::MAX_RENDER_THREADS] {
+                let par = solid_ao::calculate_cancellable_threads(
+                    w,
+                    h,
+                    &depth,
+                    &normals,
+                    settings,
+                    threads,
+                    &|| false,
+                )
+                .unwrap();
+                assert_eq!(seq.len(), par.len());
+                for (idx, (&a, &b)) in seq.iter().zip(&par).enumerate() {
+                    assert_eq!(
+                        a.to_bits(),
+                        b.to_bits(),
+                        "AO mismatch at {w}x{h} t={threads} pixel={idx}"
+                    );
+                }
+            }
+            let cancelled = AtomicBool::new(true);
+            assert_eq!(
+                solid_ao::calculate_cancellable_threads(
+                    w,
+                    h,
+                    &depth,
+                    &normals,
+                    settings,
+                    4,
+                    &|| cancelled.load(Ordering::Relaxed)
+                )
+                .unwrap_err(),
+                "render cancelled"
+            );
+        }
+
+        assert!(verified_blur_active);
+
+        // 3. SolidRaster::finish_cancellable_with_shadows_threads (OFF, FAST, SMOOTH, 0 lights)
+        //    and SolidPixels::render_cancellable_threads (with and without Bokeh) are bit-identical.
+        let build_populated_raster = |w: usize, h: usize, with_lights: bool| {
+            let proj = solid_shadow::LightProjection::new(34.0, 110.0);
+            let lights = if with_lights {
+                let mut sm = solid_shadow::FastShadowMap::new(64, 1.0, 0.01, 0.8);
+                for i in 0..=40_960usize {
+                    let t = (i as f64) * 1.0e-4;
+                    sm.plot([t - 2.0, 2.0 - t, t * 0.5]);
+                }
+                vec![Some((proj, sm)), None]
+            } else {
+                Vec::new()
+            };
+            let mut r = solid_raster::SolidRaster::new([w, h], lights);
+            for y in 0..h {
+                for x in 0..w {
+                    if (x + y) % 5 != 0 {
+                        let fx = x as f64 / w as f64 - 0.5;
+                        let fy = y as f64 / h as f64 - 0.5;
+                        let fz = 0.25 * (fx * fx - fy * fy);
+                        r.camera(solid_raster::CameraHit {
+                            pixel: [x, y],
+                            depth: fz,
+                            origin: [fx, fy, fz],
+                            rgb: [120.0 + 40.0 * fx, 90.0 + 30.0 * fy, 150.0],
+                            material: 0.0,
+                            distance: 0.15,
+                            receive_only: false,
+                        });
+                        if with_lights {
+                            r.light(0, proj.project([fx, fy, fz + 0.1]));
+                        }
+                    }
+                }
+            }
+            r
+        };
+
+        let mut verified_smooth_shadow_active = false;
+        for (w, h, with_lights, smooth) in [
+            (25, 19, false, None),
+            (40, 32, true, None),
+            (40, 32, true, Some(6.0)),
+            (20, 1, true, Some(6.0)),
+        ] {
+            let seq_res = build_populated_raster(w, h, with_lights)
+                .finish_cancellable_with_shadows(Some(&ao_blur), 0.1, 1, smooth, &|| false)
+                .unwrap();
+            if w == 40 && h == 32 && smooth.is_some() {
+                let fast_res = build_populated_raster(w, h, with_lights)
+                    .finish_cancellable_with_shadows(Some(&ao_blur), 0.1, 1, None, &|| false)
+                    .unwrap();
+                assert_ne!(
+                    seq_res.visibility, fast_res.visibility,
+                    "SMOOTH shadow test must exercise SmoothShadowKernel (differing from FAST)"
+                );
+                verified_smooth_shadow_active = true;
+            }
+            for threads in [1, 2, 4, 8, render::MAX_RENDER_THREADS] {
+                let par_res = build_populated_raster(w, h, with_lights)
+                    .finish_cancellable_with_shadows_threads(
+                        Some(&ao_blur),
+                        0.1,
+                        1,
+                        smooth,
+                        threads,
+                        &|| false,
+                    )
+                    .unwrap();
+                assert_eq!(seq_res.bins.len(), par_res.bins.len());
+                for (i, (a, b)) in seq_res.bins.iter().zip(&par_res.bins).enumerate() {
+                    assert_eq!(a.present, b.present, "bin present mismatch at {i}");
+                    assert_eq!(a.depth.to_bits(), b.depth.to_bits());
+                    assert_eq!(a.ao.to_bits(), b.ao.to_bits());
+                    assert_eq!(a.material.to_bits(), b.material.to_bits());
+                    assert_eq!(a.distance.to_bits(), b.distance.to_bits());
+                    for k in 0..3 {
+                        assert_eq!(a.rgb[k].to_bits(), b.rgb[k].to_bits());
+                        assert_eq!(a.normal[k].to_bits(), b.normal[k].to_bits());
+                    }
+                }
+                assert_eq!(seq_res.visibility.len(), par_res.visibility.len());
+                for (i, (a, b)) in seq_res
+                    .visibility
+                    .iter()
+                    .zip(&par_res.visibility)
+                    .enumerate()
+                {
+                    assert_eq!(
+                        a.to_bits(),
+                        b.to_bits(),
+                        "visibility mismatch at {w}x{h} smooth={smooth:?} t={threads} i={i}"
+                    );
+                }
+            }
+            let polls = AtomicUsize::new(0);
+            if h > 1 {
+                assert_eq!(
+                    build_populated_raster(w, h, with_lights)
+                        .finish_cancellable_with_shadows_threads(
+                            Some(&ao_blur),
+                            0.1,
+                            1,
+                            smooth,
+                            4,
+                            &|| polls.fetch_add(1, Ordering::Relaxed) >= 2
+                        )
+                        .err()
+                        .as_deref(),
+                    Some("render cancelled")
+                );
+            }
+        }
+
+        assert!(verified_smooth_shadow_active);
+
+        // 4. SolidPixels::render_cancellable_threads bit-identical to sequential (with & without Bokeh).
+        let xml = include_str!("../../../fixtures/solid-waves22.flame");
+        let pixels_cfg = pixel_xml::resolve(xml, true).unwrap();
+        let filter = pixels_cfg
+            .kernel
+            .build(pixels_cfg.radius, pixels_cfg.oversample);
+        let border = filter.border(pixels_cfg.oversample);
+        let (out_w, out_h) = (25usize, 19usize);
+        let (rw, rh) = (out_w + 2 * border, out_h + 2 * border);
+        let resolved = build_populated_raster(rw, rh, true)
+            .finish_cancellable_with_shadows(Some(&ao_blur), 0.1, 1, Some(1.25), &|| false)
+            .unwrap();
+        let bokeh = crate::solid_post_dof::Bokeh {
+            intensity: 0.05,
+            brightness: 1.5,
+            size: 2.0,
+            activation: 0.2,
+        };
+        for maybe_bokeh in [None, Some(&bokeh)] {
+            let seq_rgb = render_resolved(
+                &resolved,
+                [out_w, out_h],
+                rw,
+                &filter,
+                &pixels_cfg,
+                maybe_bokeh,
+            );
+            for threads in [1, 2, 4, 8, render::MAX_RENDER_THREADS] {
+                let par_rgb = render_resolved_threads(
+                    &resolved,
+                    [out_w, out_h],
+                    rw,
+                    &filter,
+                    &pixels_cfg,
+                    maybe_bokeh,
+                    threads,
+                    &|| false,
+                )
+                .unwrap();
+                assert_eq!(
+                    seq_rgb,
+                    par_rgb,
+                    "SolidPixels mismatch at t={threads} bokeh={}",
+                    maybe_bokeh.is_some()
+                );
+            }
+            assert_eq!(
+                render_resolved_threads(
+                    &resolved,
+                    [out_w, out_h],
+                    rw,
+                    &filter,
+                    &pixels_cfg,
+                    maybe_bokeh,
+                    4,
+                    &|| true,
+                )
+                .unwrap_err(),
+                "render cancelled"
+            );
+        }
     }
 }

@@ -1349,7 +1349,7 @@ impl<'a> Orbit<'a> {
             self.abort_error = Some(err);
             return (transform, None);
         }
-        if cancelled() {
+        if self.layer.max_subflame_fanout > 1 && cancelled() {
             return (transform, None);
         }
         // The orbit advances even when this sample is not drawn. Only a
@@ -2223,7 +2223,7 @@ impl ResolvedStill<'_> {
             .max()
             .unwrap_or(1)
             .max(1);
-        let cancel_stride = (4096 / max_fanout).max(1);
+        let cancel_stride = (1024 / max_fanout).max(1);
         let mut raster = vec![Bin::default(); raster_width * raster_height];
         let orbits_count = orbits.len();
         let mut buffers = vec![Vec::new(); orbits_count];
@@ -2266,22 +2266,41 @@ impl ResolvedStill<'_> {
                 if errors > MAX_ITERATION_ERRORS {
                     break 'render;
                 }
-                let copies = rotations.into_iter().flat_map(|([cx, cy], angles)| {
-                    sample.plot_position.into_iter().flat_map(move |[x, y, z]| {
+                let plot_color = |sample: &Sample| {
+                    let base = plotted_color(layer, sample);
+                    if sample.color_mods == [0.0; 4] {
+                        base
+                    } else {
+                        transform_plot_color(base, sample.color_mods)
+                    }
+                };
+                if let Some(([cx, cy], angles)) = rotations {
+                    let copies = sample.plot_position.into_iter().flat_map(|[x, y, z]| {
                         let (dx, dy) = (x - cx, y - cy);
                         angles.iter().map(move |&[sin, cos]| {
                             [cx + dx * cos + dy * sin, cy + dy * cos - dx * sin, z]
                         })
-                    })
-                });
-                let pixels = sample
-                    .pixel
-                    .into_iter()
-                    .chain(copies.filter_map(|p| view.plot_pixel(p, &mut rng, cancelled)));
-                for [x, y] in pixels {
+                    });
+                    let pixels = sample
+                        .pixel
+                        .into_iter()
+                        .chain(copies.filter_map(|p| view.plot_pixel(p, &mut rng, cancelled)));
+                    let weight = layer.weight * weight_scale;
+                    for [x, y] in pixels {
+                        let index = y * raster_width + x;
+                        let color = plot_color(&sample);
+                        if orbits_count == 1 {
+                            raster[index].add_weighted(color, weight);
+                        } else {
+                            buffer.push((index, color));
+                            if buffer.len() == PLOT_BUFFER_SIZE {
+                                flush_layer(&mut raster, buffer, weight);
+                            }
+                        }
+                    }
+                } else if let Some([x, y]) = sample.pixel {
                     let index = y * raster_width + x;
-                    let color =
-                        transform_plot_color(plotted_color(layer, &sample), sample.color_mods);
+                    let color = plot_color(&sample);
                     let weight = layer.weight * weight_scale;
                     if orbits_count == 1 {
                         raster[index].add_weighted(color, weight);
@@ -3254,7 +3273,7 @@ pub(crate) fn sample_solid_with_settings(
         vec![vec![Vec::new(); lights.len()]; layer_count];
 
     for (round, iteration) in (0..settings.sample_budget).step_by(layer_count).enumerate() {
-        if round % 4096 == 0 {
+        if round % 1024 == 0 {
             check_cancelled(&cancelled)?;
         }
         if iteration % 1000 == 0 {
@@ -3417,7 +3436,7 @@ fn sample_solid_rounds(
         .max()
         .unwrap_or(1)
         .max(1);
-    let cancel_stride = (4096 / max_fanout).max(1);
+    let cancel_stride = (1024 / max_fanout).max(1);
     let mut rounds_done = 0;
     for round in 0..max_rounds {
         if round % cancel_stride == 0 {

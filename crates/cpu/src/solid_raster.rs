@@ -295,4 +295,437 @@ impl SolidRaster {
             has_shadows,
         })
     }
+
+    /// Multi-threaded finalization bit-identical to `finish_cancellable_with_shadows`.
+    /// Parallelizes geometry normal extraction, AO, smooth shadow visibility maps,
+    /// and per-pixel shadow filtering across row bands.
+    #[allow(dead_code)]
+    pub(crate) fn finish_cancellable_with_shadows_threads(
+        self,
+        ao: Option<&AoSettings>,
+        dof: f64,
+        oversample: usize,
+        smooth_radius: Option<f64>,
+        threads: usize,
+        cancelled: &(impl Fn() -> bool + Sync),
+    ) -> Result<ResolvedRaster, String> {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+        if threads <= 1 || self.dims[1] < 2 {
+            return self.finish_cancellable_with_shadows(
+                ao,
+                dof,
+                oversample,
+                smooth_radius,
+                cancelled,
+            );
+        }
+        if cancelled() {
+            return Err("render cancelled".into());
+        }
+        struct StopGuard<'a> {
+            flag: &'a AtomicBool,
+            armed: bool,
+        }
+        impl Drop for StopGuard<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    self.flag.store(true, Relaxed);
+                }
+            }
+        }
+
+        let [w, h] = self.dims;
+        let n = self.surfaces.len();
+        let workers = threads.min(h);
+        let rows_per_band = h.div_ceil(workers);
+        let band_elems = rows_per_band * w;
+
+        // 1. Parallel depth + 16-neighbor normal extraction.
+        let mut depth = vec![-f32::MAX; n];
+        let mut normals = vec![[-f32::MAX; 3]; n];
+        {
+            let geom_ref = &self.geometry;
+            let failed = AtomicBool::new(false);
+            let mut spawn_err: Option<String> = None;
+            let worker_err = std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(workers);
+                for (band_idx, (d_chunk, n_chunk)) in depth
+                    .chunks_mut(band_elems)
+                    .zip(normals.chunks_mut(band_elems))
+                    .enumerate()
+                {
+                    let y_start = band_idx * rows_per_band;
+                    let failed_ref = &failed;
+                    match std::thread::Builder::new().spawn_scoped(
+                        scope,
+                        move || -> Result<(), String> {
+                            let mut guard = StopGuard {
+                                flag: failed_ref,
+                                armed: true,
+                            };
+                            for (local_y, (d_row, n_row)) in
+                                d_chunk.chunks_mut(w).zip(n_chunk.chunks_mut(w)).enumerate()
+                            {
+                                if cancelled() || failed_ref.load(Relaxed) {
+                                    if cancelled() {
+                                        guard.armed = false;
+                                    }
+                                    return Err("render cancelled".into());
+                                }
+                                let y = y_start + local_y;
+                                for x in 0..w {
+                                    d_row[x] = geom_ref.depth_at(x, y).unwrap_or(-f32::MAX);
+                                    n_row[x] = geom_ref.normal_at(x, y).unwrap_or([-f32::MAX; 3]);
+                                }
+                            }
+                            guard.armed = false;
+                            Ok(())
+                        },
+                    ) {
+                        Ok(h) => handles.push(h),
+                        Err(err) => {
+                            failed.store(true, Relaxed);
+                            spawn_err = Some(format!("failed to spawn normal worker: {err}"));
+                            break;
+                        }
+                    }
+                }
+                let mut first_non_cancel: Option<String> = None;
+                let mut first_cancel: Option<String> = None;
+                for h in handles {
+                    let res = h
+                        .join()
+                        .unwrap_or_else(|_| Err("normal worker panicked".into()));
+                    if let Err(e) = res {
+                        if e == "render cancelled" {
+                            if first_cancel.is_none() {
+                                first_cancel = Some(e);
+                            }
+                        } else if first_non_cancel.is_none() {
+                            first_non_cancel = Some(e);
+                        }
+                    }
+                }
+                first_non_cancel.or(first_cancel)
+            });
+            if let Some(e) = spawn_err.or(worker_err) {
+                return Err(e);
+            }
+            if cancelled() {
+                return Err("render cancelled".into());
+            }
+        }
+
+        // 2. Parallel bit-exact ambient occlusion (with exact per-band Marsaglia::skip).
+        let occlusion = match ao {
+            None => vec![0.0; n],
+            Some(settings) => solid_ao::calculate_cancellable_threads(
+                w, h, &depth, &normals, settings, threads, cancelled,
+            )?,
+        };
+
+        let (wf, hf) = (w as f64, h as f64);
+        let img_size = fast_sqrt::sqrt(wf * wf + hf * hf);
+        let amount = if dof > 1e-8 {
+            dof * img_size / (1000.0 * oversample as f64)
+        } else {
+            0.0
+        };
+        let light_count = self.lights.len();
+        let has_shadows = self.lights.iter().any(Option::is_some);
+        let smooth_kernel = if has_shadows {
+            smooth_radius.and_then(|r| SmoothShadowKernel::new(r, img_size))
+        } else {
+            None
+        };
+
+        // 3. Parallel smooth-shadow accelerated visibility maps.
+        let acc_maps: Vec<Option<Vec<f32>>> = if smooth_kernel.is_some() {
+            let mut maps = Vec::with_capacity(light_count);
+            for light in &self.lights {
+                let acc = match light {
+                    Some((projection, map)) => {
+                        let mut buf = vec![0.0_f32; n];
+                        let surfaces_ref = &self.surfaces;
+                        let failed = AtomicBool::new(false);
+                        let mut spawn_err: Option<String> = None;
+                        let worker_err = std::thread::scope(|scope| {
+                            let mut handles = Vec::with_capacity(workers);
+                            for (band_idx, chunk) in buf.chunks_mut(band_elems).enumerate() {
+                                let base_i = band_idx * band_elems;
+                                let failed_ref = &failed;
+                                match std::thread::Builder::new().spawn_scoped(
+                                    scope,
+                                    move || -> Result<(), String> {
+                                        let mut guard = StopGuard {
+                                            flag: failed_ref,
+                                            armed: true,
+                                        };
+                                        for (local_y, row) in chunk.chunks_mut(w).enumerate() {
+                                            if cancelled() || failed_ref.load(Relaxed) {
+                                                if cancelled() {
+                                                    guard.armed = false;
+                                                }
+                                                return Err("render cancelled".into());
+                                            }
+                                            let row_i = base_i + local_y * w;
+                                            for (x, dst) in row.iter_mut().enumerate() {
+                                                *dst = map.accelerated_visibility(
+                                                    projection,
+                                                    surfaces_ref[row_i + x].origin,
+                                                );
+                                            }
+                                        }
+                                        guard.armed = false;
+                                        Ok(())
+                                    },
+                                ) {
+                                    Ok(h) => handles.push(h),
+                                    Err(err) => {
+                                        failed.store(true, Relaxed);
+                                        spawn_err = Some(format!(
+                                            "failed to spawn shadow-acc worker: {err}"
+                                        ));
+                                        break;
+                                    }
+                                }
+                            }
+                            let mut first_non_cancel: Option<String> = None;
+                            let mut first_cancel: Option<String> = None;
+                            for h in handles {
+                                let res = h
+                                    .join()
+                                    .unwrap_or_else(|_| Err("shadow-acc worker panicked".into()));
+                                if let Err(e) = res {
+                                    if e == "render cancelled" {
+                                        if first_cancel.is_none() {
+                                            first_cancel = Some(e);
+                                        }
+                                    } else if first_non_cancel.is_none() {
+                                        first_non_cancel = Some(e);
+                                    }
+                                }
+                            }
+                            first_non_cancel.or(first_cancel)
+                        });
+                        if let Some(e) = spawn_err.or(worker_err) {
+                            return Err(e);
+                        }
+                        if cancelled() {
+                            return Err("render cancelled".into());
+                        }
+                        Some(buf)
+                    }
+                    None => None,
+                };
+                maps.push(acc);
+            }
+            maps
+        } else {
+            Vec::new()
+        };
+
+        // 4. Parallel bin assembly + FAST/SMOOTH per-pixel shadow visibility evaluation.
+        let mut bins: Vec<Bin> = (0..n)
+            .map(|_| Bin {
+                present: false,
+                rgb: [0.0; 3],
+                normal: [0.0; 3],
+                depth: 0.0,
+                ao: 0.0,
+                material: 0.0,
+                distance: 0.0,
+            })
+            .collect();
+        let mut visibility = vec![1.0_f64; n * light_count];
+        {
+            let surfaces_ref = &self.surfaces;
+            let depth_ref = &depth;
+            let normals_ref = &normals;
+            let occlusion_ref = &occlusion;
+            let lights_ref = &self.lights;
+            let acc_maps_ref = &acc_maps;
+            let smooth_ref = smooth_kernel.as_ref();
+            let vis_band_elems = band_elems * light_count;
+            let failed = AtomicBool::new(false);
+            let mut spawn_err: Option<String> = None;
+            let worker_err = std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(workers);
+                if light_count == 0 {
+                    for (band_idx, bin_chunk) in bins.chunks_mut(band_elems).enumerate() {
+                        let base_i = band_idx * band_elems;
+                        let failed_ref = &failed;
+                        match std::thread::Builder::new().spawn_scoped(
+                            scope,
+                            move || -> Result<(), String> {
+                                let mut guard = StopGuard {
+                                    flag: failed_ref,
+                                    armed: true,
+                                };
+                                for (local_y, bin_row) in bin_chunk.chunks_mut(w).enumerate() {
+                                    if cancelled() || failed_ref.load(Relaxed) {
+                                        if cancelled() {
+                                            guard.armed = false;
+                                        }
+                                        return Err("render cancelled".into());
+                                    }
+                                    let row_i = base_i + local_y * w;
+                                    for (x, dst_bin) in bin_row.iter_mut().enumerate() {
+                                        let i = row_i + x;
+                                        let surface = surfaces_ref[i];
+                                        let present = normals_ref[i][0] != -f32::MAX;
+                                        let (rgb, normal, z) = if present {
+                                            (surface.rgb, normals_ref[i], depth_ref[i])
+                                        } else {
+                                            ([0.0; 3], [0.0; 3], 0.0)
+                                        };
+                                        *dst_bin = Bin {
+                                            present,
+                                            rgb,
+                                            normal,
+                                            depth: z,
+                                            ao: occlusion_ref[i],
+                                            material: surface.material,
+                                            distance: (f64::from(surface.dof) * amount).abs(),
+                                        };
+                                    }
+                                }
+                                guard.armed = false;
+                                Ok(())
+                            },
+                        ) {
+                            Ok(h) => handles.push(h),
+                            Err(err) => {
+                                failed.store(true, Relaxed);
+                                spawn_err =
+                                    Some(format!("failed to spawn raster-resolve worker: {err}"));
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    for (band_idx, (bin_chunk, vis_chunk)) in bins
+                        .chunks_mut(band_elems)
+                        .zip(visibility.chunks_mut(vis_band_elems))
+                        .enumerate()
+                    {
+                        let y_start = band_idx * rows_per_band;
+                        let base_i = band_idx * band_elems;
+                        let failed_ref = &failed;
+                        match std::thread::Builder::new().spawn_scoped(
+                            scope,
+                            move || -> Result<(), String> {
+                                let mut guard = StopGuard {
+                                    flag: failed_ref,
+                                    armed: true,
+                                };
+                                for (local_y, (bin_row, vis_row)) in bin_chunk
+                                    .chunks_mut(w)
+                                    .zip(vis_chunk.chunks_mut(w * light_count))
+                                    .enumerate()
+                                {
+                                    if cancelled() || failed_ref.load(Relaxed) {
+                                        if cancelled() {
+                                            guard.armed = false;
+                                        }
+                                        return Err("render cancelled".into());
+                                    }
+                                    let py = y_start + local_y;
+                                    let row_i = base_i + local_y * w;
+                                    for (px, (dst_bin, dst_vis)) in bin_row
+                                        .iter_mut()
+                                        .zip(vis_row.chunks_exact_mut(light_count))
+                                        .enumerate()
+                                    {
+                                        let i = row_i + px;
+                                        let surface = surfaces_ref[i];
+                                        let present = normals_ref[i][0] != -f32::MAX;
+                                        let (rgb, normal, z) = if present {
+                                            (surface.rgb, normals_ref[i], depth_ref[i])
+                                        } else {
+                                            ([0.0; 3], [0.0; 3], 0.0)
+                                        };
+                                        *dst_bin = Bin {
+                                            present,
+                                            rgb,
+                                            normal,
+                                            depth: z,
+                                            ao: occlusion_ref[i],
+                                            material: surface.material,
+                                            distance: (f64::from(surface.dof) * amount).abs(),
+                                        };
+                                        if let Some(kernel) = smooth_ref {
+                                            for (l_idx, light) in lights_ref.iter().enumerate() {
+                                                dst_vis[l_idx] = match (light, &acc_maps_ref[l_idx])
+                                                {
+                                                    (Some((_, map)), Some(acc)) => kernel.evaluate(
+                                                        acc,
+                                                        w,
+                                                        h,
+                                                        px,
+                                                        py,
+                                                        map.residual_light(),
+                                                    ),
+                                                    _ => 1.0,
+                                                };
+                                            }
+                                        } else {
+                                            for (l_idx, light) in lights_ref.iter().enumerate() {
+                                                dst_vis[l_idx] = light.as_ref().map_or(
+                                                    1.0,
+                                                    |(projection, map)| {
+                                                        map.visibility(projection, surface.origin)
+                                                    },
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                                guard.armed = false;
+                                Ok(())
+                            },
+                        ) {
+                            Ok(h) => handles.push(h),
+                            Err(err) => {
+                                failed.store(true, Relaxed);
+                                spawn_err =
+                                    Some(format!("failed to spawn raster-resolve worker: {err}"));
+                                break;
+                            }
+                        }
+                    }
+                }
+                let mut first_non_cancel: Option<String> = None;
+                let mut first_cancel: Option<String> = None;
+                for h in handles {
+                    let res = h
+                        .join()
+                        .unwrap_or_else(|_| Err("raster-resolve worker panicked".into()));
+                    if let Err(e) = res {
+                        if e == "render cancelled" {
+                            if first_cancel.is_none() {
+                                first_cancel = Some(e);
+                            }
+                        } else if first_non_cancel.is_none() {
+                            first_non_cancel = Some(e);
+                        }
+                    }
+                }
+                first_non_cancel.or(first_cancel)
+            });
+            if let Some(e) = spawn_err.or(worker_err) {
+                return Err(e);
+            }
+            if cancelled() {
+                return Err("render cancelled".into());
+            }
+        }
+        Ok(ResolvedRaster {
+            bins,
+            visibility,
+            light_count,
+            has_shadows,
+        })
+    }
 }
