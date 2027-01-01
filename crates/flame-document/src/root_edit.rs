@@ -302,7 +302,7 @@ fn splice_vec_attr<const N: usize>(
     Ok(edits)
 }
 
-fn locate_palette_node<'a, 'input>(
+pub(crate) fn locate_palette_node<'a, 'input>(
     doc: &'a Document<'input>,
     layout: Layout,
     layer: Option<usize>,
@@ -417,7 +417,7 @@ fn normalize_xml_newlines(raw: &str) -> String {
 /// Extracts exact byte offsets for all 1536 hex digits of `<palette>` for lossless
 /// in-place rotation. Supports CRLF/CR/LF line endings and XML comments; fails closed
 /// on XML entities or CDATA inside `<palette>` so bytes are never corrupted.
-fn extract_palette_hex_offsets(
+pub(crate) fn extract_palette_hex_offsets(
     source: &str,
     palette: Node<'_, '_>,
 ) -> Result<Vec<usize>, DocumentError> {
@@ -844,7 +844,10 @@ impl FlameDocument {
         Ok(())
     }
 
-    fn commit_root_candidate(&mut self, candidate: String) -> Result<bool, DocumentError> {
+    pub(crate) fn commit_root_candidate(
+        &mut self,
+        candidate: String,
+    ) -> Result<bool, DocumentError> {
         let analysis = analyze(&candidate)?;
         let previous = std::mem::replace(&mut self.source, candidate);
         self.undo.push(previous);

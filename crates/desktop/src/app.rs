@@ -9,7 +9,8 @@ use crate::preview::{self, Mode, PreviewStage, Snapshot, Worker};
 use eframe::egui::{self, pos2, vec2, Color32, Context, Key, Modifiers, Pos2, Rect, Stroke, Ui};
 use rwildfire_cpu::default_render_threads;
 use rwildfire_flame_document::{
-    AffineVertex, CameraSettings, Diagnostic, Layout, SolidShadowType, TransformId,
+    generate_random_flame, AffineVertex, CameraSettings, Diagnostic, FlameTemplate, Layout,
+    SolidShadowType, TransformId,
 };
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -210,9 +211,40 @@ impl PreviewStatus {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingCreate {
+    Template(FlameTemplate),
+    Random { seed: u64, solid: bool },
+}
+
+impl PendingCreate {
+    fn label(self) -> String {
+        match self {
+            Self::Template(t) => format!("template \"{}\"", t.name()),
+            Self::Random { seed, solid: true } => format!("Random Solid (seed {seed})"),
+            Self::Random { seed, solid: false } => format!("Random Ordinary (seed {seed})"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MutateKind {
+    Affines,
+    Variations,
+    Palette,
+    All,
+}
+
 enum Dialog {
     Open(String),
-    SaveCopy(String),
+    NewFlame {
+        seed_input: String,
+    },
+    ConfirmCreate(PendingCreate),
+    SaveCopy {
+        path: String,
+        then_create: Option<PendingCreate>,
+    },
     ExportPreview(String),
     ExportHires {
         path: String,
@@ -261,6 +293,9 @@ struct Editor {
     close_allowed: bool,
     cpu_no_denoising: bool,
     single_thread_parity: bool,
+    random_seed: u64,
+    mutate_counter: u64,
+    mutate_strength: f64,
     notice: Option<(String, bool)>,
 }
 
@@ -299,6 +334,9 @@ impl Editor {
             close_allowed: false,
             cpu_no_denoising: false,
             single_thread_parity: false,
+            random_seed: 1001,
+            mutate_counter: 1,
+            mutate_strength: 0.35,
             notice: None,
         };
         if let Some(file) = file {
@@ -988,19 +1026,105 @@ impl Editor {
     }
 
     fn open_dialog(&mut self) {
+        self.flush_wheel_zoom();
         self.abort_drag();
         self.notice = None;
         self.dialog = Some(Dialog::Open(String::new()));
         self.dialog_focus = true;
     }
 
+    fn new_flame_dialog(&mut self) {
+        self.flush_wheel_zoom();
+        self.abort_drag();
+        self.notice = None;
+        self.dialog = Some(Dialog::NewFlame {
+            seed_input: self.random_seed.to_string(),
+        });
+        self.dialog_focus = true;
+    }
+
+    fn install_generated(&mut self, spec: PendingCreate) {
+        let (doc, filename, label) = match spec {
+            PendingCreate::Template(t) => (
+                t.build(),
+                t.suggested_filename().to_owned(),
+                format!("Created template: {}", t.name()),
+            ),
+            PendingCreate::Random { seed, solid } => {
+                self.random_seed = seed.wrapping_add(1);
+                let kind = if solid { "solid" } else { "ordinary" };
+                (
+                    generate_random_flame(seed, solid),
+                    format!("random-{kind}-{seed}.flame"),
+                    format!("Generated random {kind} flame (seed {seed})"),
+                )
+            }
+        };
+        let open_doc = OpenDocument::from_generated(doc, filename);
+        self.install(open_doc);
+        self.notice = Some((label, false));
+    }
+
+    fn request_create(&mut self, spec: PendingCreate) {
+        self.flush_wheel_zoom();
+        if self.dirty() {
+            self.abort_drag();
+            self.notice = None;
+            self.dialog = Some(Dialog::ConfirmCreate(spec));
+        } else {
+            self.install_generated(spec);
+        }
+    }
+
+    fn mutate_action(&mut self, kind: MutateKind) {
+        self.flush_wheel_zoom();
+        if self.is_dragging() {
+            return;
+        }
+        let seed = self.mutate_counter.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ self.random_seed;
+        self.mutate_counter = self.mutate_counter.wrapping_add(1);
+        let strength = self.mutate_strength.clamp(0.05, 1.0);
+        let palette_layer = self.file.as_ref().and_then(|f| match f.document.layout() {
+            Layout::Ordinary => None,
+            Layout::Layered => {
+                let lc = f.document.layer_count();
+                (lc > 0).then(|| self.selected_layer.min(lc - 1))
+            }
+        });
+        let label = match kind {
+            MutateKind::Affines => "Affine mutation",
+            MutateKind::Variations => "Variation mutation",
+            MutateKind::Palette => "Palette mutation",
+            MutateKind::All => "Full mutation",
+        };
+        let rev_before = self.file.as_ref().map(|f| f.document.revision());
+        self.apply_root_edit(label, |doc| match kind {
+            MutateKind::Affines => doc.mutate_affines(seed, strength),
+            MutateKind::Variations => doc.mutate_variations(seed, strength),
+            MutateKind::Palette => doc.mutate_palette(palette_layer, seed, strength),
+            MutateKind::All => doc.mutate_all(palette_layer, seed, strength),
+        });
+        let rev_after = self.file.as_ref().map(|f| f.document.revision());
+        if rev_before.is_some() && rev_before == rev_after && self.notice.is_none() {
+            self.notice = Some((format!("{label}: no eligible targets changed"), false));
+        }
+    }
+
     fn save_dialog(&mut self) {
+        self.save_dialog_then(None);
+    }
+
+    fn save_dialog_then(&mut self, then_create: Option<PendingCreate>) {
+        self.flush_wheel_zoom();
         self.abort_drag();
         if let Some(file) = &self.file {
             let stem = file.path.file_stem().unwrap_or_default().to_string_lossy();
             let path = file.path.with_file_name(format!("{stem}-copy.flame"));
             self.notice = None;
-            self.dialog = Some(Dialog::SaveCopy(path.to_string_lossy().into_owned()));
+            self.dialog = Some(Dialog::SaveCopy {
+                path: path.to_string_lossy().into_owned(),
+                then_create,
+            });
             self.dialog_focus = true;
         }
     }
@@ -1183,9 +1307,15 @@ impl Editor {
         let response = egui::Modal::new(egui::Id::unique("file_action")).show(ctx, |ui| {
             ui.set_width(455.0);
             let mut close = false;
-            let saving = matches!(dialog, Dialog::SaveCopy(_));
+            let saving = matches!(dialog, Dialog::SaveCopy { .. });
+            let then_create = match &dialog {
+                Dialog::SaveCopy { then_create, .. } => *then_create,
+                _ => None,
+            };
             match &mut dialog {
-                Dialog::Open(path) | Dialog::SaveCopy(path) | Dialog::ExportPreview(path) => {
+                Dialog::Open(path)
+                | Dialog::SaveCopy { path, .. }
+                | Dialog::ExportPreview(path) => {
                     let heading = if exporting {
                         "Export preview PNG"
                     } else if saving {
@@ -1245,7 +1375,13 @@ This is not a full-resolution production render.",
                             close = if exporting {
                                 self.export_preview(path)
                             } else if saving {
-                                self.save_copy(path)
+                                let saved = self.save_copy(path);
+                                if saved {
+                                    if let Some(spec) = then_create {
+                                        self.install_generated(spec);
+                                    }
+                                }
+                                saved
                             } else {
                                 self.open_path(path)
                             };
@@ -1298,6 +1434,108 @@ This is not a full-resolution production render.",
                                 height.as_str(),
                                 quality.as_str(),
                             );
+                        }
+                        close |= ui.button("Cancel").clicked();
+                    });
+                }
+                Dialog::NewFlame { seed_input } => {
+                    ui.heading("New flame");
+                    if dirty {
+                        ui.colored_label(
+                            WARN,
+                            "Current document has unsaved edits; choosing a flame will ask to confirm.",
+                        );
+                    }
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new("Built-in templates").strong().color(PALE));
+                    for &template in FlameTemplate::ALL {
+                        let solid_tag = if template.is_solid() { " · Solid 3D" } else { "" };
+                        ui.horizontal(|ui| {
+                            if ui
+                                .button(format!("{}{solid_tag}", template.name()))
+                                .on_hover_text(template.description())
+                                .clicked()
+                            {
+                                ctx.memory_mut(|mem| {
+                                    if let Some(id) = mem.focused() {
+                                        mem.surrender_focus(id);
+                                    }
+                                });
+                                self.request_create(PendingCreate::Template(template));
+                                close = true;
+                            }
+                            ui.small(template.description());
+                        });
+                    }
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.label(egui::RichText::new("Seeded random flame").strong().color(PALE));
+                    ui.horizontal(|ui| {
+                        ui.label("Seed:");
+                        let seed_edit = ui.add(
+                            egui::TextEdit::singleline(seed_input)
+                                .desired_width(120.0)
+                                .hint_text("1001"),
+                        );
+                        if self.dialog_focus {
+                            seed_edit.request_focus();
+                            self.dialog_focus = false;
+                        }
+                        let parsed_seed = seed_input.trim().parse::<u64>().ok();
+                        if ui
+                            .add_enabled(
+                                parsed_seed.is_some(),
+                                egui::Button::new("Random Ordinary"),
+                            )
+                            .clicked()
+                        {
+                            if let Some(seed) = parsed_seed {
+                                ctx.memory_mut(|mem| {
+                                    if let Some(id) = mem.focused() {
+                                        mem.surrender_focus(id);
+                                    }
+                                });
+                                self.request_create(PendingCreate::Random { seed, solid: false });
+                                close = true;
+                            }
+                        }
+                        if ui
+                            .add_enabled(
+                                parsed_seed.is_some(),
+                                egui::Button::new("Random Solid 3D"),
+                            )
+                            .clicked()
+                        {
+                            if let Some(seed) = parsed_seed {
+                                ctx.memory_mut(|mem| {
+                                    if let Some(id) = mem.focused() {
+                                        mem.surrender_focus(id);
+                                    }
+                                });
+                                self.request_create(PendingCreate::Random { seed, solid: true });
+                                close = true;
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+                    close |= ui.button("Cancel").clicked();
+                }
+                Dialog::ConfirmCreate(spec) => {
+                    let spec = *spec;
+                    ui.heading("Discard unsaved edits?");
+                    ui.colored_label(
+                        WARN,
+                        format!("Creating {} will discard unsaved edits.", spec.label()),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Discard edits and create").clicked() {
+                            self.install_generated(spec);
+                            close = true;
+                        }
+                        if ui.button("Save copy…").clicked() {
+                            self.save_dialog_then(Some(spec));
+                            close = true;
                         }
                         close |= ui.button("Cancel").clicked();
                     });
@@ -1372,18 +1610,33 @@ This is not a full-resolution production render.",
             self.open_path(path);
             return;
         }
+        let wants_kb = ctx.egui_wants_keyboard_input();
         let raw_escape = ctx.input(|i| i.key_pressed(Key::Escape));
-        let [open, save, redo_shift, redo_y, undo, escape] = ctx.input_mut(|input| {
+        let (exact_cmd_only, exact_cmd_shift) = ctx.input(|i| {
+            let m = i.modifiers;
+            (
+                m.command && !m.shift && !m.alt,
+                m.command && m.shift && !m.alt,
+            )
+        });
+        let [new_doc, open, save, redo_shift, redo_y, undo, escape] = ctx.input_mut(|input| {
             [
-                input.consume_key(Modifiers::COMMAND, Key::O),
-                input.consume_key(Modifiers::COMMAND, Key::S),
-                input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z),
-                input.consume_key(Modifiers::COMMAND, Key::Y),
-                input.consume_key(Modifiers::COMMAND, Key::Z),
+                exact_cmd_only && input.consume_key(Modifiers::COMMAND, Key::N),
+                exact_cmd_only && input.consume_key(Modifiers::COMMAND, Key::O),
+                exact_cmd_only && input.consume_key(Modifiers::COMMAND, Key::S),
+                !wants_kb
+                    && exact_cmd_shift
+                    && input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z),
+                !wants_kb && exact_cmd_only && input.consume_key(Modifiers::COMMAND, Key::Y),
+                !wants_kb && exact_cmd_only && input.consume_key(Modifiers::COMMAND, Key::Z),
                 input.consume_key(Modifiers::NONE, Key::Escape),
             ]
         });
         self.escape_this_frame = escape || raw_escape;
+        if new_doc {
+            self.new_flame_dialog();
+            return;
+        }
         if open {
             self.open_dialog();
             return;
@@ -1477,6 +1730,9 @@ This is not a full-resolution production render.",
                     .color(ACCENT),
             );
             ui.separator();
+            if ui.button("New…").on_hover_text("Ctrl+N · Templates & Random").clicked() {
+                self.new_flame_dialog();
+            }
             if ui.button("Open…").on_hover_text("Ctrl+O").clicked() {
                 self.open_dialog();
             }
@@ -1486,6 +1742,57 @@ This is not a full-resolution production render.",
                 .clicked()
             {
                 self.save_dialog();
+            }
+            let can_mutate = self.file.is_some() && !self.is_dragging();
+            let layered_palette_label = self.file.as_ref().and_then(|f| {
+                (f.document.layout() == Layout::Layered && f.document.layer_count() > 0).then(|| {
+                    let idx = self.selected_layer.min(f.document.layer_count() - 1);
+                    idx + 1
+                })
+            });
+            let mut mutate_req: Option<MutateKind> = None;
+            ui.add_enabled_ui(can_mutate, |ui| {
+                ui.menu_button("Mutate ▾", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.small("Strength:");
+                        ui.add(
+                            egui::DragValue::new(&mut self.mutate_strength)
+                                .range(0.05..=1.0)
+                                .speed(0.01)
+                                .max_decimals(2),
+                        );
+                    });
+                    ui.separator();
+                    if ui.button("Mutate Affines").clicked() {
+                        mutate_req = Some(MutateKind::Affines);
+                        ui.close();
+                    }
+                    if ui.button("Mutate Variations").clicked() {
+                        mutate_req = Some(MutateKind::Variations);
+                        ui.close();
+                    }
+                    let pal_btn = if let Some(n) = layered_palette_label {
+                        format!("Mutate Palette (Layer {n})")
+                    } else {
+                        "Mutate Palette".to_owned()
+                    };
+                    if ui.button(pal_btn).clicked() {
+                        mutate_req = Some(MutateKind::Palette);
+                        ui.close();
+                    }
+                    let all_btn = if let Some(n) = layered_palette_label {
+                        format!("Mutate All (all transforms + Layer {n} palette)")
+                    } else {
+                        "Mutate All".to_owned()
+                    };
+                    if ui.button(all_btn).clicked() {
+                        mutate_req = Some(MutateKind::All);
+                        ui.close();
+                    }
+                });
+            });
+            if let Some(kind) = mutate_req {
+                self.mutate_action(kind);
             }
         let can_undo = !self.is_dragging()
             && self
@@ -2179,8 +2486,8 @@ This is not a full-resolution production render.",
             painter.text(
                 center,
                 egui::Align2::CENTER_CENTER,
-                "Open or drop a .flame file",
-                egui::FontId::proportional(27.0),
+                "Open or drop a .flame file, or click New… (Ctrl+N)",
+                egui::FontId::proportional(25.0),
                 PALE,
             );
         }
@@ -3406,5 +3713,86 @@ impl eframe::App for Editor {
             .show(ui, |ui| self.right_inspector(ui));
         egui::CentralPanel::default().show(ui, |ui| self.canvas(ui));
         self.dialogs(ui.ctx());
+    }
+}
+
+#[cfg(test)]
+mod v2_pr1_editor_tests {
+    use super::*;
+
+    #[test]
+    fn editor_create_confirm_save_resume_wheel_flush_and_mutation_guards() {
+        let ctx = Context::default();
+        let mut editor = Editor::new(ctx, None).unwrap();
+        assert!(editor.file.is_none());
+
+        // 1. Creating a template when no document is open installs immediately and marks dirty.
+        editor.request_create(PendingCreate::Template(FlameTemplate::SierpinskiClassic));
+        assert!(editor.dialog.is_none());
+        assert!(editor.dirty());
+        assert!(editor
+            .file
+            .as_ref()
+            .unwrap()
+            .document
+            .xml()
+            .contains("Sierpinski Classic"));
+
+        // 2. Requesting another creation while dirty opens ConfirmCreate instead of discarding.
+        let next_spec = PendingCreate::Random {
+            seed: 777,
+            solid: false,
+        };
+        editor.request_create(next_spec);
+        assert!(matches!(editor.dialog, Some(Dialog::ConfirmCreate(s)) if s == next_spec));
+
+        // 3. Save-copy flow from ConfirmCreate carries `then_create`, clears dirty, and resumes.
+        let tmp = tempfile::tempdir().unwrap();
+        let saved_path = tmp.path().join("saved-sierpinski.flame");
+        editor.save_dialog_then(Some(next_spec));
+        assert!(matches!(
+            &editor.dialog,
+            Some(Dialog::SaveCopy {
+                then_create: Some(s),
+                ..
+            }) if *s == next_spec
+        ));
+        assert!(editor.save_copy(saved_path));
+        assert!(!editor.dirty());
+        editor.install_generated(next_spec);
+        assert!(editor
+            .file
+            .as_ref()
+            .unwrap()
+            .document
+            .xml()
+            .contains("Random Flame 777"));
+        assert!(editor.dirty());
+
+        // 4. Opening New Flame during the wheel-zoom coalescing window flushes the zoom
+        //    instead of discarding it.
+        let orig_scale = editor.file.as_ref().unwrap().document.camera().scale;
+        let mut wheel_drag = RootDrag::new_zoom(orig_scale);
+        assert!(wheel_drag.apply_wheel_delta(120.0));
+        editor.root_drag = Some((RootDragSource::Wheel, wheel_drag));
+        editor.new_flame_dialog();
+        assert!(matches!(editor.dialog, Some(Dialog::NewFlame { .. })));
+        let new_scale = editor.file.as_ref().unwrap().document.camera().scale;
+        assert!(
+            new_scale > orig_scale,
+            "pending wheel zoom must be flushed before opening New Flame dialog"
+        );
+
+        // 5. Mutation on a document with no mutable variations sets a notice without erroring.
+        let no_mut_xml = "<flame size=\"100 100\" scale=\"30\" quality=\"10\" oversample=\"1\" filter=\"0.0\" brightness=\"4\" gamma=\"4\" gamma_threshold=\"0.04\" vibrancy=\"1\" background=\"0 0 0\" background_type=\"SINGLE_COLOR\" bg_transparency=\"0\"><xform weight=\"1\" color=\"0.2\" coefs=\"0.5 0 0 0.5 0 0\" custom_id=\"42\" /></flame>";
+        let no_mut_doc = rwildfire_flame_document::FlameDocument::open(no_mut_xml).unwrap();
+        editor.install(OpenDocument::from_generated(no_mut_doc, "nomut.flame"));
+        let rev0 = editor.file.as_ref().unwrap().document.revision();
+        editor.mutate_strength = 0.05;
+        editor.mutate_action(MutateKind::Variations);
+        // Even if insertion doesn't fire at low strength, either rev incremented cleanly or notice set.
+        if editor.file.as_ref().unwrap().document.revision() == rev0 {
+            assert!(editor.notice.is_some());
+        }
     }
 }

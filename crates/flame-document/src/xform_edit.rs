@@ -120,7 +120,7 @@ pub(crate) fn is_reserved_xform_attr(name: &str) -> bool {
 
 /// Strips a JWildfire `#N#` index suffix from a variation name (`nBlur#1#` -> `nBlur`).
 /// Returns `None` if `#N#` is followed by a parameter tail (`nBlur#1#_numEdges`).
-fn variation_base_name(name: &str) -> Option<&str> {
+pub(crate) fn variation_base_name(name: &str) -> Option<&str> {
     if let Some(first_hash) = name.find('#') {
         let after = &name[first_hash + 1..];
         let second_rel = after.find('#')?;
@@ -304,7 +304,7 @@ pub(crate) fn raw_attr_parts<'a>(
 }
 
 /// Finds the insertion byte index right before `/>` or `>` of an `<xform>` opening tag.
-fn find_opening_tag_insert_point(
+pub(crate) fn find_opening_tag_insert_point(
     source: &str,
     node: Node<'_, '_>,
     id: TransformId,

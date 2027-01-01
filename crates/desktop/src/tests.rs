@@ -1228,4 +1228,162 @@ mod proptest_specs {
             prop_assert!((cancel_doc.camera().scale - scale).abs() <= scale * 1e-12);
         }
     }
+
+    #[test]
+    fn v2_pr1_templates_random_seeds_and_mutations_validate_and_render_nonempty_previews() {
+        use rwildfire_flame_document::{generate_random_flame, FlameTemplate};
+        use std::collections::HashMap;
+
+        // Checks genuine foreground coverage against the dominant background RGB color
+        // (cannot be fooled by a single atypical corner pixel or a blank frame).
+        let has_foreground_coverage = |rgb: &[u8]| -> bool {
+            let pixels = rgb.as_chunks::<3>().0;
+            if pixels.len() < 64 {
+                return false;
+            }
+            let mut counts: HashMap<[u8; 3], usize> = HashMap::new();
+            for &px in pixels.iter().step_by(7) {
+                *counts.entry(px).or_insert(0) += 1;
+            }
+            let (&bg, _) = counts.iter().max_by_key(|(_, &c)| c).unwrap();
+            let fg_count = pixels
+                .iter()
+                .filter(|px| {
+                    px[0].abs_diff(bg[0]) > 12
+                        || px[1].abs_diff(bg[1]) > 12
+                        || px[2].abs_diff(bg[2]) > 12
+                })
+                .count();
+            fg_count > 30
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+
+        // 1. Every built-in template validates, renders foreground pixels, starts dirty until saved,
+        //    and mutates into another non-blank frame that restores cleanly on 1 undo.
+        for &tpl in FlameTemplate::ALL {
+            #[cfg(not(all(
+                any(target_os = "linux", target_os = "windows"),
+                target_arch = "x86_64"
+            )))]
+            if tpl.is_solid() {
+                continue;
+            }
+            let doc = tpl.build();
+            let mut open = OpenDocument::from_generated(doc, tpl.suggested_filename());
+            assert!(
+                open.dirty(),
+                "freshly generated {} must be marked unsaved until save_copy",
+                tpl.name()
+            );
+            let save_path = tmp.path().join(tpl.suggested_filename());
+            open.save_copy(&save_path).unwrap();
+            assert!(!open.dirty(), "save_copy must mark generated flame clean");
+
+            let snap = Snapshot::new(&open.document, &open.path)
+                .with_threads(2)
+                .with_stage(preview::PreviewStage::Draft);
+            preview::validate_snapshot(&snap)
+                .unwrap_or_else(|e| panic!("template {} failed validation: {e}", tpl.name()));
+            let frame = preview::render(snap, &AtomicBool::new(false))
+                .unwrap_or_else(|e| panic!("template {} failed render: {e}", tpl.name()));
+            assert!(
+                has_foreground_coverage(&frame.rgb),
+                "template {} rendered blank/flat frame",
+                tpl.name()
+            );
+
+            // Mutate All marks dirty, validates, visibly changes rendered pixels without going blank,
+            // and restores cleanly on 1 undo.
+            let orig_xml = open.document.xml().to_owned();
+            assert!(open.document.mutate_all(None, 4242, 0.45).unwrap());
+            assert!(open.dirty());
+            assert_eq!(open.document.revision(), 1);
+            let mut_snap = Snapshot::new(&open.document, &open.path)
+                .with_threads(2)
+                .with_stage(preview::PreviewStage::Draft);
+            preview::validate_snapshot(&mut_snap).unwrap_or_else(|e| {
+                panic!("mutated template {} failed validation: {e}", tpl.name())
+            });
+            let mut_frame = preview::render(mut_snap, &AtomicBool::new(false)).unwrap();
+            assert_ne!(frame.rgb, mut_frame.rgb);
+            assert!(
+                has_foreground_coverage(&mut_frame.rgb),
+                "mutated template {} collapsed to blank frame",
+                tpl.name()
+            );
+            assert!(open.document.undo());
+            assert_eq!(open.document.xml(), orig_xml);
+            assert!(!open.dirty());
+        }
+
+        // 2. Single-quoted legacy import stays CPU-valid after variation mutation (seed 115, strength 1.0).
+        let pal_hex = "FF8040".repeat(256);
+        let legacy_sq = format!(
+            "<flame name='sq' size='120 120' center='0 0' scale='40' quality='10' oversample='1' filter='0.0' brightness='4' gamma='4' gamma_threshold='0.04' vibrancy='1' background='0 0 0' background_type='SINGLE_COLOR' bg_transparency='0'><xform weight='1' color='0.2' coefs='0.6 0 0 0.6 0 0' linear3D='1' /><palette count='256' format='RGB'>{pal_hex}</palette></flame>"
+        );
+        let mut sq_doc = FlameDocument::open(&legacy_sq).unwrap();
+        preview::validate_snapshot(&Snapshot::new(&sq_doc, Path::new("sq.flame"))).unwrap();
+        let _ = sq_doc.mutate_variations(115, 1.0).unwrap();
+        preview::validate_snapshot(&Snapshot::new(&sq_doc, Path::new("sq.flame"))).unwrap();
+
+        // 3. Random sweep (including solid seed 579 regression): every ordinary & solid seed
+        //    validates in CPU renderer, and sampled seeds + seed 579 render rich foreground coverage.
+        for seed in 0..32u64 {
+            let ord = generate_random_flame(seed + 1000, false);
+            let p = Path::new("random-ord.flame");
+            let snap = Snapshot::new(&ord, p)
+                .with_threads(2)
+                .with_stage(preview::PreviewStage::Draft);
+            preview::validate_snapshot(&snap)
+                .unwrap_or_else(|e| panic!("ordinary seed {seed} failed validation: {e}"));
+            if seed < 6 {
+                let frame = preview::render(snap, &AtomicBool::new(false)).unwrap();
+                assert!(
+                    has_foreground_coverage(&frame.rgb),
+                    "ordinary random seed {seed} rendered empty frame"
+                );
+            }
+
+            #[cfg(all(
+                any(target_os = "linux", target_os = "windows"),
+                target_arch = "x86_64"
+            ))]
+            {
+                let sld = generate_random_flame(seed + 2000, true);
+                let sp = Path::new("random-solid.flame");
+                let ssnap = Snapshot::new(&sld, sp)
+                    .with_threads(2)
+                    .with_stage(preview::PreviewStage::Draft);
+                preview::validate_snapshot(&ssnap)
+                    .unwrap_or_else(|e| panic!("solid seed {seed} failed validation: {e}"));
+                if seed < 4 {
+                    let sframe = preview::render(ssnap, &AtomicBool::new(false)).unwrap();
+                    assert!(
+                        has_foreground_coverage(&sframe.rgb),
+                        "solid random seed {seed} rendered empty frame"
+                    );
+                }
+            }
+        }
+
+        // Explicit regression for solid seed 579 (previously could generate Z-only transform).
+        #[cfg(all(
+            any(target_os = "linux", target_os = "windows"),
+            target_arch = "x86_64"
+        ))]
+        {
+            let s579 = generate_random_flame(579, true);
+            let ssnap = Snapshot::new(&s579, Path::new("solid-579.flame"))
+                .with_threads(2)
+                .with_stage(preview::PreviewStage::Draft);
+            preview::validate_snapshot(&ssnap).unwrap();
+            let sframe = preview::render(ssnap, &AtomicBool::new(false)).unwrap();
+            assert!(
+                has_foreground_coverage(&sframe.rgb),
+                "solid random seed 579 collapsed to empty/point geometry:\n{}",
+                s579.xml()
+            );
+        }
+    }
 }

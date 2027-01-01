@@ -1402,4 +1402,201 @@ proptest! {
         while doc.undo() {}
         prop_assert_eq!(doc.xml(), xml);
     }
+
+    /// PR 1 (v2): templates, deterministic random flame generator, and single-undo lossless
+    /// mutations (affines, variations, palette, all) preserve unknown XML and enforce bounds.
+    #[test]
+    fn v2_pr1_templates_randomizer_and_lossless_mutators(
+        seed in any::<u64>(),
+        solid in any::<bool>(),
+        strength in 0.05_f64..=1.0,
+    ) {
+        use rwildfire_flame_document::{generate_random_flame, FlameTemplate};
+
+        // 1. Determinism of random flame generator.
+        let r1 = generate_random_flame(seed, solid);
+        let r2 = generate_random_flame(seed, solid);
+        prop_assert_eq!(r1.xml(), r2.xml());
+        prop_assert_eq!(r1.is_solid(), solid);
+        prop_assert!(r1.transforms().len() >= 2);
+        prop_assert!(r1.palette_rgb(None).is_some());
+
+        // 2. Lossless single-undo mutations on a document with unknown XML, comments, CRLF palette,
+        //    custom non-variation numeric attributes, aliases, and protected dc_perlin="0".
+        let pal_crlf = synthetic_palette_hex(false).replace('\n', "\r\n");
+        let xml = format!(
+            "<?xml version=\"1.0\"?>\r\n<!-- keep comment -->\r\n<flame size=\"160 120\" scale=\"50\" custom_keep=\"yes\">\r\n  <xform weight=\"1\" color=\"0.2\" coefs=\"0.6 0.1 -0.1 0.6 -0.2 0.3\" linear3D=\"0.8\" swirl=\"0.2\" dc_perlin=\"0\" custom_id=\"42\" dc_cyl_offset=\"0.5\" />\r\n  <xform weight=\"0.9\" color=\"0.7\" coefs=\"0.5 -0.15 0.15 0.5 0.3 -0.2\" spherical=\"0.9\" />\r\n  <unknown-node preserve=\"1\" />\r\n  <palette count=\"256\" format=\"RGB\">\r\n{pal_crlf}\r\n  </palette>\r\n</flame>\r\n"
+        );
+        let orig_crlf_count = xml.matches("\r\n").count();
+        let mut doc = FlameDocument::open(&xml).unwrap();
+
+        // Fail-closed strength guards + strength=0 no-op.
+        prop_assert!(!doc.mutate_affines(seed, 0.0).unwrap());
+        prop_assert!(!doc.mutate_variations(seed, 0.0).unwrap());
+        prop_assert!(!doc.mutate_palette(None, seed, 0.0).unwrap());
+        prop_assert!(!doc.mutate_all(None, seed, 0.0).unwrap());
+        prop_assert_eq!(doc.xml(), xml.as_str());
+        prop_assert!(doc.mutate_affines(seed, -0.01).is_err());
+        prop_assert!(doc.mutate_variations(seed, 1.01).is_err());
+        prop_assert!(doc.mutate_palette(None, seed, f64::NAN).is_err());
+        prop_assert!(doc.mutate_all(None, seed, f64::INFINITY).is_err());
+        prop_assert!(doc.mutate_all(Some(0), seed, strength).is_err());
+        prop_assert_eq!(doc.xml(), xml.as_str());
+
+        // Each mutator commits in <= 1 undo step, preserves comments/unknown nodes/custom attrs/
+        // exact CRLF count/dc_perlin="0", and restores exact original bytes on ONE undo + exact
+        // mutated bytes on ONE redo.
+        for mode in 0..4u8 {
+            let rev0 = doc.revision();
+            let changed = match mode {
+                0 => doc.mutate_affines(seed, strength).unwrap(),
+                1 => doc.mutate_variations(seed, strength).unwrap(),
+                2 => doc.mutate_palette(None, seed, strength).unwrap(),
+                _ => doc.mutate_all(None, seed, strength).unwrap(),
+            };
+            prop_assert_eq!(doc.revision(), rev0 + u64::from(changed));
+            prop_assert!(doc.xml().contains("<!-- keep comment -->"));
+            prop_assert!(doc.xml().contains("custom_keep=\"yes\""));
+            prop_assert!(doc.xml().contains("custom_id=\"42\""));
+            prop_assert!(doc.xml().contains("dc_cyl_offset=\"0.5\""));
+            prop_assert!(doc.xml().contains("<unknown-node preserve=\"1\" />"));
+            prop_assert!(doc.xml().contains("dc_perlin=\"0\""));
+            prop_assert_eq!(doc.xml().matches("\r\n").count(), orig_crlf_count);
+            if changed {
+                let mutated_xml = doc.xml().to_owned();
+                prop_assert!(doc.undo());
+                prop_assert_eq!(doc.xml(), xml.as_str());
+                prop_assert!(doc.redo());
+                prop_assert_eq!(doc.xml(), mutated_xml.as_str());
+                prop_assert!(doc.undo());
+                prop_assert_eq!(doc.xml(), xml.as_str());
+            }
+        }
+
+        // Templates always open cleanly.
+        for &tpl in FlameTemplate::ALL {
+            let built = tpl.build();
+            prop_assert_eq!(built.is_solid(), tpl.is_solid());
+            prop_assert!(built.transforms().len() >= 3);
+            prop_assert!(built.palette_rgb(None).is_some());
+        }
+    }
+}
+
+#[test]
+fn v2_pr1_mutator_regressions_layered_indexed_floor_casing_and_scale() {
+    // 1. Known-changing witness for EVERY individual mutator (proves none can silently return Ok(false))
+    //    with exact Undo + Redo round-trip.
+    let pal_mixed = {
+        let mut s = String::new();
+        for i in 0..256 {
+            let r = (i as u8).wrapping_mul(3).wrapping_add(11);
+            let g = (i as u8).wrapping_mul(5).wrapping_add(37);
+            let b = (i as u8).wrapping_mul(7).wrapping_add(91);
+            if i % 2 == 0 {
+                s.push_str(&format!("{r:02x}{g:02X}{b:02x}"));
+            } else {
+                s.push_str(&format!("{r:02X}{g:02x}{b:02X}"));
+            }
+            if i % 16 == 15 && i + 1 < 256 {
+                s.push('\n');
+            }
+        }
+        s
+    };
+    let layered_xml = format!(
+        "<jwf-flame size=\"120 120\">\n\
+  <layer weight=\"1\" density=\"1\">\n\
+    <xform weight=\"1\" color=\"0.2\" coefs=\"0.6 0 0 0.6 0.1 -0.1\" nBlur#1#=\"0.5\" nBlur#1#_numEdges=\"5\" dc_perlin#1#=\"0\" custom_id=\"42\" dc_cyl_offset=\"0.25\" />\n\
+    <xform weight=\"1\" color=\"0.8\" linear3D=\"0.0448\" />\n\
+    <palette count=\"256\" format=\"RGB\">\n<!-- pal note -->\n{pal_mixed}\n    </palette>\n\
+  </layer>\n\
+  <layer weight=\"0.5\" density=\"1\">\n\
+    <xform weight=\"1\" color=\"0.5\" coefs=\"1e9 0 0 1e9 0 0\" spherical=\"0.8\" />\n\
+    <xform weight=\"1\" color=\"0.5\" coefs=\"1e-5 0 0 1e-5 0 0\" bubble=\"0.6\" />\n\
+  </layer>\n\
+</jwf-flame>\n"
+    );
+    let mut doc = FlameDocument::open(&layered_xml).unwrap();
+
+    // Invalid layer index fails closed BEFORE mutating anything.
+    assert!(doc.mutate_all(Some(99), 7, 0.5).is_err());
+    assert!(doc.mutate_all(None, 7, 0.5).is_err());
+    assert_eq!(doc.xml(), layered_xml);
+
+    // Tiny strength (1e-6) on mixed-case palette must NOT clear redo or rewrite hex case.
+    assert!(doc.mutate_affines(123, 0.4).unwrap());
+    assert!(doc.undo());
+    assert!(doc.can_redo());
+    assert!(!doc.mutate_palette(Some(0), 0, 1e-6).unwrap());
+    assert!(doc.can_redo(), "zero-byte palette no-op must preserve redo");
+    assert_eq!(doc.xml(), layered_xml);
+
+    // Every individual mutator MUST change this witness and round-trip Undo -> Redo -> Undo.
+    for mode in 0..4u8 {
+        let changed = match mode {
+            0 => doc.mutate_affines(0, 0.05).unwrap(),
+            1 => doc.mutate_variations(0, 1.0).unwrap(),
+            2 => doc.mutate_palette(Some(0), 42, 0.5).unwrap(),
+            _ => doc.mutate_all(Some(0), 42, 0.5).unwrap(),
+        };
+        assert!(changed, "mode {mode} must mutate witness");
+        assert!(doc.xml().contains("<!-- pal note -->"));
+        assert!(doc.xml().contains("dc_perlin#1#=\"0\""));
+        assert!(doc.xml().contains("custom_id=\"42\""));
+        assert!(doc.xml().contains("dc_cyl_offset=\"0.25\""));
+        if mode == 0 {
+            // Low-strength affine mutation preserves large magnitude (no clamp to 1.5e6)
+            // and preserves nonsingular tiny 1e-5 basis.
+            let big = doc
+                .transform(TransformId::layered(1, 0))
+                .unwrap()
+                .coefs()
+                .unwrap();
+            assert!(
+                big[0].abs() > 5.0e8,
+                "large basis must not collapse: {big:?}"
+            );
+            let tiny = doc
+                .transform(TransformId::layered(1, 1))
+                .unwrap()
+                .coefs()
+                .unwrap();
+            let det = tiny[0] * tiny[3] - tiny[1] * tiny[2];
+            assert!(
+                det != 0.0,
+                "tiny nonsingular basis must not collapse to zero: {tiny:?}"
+            );
+        }
+        if mode == 1 {
+            // Missing-coefs transform (layer 0, xform 1) STILL gets variation mutation,
+            // and its sole active variation (`linear3D="0.0448"` at seed 0, strength 1.0)
+            // is NEVER zeroed out.
+            let tf1 = doc.transform(TransformId::layered(0, 1)).unwrap();
+            let vars = tf1.variations();
+            assert!(
+                vars.iter().any(|v| v.amount != 0.0),
+                "sole active variation must never round to zero: {vars:?}"
+            );
+            // Indexed `#1#` variation on layer 0, xform 0 retains its `#1#` name and parameter.
+            assert!(doc.xml().contains("nBlur#1#="));
+            assert!(doc.xml().contains("nBlur#1#_numEdges=\"5\""));
+        }
+        let mutated = doc.xml().to_owned();
+        assert!(doc.undo());
+        assert_eq!(doc.xml(), layered_xml);
+        assert!(doc.redo());
+        assert_eq!(doc.xml(), mutated);
+        assert!(doc.undo());
+        assert_eq!(doc.xml(), layered_xml);
+    }
+
+    // 2. Non-canonical single-quoted `<xform>` must NEVER receive an inserted variation
+    //    requiring canonical double quotes (e.g. `arch` at seed 115, strength 1.0).
+    let single_quoted = "<flame size='120 120' scale='50'><xform weight='1' color='0.2' coefs='0.6 0 0 0.6 0 0' linear3D='1' /></flame>";
+    let mut sq = FlameDocument::open(single_quoted).unwrap();
+    let _ = sq.mutate_variations(115, 1.0).unwrap();
+    assert!(!sq.xml().contains(" arch="));
+    assert!(!sq.xml().contains(" polar="));
+    assert!(!sq.xml().contains(" butterfly="));
 }
