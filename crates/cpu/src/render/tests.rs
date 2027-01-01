@@ -6886,3 +6886,409 @@ fn o4_pr1_falloff2_and_falloff3_pin_java_bits_and_guards() {
         );
     }
 }
+
+#[test]
+fn o4_pr2_procedural_3d_and_wave_cluster_pins_java_bits_and_guards() {
+    use crate::scene::{parse, StillContract};
+
+    let palette = "808080".repeat(256);
+    let eval_case = |attrs: &str, p_in: [f64; 3], c_in: f64, preserve_z: bool| -> ([u64; 4], u64) {
+        let pz = if preserve_z { "1" } else { "0" };
+        let xml = format!(
+            r#"<flame size="32 32" center="0 0" scale="10" preserve_z="{pz}">
+  <xform weight="1" color="0.5" symmetry="1" coefs="1 0 0 1 0 0" {attrs}/>
+  <palette count="256" format="RGB">{palette}</palette>
+</flame>"#
+        );
+        let scene = parse(&xml).unwrap_or_else(|e| panic!("parse failed for {attrs}: {e}"));
+        let t = &scene.layers[0].transforms[0];
+        let mut rng = Marsaglia::seeded(42);
+        let mut state = VariationState::new(t, &mut rng);
+        let mut p = Point {
+            x: p_in[0],
+            y: p_in[1],
+            z: p_in[2],
+            color: c_in,
+            palette_color: None,
+            material: 0.0,
+            color_mods: [0.0; 4],
+            hidden: false,
+        };
+        p.apply(t, &mut rng, &mut state, preserve_z);
+        (
+            [
+                p.x.to_bits(),
+                p.y.to_bits(),
+                p.z.to_bits(),
+                p.color.to_bits(),
+            ],
+            rng.next().to_bits(),
+        )
+    };
+
+    // Pinned JWildfire 9.20 reference bits (Temurin 8u512-b09, seed=42):
+    assert_eq!(
+        eval_case(
+            r#"linear3D="0.2" synth="0.85" synth_a="1.1" synth_mode="3" synth_power="-1.5" synth_mix="0.8" synth_smooth="1" synth_b="0.6" synth_b_type="2" synth_b_skew="0.3" synth_b_frq="3.0" synth_b_layer="0" synth_c="0.4" synth_c_type="7" synth_c_frq="5.0" synth_c_layer="1""#,
+            [0.5, -0.5, 0.0],
+            0.3,
+            false,
+        ),
+        (
+            [
+                0x3fc9d140eb317abf,
+                0x3fceb987beda82a5,
+                0x0000000000000000,
+                0x3fd3333333333333,
+            ],
+            0x3fe33fad39e67f5a,
+        )
+    );
+    // synth mode 1005 (MODE_DISC) overwrites accumulated pVarTP.x/y from prior linear.
+    assert_eq!(
+        eval_case(
+            r#"linear="15" synth="0.9" synth_mode="1005" synth_power="1.2" synth_smooth="1" synth_mix="0.7" synth_b="0.5" synth_b_type="8" synth_b_frq="4.0""#,
+            [0.6, -0.3, 0.2],
+            0.3,
+            false,
+        ),
+        (
+            [
+                0x40035057d4339036,
+                0x40017fffff20c436,
+                0x0000000000000000,
+                0x3fd3333333333333,
+            ],
+            0x3fe3b17ff5a76300,
+        )
+    );
+    // grid3d_wf with nonzero size_spread and beta_spread (JavaRandom(123) + rotation + color).
+    {
+        let mut rng = Marsaglia::seeded(42);
+        let g = crate::scene::Grid3DWf {
+            size: 0.2,
+            size_spread: 0.5,
+            spacing: 0.8,
+            alpha: 0.3,
+            alpha_spread: 0.0,
+            beta: 0.0,
+            beta_spread: 0.4,
+            gamma: 0.0,
+            gamma_spread: 0.0,
+            c: [0.15, 0.85, 0.3, 0.4, 0.5, 0.6],
+            do_rotate: true,
+        };
+        let mut st = cluster_o4_p2::Grid3DWfState::new(g);
+        let ([dx, dy, dz], nc) =
+            cluster_o4_p2::eval_grid3d_wf(g, Some(&mut st), [0.45, -0.65, 0.25], &mut rng).unwrap();
+        assert_eq!(
+            [
+                (0.1 + dx).to_bits(),
+                (0.2 + dy).to_bits(),
+                (-0.1 + dz).to_bits(),
+                nc.unwrap().to_bits(),
+            ],
+            [
+                0x3fe066534e6deed1,
+                0xbfd4b2daaf8e6e45,
+                0x3fc203bd46e41f65,
+                0x3fd999999999999a,
+            ]
+        );
+        assert_eq!(rng.next().to_bits(), 0x3fe5f51e07ebea3c);
+    }
+    // plane_wf (axis=2 ZX, color_mode=3 UV).
+    {
+        let mut rng = Marsaglia::seeded(42);
+        let p = crate::scene::PlaneWf {
+            position: 1.5,
+            size: 4.0,
+            axis: 2,
+            direct_color: true,
+            color_mode: 3,
+        };
+        let ([dx, dy, dz], nc) = cluster_o4_p2::eval_plane_wf(p, 0.75, &mut rng);
+        assert_eq!(
+            [
+                (0.1 + dx).to_bits(),
+                (-0.2 + dy).to_bits(),
+                (0.3 + dz).to_bits(),
+                nc.unwrap().to_bits(),
+            ],
+            [
+                0xbfcf8532b70bd733,
+                0x3fed99999999999a,
+                0xbfb8be69f6fe49ac,
+                0x3fc21ac86297b334,
+            ]
+        );
+        assert_eq!(rng.next().to_bits(), 0x3fe17ae682e2f5cd);
+    }
+    assert_eq!(
+        eval_case(
+            r#"loonie2="0.8" loonie2_sides="5" loonie2_star="0.25" loonie2_circle="-0.15""#,
+            [0.35, -0.45, 0.2],
+            0.3,
+            false,
+        ),
+        (
+            [
+                0x3fe855523af19e63,
+                0xbfef492094ed8280,
+                0x0000000000000000,
+                0x3fd3333333333333,
+            ],
+            0x3fe3b17ff5a76300,
+        )
+    );
+    assert_eq!(
+        eval_case(
+            r#"circleRand="0.75" circleRand_Sc="0.8" circleRand_Dens="0.7" circleRand_X="6.0" circleRand_Y="5.0" circleRand_Seed="17""#,
+            [0.1, 0.2, 0.3],
+            0.3,
+            false,
+        ),
+        (
+            [
+                0xbfdaa43533f5486a,
+                0xbfe85d933240bb23,
+                0x0000000000000000,
+                0x3fd3333333333333,
+            ],
+            0x3fe5f51e07ebea3c,
+        )
+    );
+    assert_eq!(
+        eval_case(
+            r#"scrambly="0.9" scrambly_l="5" scrambly_seed="77" scrambly_byrows="1" scrambly_cellsize="2.0""#,
+            [0.35, -0.25, 0.1],
+            0.3,
+            false,
+        ),
+        (
+            [
+                0x3fe599999999999a,
+                0xbfcccccccccccccd,
+                0x0000000000000000,
+                0x3fd3333333333333,
+            ],
+            0x3fe3b17ff5a76300,
+        )
+    );
+    assert_eq!(
+        eval_case(
+            r#"bCollide="0.85" bCollide_num="3" bCollide_a="0.4""#,
+            [0.4, -0.5, 0.2],
+            0.3,
+            false,
+        ),
+        (
+            [
+                0x3fd2795fa4311108,
+                0xbfcf1beb9bf7a67c,
+                0x0000000000000000,
+                0x3fd3333333333333,
+            ],
+            0x3fe3b17ff5a76300,
+        )
+    );
+    // rays1 overwrites prior linear accumulation.
+    assert_eq!(
+        eval_case(r#"linear="10" rays1="0.7""#, [0.5, -0.6, 0.2], 0.3, false),
+        (
+            [
+                0x3ff1a916c775e99e,
+                0xbfed6f25f719dab2,
+                0x0000000000000000,
+                0x3fd3333333333333,
+            ],
+            0x3fe3b17ff5a76300,
+        )
+    );
+    assert_eq!(
+        eval_case(
+            r#"waffle="0.8" waffle_slices="7" waffle_xthickness="0.4" waffle_ythickness="0.6" waffle_rotation="0.5""#,
+            [0.1, 0.2, 0.3],
+            0.3,
+            false,
+        ),
+        (
+            [
+                0x3fe4eff5728c5110,
+                0x3fc2446c71411da4,
+                0x0000000000000000,
+                0x3fd3333333333333,
+            ],
+            0x3fe5f51e07ebea3c,
+        )
+    );
+    assert_eq!(
+        eval_case(r#"rippled="0.9""#, [0.6, -0.7, 0.2], 0.3, false),
+        (
+            [
+                0x3fd7e223f03f1c62,
+                0xbfda9c4b115448a3,
+                0x0000000000000000,
+                0x3fd3333333333333,
+            ],
+            0x3fe3b17ff5a76300,
+        )
+    );
+    // ripple overwrites prior linear accumulation.
+    assert_eq!(
+        eval_case(
+            r#"linear="10" ripple="0.85" ripple_frequency="2.5" ripple_velocity="1.3" ripple_amplitude="0.8" ripple_centerx="0.1" ripple_centery="-0.2" ripple_phase="0.35" ripple_scale="1.2" ripple_fixed_dist_calc="1""#,
+            [0.6, -0.4, 0.2],
+            0.3,
+            false,
+        ),
+        (
+            [
+                0x3fdf452c30b28f4f,
+                0xbfd441f50235cd15,
+                0x0000000000000000,
+                0x3fd3333333333333,
+            ],
+            0x3fe3b17ff5a76300,
+        )
+    );
+    assert_eq!(
+        eval_case(
+            r#"bMod="0.8" bMod_radius="1.5" bMod_distance="0.6""#,
+            [0.4, -0.5, 0.2],
+            0.3,
+            false,
+        ),
+        (
+            [
+                0xbfe2bfcca00c4771,
+                0xbfcfd740e38a294c,
+                0x0000000000000000,
+                0x3fd3333333333333,
+            ],
+            0x3fe3b17ff5a76300,
+        )
+    );
+    // bMod skips preserve_z on temp == 0 early return (at x=0, y=1e100 -> tau=0, sigma=0 -> cosh(0)-cos(0)=0).
+    let (bm_zero, _) = eval_case(r#"bMod="0.8""#, [0.0, 1.0e100, 0.5], 0.3, true);
+    assert_eq!(bm_zero[2], 0.0_f64.to_bits());
+    assert_eq!(
+        eval_case(r#"twoface="0.75""#, [0.6, -0.4, 0.2], 0.3, false),
+        (
+            [
+                0x3febb13b13b13b13,
+                0xbfe2762762762763,
+                0x0000000000000000,
+                0x3fd3333333333333,
+            ],
+            0x3fe3b17ff5a76300,
+        )
+    );
+    assert_eq!(
+        eval_case(r#"twoface="0.75""#, [-0.6, -0.4, 0.2], 0.3, false),
+        (
+            [
+                0xbfdccccccccccccc,
+                0xbfd3333333333334,
+                0x0000000000000000,
+                0x3fd3333333333333,
+            ],
+            0x3fe3b17ff5a76300,
+        )
+    );
+    // murl2 uses Java `(int)` truncation on `power` (4.9 -> 4, NOT 5).
+    assert_eq!(
+        eval_case(
+            r#"murl2="0.8" murl2_c="0.35" murl2_power="4.9""#,
+            [0.5, -0.4, 0.2],
+            0.3,
+            false,
+        ),
+        (
+            [
+                0x3fdee2a6c440d6e0,
+                0xbfd80a9c988bb5ce,
+                0x0000000000000000,
+                0x3fd3333333333333,
+            ],
+            0x3fe3b17ff5a76300,
+        )
+    );
+
+    // Fail-closed guards across ordinary & solid.
+    let base_solid = include_str!("../../../../fixtures/solid-waves22.flame");
+    let parse_solid = |xml: &str| crate::solid_still::prepare(xml, StillContract::LINUX_CORPUS);
+    for ok in [
+        r#"synth="0.7" synth_mode="5" synth_b="0.4" synth#1#="0.2" synth#1#_mode="1""#,
+        r#"linear3D="1" grid3d_wf="1" grid3d_wf_fx_priority="1" grid3d_wf_size="0.2""#,
+        r#"plane_wf="1" plane_wf_colormap_filename="" plane_wf_displ_map_filename="" plane_wf_direct_color="0" plane_wf_color_mode="0""#,
+        r#"loonie2="0.5" circleRand="0.2" scrambly="0.3" bCollide="0.2" rays1="0.1" waffle="0.2" rippled="0.1" ripple="0.2" bMod="0.2" twoface="0.2" murl2="0.2""#,
+    ] {
+        assert!(
+            parse_solid(&base_solid.replacen(r#"linear3D="1""#, ok, 1)).is_ok(),
+            "{ok}"
+        );
+    }
+    for bad in [
+        r#"synth="0.5" synth_fx_priority="1""#,
+        r#"linear3D="1" synth_b_frq="2.0""#,
+        r#"grid3d_wf="1" grid3d_wf_size_spread="0.5" grid3d_wf#1#="1" grid3d_wf#1#_beta_spread="0.3""#,
+        r#"plane_wf="1" plane_wf_colormap_filename="6162""#,
+        r#"plane_wf="1" plane_wf_displ_map_filename="6162""#,
+        r#"plane_wf="1" plane_wf_colormap_filename="abc""#,
+        r#"plane_wf="1" plane_wf_receive_only_shadows="1""#,
+        r#"plane_wf="1" plane_wf_direct_color="1" plane_wf_color_mode="0""#,
+        r#"linear3D="1" loonie2_sides="5""#,
+        r#"circleRand="1" circleRand_fx_priority="1""#,
+        r#"scrambly="1" scrambly_fx_priority="-1""#,
+        r#"wfield_type="VALUE_NOISE" synth="1""#,
+        "murl2='1'",
+        r#"dla_wf="1""#,
+    ] {
+        assert!(
+            parse_solid(&base_solid.replacen(r#"linear3D="1""#, bad, 1)).is_err(),
+            "expected err for: {bad}"
+        );
+    }
+    // synth carries `x` forward across unrecognized wave types (Java SynthFunc.java:752):
+    // mode=7 (RAWY), b=1 (type=2 square at x=1 -> y=1/(2pi)<0.5 -> x=-1), c=1 (type=9 unrecognized -> reuses x=-1)
+    // -> theta_factor = 1 + (-1) + (-1) = -1 -> out = (1, -1).
+    let (synth_carry, _) = eval_case(
+        r#"synth="1" synth_mode="7" synth_b="1" synth_b_type="2" synth_c="1" synth_c_type="9""#,
+        [1.0, 1.0, 0.0],
+        0.3,
+        false,
+    );
+    assert_eq!(synth_carry[0], 1.0_f64.to_bits());
+    assert_eq!(synth_carry[1], (-1.0_f64).to_bits());
+
+    // plane_wf adds +0.0 displacement to position, turning -0.0 into +0.0 on the fixed axis.
+    let mut rng_pz = Marsaglia::seeded(42);
+    let ([_, py_z, _], _) = cluster_o4_p2::eval_plane_wf(
+        crate::scene::PlaneWf {
+            position: -0.0,
+            size: 1.0,
+            axis: 2,
+            direct_color: false,
+            color_mode: 1,
+        },
+        1.0,
+        &mut rng_pz,
+    );
+    assert_eq!(py_z.to_bits(), 0.0_f64.to_bits());
+
+    // scrambly seed=-1043945858 with l=4, byrows=0 hits i32::MIN in mx_randflip -> fail closed.
+    let bad_scrambly = format!(
+        r#"<flame size="32 32" center="0 0" scale="10"><xform weight="1" color="0.5" symmetry="1" coefs="1 0 0 1 0 0" scrambly="1" scrambly_l="4" scrambly_byrows="0" scrambly_seed="-1043945858"/><palette count="256" format="RGB">{palette}</palette></flame>"#
+    );
+    assert!(parse(&bad_scrambly).is_err());
+
+    // Multi-layer grid3d_wf with nonzero spread across separate layers must be rejected.
+    let multi_layer_grid = format!(
+        r#"<flame size="32 32" center="0 0" scale="10">
+  <layer weight="1" visible="1"><xform weight="1" color="0.5" symmetry="1" coefs="1 0 0 1 0 0" grid3d_wf="1" grid3d_wf_size_spread="0.5"/><palette count="256" format="RGB">{palette}</palette></layer>
+  <layer weight="1" visible="1"><xform weight="1" color="0.5" symmetry="1" coefs="1 0 0 1 0 0" grid3d_wf="1" grid3d_wf_size_spread="0.5"/><palette count="256" format="RGB">{palette}</palette></layer>
+</flame>"#
+    );
+    assert!(parse(&multi_layer_grid).is_err());
+}

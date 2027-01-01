@@ -20,4 +20,13 @@ impl Marsaglia {
             .wrapping_add(self.0 >> 16);
         (f64::from((self.1 << 16).wrapping_add(self.0)) * (1.0 / 2147483647.0)).abs()
     }
+    #[allow(dead_code)] // Included directly by standalone oracle examples.
+    pub(crate) fn random_int(&mut self, max: i32) -> i32 {
+        let res = (self.next() * f64::from(max)) as i32;
+        if res < max {
+            res
+        } else {
+            max.wrapping_sub(1)
+        }
+    }
 }
