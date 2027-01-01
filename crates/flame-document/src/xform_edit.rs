@@ -353,7 +353,7 @@ pub(crate) fn find_opening_tag_insert_point(
 
 /// Finds the byte range to delete for an attribute on `node`, including its
 /// preceding ASCII whitespace inside the opening tag.
-fn attribute_delete_span(
+pub(crate) fn attribute_delete_span(
     source: &str,
     node_start: usize,
     attr: &roxmltree::Attribute<'_, '_>,
@@ -378,7 +378,7 @@ fn attribute_delete_span(
 }
 
 /// Returns the line indentation (spaces/tabs immediately preceding `offset` on the same line).
-fn line_indent_at(source: &str, offset: usize) -> &str {
+pub(crate) fn line_indent_at(source: &str, offset: usize) -> &str {
     let prefix = &source[..offset];
     let line_start = prefix.rfind('\n').map_or(0, |p| p + 1);
     let indent = &source[line_start..offset];
@@ -389,9 +389,9 @@ fn line_indent_at(source: &str, offset: usize) -> &str {
     }
 }
 
-/// Returns the deletion byte span for an `<xform>` element, removing its own
+/// Returns the deletion byte span for an element, removing its own
 /// line indentation and trailing line break when it sits alone on a line.
-fn element_delete_span(source: &str, range: Range<usize>) -> Range<usize> {
+pub(crate) fn element_delete_span(source: &str, range: Range<usize>) -> Range<usize> {
     let bytes = source.as_bytes();
     let mut start = range.start;
     let mut end = range.end;
@@ -415,7 +415,11 @@ fn element_delete_span(source: &str, range: Range<usize>) -> Range<usize> {
 
 /// Finds the start of the closing tag `</tag...>` at the end of a non-self-closing
 /// element span, allowing optional XML whitespace before `>`.
-fn find_closing_tag_start(source: &str, range: Range<usize>, tag_name: &str) -> Option<usize> {
+pub(crate) fn find_closing_tag_start(
+    source: &str,
+    range: Range<usize>,
+    tag_name: &str,
+) -> Option<usize> {
     let slice = &source[range.clone()];
     let bytes = slice.as_bytes();
     if bytes.last() != Some(&b'>') {
@@ -440,7 +444,7 @@ fn find_closing_tag_start(source: &str, range: Range<usize>, tag_name: &str) -> 
 }
 
 /// Detects the newline convention (`\r\n` vs `\n`) used in `source`.
-fn newline_of(source: &str) -> &'static str {
+pub(crate) fn newline_of(source: &str) -> &'static str {
     if source.contains("\r\n") {
         "\r\n"
     } else {
@@ -460,7 +464,7 @@ fn rewrite_chaos_value(
     expected_cols: usize,
     op: &ChaosOp,
 ) -> Result<String, DocumentError> {
-    let tokens: Vec<&str> = raw.split_ascii_whitespace().collect();
+    let tokens: Vec<&str> = raw.split_whitespace().collect();
     if tokens.len() != expected_cols {
         return Err(DocumentError::MalformedChaos {
             reason: format!(
@@ -691,9 +695,7 @@ impl FlameDocument {
         let candidate = apply_splices(&self.source, splices)?;
         let analysis = analyze(&candidate)?;
         let updated = analysis
-            .transforms
-            .iter()
-            .find(|t| t.id == id)
+            .find_transform(id)
             .ok_or(DocumentError::UnknownTransform(id))?;
         for &(attr_name, val) in &pairs {
             let got = updated
@@ -705,7 +707,10 @@ impl FlameDocument {
                 return Err(DocumentError::EditNotApplied);
             }
         }
-        if analysis.layout != self.layout || analysis.transforms.len() != self.transforms.len() {
+        if analysis.layout != self.layout
+            || analysis.transforms.len() != self.transforms.len()
+            || analysis.final_transforms.len() != self.final_transforms.len()
+        {
             return Err(DocumentError::EditNotApplied);
         }
 
@@ -766,9 +771,7 @@ impl FlameDocument {
 
         let analysis = analyze(&candidate)?;
         let updated = analysis
-            .transforms
-            .iter()
-            .find(|t| t.id == id)
+            .find_transform(id)
             .ok_or(DocumentError::UnknownTransform(id))?;
         let verified = updated
             .attributes()
@@ -777,6 +780,7 @@ impl FlameDocument {
             .and_then(|a| a.numeric);
         if analysis.layout != self.layout
             || analysis.transforms.len() != self.transforms.len()
+            || analysis.final_transforms.len() != self.final_transforms.len()
             || verified != Some(value)
         {
             return Err(DocumentError::EditNotApplied);
@@ -852,12 +856,11 @@ impl FlameDocument {
 
         let analysis = analyze(&candidate)?;
         let updated = analysis
-            .transforms
-            .iter()
-            .find(|t| t.id == id)
+            .find_transform(id)
             .ok_or(DocumentError::UnknownTransform(id))?;
         if analysis.layout != self.layout
             || analysis.transforms.len() != self.transforms.len()
+            || analysis.final_transforms.len() != self.final_transforms.len()
             || updated
                 .attributes()
                 .iter()
@@ -990,10 +993,10 @@ impl FlameDocument {
         Ok(new_id)
     }
 
-    /// Duplicates an existing `<xform>` immediately after the source element and
+    /// Duplicates an existing ordinary `<xform>` immediately after the source element and
     /// atomically updates all `chaos` rows in its container (including the duplicate's row).
     pub fn duplicate_transform(&mut self, id: TransformId) -> Result<TransformId, DocumentError> {
-        if self.transform(id).is_none() {
+        if id.is_final() || self.transform(id).is_none() {
             return Err(DocumentError::UnknownTransform(id));
         }
 
@@ -1079,11 +1082,11 @@ impl FlameDocument {
         Ok(new_id)
     }
 
-    /// Deletes an existing `<xform>`, refusing to delete the last remaining `<xform>`
+    /// Deletes an existing ordinary `<xform>`, refusing to delete the last remaining `<xform>`
     /// in its container (`DocumentError::CannotDeleteLastTransform`), and atomically
     /// updates all remaining `chaos` rows in that container.
     pub fn delete_transform(&mut self, id: TransformId) -> Result<(), DocumentError> {
-        if self.transform(id).is_none() {
+        if id.is_final() || self.transform(id).is_none() {
             return Err(DocumentError::UnknownTransform(id));
         }
         let siblings = self
