@@ -114,7 +114,7 @@ pub(crate) fn exp(x: f64) -> f64 {
     if x == 0.0 {
         return 1.0;
     }
-    if x >= 709.782_712_893_384 {
+    if x > 709.782_712_893_384 {
         return f64::INFINITY;
     }
     if x <= -745.133_219_101_941_2 {
@@ -443,6 +443,10 @@ mod tests {
                 (0x3ffb_080e_0219_ea4a_u64, 0x4015_aa96_983c_50c0_u64),
                 (0x4021_51da_712b_d04a_u64, 0x40b6_86c8_8216_56f3_u64),
                 (0xbff3_3333_3333_3333_u64, 0x3fd3_46c4_167a_12df_u64),
+                (0x4086_2e42_fefa_39ef_u64, 0x7fef_ffff_ffff_ff2a_u64),
+                (0x4086_2e42_fefa_39f0_u64, 0x7ff0_0000_0000_0000_u64),
+                (0xc087_4910_d52d_3051_u64, 0x0000_0000_0000_0001_u64),
+                (0xc087_4910_d52d_3052_u64, 0x0000_0000_0000_0000_u64),
             ] {
                 assert_eq!(exp(f64::from_bits(input_bits)).to_bits(), temurin_bits);
             }

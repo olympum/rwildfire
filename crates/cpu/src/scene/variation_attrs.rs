@@ -2233,6 +2233,249 @@ pub(super) fn validate_xform_variation_attrs(
             }
             if matches!(
                 key,
+                "pre_recip"
+                    | "pre_recip_fx_priority"
+                    | "pre_recip_reciprocalpow"
+                    | "pre_recip_dividepow"
+                    | "pre_recip_sqrtpow"
+                    | "pre_recip_asinhpow"
+                    | "pre_recip_acoshpow"
+                    | "pre_recip_atanhpow"
+                    | "pre_recip_asechpow"
+                    | "pre_recip_acosechpow"
+                    | "pre_recip_acothpow"
+                    | "pre_recip_logpow"
+                    | "pre_recip_exppow"
+                    | "pre_recip_zx_mult"
+                    | "pre_recip_zy_mult"
+                    | "pre_recip_zx_add"
+                    | "pre_recip_zy_add"
+            ) {
+                if c.attribute("pre_recip").is_none() {
+                    return Err("pre_recip parameters require a pre_recip variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("pre_recip requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("pre_recip requires canonical double-quoted attributes".into());
+                }
+                if c.attribute("wfield_type").is_some() {
+                    return Err("pre_recip does not support weighting fields".into());
+                }
+                return Ok(true);
+            }
+            if matches!(
+                key,
+                "pre_bwraps2"
+                    | "pre_bwraps2_fx_priority"
+                    | "pre_bwraps2_cellsize"
+                    | "pre_bwraps2_space"
+                    | "pre_bwraps2_gain"
+                    | "pre_bwraps2_inner_twist"
+                    | "pre_bwraps2_outer_twist"
+            ) {
+                if c.attribute("pre_bwraps2").is_none() {
+                    return Err("pre_bwraps2 parameters require a pre_bwraps2 variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("pre_bwraps2 requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("pre_bwraps2 requires canonical double-quoted attributes".into());
+                }
+                if c.attribute("wfield_type").is_some() {
+                    return Err("pre_bwraps2 does not support weighting fields".into());
+                }
+                return Ok(true);
+            }
+            if matches!(key, "cross2" | "cross2_fx_priority") {
+                if c.attribute("cross2").is_none() {
+                    return Err("cross2 parameters require a cross2 variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("cross2 requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("cross2 requires canonical double-quoted attributes".into());
+                }
+                if c.attribute("wfield_type").is_some() {
+                    return Err("cross2 does not support weighting fields".into());
+                }
+                return Ok(true);
+            }
+            if matches!(key, "circlize" | "circlize_fx_priority" | "circlize_hole") {
+                if c.attribute("circlize").is_none() {
+                    return Err("circlize parameters require a circlize variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("circlize requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("circlize requires canonical double-quoted attributes".into());
+                }
+                if c.attribute("wfield_type").is_some() {
+                    return Err("circlize does not support weighting fields".into());
+                }
+                return Ok(true);
+            }
+            if matches!(
+                key,
+                "truchet"
+                    | "truchet_fx_priority"
+                    | "truchet_extended"
+                    | "truchet_exponent"
+                    | "truchet_arc_width"
+                    | "truchet_rotation"
+                    | "truchet_size"
+                    | "truchet_seed"
+                    | "truchet_direct_color"
+            ) {
+                if c.attribute("truchet").is_none() {
+                    return Err("truchet parameters require a truchet variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("truchet requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("truchet requires canonical double-quoted attributes".into());
+                }
+                if c.attribute("wfield_type").is_some() {
+                    return Err("truchet does not support weighting fields".into());
+                }
+                return Ok(true);
+            }
+            if matches!(
+                key,
+                "kaleidoscope"
+                    | "kaleidoscope_fx_priority"
+                    | "kaleidoscope_pull"
+                    | "kaleidoscope_rotate"
+                    | "kaleidoscope_line_up"
+                    | "kaleidoscope_x"
+                    | "kaleidoscope_y"
+            ) {
+                if c.attribute("kaleidoscope").is_none() {
+                    return Err("kaleidoscope parameters require a kaleidoscope variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("kaleidoscope requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("kaleidoscope requires canonical double-quoted attributes".into());
+                }
+                if c.attribute("wfield_type").is_some() {
+                    return Err("kaleidoscope does not support weighting fields".into());
+                }
+                return Ok(true);
+            }
+            if matches!(key, "cos" | "cos_fx_priority") {
+                if c.attribute("cos").is_none() {
+                    return Err("cos parameters require a cos variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("cos requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("cos requires canonical double-quoted attributes".into());
+                }
+                if c.attribute("wfield_type").is_some() {
+                    return Err("cos does not support weighting fields".into());
+                }
+                return Ok(true);
+            }
+            if matches!(key, "post_rotate_x" | "post_rotate_x_fx_priority") {
+                if c.attribute("post_rotate_x").is_none() {
+                    return Err("post_rotate_x parameters require a post_rotate_x variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("post_rotate_x requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("post_rotate_x requires canonical double-quoted attributes".into());
+                }
+                if c.attribute("wfield_type").is_some() {
+                    return Err("post_rotate_x does not support weighting fields".into());
+                }
+                return Ok(true);
+            }
+            if matches!(key, "post_rotate_y" | "post_rotate_y_fx_priority") {
+                if c.attribute("post_rotate_y").is_none() {
+                    return Err("post_rotate_y parameters require a post_rotate_y variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("post_rotate_y requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("post_rotate_y requires canonical double-quoted attributes".into());
+                }
+                if c.attribute("wfield_type").is_some() {
+                    return Err("post_rotate_y does not support weighting fields".into());
+                }
+                return Ok(true);
+            }
+            if matches!(key, "squish" | "squish_fx_priority" | "squish_power") {
+                if c.attribute("squish").is_none() {
+                    return Err("squish parameters require a squish variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("squish requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("squish requires canonical double-quoted attributes".into());
+                }
+                if c.attribute("wfield_type").is_some() {
+                    return Err("squish does not support weighting fields".into());
+                }
+                return Ok(true);
+            }
+            if matches!(key, "unpolar" | "unpolar_fx_priority") {
+                if c.attribute("unpolar").is_none() {
+                    return Err("unpolar parameters require an unpolar variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("unpolar requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("unpolar requires canonical double-quoted attributes".into());
+                }
+                if c.attribute("wfield_type").is_some() {
+                    return Err("unpolar does not support weighting fields".into());
+                }
+                return Ok(true);
+            }
+            if matches!(key, "julia" | "julia_fx_priority") {
+                if c.attribute("julia").is_none() {
+                    return Err("julia parameters require a julia variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("julia requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("julia requires canonical double-quoted attributes".into());
+                }
+                if c.attribute("wfield_type").is_some() {
+                    return Err("julia does not support weighting fields".into());
+                }
+                return Ok(true);
+            }
+            if matches!(key, "sineblur" | "sineblur_fx_priority" | "sineblur_power") {
+                if c.attribute("sineblur").is_none() {
+                    return Err("sineblur parameters require a sineblur variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("sineblur requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("sineblur requires canonical double-quoted attributes".into());
+                }
+                if c.attribute("wfield_type").is_some() {
+                    return Err("sineblur does not support weighting fields".into());
+                }
+                return Ok(true);
+            }
+            if matches!(
+                key,
                 "blob3D" | "blob3D_fx_priority" | "blob3D_low" | "blob3D_high" | "blob3D_waves"
             ) {
                 if c.attribute("blob3D").is_none() {

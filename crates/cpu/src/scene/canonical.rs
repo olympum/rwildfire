@@ -35,12 +35,17 @@ pub(super) fn canonical_opening_tag(elem: Element<'_, '_>) -> bool {
         if !raw.ends_with("/>") || text.contains("</xform>") || text.contains("</finalxform>") {
             return false;
         }
-        // AbstractFlameReader scans sibling transforms with literal "<xform " / "<finalxform ".
+        // AbstractFlameReader scans sibling transforms with literal "<xform " / "<finalxform "
+        // starting at `pe + 3` (`p = pe + 2`, `indexOf(..., p + 1)`), so adjacent `/>` + `<`
+        // siblings without at least one separating byte are skipped by Java.
         if let Some(parent) = elem.parent_element() {
+            let mut prev_xform_end: Option<usize> = None;
+            let mut prev_final_end: Option<usize> = None;
             for sib in parent.children().filter(|c| c.is_element()) {
                 let stag = sib.tag_name().name();
                 if matches!(stag, "xform" | "finalxform") {
-                    let sraw = &text[sib.range()];
+                    let srange = sib.range();
+                    let sraw = &text[srange.clone()];
                     if !sraw
                         .strip_prefix('<')
                         .and_then(|s| s.strip_prefix(stag))
@@ -48,6 +53,15 @@ pub(super) fn canonical_opening_tag(elem: Element<'_, '_>) -> bool {
                     {
                         return false;
                     }
+                    let prev_end = if stag == "xform" {
+                        &mut prev_xform_end
+                    } else {
+                        &mut prev_final_end
+                    };
+                    if prev_end.is_some_and(|end| srange.start <= end) {
+                        return false;
+                    }
+                    *prev_end = Some(srange.end);
                 }
             }
         }

@@ -937,6 +937,16 @@ impl JavaComplex {
         self.acosh();
     }
 
+    pub(super) fn asech(&mut self) {
+        self.recip();
+        self.asinh();
+    }
+
+    pub(super) fn acoth(&mut self) {
+        self.recip();
+        self.atanh();
+    }
+
     pub(super) fn atan(&mut self) {
         self.flip();
         self.atanh();

@@ -64,11 +64,6 @@ fn simplex_amount_weighting_rejects_unimplemented_modes() {
             "unsupported xform attribute: wfield_color_intensity",
         ),
         (
-            r#"inversion_shape="4""#,
-            r#"inversion_shape="4" inversion_pnorm_shape="3""#,
-            "unsupported Rhodonea period or p-norm",
-        ),
-        (
             r#"inversion_a="0.16" inversion_b="0.78" inversion_c="0.99""#,
             r#"inversion_a="3" inversion_b="1" inversion_c="0""#,
             "unsupported Rhodonea period or p-norm",
@@ -576,17 +571,7 @@ fn background_and_inversion_reject_unsupported_modes() {
             .unwrap()
             .starts_with("bgxform requires a single-layer"));
     }
-    for (key, value) in [
-        ("imode", 1.0),
-        ("hide_uninverted", 1.0),
-        ("ring_mode", 1.0),
-        ("pnorm_point", 1.0),
-        ("pnorm_pmod", 2.0),
-        ("pnorm_smod", 2.0),
-        ("draw_shape", 0.1),
-        ("passthrough", 0.1),
-        ("color_measure", 1.0),
-    ] {
+    for (key, value) in [("imode", 3.0), ("ring_mode", 3.0), ("color_measure", 5.0)] {
         let source = source.replace(
             r#"inversion_shape="5""#,
             &format!(r#"inversion_shape="5" inversion_{key}="{value}""#),
@@ -594,6 +579,26 @@ fn background_and_inversion_reject_unsupported_modes() {
         assert_eq!(
             parse(&source).err().unwrap(),
             format!("unsupported inversion_{key}")
+        );
+    }
+    for (key, value) in [
+        ("imode", 1.0),
+        ("hide_uninverted", 1.0),
+        ("ring_mode", 1.0),
+        ("pnorm_point", 1.5),
+        ("pnorm_pmod", 2.0),
+        ("pnorm_smod", 2.0),
+        ("draw_shape", 0.1),
+        ("passthrough", 0.1),
+        ("color_measure", 1.0),
+    ] {
+        let accepted = source.replace(
+            r#"inversion_shape="5""#,
+            &format!(r#"inversion_shape="5" inversion_{key}="{value}""#),
+        );
+        assert!(
+            parse(&accepted).is_ok(),
+            "inversion_{key}={value} should parse"
         );
     }
 }
