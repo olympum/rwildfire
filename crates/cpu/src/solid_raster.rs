@@ -101,6 +101,70 @@ impl SolidRaster {
     }
 
     #[allow(dead_code)]
+    pub(crate) fn all_lights_ready(&self) -> bool {
+        self.lights
+            .iter()
+            .all(|light| light.as_ref().is_none_or(|(_, map)| map.is_ready()))
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn estimated_bytes_for(
+        [w, h]: [usize; 2],
+        lights: &[Option<(LightProjection, FastShadowMap)>],
+    ) -> usize {
+        let pixels = w.saturating_mul(h);
+        let camera_bytes = pixels.saturating_mul(
+            std::mem::size_of::<Surface>()
+                + std::mem::size_of::<f32>()
+                + std::mem::size_of::<[f32; 3]>(),
+        );
+        let light_bytes: usize = lights
+            .iter()
+            .filter_map(|l| l.as_ref().map(|(_, map)| map.estimated_bytes()))
+            .fold(0usize, usize::saturating_add);
+        camera_bytes.saturating_add(light_bytes)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        Self::estimated_bytes_for(self.dims, &self.lights)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn clone_empty_ready(&self) -> Option<Self> {
+        let mut lights = Vec::with_capacity(self.lights.len());
+        for light in &self.lights {
+            match light {
+                None => lights.push(None),
+                Some((proj, map)) => lights.push(Some((*proj, map.clone_empty_ready()?))),
+            }
+        }
+        Some(Self::new(self.dims, lights))
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn merge_from(&mut self, other: &Self) {
+        debug_assert_eq!(self.dims, other.dims);
+        debug_assert_eq!(self.lights.len(), other.lights.len());
+        for (i, (&depth, &origin)) in other
+            .geometry
+            .depths()
+            .iter()
+            .zip(other.geometry.origins())
+            .enumerate()
+        {
+            if self.geometry.merge_pixel(i, depth, origin) {
+                self.surfaces[i] = other.surfaces[i];
+            }
+        }
+        for (dst_light, src_light) in self.lights.iter_mut().zip(&other.lights) {
+            if let (Some((_, dst_map)), Some((_, src_map))) = (dst_light, src_light) {
+                dst_map.merge_ready_from(src_map);
+            }
+        }
+    }
+
+    #[allow(dead_code)]
     pub(crate) fn finish(
         self,
         ao: Option<&AoSettings>,

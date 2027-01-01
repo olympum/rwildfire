@@ -7676,3 +7676,171 @@ fn o4_pr3_weighting_fields_pin_java_bits_and_guards() {
     let expected_final = expected_mid * 0.75 + 0.2 * 0.25;
     assert_eq!(pt.palette_color.unwrap().to_bits(), expected_final.to_bits());
 }
+
+#[test]
+fn multithreaded_ordinary_determinism_bit_identity_bounds_and_cancellation() {
+    use std::collections::HashSet;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    // 1. worker_seed maps every worker_idx in 0..=MAX_RENDER_THREADS to a pairwise-distinct
+    //    non-zero 16-bit Marsaglia seed (1..=65535), even when base_seed == 0.
+    for base_seed in [0_i64, 1, -1, 42, PREVIEW_SEED, i64::MIN, i64::MAX] {
+        let mut seen = HashSet::new();
+        for worker_idx in 0..=MAX_RENDER_THREADS {
+            let s = worker_seed(base_seed, worker_idx);
+            let low16 = s & 0xffff;
+            assert!(
+                (1..=65_535).contains(&low16),
+                "worker_seed({base_seed}, {worker_idx}) produced degenerate low-16-bit seed {low16}"
+            );
+            assert!(
+                seen.insert(low16),
+                "worker_seed({base_seed}, {worker_idx}) collided on low-16-bit seed {low16}"
+            );
+        }
+    }
+
+    // 2. default_render_threads is always within 1..=MAX_RENDER_THREADS.
+    let def_threads = default_render_threads();
+    assert!((1..=MAX_RENDER_THREADS).contains(&def_threads));
+
+    // 3. threads == 1 is 100% bit-identical to the single-thread oracle path for RGB, RGBA, and raster.
+    let xml = include_str!("../../../../fixtures/chaos-transitions.flame");
+    let scene = crate::scene::parse(xml).expect("chaos-transitions fixture");
+    let still = RenderRequest::from_scene(&scene, 64, 48, 25, PREVIEW_SEED)
+        .resolve(&scene)
+        .expect("resolve still");
+
+    let mut raster_1a = Vec::new();
+    let rgb_single = still
+        .render_with_raster(|bins| {
+            raster_1a = bins.to_vec();
+            Ok(())
+        })
+        .expect("single-thread RGB");
+    let mut raster_1b = Vec::new();
+    let rgb_t1 = still
+        .render_with_raster_threads(
+            1,
+            |bins| {
+                raster_1b = bins.to_vec();
+                Ok(())
+            },
+            &|| false,
+        )
+        .expect("threads=1 RGB");
+    assert_eq!(rgb_single, rgb_t1, "threads=1 RGB must match single-thread oracle bit-for-bit");
+    assert_eq!(
+        raster_1a.len(),
+        raster_1b.len(),
+        "threads=1 raster length must match"
+    );
+    for (a, b) in raster_1a.iter().zip(&raster_1b) {
+        assert_eq!(a.count, b.count);
+        for (ca, cb) in a.rgb.iter().zip(b.rgb) {
+            assert_eq!(ca.to_bits(), cb.to_bits());
+        }
+    }
+    let rgba_single = still.render_rgba().expect("single-thread RGBA");
+    let rgba_t1 = still.render_rgba_threads(1).expect("threads=1 RGBA");
+    assert_eq!(
+        rgba_single, rgba_t1,
+        "threads=1 RGBA must match single-thread oracle bit-for-bit"
+    );
+
+    // 4. shade_threads is bit-identical to sequential shade for odd/even/1-row heights and RGB/RGBA.
+    for (w, h) in [(32, 1), (37, 37), (40, 24)] {
+        let s = RenderRequest::from_scene(&scene, w, h, 10, PREVIEW_SEED)
+            .resolve(&scene)
+            .expect("resolve shade test");
+        let mut bins = Vec::new();
+        let seq_rgb = s
+            .render_with_raster(|b| {
+                bins = b.to_vec();
+                Ok(())
+            })
+            .expect("seq rgb");
+        for threads in [1, 2, 4, 8, MAX_RENDER_THREADS] {
+            let par_rgb = shade_threads(
+                s.scene,
+                s.settings,
+                &bins,
+                &s.filter,
+                false,
+                threads,
+                &|| false,
+            )
+            .expect("shade_threads rgb");
+            assert_eq!(seq_rgb, par_rgb, "shade_threads RGB mismatch at {w}x{h} t={threads}");
+            let seq_rgba = shade(s.scene, s.settings, &bins, &s.filter, true, || false)
+                .expect("seq rgba");
+            let par_rgba = shade_threads(
+                s.scene,
+                s.settings,
+                &bins,
+                &s.filter,
+                true,
+                threads,
+                &|| false,
+            )
+            .expect("shade_threads rgba");
+            assert_eq!(seq_rgba, par_rgba, "shade_threads RGBA mismatch at {w}x{h} t={threads}");
+        }
+    }
+
+    // 5. threads > 1 repeats byte-for-byte identically across runs for fixed (seed, threads),
+    //    produces non-empty imagery, and varies with seed / thread count.
+    for threads in [2, 4, 8] {
+        let a = still.render_threads(threads).expect("mt RGB run 1");
+        let b = still.render_threads(threads).expect("mt RGB run 2");
+        assert_eq!(a, b, "threads={threads} RGB must repeat identically");
+        assert!(
+            a.iter().any(|&v| v > 0),
+            "threads={threads} RGB must produce non-empty image"
+        );
+        let ra = still.render_rgba_threads(threads).expect("mt RGBA run 1");
+        let rb = still.render_rgba_threads(threads).expect("mt RGBA run 2");
+        assert_eq!(ra, rb, "threads={threads} RGBA must repeat identically");
+    }
+    let mt4_seed1 = still.render_threads(4).expect("mt4 seed1");
+    let still_seed2 = RenderRequest::from_scene(&scene, 64, 48, 25, PREVIEW_SEED + 7)
+        .resolve(&scene)
+        .expect("resolve seed2");
+    let mt4_seed2 = still_seed2.render_threads(4).expect("mt4 seed2");
+    assert_ne!(mt4_seed1, rgb_single, "multi-thread streams must differ from single-thread stream");
+    assert_ne!(mt4_seed1, mt4_seed2, "different seeds must produce different output");
+
+    // 6. Fail-closed thread bounds.
+    for bad in [0, MAX_RENDER_THREADS + 1, usize::MAX] {
+        assert!(still.render_threads(bad).is_err());
+        assert!(still.render_rgba_threads(bad).is_err());
+        assert!(still.render_cancellable_threads(bad, &|| false).is_err());
+        assert!(still.render_rgba_cancellable_threads(bad, &|| false).is_err());
+        assert!(still
+            .render_with_raster_threads(bad, |_| Ok(()), &|| false)
+            .is_err());
+    }
+
+    // 7. Cooperative cancellation: immediate and mid-flight.
+    let always = AtomicBool::new(true);
+    assert_eq!(
+        still
+            .render_cancellable_threads(4, &|| always.load(Ordering::Relaxed))
+            .unwrap_err(),
+        "render cancelled"
+    );
+    assert_eq!(
+        still
+            .render_rgba_cancellable_threads(4, &|| always.load(Ordering::Relaxed))
+            .unwrap_err(),
+        "render cancelled"
+    );
+    let big_still = RenderRequest::from_scene(&scene, 160, 120, 100, PREVIEW_SEED)
+        .resolve(&scene)
+        .expect("resolve big");
+    let polls = AtomicUsize::new(0);
+    let err = big_still
+        .render_cancellable_threads(4, &|| polls.fetch_add(1, Ordering::Relaxed) >= 5)
+        .unwrap_err();
+    assert_eq!(err, "render cancelled");
+}

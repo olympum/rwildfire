@@ -10,6 +10,7 @@ use crate::{
 const EMPTY: f32 = -f32::MAX;
 const WARMUP: usize = 40_960;
 
+#[derive(Clone, Copy)]
 pub(crate) struct LightProjection([[f64; 3]; 3]);
 
 impl LightProjection {
@@ -117,6 +118,52 @@ impl FastShadowMap {
 
     pub(crate) fn residual_light(&self) -> f64 {
         self.residual_light
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn is_ready(&self) -> bool {
+        matches!(self.phase, ShadowPhase::Ready(_))
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        self.size
+            .saturating_mul(self.size)
+            .saturating_mul(std::mem::size_of::<f32>())
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn clone_empty_ready(&self) -> Option<Self> {
+        let ShadowPhase::Ready(map) = &self.phase else {
+            return None;
+        };
+        Some(Self {
+            size: self.size,
+            bias: self.bias,
+            residual_light: self.residual_light,
+            phase: ShadowPhase::Ready(DepthMap {
+                size: map.size,
+                scale: map.scale,
+                offset: map.offset,
+                bins: vec![EMPTY; map.bins.len()],
+            }),
+        })
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn merge_ready_from(&mut self, other: &Self) {
+        let (ShadowPhase::Ready(dst), ShadowPhase::Ready(src)) = (&mut self.phase, &other.phase)
+        else {
+            unreachable!("merge_ready_from requires both shadow maps to be initialized");
+        };
+        debug_assert_eq!(dst.size, src.size);
+        debug_assert_eq!(dst.scale.map(f64::to_bits), src.scale.map(f64::to_bits));
+        debug_assert_eq!(dst.offset.map(f64::to_bits), src.offset.map(f64::to_bits));
+        for (d, &s) in dst.bins.iter_mut().zip(&src.bins) {
+            if s > *d {
+                *d = s;
+            }
+        }
     }
 }
 

@@ -19,6 +19,51 @@ const TABLE_SIZE: usize = 1024;
 const MAX_ITERATION_ERRORS: usize = 100;
 const PLOT_BUFFER_SIZE: usize = 8192;
 pub const PREVIEW_SEED: i64 = 741103597;
+/// Hard upper bound on worker threads accepted by multi-threaded render entrypoints.
+pub const MAX_RENDER_THREADS: usize = 64;
+/// Deterministic memory ceiling across per-worker raster buffers (1 GiB).
+pub(crate) const MAX_TOTAL_RASTER_BYTES: usize = 1024 * 1024 * 1024;
+
+struct SignalOnDrop<'a> {
+    flag: &'a std::sync::atomic::AtomicBool,
+    armed: bool,
+}
+
+impl Drop for SignalOnDrop<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+/// Recommended CPU render thread count for the current machine, clamped to `1..=MAX_RENDER_THREADS`.
+pub fn default_render_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .clamp(1, MAX_RENDER_THREADS)
+}
+
+pub(crate) fn validate_threads(threads: usize) -> Result<usize, String> {
+    if (1..=MAX_RENDER_THREADS).contains(&threads) {
+        Ok(threads)
+    } else {
+        Err(format!("threads must be in 1..={MAX_RENDER_THREADS}"))
+    }
+}
+
+/// Deterministic bijection onto the non-zero 16-bit Marsaglia seed domain (`1..=65535`).
+/// Guarantees pairwise-distinct, non-degenerate Marsaglia streams for all workers in `0..65535`.
+pub(crate) fn worker_seed(base_seed: i64, worker_idx: usize) -> i64 {
+    let mut z = (base_seed as u64).wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    let start = (z as u16) % 65_535;
+    // 40_507 is coprime to 65_535 = 3 * 5 * 17 * 257.
+    let slot = (u32::from(start) + (worker_idx as u32).wrapping_mul(40_507)) % 65_535;
+    i64::from(slot + 1)
+}
 
 fn table(transforms: &[Transform], chaos: Option<&[f64]>) -> Option<[usize; TABLE_SIZE]> {
     let weights: Vec<_> = transforms
@@ -2029,6 +2074,48 @@ impl ResolvedStill<'_> {
         self.render_pixels(false, |_| Ok(()), cancelled)
     }
 
+    /// Render row-major RGB8 using `threads` worker threads (`1..=MAX_RENDER_THREADS`).
+    /// `threads == 1` is bit-identical to `render()`.
+    /// `threads > 1` is bit-identical across repeated runs for any fixed `(seed, threads)`.
+    pub fn render_threads(&self, threads: usize) -> Result<Vec<u8>, String> {
+        self.render_pixels_threads(false, threads, |_| Ok(()), &|| false)
+    }
+
+    /// Render row-major RGBA8 using `threads` worker threads (`1..=MAX_RENDER_THREADS`).
+    /// `threads == 1` is bit-identical to `render_rgba()`.
+    pub fn render_rgba_threads(&self, threads: usize) -> Result<Vec<u8>, String> {
+        self.render_pixels_threads(true, threads, |_| Ok(()), &|| false)
+    }
+
+    /// Render row-major RGB8 using `threads` worker threads with cooperative cancellation.
+    pub fn render_cancellable_threads(
+        &self,
+        threads: usize,
+        cancelled: &(impl Fn() -> bool + Sync),
+    ) -> Result<Vec<u8>, String> {
+        self.render_pixels_threads(false, threads, |_| Ok(()), cancelled)
+    }
+
+    /// Render row-major RGBA8 using `threads` worker threads with cooperative cancellation.
+    pub fn render_rgba_cancellable_threads(
+        &self,
+        threads: usize,
+        cancelled: &(impl Fn() -> bool + Sync),
+    ) -> Result<Vec<u8>, String> {
+        self.render_pixels_threads(true, threads, |_| Ok(()), cancelled)
+    }
+
+    /// Capture the padded raster before shading using `threads` worker threads.
+    #[doc(hidden)]
+    pub fn render_with_raster_threads(
+        &self,
+        threads: usize,
+        capture: impl FnOnce(&[Bin]) -> Result<(), String>,
+        cancelled: &(impl Fn() -> bool + Sync),
+    ) -> Result<Vec<u8>, String> {
+        self.render_pixels_threads(false, threads, capture, cancelled)
+    }
+
     /// Capture the padded raster before shading for parity diagnostics.
     #[doc(hidden)]
     pub fn render_with_raster(
@@ -2046,30 +2133,22 @@ impl ResolvedStill<'_> {
         self.render_pixels(true, capture, || false)
     }
 
-    fn render_pixels(
-        &self,
-        with_alpha: bool,
-        capture: impl FnOnce(&[Bin]) -> Result<(), String>,
-        cancelled: impl Fn() -> bool,
-    ) -> Result<Vec<u8>, String> {
-        check_cancelled(&cancelled)?;
+    fn build_packet_views(&self) -> Vec<(View, f64)> {
         let StillSettings {
             request:
                 RenderRequest {
                     width,
                     height,
-                    seed,
                     antialias,
                     ..
                 },
             raster_width,
             raster_height,
             border,
-            sample_budget,
             pixels_per_unit,
             ..
         } = self.settings;
-        let packet_views: Vec<_> = std::iter::once(crate::scene::MotionPacket {
+        std::iter::once(crate::scene::MotionPacket {
             yaw_bank: [self.scene.yaw_degrees, self.scene.bank_degrees],
             weight_scale: 1.0,
         })
@@ -2088,7 +2167,37 @@ impl ResolvedStill<'_> {
                 packet.weight_scale,
             )
         })
-        .collect();
+        .collect()
+    }
+
+    fn build_rotations(&self) -> Option<([f64; 2], Vec<[f64; 2]>)> {
+        self.scene.point_symmetry.map(|(center, order)| {
+            let da = std::f64::consts::TAU / order as f64;
+            let mut angle = 0.0;
+            let rotations: Vec<_> = (0..order)
+                .map(|_| {
+                    let pair = [crate::fast_sin::sin(angle), crate::fast_sin::cos(angle)];
+                    angle += da;
+                    pair
+                })
+                .collect();
+            (center, rotations)
+        })
+    }
+
+    fn sample_ordinary_worker(
+        &self,
+        packet_views: &[(View, f64)],
+        rotations: Option<&([f64; 2], Vec<[f64; 2]>)>,
+        seed: i64,
+        sample_budget: usize,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Vec<Bin>, String> {
+        let StillSettings {
+            raster_width,
+            raster_height,
+            ..
+        } = self.settings;
         let mut rng = Marsaglia::seeded(seed);
         // Java refreshes every layer's variation state before the worker warms any orbit.
         let mut orbits: Vec<_> = self
@@ -2097,14 +2206,14 @@ impl ResolvedStill<'_> {
             .iter()
             .cycle()
             .take(self.scene.layers.len() * packet_views.len())
-            .map(|layer| Orbit::new(layer, &mut rng, self.scene.preserve_z, &cancelled))
+            .map(|layer| Orbit::new(layer, &mut rng, self.scene.preserve_z, cancelled))
             .collect::<Result<Vec<_>, _>>()?;
         for orbit in &mut orbits {
-            orbit.warm_up_cancellable(&mut rng, &cancelled);
+            orbit.warm_up_cancellable(&mut rng, cancelled);
             if let Some(err) = orbit.abort_error {
                 return Err(err.into());
             }
-            check_cancelled(&cancelled)?;
+            check_cancelled(cancelled)?;
         }
         let max_fanout = self
             .scene
@@ -2118,23 +2227,11 @@ impl ResolvedStill<'_> {
         let mut raster = vec![Bin::default(); raster_width * raster_height];
         let orbits_count = orbits.len();
         let mut buffers = vec![Vec::new(); orbits_count];
-        let rotations = self.scene.point_symmetry.map(|(center, order)| {
-            let da = std::f64::consts::TAU / order as f64;
-            let mut angle = 0.0;
-            let rotations: Vec<_> = (0..order)
-                .map(|_| {
-                    let pair = [crate::fast_sin::sin(angle), crate::fast_sin::cos(angle)];
-                    angle += da;
-                    pair
-                })
-                .collect();
-            (center, rotations)
-        });
         let mut errors = 0;
         let mut next_cancel_check = 0;
         'render: for iteration in (0..sample_budget).step_by(orbits.len()) {
             if iteration >= next_cancel_check {
-                check_cancelled(&cancelled)?;
+                check_cancelled(cancelled)?;
                 next_cancel_check = iteration + cancel_stride;
             }
             // Java checks the shared sample counter, not the layer-round count,
@@ -2143,11 +2240,11 @@ impl ResolvedStill<'_> {
                 for orbit in &mut orbits {
                     let Point { x, y, z, .. } = orbit.state;
                     if !x.is_finite() || !y.is_finite() || !z.is_finite() {
-                        orbit.warm_up_cancellable(&mut rng, &cancelled);
+                        orbit.warm_up_cancellable(&mut rng, cancelled);
                         if let Some(err) = orbit.abort_error {
                             return Err(err.into());
                         }
-                        check_cancelled(&cancelled)?;
+                        check_cancelled(cancelled)?;
                     }
                 }
             }
@@ -2158,18 +2255,18 @@ impl ResolvedStill<'_> {
                     continue;
                 }
                 let prior_errors = orbit.null_transitions;
-                let sample = orbit.step_cancellable(view, &mut rng, &cancelled);
+                let sample = orbit.step_cancellable(view, &mut rng, cancelled);
                 if let Some(err) = orbit.abort_error {
                     return Err(err.into());
                 }
                 if max_fanout > 1 {
-                    check_cancelled(&cancelled)?;
+                    check_cancelled(cancelled)?;
                 }
                 errors += orbit.null_transitions - prior_errors;
                 if errors > MAX_ITERATION_ERRORS {
                     break 'render;
                 }
-                let copies = rotations.iter().flat_map(|([cx, cy], angles)| {
+                let copies = rotations.into_iter().flat_map(|([cx, cy], angles)| {
                     sample.plot_position.into_iter().flat_map(move |[x, y, z]| {
                         let (dx, dy) = (x - cx, y - cy);
                         angles.iter().map(move |&[sin, cos]| {
@@ -2180,7 +2277,7 @@ impl ResolvedStill<'_> {
                 let pixels = sample
                     .pixel
                     .into_iter()
-                    .chain(copies.filter_map(|p| view.plot_pixel(p, &mut rng, &cancelled)));
+                    .chain(copies.filter_map(|p| view.plot_pixel(p, &mut rng, cancelled)));
                 for [x, y] in pixels {
                     let index = y * raster_width + x;
                     let color =
@@ -2201,7 +2298,26 @@ impl ResolvedStill<'_> {
             let weight = orbit.layer.weight * packet_views[index / self.scene.layers.len()].1;
             flush_layer(&mut raster, buffer, weight);
         }
+        check_cancelled(cancelled)?;
+        Ok(raster)
+    }
+
+    fn render_pixels(
+        &self,
+        with_alpha: bool,
+        capture: impl FnOnce(&[Bin]) -> Result<(), String>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Vec<u8>, String> {
         check_cancelled(&cancelled)?;
+        let packet_views = self.build_packet_views();
+        let rotations = self.build_rotations();
+        let raster = self.sample_ordinary_worker(
+            &packet_views,
+            rotations.as_ref(),
+            self.settings.request.seed,
+            self.settings.sample_budget,
+            &cancelled,
+        )?;
         capture(&raster)?;
         shade(
             self.scene,
@@ -2209,6 +2325,128 @@ impl ResolvedStill<'_> {
             &raster,
             &self.filter,
             with_alpha,
+            cancelled,
+        )
+    }
+
+    fn render_pixels_threads(
+        &self,
+        with_alpha: bool,
+        threads: usize,
+        capture: impl FnOnce(&[Bin]) -> Result<(), String>,
+        cancelled: &(impl Fn() -> bool + Sync),
+    ) -> Result<Vec<u8>, String> {
+        let threads = validate_threads(threads)?;
+        if threads == 1 {
+            return self.render_pixels(with_alpha, capture, cancelled);
+        }
+        check_cancelled(cancelled)?;
+        let packet_views = self.build_packet_views();
+        let rotations = self.build_rotations();
+        let orbits_count = self.scene.layers.len() * packet_views.len();
+        let total_rounds = self.settings.sample_budget.div_ceil(orbits_count);
+        let raster_len = self.settings.raster_width * self.settings.raster_height;
+        let raster_bytes = raster_len.saturating_mul(std::mem::size_of::<Bin>());
+        let mem_cap = MAX_TOTAL_RASTER_BYTES
+            .checked_div(raster_bytes)
+            .map_or(1, |n| n.max(1));
+        let workers = threads.min(mem_cap).min(total_rounds.max(1));
+        let base_seed = self.settings.request.seed;
+        let raster = if workers == 1 {
+            self.sample_ordinary_worker(
+                &packet_views,
+                rotations.as_ref(),
+                worker_seed(base_seed, 0),
+                total_rounds * orbits_count,
+                cancelled,
+            )?
+        } else {
+            let base_rounds = total_rounds / workers;
+            let extra_rounds = total_rounds % workers;
+            let failed = std::sync::atomic::AtomicBool::new(false);
+            let mut spawn_err: Option<String> = None;
+
+            let worker_results: Vec<Result<Vec<Bin>, String>> = std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(workers);
+                for w in 0..workers {
+                    let rounds = base_rounds + usize::from(w < extra_rounds);
+                    let budget = rounds * orbits_count;
+                    let seed = worker_seed(base_seed, w);
+                    let packet_views_ref = &packet_views;
+                    let rotations_ref = rotations.as_ref();
+                    let failed_ref = &failed;
+                    match std::thread::Builder::new().spawn_scoped(scope, move || {
+                        let mut guard = SignalOnDrop {
+                            flag: failed_ref,
+                            armed: true,
+                        };
+                        let stop =
+                            || cancelled() || failed_ref.load(std::sync::atomic::Ordering::Relaxed);
+                        let res = self.sample_ordinary_worker(
+                            packet_views_ref,
+                            rotations_ref,
+                            seed,
+                            budget,
+                            &stop,
+                        );
+                        if res.is_ok() || cancelled() {
+                            guard.armed = false;
+                        }
+                        res
+                    }) {
+                        Ok(h) => handles.push(h),
+                        Err(err) => {
+                            failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                            spawn_err = Some(format!("failed to spawn render worker: {err}"));
+                            break;
+                        }
+                    }
+                }
+                handles
+                    .into_iter()
+                    .map(|h| {
+                        h.join()
+                            .unwrap_or_else(|_| Err("render worker panicked".into()))
+                    })
+                    .collect()
+            });
+
+            check_cancelled(cancelled)?;
+            if let Some(err) = spawn_err {
+                return Err(err);
+            }
+            if let Some(err) = worker_results
+                .iter()
+                .filter_map(|r| r.as_ref().err())
+                .find(|e| e.as_str() != "render cancelled")
+                .or_else(|| worker_results.iter().find_map(|r| r.as_ref().err()))
+            {
+                return Err(err.clone());
+            }
+            let mut iter = worker_results.into_iter().map(Result::unwrap);
+            let mut merged = iter
+                .next()
+                .unwrap_or_else(|| vec![Bin::default(); raster_len]);
+            for part in iter {
+                check_cancelled(cancelled)?;
+                for (dst, src) in merged.iter_mut().zip(part) {
+                    dst.count = dst.count.saturating_add(src.count);
+                    for (d, s) in dst.rgb.iter_mut().zip(src.rgb) {
+                        *d += s;
+                    }
+                }
+            }
+            merged
+        };
+        check_cancelled(cancelled)?;
+        capture(&raster)?;
+        shade_threads(
+            self.scene,
+            self.settings,
+            &raster,
+            &self.filter,
+            with_alpha,
+            threads,
             cancelled,
         )
     }
@@ -2350,100 +2588,273 @@ fn shade(
     with_alpha: bool,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<u8>, String> {
-    let StillSettings {
-        request:
-            RenderRequest {
-                width,
-                height,
-                quality,
-                ..
-            },
-        pixels_per_unit: ppu,
-        oversample,
-        border,
-        raster_width: stride,
-        raster_height,
-        ..
-    } = settings;
-    let white_level = scene.white_level;
-    let area = (width * height) as f64 / (ppu * ppu);
-    let k1 = scene.contrast * 2.0 * scene.brightness / oversample as f64;
-    let k1 = scene
-        .point_symmetry
-        .map_or(k1, |(_, order)| k1 / order as f64);
-    let k2 = 1.0 / (scene.contrast * area * quality as f64);
-    let glow = if scene.shutter.is_empty() {
-        scene.low_density_brightness * k2 * area / oversample as f64
-    } else {
-        0.0
-    };
-    let gamma = if scene.gamma == 0.0 {
-        scene.gamma
-    } else {
-        1.0 / scene.gamma
-    };
-    let vibrancy = (scene.vibrancy * 256.0 + 0.5).trunc().clamp(0.0, 256.0);
-    let inverse_vibrancy = 256.0 - vibrancy;
-    let threshold = scene.threshold;
-    let threshold_scale = if threshold == 0.0 {
-        0.0
-    } else {
-        threshold.powf(gamma - 1.0)
-    };
-    let motion_scale = 1.0 / (scene.shutter.len() + 1) as f64;
-    let log_scale = |count: u32| {
-        let count = f64::from(count) * motion_scale;
-        (k1 * (1.0 + count * k2).log10() + glow / (count + 1.0)) / (white_level * count)
-    };
-    let scales: [f64; 513] = std::array::from_fn(|i| log_scale(i as u32));
-    let smoothing = Kernel::gaussian(0.75, oversample);
-    let adaptive = scene
-        .adaptive_filter
-        .filter(|_| settings.filter_radius == 1.0)
-        .map(|config| {
-            let radius = settings.filter_radius + 0.25;
-            (
-                config,
-                Kernel::sine_pow10(1.5 * radius, oversample),
-                Kernel::sine_pow10(radius, oversample),
-                Kernel::mitchell_smooth(0.75 * radius, oversample),
-            )
-        });
-    let sample = |(px, py, weight): (usize, usize, f64)| {
-        if px >= stride || py >= raster_height {
+    let ctx = ShadeContext::new(scene, settings, raster, filter, with_alpha);
+    let mut pixels = Vec::with_capacity(ctx.width * ctx.height * ctx.channels);
+    for y in 0..ctx.height {
+        check_cancelled(&cancelled)?;
+        ctx.shade_row(y, &mut pixels);
+    }
+    check_cancelled(cancelled)?;
+    Ok(pixels)
+}
+
+fn shade_threads(
+    scene: &Scene,
+    settings: StillSettings,
+    raster: &[Bin],
+    filter: &Kernel,
+    with_alpha: bool,
+    threads: usize,
+    cancelled: &(impl Fn() -> bool + Sync),
+) -> Result<Vec<u8>, String> {
+    if threads <= 1 || settings.request.height < 2 {
+        return shade(scene, settings, raster, filter, with_alpha, cancelled);
+    }
+    let ctx = ShadeContext::new(scene, settings, raster, filter, with_alpha);
+    let workers = threads.min(ctx.height);
+    let rows_per_band = ctx.height.div_ceil(workers);
+    let row_bytes = ctx.width * ctx.channels;
+    let mut pixels = vec![0u8; ctx.height * row_bytes];
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    let mut spawn_err: Option<String> = None;
+    let err = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for (band_idx, chunk) in pixels.chunks_mut(rows_per_band * row_bytes).enumerate() {
+            let y_start = band_idx * rows_per_band;
+            let band_rows = chunk.len() / row_bytes;
+            let ctx_ref = &ctx;
+            let failed_ref = &failed;
+            match std::thread::Builder::new().spawn_scoped(scope, move || -> Result<(), String> {
+                let mut guard = SignalOnDrop {
+                    flag: failed_ref,
+                    armed: true,
+                };
+                let mut row_buf = Vec::with_capacity(row_bytes);
+                for local_y in 0..band_rows {
+                    if cancelled() || failed_ref.load(std::sync::atomic::Ordering::Relaxed) {
+                        if cancelled() {
+                            guard.armed = false;
+                        }
+                        return Err("render cancelled".into());
+                    }
+                    row_buf.clear();
+                    ctx_ref.shade_row(y_start + local_y, &mut row_buf);
+                    chunk[local_y * row_bytes..(local_y + 1) * row_bytes].copy_from_slice(&row_buf);
+                }
+                guard.armed = false;
+                Ok(())
+            }) {
+                Ok(h) => handles.push(h),
+                Err(err) => {
+                    failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                    spawn_err = Some(format!("failed to spawn shade worker: {err}"));
+                    break;
+                }
+            }
+        }
+        let mut first_non_cancel: Option<String> = None;
+        let mut first_cancel: Option<String> = None;
+        for h in handles {
+            let res = h
+                .join()
+                .unwrap_or_else(|_| Err("shade worker panicked".into()));
+            if let Err(e) = res {
+                if e == "render cancelled" {
+                    if first_cancel.is_none() {
+                        first_cancel = Some(e);
+                    }
+                } else if first_non_cancel.is_none() {
+                    first_non_cancel = Some(e);
+                }
+            }
+        }
+        first_non_cancel.or(first_cancel)
+    });
+    check_cancelled(cancelled)?;
+    if let Some(e) = spawn_err {
+        return Err(e);
+    }
+    if let Some(e) = err {
+        return Err(e);
+    }
+    Ok(pixels)
+}
+
+struct ShadeContext<'a> {
+    scene: &'a Scene,
+    settings: StillSettings,
+    raster: &'a [Bin],
+    filter: &'a Kernel,
+    with_alpha: bool,
+    width: usize,
+    height: usize,
+    quality: usize,
+    oversample: usize,
+    border: usize,
+    stride: usize,
+    raster_height: usize,
+    white_level: f64,
+    k1: f64,
+    k2: f64,
+    glow: f64,
+    gamma: f64,
+    vibrancy: f64,
+    inverse_vibrancy: f64,
+    threshold: f64,
+    threshold_scale: f64,
+    motion_scale: f64,
+    scales: [f64; 513],
+    smoothing: Kernel,
+    adaptive: Option<(crate::scene::AdaptiveFilter, Kernel, Kernel, Kernel)>,
+    channels: usize,
+    alpha_scale: f64,
+    saturation: f64,
+}
+
+impl<'a> ShadeContext<'a> {
+    fn new(
+        scene: &'a Scene,
+        settings: StillSettings,
+        raster: &'a [Bin],
+        filter: &'a Kernel,
+        with_alpha: bool,
+    ) -> Self {
+        let StillSettings {
+            request:
+                RenderRequest {
+                    width,
+                    height,
+                    quality,
+                    ..
+                },
+            pixels_per_unit: ppu,
+            oversample,
+            border,
+            raster_width: stride,
+            raster_height,
+            ..
+        } = settings;
+        let white_level = scene.white_level;
+        let area = (width * height) as f64 / (ppu * ppu);
+        let k1 = scene.contrast * 2.0 * scene.brightness / oversample as f64;
+        let k1 = scene
+            .point_symmetry
+            .map_or(k1, |(_, order)| k1 / order as f64);
+        let k2 = 1.0 / (scene.contrast * area * quality as f64);
+        let glow = if scene.shutter.is_empty() {
+            scene.low_density_brightness * k2 * area / oversample as f64
+        } else {
+            0.0
+        };
+        let gamma = if scene.gamma == 0.0 {
+            scene.gamma
+        } else {
+            1.0 / scene.gamma
+        };
+        let vibrancy = (scene.vibrancy * 256.0 + 0.5).trunc().clamp(0.0, 256.0);
+        let inverse_vibrancy = 256.0 - vibrancy;
+        let threshold = scene.threshold;
+        let threshold_scale = if threshold == 0.0 {
+            0.0
+        } else {
+            threshold.powf(gamma - 1.0)
+        };
+        let motion_scale = 1.0 / (scene.shutter.len() + 1) as f64;
+        let log_scale = |count: u32| {
+            let count = f64::from(count) * motion_scale;
+            (k1 * (1.0 + count * k2).log10() + glow / (count + 1.0)) / (white_level * count)
+        };
+        let scales: [f64; 513] = std::array::from_fn(|i| log_scale(i as u32));
+        let smoothing = Kernel::gaussian(0.75, oversample);
+        let adaptive = scene
+            .adaptive_filter
+            .filter(|_| settings.filter_radius == 1.0)
+            .map(|config| {
+                let radius = settings.filter_radius + 0.25;
+                (
+                    config,
+                    Kernel::sine_pow10(1.5 * radius, oversample),
+                    Kernel::sine_pow10(radius, oversample),
+                    Kernel::mitchell_smooth(0.75 * radius, oversample),
+                )
+            });
+        let channels = if with_alpha { 4 } else { 3 };
+        let alpha_scale =
+            1.0 - crate::fast_atan::atan(3.0 * (scene.foreground_opacity - 1.0)) / 1.25;
+        let saturation = (scene.saturation - 1.0).max(-1.0);
+        Self {
+            scene,
+            settings,
+            raster,
+            filter,
+            with_alpha,
+            width,
+            height,
+            quality,
+            oversample,
+            border,
+            stride,
+            raster_height,
+            white_level,
+            k1,
+            k2,
+            glow,
+            gamma,
+            vibrancy,
+            inverse_vibrancy,
+            threshold,
+            threshold_scale,
+            motion_scale,
+            scales,
+            smoothing,
+            adaptive,
+            channels,
+            alpha_scale,
+            saturation,
+        }
+    }
+
+    fn log_scale(&self, count: u32) -> f64 {
+        let count = f64::from(count) * self.motion_scale;
+        (self.k1 * (1.0 + count * self.k2).log10() + self.glow / (count + 1.0))
+            / (self.white_level * count)
+    }
+
+    fn sample(&self, (px, py, weight): (usize, usize, f64)) -> Option<(f64, f64, Bin)> {
+        if px >= self.stride || py >= self.raster_height {
             return None;
         }
-        let bin = raster[py * stride + px];
+        let bin = self.raster[py * self.stride + px];
         if bin.count == 0 {
             return None;
         }
-        let scale = scales
+        let scale = self
+            .scales
             .get(bin.count as usize)
             .copied()
-            .unwrap_or_else(|| log_scale(bin.count));
+            .unwrap_or_else(|| self.log_scale(bin.count));
         Some((weight, scale, bin))
-    };
-    let channels = if with_alpha { 4 } else { 3 };
-    let alpha_scale = 1.0 - crate::fast_atan::atan(3.0 * (scene.foreground_opacity - 1.0)) / 1.25;
-    let mut pixels = Vec::with_capacity(width * height * channels);
-    let saturation = (scene.saturation - 1.0).max(-1.0);
-    for y in 0..height {
-        check_cancelled(&cancelled)?;
-        for x in 0..width {
+    }
+
+    fn shade_row(&self, y: usize, pixels: &mut Vec<u8>) {
+        let scene = self.scene;
+        let filter = self.filter;
+        for x in 0..self.width {
             let mut rgb = [0.0; 3];
-            let sx = x * oversample;
-            let sy = y * oversample;
-            let (color_filter, sharpen) = match &adaptive {
+            let sx = x * self.oversample;
+            let sy = y * self.oversample;
+            let (color_filter, sharpen) = match &self.adaptive {
                 // The selector uses the raw raster origin, not the padded tap origin.
-                Some((config, low, soft, detail)) => match sample((sx, sy, 1.0)) {
+                Some((config, low, soft, detail)) => match self.sample((sx, sy, 1.0)) {
                     None => (filter, true),
                     Some((_, scale, bin))
-                        if scale * f64::from(bin.count) * white_level < config.low_density =>
+                        if scale * f64::from(bin.count) * self.white_level < config.low_density =>
                     {
                         (low, false)
                     }
                     Some(_)
-                        if scharr_log(raster, stride, raster_height, sx, sy) < config.sharpness =>
+                        if scharr_log(self.raster, self.stride, self.raster_height, sx, sy)
+                            < config.sharpness =>
                     {
                         (soft, false)
                     }
@@ -2453,15 +2864,18 @@ fn shade(
             };
             let intensity = if filter.size == 1 {
                 let mut intensity = 0.0;
-                for px in sx..sx + oversample {
-                    for py in sy..sy + oversample {
-                        if let Some((_, scale, bin)) = sample((px + border, py + border, 1.0)) {
+                for px in sx..sx + self.oversample {
+                    for py in sy..sy + self.oversample {
+                        if let Some((_, scale, bin)) =
+                            self.sample((px + self.border, py + self.border, 1.0))
+                        {
                             if scene.channel_mixer.is_active() {
                                 let count = f64::from(bin.count);
                                 let filter_scale = crate::channel_mixer::FILTER_SCALE;
                                 let raw = bin.rgb.map(|sum| f64::from(sum) * filter_scale / count);
                                 let mapped = scene.channel_mixer.map_rgb(raw);
-                                let use_simple = quality <= 10 && settings.filter_radius <= 1.0e-8;
+                                let use_simple =
+                                    self.quality <= 10 && self.settings.filter_radius <= 1.0e-8;
                                 for ((channel, value), balance) in
                                     rgb.iter_mut().zip(mapped).zip(scene.balance)
                                 {
@@ -2479,13 +2893,16 @@ fn shade(
                                     *channel += scale * f64::from(sum) * balance;
                                 }
                             }
-                            intensity += scale * f64::from(bin.count) * white_level;
+                            intensity += scale * f64::from(bin.count) * self.white_level;
                         }
                     }
                 }
                 intensity
             } else {
-                for (weight, scale, bin) in color_filter.taps(sx, sy, border).filter_map(sample) {
+                for (weight, scale, bin) in color_filter
+                    .taps(sx, sy, self.border)
+                    .filter_map(|t| self.sample(t))
+                {
                     if scene.channel_mixer.is_active() {
                         let count = f64::from(bin.count);
                         let filter_scale = crate::channel_mixer::FILTER_SCALE;
@@ -2506,44 +2923,48 @@ fn shade(
                     }
                 }
                 // Java substitutes Gaussian intensity only for a sharpening kernel.
-                let intensity_filter = if sharpen { &smoothing } else { color_filter };
+                let intensity_filter = if sharpen {
+                    &self.smoothing
+                } else {
+                    color_filter
+                };
                 intensity_filter
-                    .taps(sx, sy, border)
-                    .filter_map(sample)
+                    .taps(sx, sy, self.border)
+                    .filter_map(|t| self.sample(t))
                     .map(|(weight, scale, bin)| {
-                        (weight * white_level) * (scale * f64::from(bin.count))
+                        (weight * self.white_level) * (scale * f64::from(bin.count))
                     })
                     .sum::<f64>()
             };
-            let background = transformed_background_at(scene, x, y, width, height);
+            let background = transformed_background_at(scene, x, y, self.width, self.height);
             if intensity <= 0.0 {
                 // Java SimpleImage packs unclamped background ints when the
                 // foreground is empty; high channel bits can reach their neighbors.
                 let [r, g, b] = background;
                 let [a, r, g, b] = ((r << 16) | (g << 8) | b).to_be_bytes();
-                pixels.extend(saturate([r, g, b], saturation));
-                if with_alpha {
+                pixels.extend(saturate([r, g, b], self.saturation));
+                if self.with_alpha {
                     pixels.push(a);
                 }
                 continue;
             }
-            let power = intensity.powf(gamma);
-            let alpha = if intensity <= threshold {
-                let fraction = intensity / threshold;
-                (1.0 - fraction) * intensity * threshold_scale + fraction * power
+            let power = intensity.powf(self.gamma);
+            let alpha = if intensity <= self.threshold {
+                let fraction = intensity / self.threshold;
+                (1.0 - fraction) * intensity * self.threshold_scale + fraction * power
             } else {
                 power
             };
-            let gamma_scale = vibrancy * alpha / intensity;
-            let alpha_byte = (alpha * 255.0 * alpha_scale + 0.5) as u8;
+            let gamma_scale = self.vibrancy * alpha / intensity;
+            let alpha_byte = (alpha * 255.0 * self.alpha_scale + 0.5) as u8;
             let composite = std::array::from_fn(|i| {
                 let (channel, background) = (rgb[i], background[i]);
                 // Match Java LogDensityPoint.clip(): negative values clamp to 0.0,
                 // while NaN propagates into gamma correction so (int)(NaN + 0.5) == 0.
                 let channel = if channel < 0.0 { 0.0 } else { channel };
                 let scaled = gamma_scale * channel;
-                let mixed = if inverse_vibrancy > 0.0 {
-                    scaled + inverse_vibrancy * channel.powf(gamma)
+                let mixed = if self.inverse_vibrancy > 0.0 {
+                    scaled + self.inverse_vibrancy * channel.powf(self.gamma)
                 } else {
                     scaled
                 };
@@ -2554,14 +2975,12 @@ fn shade(
                 let backdrop = i32::from(255 - alpha_byte).wrapping_mul(background) >> 8;
                 ((mixed + 0.5) as i32).wrapping_add(backdrop).clamp(0, 255) as u8
             });
-            pixels.extend(saturate(composite, saturation));
-            if with_alpha {
+            pixels.extend(saturate(composite, self.saturation));
+            if self.with_alpha {
                 pixels.push(alpha_byte);
             }
         }
     }
-    check_cancelled(cancelled)?;
-    Ok(pixels)
 }
 
 fn transformed_background_at(
@@ -2741,17 +3160,52 @@ pub(crate) fn sample_solid(
         target_arch = "x86_64"
     ))]
     focus: Option<crate::solid_camera::Focus>,
-    mut camera_batch: impl FnMut(&[crate::solid_raster::CameraHit]),
-    mut light_batch: impl FnMut(usize, &[[f64; 3]]),
+    camera_batch: impl FnMut(&[crate::solid_raster::CameraHit]),
+    light_batch: impl FnMut(usize, &[[f64; 3]]),
     cancelled: impl Fn() -> bool,
 ) -> Result<StillSettings, String> {
-    use crate::solid_camera::{Camera, View as SolidView};
-    use crate::solid_plot::{PlotPoint, Plotter};
-    check_cancelled(&cancelled)?;
     let [width, height] = crate::solid_still::SOLID_PREVIEW_SIZE;
     let settings = RenderRequest::new(width, height, 20, 741103597)
         .resolve(scene)?
         .settings;
+    sample_solid_with_settings(
+        scene,
+        settings,
+        lights,
+        #[cfg(all(
+            any(target_os = "linux", target_os = "windows"),
+            target_arch = "x86_64"
+        ))]
+        focus,
+        camera_batch,
+        light_batch,
+        cancelled,
+    )?;
+    Ok(settings)
+}
+
+pub(crate) fn sample_solid_with_settings(
+    scene: &Scene,
+    settings: StillSettings,
+    lights: &[Option<crate::solid_shadow::LightProjection>],
+    #[cfg(all(
+        any(target_os = "linux", target_os = "windows"),
+        target_arch = "x86_64"
+    ))]
+    focus: Option<crate::solid_camera::Focus>,
+    mut camera_batch: impl FnMut(&[crate::solid_raster::CameraHit]),
+    mut light_batch: impl FnMut(usize, &[[f64; 3]]),
+    cancelled: impl Fn() -> bool,
+) -> Result<(), String> {
+    use crate::solid_camera::{Camera, View as SolidView};
+    use crate::solid_plot::{PlotPoint, Plotter};
+    check_cancelled(&cancelled)?;
+    let RenderRequest {
+        width,
+        height,
+        seed,
+        ..
+    } = settings.request;
     let dims = [settings.raster_width, settings.raster_height];
     let view = SolidView::new(
         Camera {
@@ -2781,7 +3235,7 @@ pub(crate) fn sample_solid(
         lights,
         antialias: Antialias::default(),
     };
-    let mut rng = Marsaglia::seeded(741103597);
+    let mut rng = Marsaglia::seeded(seed);
     let mut orbits: Vec<_> = scene
         .layers
         .iter()
@@ -2890,5 +3344,329 @@ pub(crate) fn sample_solid(
         }
     }
     // Java cleanup intentionally drops the pending light batch.
-    Ok(settings)
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sample_solid_rounds(
+    scene: &Scene,
+    settings: StillSettings,
+    lights: &[Option<crate::solid_shadow::LightProjection>],
+    #[cfg(all(
+        any(target_os = "linux", target_os = "windows"),
+        target_arch = "x86_64"
+    ))]
+    focus: Option<crate::solid_camera::Focus>,
+    seed: i64,
+    max_rounds: usize,
+    stop_when_lights_ready: bool,
+    raster: &mut crate::solid_raster::SolidRaster,
+    cancelled: &impl Fn() -> bool,
+) -> Result<usize, String> {
+    use crate::solid_camera::{Camera, View as SolidView};
+    use crate::solid_plot::{PlotPoint, Plotter};
+    check_cancelled(cancelled)?;
+    let RenderRequest { width, height, .. } = settings.request;
+    let dims = [settings.raster_width, settings.raster_height];
+    let view = SolidView::new(
+        Camera {
+            orientation: [
+                scene.pitch_degrees,
+                scene.yaw_degrees,
+                scene.roll_degrees,
+                scene.bank_degrees,
+            ],
+            perspective: scene.perspective,
+            position: scene.camera_position,
+            #[cfg(all(
+                any(target_os = "linux", target_os = "windows"),
+                target_arch = "x86_64"
+            ))]
+            focus,
+        },
+        [width, height],
+        dims,
+        settings.border,
+        settings.pixels_per_unit,
+        scene.center,
+    );
+    let plotter = Plotter {
+        view: &view,
+        raster: dims,
+        lights,
+        antialias: Antialias::default(),
+    };
+    let mut rng = Marsaglia::seeded(seed);
+    let mut orbits: Vec<_> = scene
+        .layers
+        .iter()
+        .map(|layer| Orbit::new(layer, &mut rng, scene.preserve_z, cancelled))
+        .collect::<Result<Vec<_>, _>>()?;
+    for orbit in &mut orbits {
+        orbit.warm_up_cancellable(&mut rng, cancelled);
+        if let Some(err) = orbit.abort_error {
+            return Err(err.into());
+        }
+        check_cancelled(cancelled)?;
+    }
+    let layer_count = orbits.len();
+    let max_fanout = scene
+        .layers
+        .iter()
+        .map(|l| l.max_subflame_fanout)
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let cancel_stride = (4096 / max_fanout).max(1);
+    let mut rounds_done = 0;
+    for round in 0..max_rounds {
+        if round % cancel_stride == 0 {
+            check_cancelled(cancelled)?;
+        }
+        let iteration = round * layer_count;
+        if iteration % 1000 == 0 {
+            for orbit in &mut orbits {
+                if ![orbit.state.x, orbit.state.y, orbit.state.z]
+                    .iter()
+                    .all(|v| v.is_finite())
+                {
+                    orbit.warm_up_cancellable(&mut rng, cancelled);
+                    if let Some(err) = orbit.abort_error {
+                        return Err(err.into());
+                    }
+                    check_cancelled(cancelled)?;
+                }
+            }
+        }
+        for orbit in &mut orbits {
+            let layer = orbit.layer;
+            if layer.density < 1.0 && rng.next() > layer.density * layer.density {
+                continue;
+            }
+            let (_, maybe_point) = orbit.advance_cancellable(&mut rng, cancelled);
+            if let Some(err) = orbit.abort_error {
+                return Err(err.into());
+            }
+            if max_fanout > 1 {
+                check_cancelled(cancelled)?;
+            }
+            if let Some(point) = maybe_point {
+                let world = [point.x, point.y, point.z];
+                if let Some(sample) = plotter.route(
+                    PlotPoint {
+                        world,
+                        hidden: point.hidden,
+                        receive_only_shadows: false,
+                    },
+                    &mut rng,
+                    |i, p| raster.light(i, p),
+                ) {
+                    let rgb = plotted_color(
+                        layer,
+                        &Sample {
+                            transform: 0,
+                            point: [point.x, point.y],
+                            z: point.z,
+                            color: point.color,
+                            palette_index: point
+                                .palette_color
+                                .filter(|_| !layer.smooth_gradient)
+                                .map(palette_index),
+                            palette_color: point.palette_color,
+                            pixel: Some(sample.pixel),
+                            plot_position: None,
+                            color_mods: [0.0; 4],
+                        },
+                    )
+                    .map(|channel| channel * layer.weight);
+                    raster.camera(crate::solid_raster::CameraHit {
+                        pixel: sample.pixel,
+                        depth: sample.depth,
+                        origin: world,
+                        rgb,
+                        material: orbit.state.material,
+                        distance: sample.focus_distance,
+                        receive_only: false,
+                    });
+                }
+            }
+        }
+        rounds_done += 1;
+        if stop_when_lights_ready && raster.all_lights_ready() {
+            break;
+        }
+    }
+    check_cancelled(cancelled)?;
+    Ok(rounds_done)
+}
+
+pub(crate) fn sample_solid_multi(
+    scene: &Scene,
+    settings: StillSettings,
+    lights: &[Option<crate::solid_shadow::LightProjection>],
+    #[cfg(all(
+        any(target_os = "linux", target_os = "windows"),
+        target_arch = "x86_64"
+    ))]
+    focus: Option<crate::solid_camera::Focus>,
+    mut base_raster: crate::solid_raster::SolidRaster,
+    threads: usize,
+    cancelled: &(impl Fn() -> bool + Sync),
+) -> Result<crate::solid_raster::SolidRaster, String> {
+    let threads = validate_threads(threads)?;
+    let layer_count = scene.layers.len().max(1);
+    let total_rounds = settings.sample_budget.div_ceil(layer_count);
+    let base_seed = settings.request.seed;
+
+    let mut remaining_rounds = total_rounds;
+    let mut seed_offset = 0usize;
+
+    // When shadow maps are active, run a deterministic warmup prefix on worker 0 until
+    // every casting light locks in its DepthMap bounds (scale, offset), then clone empty
+    // ready shadow maps to all workers so parallel depth merges use identical grids.
+    if !base_raster.all_lights_ready() && remaining_rounds > 0 {
+        let warmup_cap = remaining_rounds.min(128_000);
+        let used = sample_solid_rounds(
+            scene,
+            settings,
+            lights,
+            #[cfg(all(
+                any(target_os = "linux", target_os = "windows"),
+                target_arch = "x86_64"
+            ))]
+            focus,
+            worker_seed(base_seed, 0),
+            warmup_cap,
+            true,
+            &mut base_raster,
+            cancelled,
+        )?;
+        remaining_rounds -= used;
+        seed_offset = 1;
+    }
+
+    if remaining_rounds == 0 {
+        return Ok(base_raster);
+    }
+
+    // If a degenerate scene still did not fill a shadow map warmup after 128k rounds,
+    // finish cleanly on a single worker rather than merging uninitialized shadow maps.
+    if !base_raster.all_lights_ready() {
+        sample_solid_rounds(
+            scene,
+            settings,
+            lights,
+            #[cfg(all(
+                any(target_os = "linux", target_os = "windows"),
+                target_arch = "x86_64"
+            ))]
+            focus,
+            worker_seed(base_seed, seed_offset),
+            remaining_rounds,
+            false,
+            &mut base_raster,
+            cancelled,
+        )?;
+        return Ok(base_raster);
+    }
+
+    let mem_cap = (MAX_TOTAL_RASTER_BYTES / base_raster.estimated_bytes().max(1))
+        .saturating_sub(1)
+        .max(1);
+    let workers = threads.min(mem_cap).min(remaining_rounds.max(1));
+    if workers == 1 {
+        sample_solid_rounds(
+            scene,
+            settings,
+            lights,
+            #[cfg(all(
+                any(target_os = "linux", target_os = "windows"),
+                target_arch = "x86_64"
+            ))]
+            focus,
+            worker_seed(base_seed, seed_offset),
+            remaining_rounds,
+            false,
+            &mut base_raster,
+            cancelled,
+        )?;
+        return Ok(base_raster);
+    }
+    let base_rounds = remaining_rounds / workers;
+    let extra_rounds = remaining_rounds % workers;
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    let mut spawn_err: Option<String> = None;
+
+    let worker_results: Vec<Result<crate::solid_raster::SolidRaster, String>> =
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            for w in 0..workers {
+                let rounds = base_rounds + usize::from(w < extra_rounds);
+                let seed = worker_seed(base_seed, seed_offset + w);
+                let mut local_raster = base_raster
+                    .clone_empty_ready()
+                    .expect("all casting lights initialized before parallel phase");
+                let failed_ref = &failed;
+                match std::thread::Builder::new().spawn_scoped(scope, move || {
+                    let mut guard = SignalOnDrop {
+                        flag: failed_ref,
+                        armed: true,
+                    };
+                    let stop =
+                        || cancelled() || failed_ref.load(std::sync::atomic::Ordering::Relaxed);
+                    let res = sample_solid_rounds(
+                        scene,
+                        settings,
+                        lights,
+                        #[cfg(all(
+                            any(target_os = "linux", target_os = "windows"),
+                            target_arch = "x86_64"
+                        ))]
+                        focus,
+                        seed,
+                        rounds,
+                        false,
+                        &mut local_raster,
+                        &stop,
+                    );
+                    if res.is_ok() || cancelled() {
+                        guard.armed = false;
+                    }
+                    res.map(|_| local_raster)
+                }) {
+                    Ok(h) => handles.push(h),
+                    Err(err) => {
+                        failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                        spawn_err = Some(format!("failed to spawn solid render worker: {err}"));
+                        break;
+                    }
+                }
+            }
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err("solid render worker panicked".into()))
+                })
+                .collect()
+        });
+
+    check_cancelled(cancelled)?;
+    if let Some(err) = spawn_err {
+        return Err(err);
+    }
+    if let Some(err) = worker_results
+        .iter()
+        .filter_map(|r| r.as_ref().err())
+        .find(|e| e.as_str() != "render cancelled")
+        .or_else(|| worker_results.iter().find_map(|r| r.as_ref().err()))
+    {
+        return Err(err.clone());
+    }
+    for local in worker_results.into_iter().map(Result::unwrap) {
+        check_cancelled(cancelled)?;
+        base_raster.merge_from(&local);
+    }
+    check_cancelled(cancelled)?;
+    Ok(base_raster)
 }

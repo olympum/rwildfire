@@ -60,6 +60,27 @@ impl SolidGeometry {
         }
     }
 
+    #[allow(dead_code)]
+    pub(crate) fn depths(&self) -> &[f32] {
+        &self.depth
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn origins(&self) -> &[[f32; 3]] {
+        &self.origins
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn merge_pixel(&mut self, i: usize, depth: f32, origin: [f32; 3]) -> bool {
+        if depth > self.depth[i] {
+            self.depth[i] = depth;
+            self.origins[i] = origin;
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) fn depth_at(&self, x: usize, y: usize) -> Option<f32> {
         let depth = self.depth[self.index(x, y)];
         (depth != EMPTY).then_some(depth)

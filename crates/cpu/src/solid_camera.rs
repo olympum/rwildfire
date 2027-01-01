@@ -7,6 +7,7 @@ use crate::camera_matrix::matrix;
     any(target_os = "linux", target_os = "windows"),
     target_arch = "x86_64"
 ))]
+#[derive(Clone, Copy)]
 #[allow(dead_code)]
 pub(crate) enum Focus {
     New { center: [f64; 3], area: f64 },
