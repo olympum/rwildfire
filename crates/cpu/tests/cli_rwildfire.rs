@@ -364,7 +364,7 @@ fn render_rgb_rgba_solid_determinism_dry_run_and_noclobber() {
         "4T CLI render must repeat identically"
     );
 
-    // 4. Symlink destination is refused even with --overwrite.
+    // 4. Symlink destination is refused even with --overwrite (Unix and Windows when permitted).
     #[cfg(unix)]
     {
         let target = dir.path().join("keep.txt");
@@ -400,6 +400,40 @@ fn render_rgb_rgba_solid_determinism_dry_run_and_noclobber() {
             "--dry-run",
         ]);
         assert_eq!(devnull.status.code(), Some(1));
+    }
+    #[cfg(windows)]
+    {
+        let target = dir.path().join("keep.txt");
+        fs::write(&target, b"untouched").unwrap();
+        let link = dir.path().join("link.png");
+        match std::os::windows::fs::symlink_file(&target, &link) {
+            Ok(()) => {
+                for extra in [&[][..], &["--overwrite"][..]] {
+                    let mut args = vec![
+                        "render",
+                        ord.to_str().unwrap(),
+                        "-o",
+                        link.to_str().unwrap(),
+                        "--width",
+                        "32",
+                        "--height",
+                        "24",
+                        "--quality",
+                        "5",
+                    ];
+                    args.extend_from_slice(extra);
+                    let res = run_cli(&args);
+                    assert_eq!(res.status.code(), Some(1));
+                    assert!(fs::symlink_metadata(&link)
+                        .unwrap()
+                        .file_type()
+                        .is_symlink());
+                    assert_eq!(fs::read(&target).unwrap(), b"untouched");
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {}
+            Err(err) => panic!("unexpected symlink_file error: {err}"),
+        }
     }
 
     // 5. Ordinary RGBA output.
@@ -620,4 +654,306 @@ fn batch_directory_continue_on_error_and_collision_rejection() {
     assert_eq!(bad_dry.status.code(), Some(1));
     let bad_dry_txt = String::from_utf8(bad_dry.stdout).unwrap();
     assert!(bad_dry_txt.contains("\"ok\":false"), "{bad_dry_txt}");
+}
+
+use proptest::prelude::*;
+use std::collections::BTreeMap;
+
+#[derive(Debug, PartialEq)]
+enum JsonVal {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Null,
+}
+
+fn parse_json_object(input: &str) -> Result<BTreeMap<String, JsonVal>, String> {
+    let bytes = input.as_bytes();
+    let mut pos = 0usize;
+
+    let skip_ws = |pos: &mut usize| {
+        while *pos < bytes.len() && matches!(bytes[*pos], b' ' | b'\t' | b'\r' | b'\n') {
+            *pos += 1;
+        }
+    };
+    let parse_str = |pos: &mut usize| -> Result<String, String> {
+        if *pos >= bytes.len() || bytes[*pos] != b'"' {
+            return Err(format!("expected '\"' at byte {}", *pos));
+        }
+        *pos += 1;
+        let mut out = String::new();
+        while *pos < bytes.len() {
+            let b = bytes[*pos];
+            if b == b'"' {
+                *pos += 1;
+                return Ok(out);
+            }
+            if b < 0x20 {
+                return Err(format!("unescaped control byte 0x{b:02x}"));
+            }
+            if b == b'\\' {
+                *pos += 1;
+                if *pos >= bytes.len() {
+                    return Err("unterminated escape".into());
+                }
+                match bytes[*pos] {
+                    b'"' => {
+                        out.push('"');
+                        *pos += 1;
+                    }
+                    b'\\' => {
+                        out.push('\\');
+                        *pos += 1;
+                    }
+                    b'/' => {
+                        out.push('/');
+                        *pos += 1;
+                    }
+                    b'b' => {
+                        out.push('\u{08}');
+                        *pos += 1;
+                    }
+                    b'f' => {
+                        out.push('\u{0c}');
+                        *pos += 1;
+                    }
+                    b'n' => {
+                        out.push('\n');
+                        *pos += 1;
+                    }
+                    b'r' => {
+                        out.push('\r');
+                        *pos += 1;
+                    }
+                    b't' => {
+                        out.push('\t');
+                        *pos += 1;
+                    }
+                    b'u' => {
+                        *pos += 1;
+                        if *pos + 4 > bytes.len()
+                            || !bytes[*pos..*pos + 4].iter().all(u8::is_ascii_hexdigit)
+                        {
+                            return Err("invalid \\u escape".into());
+                        }
+                        let hex = std::str::from_utf8(&bytes[*pos..*pos + 4]).unwrap();
+                        let code = u16::from_str_radix(hex, 16).map_err(|e| e.to_string())?;
+                        *pos += 4;
+                        let ch = char::from_u32(u32::from(code))
+                            .ok_or_else(|| format!("invalid scalar 0x{code:04x}"))?;
+                        out.push(ch);
+                    }
+                    other => return Err(format!("invalid escape byte 0x{other:02x}")),
+                }
+            } else {
+                let ch = input[*pos..].chars().next().ok_or("invalid utf-8")?;
+                out.push(ch);
+                *pos += ch.len_utf8();
+            }
+        }
+        Err("unterminated JSON string".into())
+    };
+
+    skip_ws(&mut pos);
+    if pos >= bytes.len() || bytes[pos] != b'{' {
+        return Err("expected '{'".into());
+    }
+    pos += 1;
+    skip_ws(&mut pos);
+    let mut map = BTreeMap::new();
+    if pos < bytes.len() && bytes[pos] == b'}' {
+        pos += 1;
+    } else {
+        loop {
+            skip_ws(&mut pos);
+            let key = parse_str(&mut pos)?;
+            skip_ws(&mut pos);
+            if pos >= bytes.len() || bytes[pos] != b':' {
+                return Err(format!("expected ':' after key {key:?}"));
+            }
+            pos += 1;
+            skip_ws(&mut pos);
+            if pos >= bytes.len() {
+                return Err(format!("missing value for key {key:?}"));
+            }
+            let val = match bytes[pos] {
+                b'"' => JsonVal::Str(parse_str(&mut pos)?),
+                b't' if input[pos..].starts_with("true") => {
+                    pos += 4;
+                    JsonVal::Bool(true)
+                }
+                b'f' if input[pos..].starts_with("false") => {
+                    pos += 5;
+                    JsonVal::Bool(false)
+                }
+                b'n' if input[pos..].starts_with("null") => {
+                    pos += 4;
+                    JsonVal::Null
+                }
+                b'-' | b'0'..=b'9' => {
+                    let start = pos;
+                    if bytes[pos] == b'-' {
+                        pos += 1;
+                    }
+                    while pos < bytes.len()
+                        && matches!(bytes[pos], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')
+                    {
+                        pos += 1;
+                    }
+                    let token = &input[start..pos];
+                    if token.contains(['.', 'e', 'E']) {
+                        let f: f64 = token.parse().map_err(|_| format!("bad float {token}"))?;
+                        JsonVal::Float(f)
+                    } else {
+                        let i: i64 = token.parse().map_err(|_| format!("bad int {token}"))?;
+                        JsonVal::Int(i)
+                    }
+                }
+                other => return Err(format!("unexpected token byte 0x{other:02x}")),
+            };
+            if map.insert(key.clone(), val).is_some() {
+                return Err(format!("duplicate JSON key {key:?}"));
+            }
+            skip_ws(&mut pos);
+            if pos < bytes.len() && bytes[pos] == b',' {
+                pos += 1;
+                continue;
+            }
+            if pos < bytes.len() && bytes[pos] == b'}' {
+                pos += 1;
+                break;
+            }
+            return Err(format!("expected ',' or '}}' at byte {pos}"));
+        }
+    }
+    skip_ws(&mut pos);
+    if pos != bytes.len() {
+        return Err(format!(
+            "trailing characters after JSON object: {:?}",
+            &input[pos..]
+        ));
+    }
+    Ok(map)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 12,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn cli_exit_code_json_and_noclobber_contract_properties(
+        width in 8usize..=64usize,
+        height in 8usize..=64usize,
+        quality in 1usize..=8usize,
+        seed in any::<i64>(),
+        threads in 1usize..=8usize,
+        bad_threads in prop_oneof![
+            Just(0usize),
+            65usize..=200usize
+        ],
+    ) {
+        let dir = TempDir::new("proptest-cli");
+        let ord = fixture("translation-only.flame");
+        let out = dir.path().join("prop-out.png");
+        let w_s = width.to_string();
+        let h_s = height.to_string();
+        let q_s = quality.to_string();
+        let s_s = seed.to_string();
+        let t_s = threads.to_string();
+        let base_dry_args = [
+            "render",
+            ord.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--width",
+            &w_s,
+            "--height",
+            &h_s,
+            "--quality",
+            &q_s,
+            "--seed",
+            &s_s,
+            "--threads",
+            &t_s,
+            "--dry-run",
+            "--json",
+        ];
+
+        // 1. Valid dry-run render exits 0 with a single strict JSON object matching every requested value.
+        let dry = run_cli(&base_dry_args);
+        proptest::prop_assert_eq!(dry.status.code(), Some(0));
+        let txt = String::from_utf8(dry.stdout).unwrap();
+        let obj = parse_json_object(&txt).expect("valid single JSON object");
+        proptest::prop_assert_eq!(obj.get("ok"), Some(&JsonVal::Bool(true)));
+        proptest::prop_assert_eq!(obj.get("width"), Some(&JsonVal::Int(width as i64)));
+        proptest::prop_assert_eq!(obj.get("height"), Some(&JsonVal::Int(height as i64)));
+        proptest::prop_assert_eq!(obj.get("quality"), Some(&JsonVal::Int(quality as i64)));
+        proptest::prop_assert_eq!(obj.get("seed"), Some(&JsonVal::Int(seed)));
+        proptest::prop_assert_eq!(obj.get("threads"), Some(&JsonVal::Int(threads as i64)));
+        proptest::prop_assert_eq!(obj.get("dry_run"), Some(&JsonVal::Bool(true)));
+        proptest::prop_assert_eq!(obj.get("bytes"), Some(&JsonVal::Int(0)));
+        proptest::prop_assert!(!out.exists(), "dry-run must not create output file");
+
+        // 2. Reusing the exact successful argv after creating the destination fails closed with exit 1,
+        //    reports an overwrite-refusal error in valid JSON, and preserves exact sentinel bytes.
+        fs::write(&out, b"sentinel-bytes").unwrap();
+        let clash = run_cli(&base_dry_args);
+        proptest::prop_assert_eq!(clash.status.code(), Some(1));
+        let clash_txt = String::from_utf8(clash.stdout).unwrap();
+        let clash_obj = parse_json_object(&clash_txt).expect("valid single JSON error object");
+        proptest::prop_assert_eq!(clash_obj.get("ok"), Some(&JsonVal::Bool(false)));
+        match clash_obj.get("error") {
+            Some(JsonVal::Str(msg)) => proptest::prop_assert!(
+                msg.contains("refusing to overwrite"),
+                "expected overwrite refusal, got: {msg}"
+            ),
+            other => proptest::prop_assert!(false, "expected string error field, got: {other:?}"),
+        }
+        proptest::prop_assert_eq!(fs::read(&out).unwrap(), b"sentinel-bytes");
+
+        // 3. Adding --overwrite (without --dry-run) replaces the sentinel with a valid PNG and reports bytes > 0.
+        let ow = run_cli(&[
+            "render",
+            ord.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--width",
+            &w_s,
+            "--height",
+            &h_s,
+            "--quality",
+            &q_s,
+            "--seed",
+            &s_s,
+            "--threads",
+            &t_s,
+            "--overwrite",
+            "--json",
+        ]);
+        proptest::prop_assert_eq!(ow.status.code(), Some(0));
+        let ow_txt = String::from_utf8(ow.stdout).unwrap();
+        let ow_obj = parse_json_object(&ow_txt).expect("valid single JSON overwrite object");
+        proptest::prop_assert_eq!(ow_obj.get("ok"), Some(&JsonVal::Bool(true)));
+        proptest::prop_assert_eq!(ow_obj.get("dry_run"), Some(&JsonVal::Bool(false)));
+        let disk_len = fs::metadata(&out).unwrap().len() as i64;
+        proptest::prop_assert!(disk_len > 8);
+        proptest::prop_assert_eq!(ow_obj.get("bytes"), Some(&JsonVal::Int(disk_len)));
+        proptest::prop_assert_ne!(fs::read(&out).unwrap(), b"sentinel-bytes");
+
+        // 4. Invalid --threads exits 2 (usage error) with empty stdout.
+        let usage = run_cli(&[
+            "render",
+            ord.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--threads",
+            &bad_threads.to_string(),
+        ]);
+        proptest::prop_assert_eq!(usage.status.code(), Some(2));
+        proptest::prop_assert!(usage.stdout.is_empty());
+    }
 }

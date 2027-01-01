@@ -3724,3 +3724,791 @@ fn solid_geometry_normal_exercises_cardinal_and_diagonal_minus_one_pairs() {
         assert!((n2[i] - (raw2[i] / r2) as f32).abs() <= 1.0e-6);
     }
 }
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 24,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    /// PR 1: Parallel solid AO, SmoothShadowKernel, and SolidPixels::render are bit-identical
+    /// to sequential across arbitrary odd/even/1-row dimensions, oversamples, blur/smooth radii,
+    /// thread counts, and honor cooperative cancellation.
+    #[test]
+    fn o3_pr1_parallel_solid_ao_smooth_shadow_and_pixels_properties(
+        w in 5usize..=25usize,
+        h in prop_oneof![Just(1usize), 2usize..=19usize],
+        threads in prop_oneof![Just(2usize), Just(3usize), Just(4usize), Just(7usize), Just(8usize)],
+        blur_active in any::<bool>(),
+        smooth_active in any::<bool>(),
+        oversample in 1usize..=3usize,
+        use_bokeh in any::<bool>(),
+        seed_offset in 0i64..=10_000i64,
+    ) {
+        use crate::{solid_ao, solid_post_dof, solid_raster, solid_shadow, solid_still};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        // 1. Marsaglia::skip(steps) matches advancing sequentially bit-for-bit.
+        let steps = (w * h * 7) + (seed_offset as usize % 512);
+        let mut r_step = crate::marsaglia::Marsaglia::seeded(32_851_137 + seed_offset);
+        let mut r_skip = crate::marsaglia::Marsaglia::seeded(32_851_137 + seed_offset);
+        for _ in 0..steps {
+            let _ = r_step.next();
+        }
+        r_skip.skip(steps);
+        for _ in 0..8 {
+            prop_assert_eq!(r_step.next().to_bits(), r_skip.next().to_bits());
+        }
+
+        // 2. solid_ao::calculate_cancellable_threads bit-identical to sequential (blurred & unblurred).
+        // `AoParams::new` scales `search_radius * hypot(w, h) / 500.0` and `blur_radius * hypot(w, h) / 500.0`,
+        // activating Gaussian blur when `blur >= 0.42`. Using `search_radius = 60.0` (~3.5px radius)
+        // with a sharp depth step at `y = ao_h / 2` forces AO sampling to read neighbors across
+        // worker row-band boundaries.
+        let ao_w = if blur_active { w.max(24) } else { w.max(16) };
+        let ao_h = if blur_active && h > 1 {
+            h.max(16)
+        } else if h > 1 {
+            h.max(8)
+        } else {
+            h
+        };
+        let ao_settings = solid_ao::AoSettings {
+            search_radius: 60.0,
+            blur_radius: if blur_active { 10.0 } else { 0.25 },
+            falloff: 0.5,
+            radial_samples: 3,
+            azimuth_samples: 4,
+        };
+        let n = ao_w * ao_h;
+        let mut depth = vec![-f32::MAX; n];
+        let mut normals = vec![[-f32::MAX; 3]; n];
+        let mut flat_depth = vec![-f32::MAX; n];
+        for i in 0..n {
+            if i % 3 != 0 {
+                let x = i % ao_w;
+                let y = i / ao_w;
+                let fx = x as f32 / ao_w as f32;
+                let fy = y as f32 / ao_h as f32;
+                let step = if y >= ao_h / 2 { 1.5_f32 } else { -0.5_f32 };
+                depth[i] = step + 0.2 * fx - 0.1 * fy;
+                flat_depth[i] = -0.5_f32;
+                let len = (fx * fx + fy * fy + 1.0).sqrt();
+                normals[i] = [fx / len, fy / len, 1.0 / len];
+            }
+        }
+        let seq_ao =
+            solid_ao::calculate_cancellable(ao_w, ao_h, &depth, &normals, &ao_settings, &|| false)
+                .expect("seq AO");
+        let par_ao = solid_ao::calculate_cancellable_threads(
+            ao_w,
+            ao_h,
+            &depth,
+            &normals,
+            &ao_settings,
+            threads,
+            &|| false,
+        )
+        .expect("par AO");
+        prop_assert_eq!(seq_ao.len(), par_ao.len());
+        for (idx, (&a, &b)) in seq_ao.iter().zip(&par_ao).enumerate() {
+            prop_assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
+                "AO mismatch at {}x{} t={} blur={} i={}",
+                ao_w,
+                ao_h,
+                threads,
+                blur_active,
+                idx
+            );
+        }
+        if ao_h > 1 {
+            // Positive control: neighboring depth step across y = ao_h / 2 must alter AO vs flat plane.
+            let flat_ao = solid_ao::calculate_cancellable(
+                ao_w,
+                ao_h,
+                &flat_depth,
+                &normals,
+                &ao_settings,
+                &|| false,
+            )
+            .expect("flat AO");
+            prop_assert_ne!(&seq_ao, &flat_ao, "neighboring depth step must alter AO");
+        }
+        // Positive control on multi-row non-trivial raster: active blur (>= 0.42) must change AO vs unblurred.
+        if blur_active && ao_h > 1 {
+            let unblurred = solid_ao::calculate_cancellable(
+                ao_w,
+                ao_h,
+                &depth,
+                &normals,
+                &solid_ao::AoSettings {
+                    blur_radius: 0.25,
+                    ..ao_settings
+                },
+                &|| false,
+            )
+            .expect("unblurred AO");
+            prop_assert_ne!(&seq_ao, &unblurred, "active AO blur must alter output");
+        }
+        // Worker-thread cancellation probe: caller thread always sees `false`; worker thread triggers cancel.
+        if ao_h > 1 {
+            let caller = std::thread::current().id();
+            let worker_hit = AtomicBool::new(false);
+            let cancel_ao = solid_ao::calculate_cancellable_threads(
+                ao_w,
+                ao_h,
+                &depth,
+                &normals,
+                &ao_settings,
+                threads,
+                &|| {
+                    if std::thread::current().id() != caller {
+                        worker_hit.store(true, Ordering::Relaxed);
+                        true
+                    } else {
+                        false
+                    }
+                },
+            );
+            let cancel_ao_err = cancel_ao.err();
+            prop_assert_eq!(cancel_ao_err.as_deref(), Some("render cancelled"));
+            prop_assert!(worker_hit.load(Ordering::Relaxed), "AO worker must poll cancellation");
+
+            // Also probe cancellation specifically inside the AO Gaussian blur workers (after all `ao_h` sampling row polls).
+            if blur_active {
+                let worker_polls = AtomicUsize::new(0);
+                let blur_worker_hit = AtomicBool::new(false);
+                let cancel_blur = solid_ao::calculate_cancellable_threads(
+                    ao_w,
+                    ao_h,
+                    &depth,
+                    &normals,
+                    &ao_settings,
+                    threads,
+                    &|| {
+                        if std::thread::current().id() != caller {
+                            let n = worker_polls.fetch_add(1, Ordering::Relaxed);
+                            if n >= ao_h {
+                                blur_worker_hit.store(true, Ordering::Relaxed);
+                                return true;
+                            }
+                        }
+                        false
+                    },
+                );
+                let cancel_blur_err = cancel_blur.err();
+                prop_assert_eq!(cancel_blur_err.as_deref(), Some("render cancelled"));
+                prop_assert!(
+                    blur_worker_hit.load(Ordering::Relaxed),
+                    "AO blur worker must poll cancellation"
+                );
+            }
+        }
+
+        // 3. SolidRaster::finish_cancellable_with_shadows_threads bit-identical (FAST & SMOOTH).
+        let proj = solid_shadow::LightProjection::new(0.0, 0.0);
+        let build_raster = |rw: usize, rh: usize| {
+            let mut sm = solid_shadow::FastShadowMap::new(64, 1.0, 0.01, 0.8);
+            // Push > 40,960 warmup points spanning [-1, 1] x [-1, 1] so the shadow map transitions
+            // to `Ready`, then plot an occluder plane at z = +0.8 over the left half (x <= 0.0)
+            // so left-half camera hits are shadowed while right-half hits are lit.
+            for i in 0..=40_960usize {
+                let u = ((i % 256) as f64 / 255.0) * 2.0 - 1.0;
+                let v = (((i / 256) % 256) as f64 / 255.0) * 2.0 - 1.0;
+                sm.plot([u, v, -1.0]);
+            }
+            assert!(sm.is_ready(), "shadow map must exit warmup");
+            for iy in 0..64usize {
+                let fy = iy as f64 / 63.0 - 0.5;
+                for ix in 0..32usize {
+                    let fx = ix as f64 / 63.0 - 0.5;
+                    sm.plot([fx, fy, 0.8]);
+                }
+            }
+            let mut r = solid_raster::SolidRaster::new([rw, rh], vec![Some((proj, sm)), None]);
+            for y in 0..rh {
+                for x in 0..rw {
+                    if (x + y) % 5 != 0 {
+                        let fx = x as f64 / rw as f64 - 0.5;
+                        let fy = y as f64 / rh as f64 - 0.5;
+                        let fz = 0.1 * (fx * fx - fy * fy);
+                        // Row-varying defocus distance so bokeh has multi-pixel spatial support.
+                        let dist = 1.5 + 3.0 * (y as f64 / rh as f64);
+                        r.camera(solid_raster::CameraHit {
+                            pixel: [x, y],
+                            depth: fz,
+                            origin: [fx, fy, fz],
+                            rgb: [
+                                if (x + y) % 2 == 0 { 240.0 } else { 40.0 },
+                                90.0 + 30.0 * fy,
+                                150.0,
+                            ],
+                            material: 0.0,
+                            distance: dist,
+                            receive_only: false,
+                        });
+                        if x < rw / 2 {
+                            r.light(0, proj.project([fx, fy, 0.8]));
+                        }
+                    }
+                }
+            }
+            r
+        };
+        let sm_w = if smooth_active { w.max(20) } else { w };
+        let sm_h = if smooth_active && h > 1 { h.max(16) } else { h };
+        // `SmoothShadowKernel::new` uses `radius = round(r * 6 * hypot(w, h) / 1000)`.
+        // At `radius == 1`, total Gaussian weight is < 1.0 so `1.0 / total` clamps every
+        // pixel to `1.0`. Using `r = 18.0` with `hypot(sm_w, sm_h) >= 25.6` yields
+        // `radius >= 3`, producing genuine sub-1.0 penumbra visibility gradients.
+        let smooth_radius = smooth_active.then_some(18.0);
+        let seq_res = build_raster(sm_w, sm_h)
+            .finish_cancellable_with_shadows(Some(&ao_settings), 0.1, 1, smooth_radius, &|| false)
+            .expect("seq raster finish");
+        let par_res = build_raster(sm_w, sm_h)
+            .finish_cancellable_with_shadows_threads(
+                Some(&ao_settings),
+                0.1,
+                1,
+                smooth_radius,
+                threads,
+                &|| false,
+            )
+            .expect("par raster finish");
+        prop_assert_eq!(seq_res.bins.len(), par_res.bins.len());
+        for (i, (a, b)) in seq_res.bins.iter().zip(&par_res.bins).enumerate() {
+            prop_assert_eq!(a.present, b.present, "bin present at {}", i);
+            prop_assert_eq!(a.depth.to_bits(), b.depth.to_bits());
+            prop_assert_eq!(a.ao.to_bits(), b.ao.to_bits());
+            prop_assert_eq!(a.material.to_bits(), b.material.to_bits());
+            prop_assert_eq!(a.distance.to_bits(), b.distance.to_bits());
+            for k in 0..3 {
+                prop_assert_eq!(a.rgb[k].to_bits(), b.rgb[k].to_bits());
+                prop_assert_eq!(a.normal[k].to_bits(), b.normal[k].to_bits());
+            }
+        }
+        prop_assert_eq!(seq_res.visibility.len(), par_res.visibility.len());
+        for (i, (a, b)) in seq_res.visibility.iter().zip(&par_res.visibility).enumerate() {
+            prop_assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
+                "visibility mismatch at {}x{} smooth={} t={} i={}",
+                sm_w,
+                sm_h,
+                smooth_active,
+                threads,
+                i
+            );
+        }
+        if smooth_active && sm_h > 1 {
+            let fast_res = build_raster(sm_w, sm_h)
+                .finish_cancellable_with_shadows(Some(&ao_settings), 0.1, 1, None, &|| false)
+                .expect("fast raster finish");
+            prop_assert_ne!(
+                &seq_res.visibility,
+                &fast_res.visibility,
+                "active SMOOTH shadow radius must differ from FAST"
+            );
+            prop_assert!(
+                seq_res.visibility.iter().any(|&v| v < 0.99),
+                "active SMOOTH shadow must produce sub-1.0 shadowed visibility"
+            );
+        }
+        if sm_h > 1 {
+            // Worker-thread cancellation probe inside smooth-shadow / visibility pass (skip past `sm_h` normal-extraction polls).
+            let caller = std::thread::current().id();
+            let worker_polls = AtomicUsize::new(0);
+            let vis_worker_hit = AtomicBool::new(false);
+            let cancel_res = build_raster(sm_w, sm_h).finish_cancellable_with_shadows_threads(
+                None,
+                0.1,
+                1,
+                smooth_radius,
+                threads,
+                &|| {
+                    if std::thread::current().id() != caller {
+                        let n = worker_polls.fetch_add(1, Ordering::Relaxed);
+                        if n >= sm_h {
+                            vis_worker_hit.store(true, Ordering::Relaxed);
+                            return true;
+                        }
+                    }
+                    false
+                },
+            );
+            let cancel_res_err = cancel_res.err();
+            prop_assert_eq!(cancel_res_err.as_deref(), Some("render cancelled"));
+            prop_assert!(
+                vis_worker_hit.load(Ordering::Relaxed),
+                "shadow/visibility worker must poll cancellation"
+            );
+        }
+
+        // 4. SolidPixels::render_cancellable_threads bit-identical across arbitrary dims & oversamples 1..=3.
+        let xml = include_str!("../../../fixtures/solid-waves22.flame")
+            .replace("oversample=\"1\"", &format!("oversample=\"{oversample}\""));
+        let pixels_cfg = crate::pixel_xml::resolve(&xml, true).expect("pixel settings");
+        let filter = pixels_cfg
+            .kernel
+            .build(pixels_cfg.radius, pixels_cfg.oversample);
+        let border = filter.border(pixels_cfg.oversample);
+        let out_w = if use_bokeh { (w / 2).max(8) } else { (w / 2).max(1) };
+        let out_h = if use_bokeh && h > 1 {
+            (h / 2).max(6)
+        } else {
+            (h / 2).max(1)
+        };
+        let rw = out_w * oversample + 2 * border;
+        let rh = out_h * oversample + 2 * border;
+        // Large DOF factor (80.0) gives resolved distances > 2 pixels so bokeh spreads across neighboring rows.
+        let resolved = build_raster(rw, rh)
+            .finish_cancellable_with_shadows(None, 80.0, oversample, None, &|| false)
+            .expect("resolved for pixels");
+        let bokeh = solid_post_dof::Bokeh {
+            intensity: 0.4,
+            brightness: 2.0,
+            size: 2.5,
+            activation: 0.05,
+        };
+        let maybe_bokeh = use_bokeh.then_some(&bokeh);
+        let seq_rgb = solid_still::render_resolved_threads(
+            &resolved,
+            [out_w, out_h],
+            rw,
+            &filter,
+            &pixels_cfg,
+            maybe_bokeh,
+            1,
+            &|| false,
+        )
+        .expect("seq solid pixels");
+        let par_rgb = solid_still::render_resolved_threads(
+            &resolved,
+            [out_w, out_h],
+            rw,
+            &filter,
+            &pixels_cfg,
+            maybe_bokeh,
+            threads,
+            &|| false,
+        )
+        .expect("par solid pixels");
+        prop_assert_eq!(
+            &seq_rgb,
+            &par_rgb,
+            "SolidPixels mismatch at {}x{} os={} t={} bokeh={}",
+            out_w,
+            out_h,
+            oversample,
+            threads,
+            use_bokeh
+        );
+        if use_bokeh && out_h >= 4 {
+            let no_bokeh = solid_still::render_resolved_threads(
+                &resolved,
+                [out_w, out_h],
+                rw,
+                &filter,
+                &pixels_cfg,
+                None,
+                1,
+                &|| false,
+            )
+            .expect("no-bokeh solid pixels");
+            prop_assert_ne!(
+                &seq_rgb,
+                &no_bokeh,
+                "active spatial bokeh must alter shaded RGB pixels"
+            );
+        }
+        if out_h > 1 {
+            // Worker-thread cancellation probe for SolidPixels (both bokeh and non-bokeh paths).
+            let caller = std::thread::current().id();
+            let px_worker_hit = AtomicBool::new(false);
+            let cancel_px = solid_still::render_resolved_threads(
+                &resolved,
+                [out_w, out_h],
+                rw,
+                &filter,
+                &pixels_cfg,
+                maybe_bokeh,
+                threads,
+                &|| {
+                    if std::thread::current().id() != caller {
+                        px_worker_hit.store(true, Ordering::Relaxed);
+                        true
+                    } else {
+                        false
+                    }
+                },
+            );
+            let cancel_px_err = cancel_px.err();
+            prop_assert_eq!(cancel_px_err.as_deref(), Some("render cancelled"));
+            prop_assert!(
+                px_worker_hit.load(Ordering::Relaxed),
+                "SolidPixels worker must poll cancellation (bokeh={})",
+                use_bokeh
+            );
+        }
+    }
+
+    /// PR 3: Independent algebraic, geometric, symmetry, identity, engine-mode, and fail-closed
+    /// guard invariants for DISTANCE coloring, generalized prepost_circlize, PreMirror, inert
+    /// is_looped, XML size/tone/solid-memory boundaries, and deterministic variation kernels.
+    #[test]
+    fn o3_pr3_modes_and_variations_invariants(
+        ax in prop_oneof![-2.5_f64..-0.25_f64, 0.25_f64..=2.5_f64],
+        ay in prop_oneof![-2.5_f64..-0.25_f64, 0.25_f64..=2.5_f64],
+        az in -2.0_f64..=2.0_f64,
+        amount in prop_oneof![-1.8_f64..-0.2_f64, 0.2_f64..=1.8_f64],
+        hole in -0.2_f64..=0.5_f64,
+        even in prop_oneof![-2.5_f64..-0.3_f64, 0.3_f64..=2.5_f64],
+        odd in prop_oneof![-2.5_f64..-0.3_f64, 0.3_f64..=2.5_f64],
+        size in 0.25_f64..=2.0_f64,
+        stretch in prop_oneof![-2.0_f64..-0.3_f64, 0.3_f64..=2.0_f64],
+        e_in in -1.5_f64..=1.5_f64,
+        e_out in -1.5_f64..=1.5_f64,
+        bad_color in -1.0_f64..-0.05_f64,
+    ) {
+        use crate::render::cluster_o3_p3 as v;
+        use crate::scene::{PostHeat, VariationKind};
+
+        // 1. squarize: maps (ax, ay) onto L-infinity square of half-side |amount| * hypot(ax, ay).
+        let [sq_x, sq_y] = v::squarize([ax, ay], amount);
+        let r = ax.hypot(ay);
+        prop_assert!(
+            (sq_x.abs().max(sq_y.abs()) - amount.abs() * r).abs() <= 1.0e-7,
+            "squarize L-inf norm mismatch: ({sq_x}, {sq_y}) vs {}",
+            amount.abs() * r
+        );
+
+        // 2. cylinder_apo: (dx/amount)^2 + (dz/amount)^2 == 1 and dy == amount * ay.
+        let [cy_x, cy_y, cy_z] = v::cylinder_apo([ax, ay], amount);
+        prop_assert!(((cy_x / amount).hypot(cy_z / amount) - 1.0).abs() <= 1.0e-9);
+        prop_assert_eq!(cy_y.to_bits(), (amount * ay).to_bits());
+
+        // 3. hyperbolic: dx * dy == amount^2 * (ax / r) * (ay / r).
+        let [hy_x, hy_y] = v::hyperbolic([ax, ay], amount);
+        let expected_prod = amount * amount * (ax * ay) / (ax * ax + ay * ay);
+        prop_assert!((hy_x * hy_y - expected_prod).abs() <= 1.0e-7);
+
+        // 4. handkerchief: odd symmetry f(-x, -y) == -f(x, y) AND nontrivial nonzero norm (r * |amount|).
+        let [hk_x, hk_y] = v::handkerchief([ax, ay], amount);
+        let [hk_nx, hk_ny] = v::handkerchief([-ax, -ay], amount);
+        prop_assert!((hk_x + hk_nx).abs() <= 1.0e-9);
+        prop_assert!((hk_y + hk_ny).abs() <= 1.0e-9);
+        prop_assert!(
+            hk_x.hypot(hk_y) > 0.01 * amount.abs() * r,
+            "handkerchief must not vanish identically: ({hk_x}, {hk_y})"
+        );
+
+        // 5. circlize2: radial norm equals |amount * (max(|ax|, |ay|) + hole)|.
+        let [c2_x, c2_y] = v::circlize2([ax, ay], hole, amount);
+        let expected_c2_r = (amount * (ax.abs().max(ay.abs()) + hole)).abs();
+        prop_assert!((c2_x.hypot(c2_y) - expected_c2_r).abs() <= 1.0e-7);
+
+        // 6. tanh_var: nonsingular inputs (|ax| >= 0.25) MUST return Some, satisfy complex parity,
+        //    and match nonzero tanh(ax) on the real axis; pole (0, pi/2) returns None.
+        let [tx, ty] = v::tanh_var([ax, ay], amount).expect("nonsingular tanh_var must return Some");
+        let [nx, ny] = v::tanh_var([-ax, ay], amount).expect("symmetric denom");
+        let [mx, my] = v::tanh_var([ax, -ay], amount).expect("conjugate denom");
+        prop_assert!((tx + nx).abs() <= 1.0e-9);
+        prop_assert!((ty - ny).abs() <= 1.0e-9);
+        prop_assert!((tx - mx).abs() <= 1.0e-9);
+        prop_assert!((ty + my).abs() <= 1.0e-9);
+        let [tr_x, tr_y] = v::tanh_var([ax, 0.0], amount).expect("real-axis tanh_var");
+        prop_assert!((tr_x - amount * ax.tanh()).abs() <= 1.0e-7);
+        prop_assert!(tr_y.abs() <= 1.0e-12);
+        prop_assert!(v::tanh_var([0.0, std::f64::consts::FRAC_PI_2], amount).is_none());
+
+        // 7. butterfly_3d: horizontal mirror f(-x, y) == (-dx, dy, dz), dz sign matches amount,
+        //    and nontrivial nonzero output away from origin.
+        let [bf_x, bf_y, bf_z] = v::butterfly_3d([ax, ay], amount);
+        let [bf_nx, bf_ny, bf_nz] = v::butterfly_3d([-ax, ay], amount);
+        prop_assert!((bf_x + bf_nx).abs() <= 1.0e-12);
+        prop_assert!((bf_y - bf_ny).abs() <= 1.0e-12);
+        prop_assert!((bf_z - bf_nz).abs() <= 1.0e-12);
+        prop_assert!(bf_x.abs() > 1.0e-6 && bf_z.abs() > 1.0e-6);
+        if amount > 0.0 {
+            prop_assert!(bf_z > 0.0);
+        } else {
+            prop_assert!(bf_z < 0.0);
+        }
+
+        // 8. target: preserves input radius regardless of even/odd/size AND rotates point when nonzero twist.
+        let [tg_x, tg_y] = v::target([ax, ay], even, odd, size);
+        prop_assert!((tg_x.hypot(tg_y) - r).abs() <= 1.0e-7);
+        let [tg0_x, tg0_y] = v::target([ax, ay], 0.0, 0.0, size);
+        prop_assert!((tg0_x - ax).abs() <= 1.0e-7 && (tg0_y - ay).abs() <= 1.0e-7);
+        prop_assert!(
+            (tg_x - ax).hypot(tg_y - ay) > 1.0e-4,
+            "nonzero even/odd target must rotate away from identity"
+        );
+
+        // 9. post_heat with r_amp == 0 preserves 3D spherical norm ||v|| AND moves away from identity.
+        let heat = PostHeat {
+            theta_period: 1.3,
+            theta_phase: 0.25,
+            theta_amp: 0.6,
+            phi_period: 0.9,
+            phi_phase: -0.4,
+            phi_amp: 0.5,
+            r_period: 1.5,
+            r_phase: 0.1,
+            r_amp: 0.0,
+        };
+        let [hx, hy, hz] = v::post_heat([ax, ay, az], heat, amount);
+        let r3 = (ax * ax + ay * ay + az * az).sqrt();
+        let hr3 = (hx * hx + hy * hy + hz * hz).sqrt();
+        prop_assert!((hr3 - r3).abs() <= 1.0e-7);
+        prop_assert!(
+            ((hx - ax).powi(2) + (hy - ay).powi(2) + (hz - az).powi(2)).sqrt() > 1.0e-4,
+            "active post_heat must displace point on the sphere"
+        );
+
+        // 10. Identity limits: escher(beta=0), murl(c=0), ortho(in=0, out=0), linear_t3d(pow=1).
+        let [es_x, es_y] = v::escher([ax, ay], 0.0, amount);
+        prop_assert!((es_x - amount * ax).abs() <= 1.0e-7);
+        prop_assert!((es_y - amount * ay).abs() <= 1.0e-7);
+
+        let [mu_x, mu_y] = v::murl([ax, ay], 0.0, 3, amount);
+        prop_assert!((mu_x - amount * ax).abs() <= 1.0e-12);
+        prop_assert!((mu_y - amount * ay).abs() <= 1.0e-12);
+
+        let [or_x, or_y] = v::ortho([ax, ay], 0.0, 0.0, amount);
+        prop_assert!((or_x - amount * ax).abs() <= 1.0e-6);
+        prop_assert!((or_y - amount * ay).abs() <= 1.0e-6);
+
+        let [lt_x, lt_y, lt_z] = v::linear_t3d([ax, ay, az], [1.0, 1.0, 1.0], amount);
+        prop_assert!((lt_x - amount * ax).abs() <= 1.0e-12);
+        prop_assert!((lt_y - amount * ay).abs() <= 1.0e-12);
+        prop_assert!((lt_z - amount * az).abs() <= 1.0e-12);
+        // Zero-input sgn(0.0) == -1.0 law.
+        let [lt0_x, _, _] = v::linear_t3d([0.0, 1.0, 1.0], [0.0, 1.0, 1.0], amount);
+        prop_assert_eq!(lt0_x.to_bits(), (-amount).to_bits());
+
+        // 11. jac_cn(ax, 0, k=0) reduces to [amount / cosh(ax), 0].
+        let [jc_x, jc_y] = v::jac_cn([ax, 0.0], 0.0, amount);
+        prop_assert!((jc_x - amount / ax.cosh()).abs() <= 1.0e-7);
+        prop_assert!(jc_y.abs() <= 1.0e-12);
+
+        // 12. sphere_nja(shift=0, z=0) maps onto sphere of radius |amount|.
+        let mut sn = [0.0; 3];
+        v::sphere_nja([ax, ay, 0.0], [0.0; 3], stretch, amount, &mut sn);
+        let sn_r = (sn[0] * sn[0] + sn[1] * sn[1] + sn[2] * sn[2]).sqrt();
+        prop_assert!((sn_r - amount.abs()).abs() <= 1.0e-7);
+
+        // 13. asteria outside both unit circles reduces to identity [amount * ax, amount * ay].
+        let mut rng = crate::marsaglia::Marsaglia::seeded(42);
+        let big_x = 3.0 * ax.signum();
+        let big_y = 3.0 * ay.signum();
+        let [as_x, as_y] = v::asteria([big_x, big_y], 0.4, 1.0, &mut rng);
+        prop_assert_eq!(as_x.to_bits(), big_x.to_bits());
+        prop_assert_eq!(as_y.to_bits(), big_y.to_bits());
+
+        // 14. eSwirl stays finite for non-degenerate points and uses exact xmax^2 (no NaN near xmax=1).
+        let [ew_x, ew_y] = v::e_swirl([ax, ay], e_in, e_out, amount);
+        prop_assert!(ew_x.is_finite() && ew_y.is_finite());
+
+        // 15. Engine modes & parser/boundary invariants.
+        let base = include_str!("../../../fixtures/translation-only.flame");
+        let render_tiny = |xml: &str| -> Vec<u8> {
+            let sc = crate::scene::parse(xml).expect("parse tiny flame");
+            crate::RenderRequest::from_scene(&sc, 16, 12, 2, crate::PREVIEW_SEED)
+                .resolve(&sc)
+                .expect("resolve tiny flame")
+                .render()
+                .expect("render tiny flame")
+        };
+
+        // 15a. Valid color_type="DISTANCE" (including modulo-256 wrap when color + dist*(sym+1) >= 1)
+        //      renders cleanly and alters output vs DIFFUSION and across distinct distance multipliers.
+        let dist_xml_a = base.replace(
+            r#"linear3D="0.75""#,
+            r#"color_type="DISTANCE" symmetry="-0.5" linear3D="0.75""#,
+        );
+        let dist_xml_wrap = base
+            .replace(r#"color="0.1""#, r#"color="0.9""#)
+            .replace(
+                r#"linear3D="0.75""#,
+                r#"color_type="DISTANCE" symmetry="0.95" linear3D="0.75""#,
+            );
+        prop_assert_ne!(&dist_xml_a, base);
+        let rgb_diff = render_tiny(base);
+        let rgb_dist_a = render_tiny(&dist_xml_a);
+        let rgb_dist_wrap = render_tiny(&dist_xml_wrap);
+        prop_assert_ne!(&rgb_dist_a, &rgb_diff, "DISTANCE coloring must differ from DIFFUSION");
+        prop_assert_ne!(&rgb_dist_wrap, &rgb_dist_a, "DISTANCE symmetry wrap must alter palette mapping");
+
+        // 15b. Generalized prepost_circlize with a non-commuting peer: reverse=0 vs reverse=1 alters
+        //      stage ordering, finalxform-only circlize renders, and duplicate circlize is rejected.
+        let circ_fwd = base.replace(
+            r#"linear3D="0.75""#,
+            r#"prepost_circlize="0.6" prepost_circlize_reverse="0" waves2="0.4" waves2_scalex="0.5" waves2_freqx="2.0""#,
+        );
+        let circ_rev = base.replace(
+            r#"linear3D="0.75""#,
+            r#"prepost_circlize="0.6" prepost_circlize_reverse="1" waves2="0.4" waves2_scalex="0.5" waves2_freqx="2.0""#,
+        );
+        let circ_peer_only = base.replace(
+            r#"linear3D="0.75""#,
+            r#"waves2="0.4" waves2_scalex="0.5" waves2_freqx="2.0""#,
+        );
+        let rgb_cfwd = render_tiny(&circ_fwd);
+        let rgb_crev = render_tiny(&circ_rev);
+        let rgb_cpeer = render_tiny(&circ_peer_only);
+        prop_assert_ne!(&rgb_cfwd, &rgb_cpeer, "prepost_circlize must alter non-commuting peer output");
+        prop_assert_ne!(&rgb_cfwd, &rgb_crev, "prepost_circlize reverse=0 vs reverse=1 must differ");
+        let circ_fx = base.replace(
+            "  <palette",
+            "  <finalxform color=\"0\" coefs=\"1 0 0 1 0 0\" prepost_circlize=\"0.6\" />\n  <palette",
+        );
+        prop_assert_ne!(&circ_fx, base);
+        prop_assert_ne!(render_tiny(&circ_fx), rgb_diff, "finalxform-only prepost_circlize must render and alter output");
+        let circ_dup = base.replace(
+            r#"linear3D="0.75""#,
+            r#"prepost_circlize="0.6" prepost_circlize#1#="0.3""#,
+        );
+        prop_assert!(crate::scene::parse(&circ_dup).is_err(), "duplicate prepost_circlize must fail closed");
+
+        // 15c. PreMirror (`post_mirror_wf` with `fx_priority="-1"`) axis rounding (`ftoi`) and active flip.
+        let pm_on = base.replace(
+            r#"linear3D="0.75""#,
+            r#"linear3D="0.75" post_mirror_wf="1" post_mirror_wf_fx_priority="-1" post_mirror_wf_xaxis="0.6" post_mirror_wf_yaxis="0" post_mirror_wf_zaxis="0""#,
+        );
+        let pm_off = base.replace(
+            r#"linear3D="0.75""#,
+            r#"linear3D="0.75" post_mirror_wf="1" post_mirror_wf_fx_priority="-1" post_mirror_wf_xaxis="0.4" post_mirror_wf_yaxis="0" post_mirror_wf_zaxis="0""#,
+        );
+        let sc_pm_on = crate::scene::parse(&pm_on).expect("PreMirror xaxis=0.6");
+        let sc_pm_off = crate::scene::parse(&pm_off).expect("PreMirror xaxis=0.4");
+        let active_axis = sc_pm_on.layers[0].transforms[0]
+            .variations
+            .iter()
+            .find_map(|var| match var.kind {
+                VariationKind::PreMirror { axis, .. } => Some(axis),
+                _ => None,
+            });
+        let inactive_axis = sc_pm_off.layers[0].transforms[0]
+            .variations
+            .iter()
+            .find_map(|var| match var.kind {
+                VariationKind::PreMirror { axis, .. } => Some(axis),
+                _ => None,
+            });
+        prop_assert_eq!(active_axis, Some([true, false, false]));
+        prop_assert_eq!(inactive_axis, Some([false, false, false]));
+        prop_assert_ne!(render_tiny(&pm_on), render_tiny(&pm_off), "active PreMirror axis must change render");
+
+        // 15d. Inert `is_looped`, raised XML `size`, `brightness`, `low_density_brightness`,
+        //      and single-thread solid peak memory budget boundaries.
+        let looped_0 = base.replace("<flame ", "<flame is_looped=\"0\" ");
+        let looped_1 = base.replace("<flame ", "<flame is_looped=\"1\" ");
+        prop_assert_eq!(render_tiny(&looped_0), render_tiny(&looped_1));
+        prop_assert!(crate::scene::parse(&base.replace("<flame ", "<flame is_looped=\"2\" ")).is_err());
+        let size_ok = base.replace(r#"size="160 120""#, r#"size="16384 16384""#);
+        let size_bad = base.replace(r#"size="160 120""#, r#"size="16385 16""#);
+        prop_assert_ne!(&size_ok, base);
+        prop_assert!(crate::scene::parse(&size_ok).is_ok());
+        prop_assert!(crate::scene::parse(&size_bad).is_err());
+        let br_ok = base.replace(r#"brightness="4.0""#, r#"brightness="0""#);
+        let br_bad = base.replace(r#"brightness="4.0""#, r#"brightness="-0.1""#);
+        prop_assert_ne!(&br_ok, base);
+        prop_assert!(crate::scene::parse(&br_ok).is_ok());
+        prop_assert!(crate::scene::parse(&br_bad).is_err());
+        prop_assert!(crate::scene::parse(&base.replace("<flame ", "<flame low_density_brightness=\"NaN\" ")).is_err());
+        let solid_base = include_str!("../../../fixtures/solid-waves22.flame");
+        let huge_solid = solid_base.replace(r#"size="160 120""#, r#"size="4096 4096""#);
+        prop_assert_ne!(&huge_solid, solid_base);
+        let solid_err = crate::validate_solid_still(
+            &huge_solid,
+            4096,
+            4096,
+            1,
+            crate::PREVIEW_SEED,
+            1,
+            false,
+            true,
+        )
+        .err()
+        .unwrap_or_default();
+        prop_assert!(
+            solid_err.contains("memory budget") || solid_err.contains("MiB"),
+            "4096x4096 solid must fail closed on 1T memory budget, got: {solid_err}"
+        );
+
+        // 15e. dc_dmodulus omitted angle equals explicit 45 degrees.
+        let sc_omit = crate::scene::parse(&base.replace(r#"linear3D="0.75""#, r#"dc_dmodulus="0.5""#))
+            .expect("omitted dc_dmodulus");
+        let sc_45 = crate::scene::parse(
+            &base.replace(r#"linear3D="0.75""#, r#"dc_dmodulus="0.5" dc_dmodulus_angle="45""#),
+        )
+        .expect("explicit dc_dmodulus=45");
+        let (VariationKind::DcDModulus(da), VariationKind::DcDModulus(db)) = (
+            sc_omit.layers[0].transforms[0].variations[0].kind,
+            sc_45.layers[0].transforms[0].variations[0].kind,
+        ) else {
+            prop_assert!(false, "expected DcDModulus");
+            unreachable!();
+        };
+        prop_assert_eq!(da.coscos.to_bits(), db.coscos.to_bits());
+        prop_assert_eq!(da.sinsin.to_bits(), db.sinsin.to_bits());
+        prop_assert!(da.coscos > 0.4);
+
+        // 15f. Mutated public Transform with negative DISTANCE color index must fail closed (never panic).
+        let mut sc_dist = crate::scene::parse(&base.replace(
+            r#"linear3D="0.75""#,
+            r#"color_type="DISTANCE" linear3D="0.75""#,
+        ))
+        .expect("valid DISTANCE scene");
+        sc_dist.layers[0].transforms[0].color = bad_color;
+        sc_dist.layers[0].transforms[0].symmetry = -1.0;
+        let still = crate::RenderRequest::from_scene(&sc_dist, 16, 12, 1, crate::PREVIEW_SEED)
+            .resolve(&sc_dist)
+            .expect("resolve mutated DISTANCE");
+        let err = still.render().unwrap_err();
+        prop_assert!(err.contains("distance color index out of range"), "{err}");
+
+        // 15g. Zero-denominator variation params and non-canonical PreMirror must fail closed.
+        for (xml, expected) in [
+            (
+                base.replace(r#"linear3D="0.75""#, r#"starblur="0.5" starblur_power="0.2""#),
+                "starblur_power must round to a nonzero integer",
+            ),
+            (
+                base.replace(r#"linear3D="0.75""#, r#"juliaq="0.5" juliaq_power="-0.2""#),
+                "juliaq_power must round to a nonzero integer",
+            ),
+            (
+                base.replace(r#"linear3D="0.75""#, r#"xtrb="0.5" xtrb_radius="0""#),
+                "xtrb_radius must be nonzero",
+            ),
+            (
+                base.replace(r#"linear3D="0.75""#, r#"sphere_nja="0.5" sphere_nja_stretch="0""#),
+                "sphere_nja_stretch must be nonzero",
+            ),
+            (
+                base.replace(
+                    r#"linear3D="0.75""#,
+                    r#"linear3D="0.75" post_mirror_wf="1" post_mirror_wf_fx_priority='-1'"#,
+                ),
+                "pre post_mirror_wf requires canonical double-quoted attributes",
+            ),
+        ] {
+            let err = crate::scene::parse(&xml).err().unwrap_or_default();
+            prop_assert!(
+                err.contains(expected),
+                "expected `{}`, got `{}`",
+                expected,
+                err
+            );
+        }
+    }
+}
