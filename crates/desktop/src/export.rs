@@ -6,9 +6,12 @@
 //! full-production image. A staged temporary file plus a no-clobber persist
 //! keeps a failed or repeated export from touching an existing path.
 
-use crate::preview::Frame;
+use crate::preview::{self, Frame, Snapshot};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
 
 /// Preview-scale bound. Ordinary frames are at most 320 px on their longest
 /// edge and the solid slice is 160 x 120, so these limits reject malformed or
@@ -18,6 +21,11 @@ pub(crate) const MAX_EXPORT_PIXELS: usize = MAX_EXPORT_EDGE * MAX_EXPORT_EDGE;
 /// Encoded PNGs for a bounded RGB preview are far smaller than this; the cap
 /// keeps a pathological encoder input from producing an unbounded write.
 pub(crate) const MAX_EXPORT_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Bounded hi-res still export limits (matches `rwildfire_cpu::RenderRequest` 4096 px max edge).
+pub(crate) const MAX_HIRES_EDGE: usize = 4096;
+pub(crate) const MAX_HIRES_PIXELS: usize = MAX_HIRES_EDGE * MAX_HIRES_EDGE;
+pub(crate) const MAX_HIRES_BYTES: u64 = 64 * 1024 * 1024;
 
 /// A preview frame accepted for one editor revision. The editor invalidates
 /// the revision whenever the document, drag, request, or cancellation changes,
@@ -45,7 +53,236 @@ impl ReadyPreview {
 /// document or a symlink. The image is written to a temporary file in the
 /// destination directory and persisted only after it is complete and synced.
 pub(crate) fn write_preview_png(destination: &Path, frame: &Frame) -> io::Result<()> {
-    validate(frame)?;
+    let staged = stage_bounded_png(
+        destination,
+        frame,
+        MAX_EXPORT_EDGE,
+        MAX_EXPORT_PIXELS,
+        MAX_EXPORT_BYTES,
+    )?;
+    staged
+        .persist_noclobber(destination)
+        .map_err(|error| error.error)?;
+    Ok(())
+}
+
+pub(crate) struct HiresRequest {
+    pub(crate) destination: PathBuf,
+    pub(crate) snapshot: Snapshot,
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    pub(crate) quality: usize,
+}
+
+pub(crate) struct HiresOutcome {
+    pub(crate) destination: PathBuf,
+    pub(crate) size: [usize; 2],
+    pub(crate) quality: usize,
+    pub(crate) threads: usize,
+}
+
+fn render_and_stage_hires_png(
+    request: &HiresRequest,
+    cancelled: &AtomicBool,
+) -> Result<(tempfile::NamedTempFile, [usize; 2]), String> {
+    if cancelled.load(Relaxed) {
+        return Err("render cancelled".into());
+    }
+    if request.width == 0
+        || request.height == 0
+        || request.width > MAX_HIRES_EDGE
+        || request.height > MAX_HIRES_EDGE
+    {
+        return Err(format!(
+            "hi-res export dimensions {} x {} must be within 1..={MAX_HIRES_EDGE}",
+            request.width, request.height
+        ));
+    }
+    if request.quality == 0 {
+        return Err("hi-res export quality must be positive".into());
+    }
+    // Fail fast before spending CPU time if the destination or symlink already exists;
+    // `persist_noclobber` still enforces atomicity at write time.
+    match std::fs::symlink_metadata(&request.destination) {
+        Ok(_) => {
+            return Err(format!(
+                "Not overwritten: {} already exists",
+                request.destination.display()
+            ));
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(format!(
+                "Could not inspect {}: {err}",
+                request.destination.display()
+            ));
+        }
+    }
+    let frame = preview::render_hires(
+        &request.snapshot,
+        request.width,
+        request.height,
+        request.quality,
+        cancelled,
+    )?;
+    if cancelled.load(Relaxed) {
+        return Err("render cancelled".into());
+    }
+    let size = frame.size;
+    let staged = stage_bounded_png(
+        &request.destination,
+        &frame,
+        MAX_HIRES_EDGE,
+        MAX_HIRES_PIXELS,
+        MAX_HIRES_BYTES,
+    )
+    .map_err(|err| format!("Could not export {}: {err}", request.destination.display()))?;
+    Ok((staged, size))
+}
+
+fn commit_staged_hires_png(
+    (staged, size): (tempfile::NamedTempFile, [usize; 2]),
+    request: &HiresRequest,
+) -> Result<HiresOutcome, String> {
+    match staged.persist_noclobber(&request.destination) {
+        Ok(_) => Ok(HiresOutcome {
+            destination: request.destination.clone(),
+            size,
+            quality: request.quality,
+            threads: request.snapshot.threads(),
+        }),
+        Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => Err(format!(
+            "Not overwritten: {} already exists",
+            request.destination.display()
+        )),
+        Err(err) => Err(format!(
+            "Could not export {}: {}",
+            request.destination.display(),
+            err.error
+        )),
+    }
+}
+
+struct ExportJob {
+    request: HiresRequest,
+    cancelled: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct ExportMailbox {
+    pending: Option<ExportJob>,
+    ready: Option<Result<HiresOutcome, String>>,
+    active: Option<Arc<AtomicBool>>,
+    closed: bool,
+}
+
+impl ExportMailbox {
+    fn cancel(&mut self) -> Option<Result<HiresOutcome, String>> {
+        if let Some(flag) = self.active.take() {
+            flag.store(true, Relaxed);
+        }
+        self.pending = None;
+        self.ready.take()
+    }
+}
+
+/// Single-slot background worker for cancellable multi-threaded hi-res PNG exports.
+///
+/// The final `persist_noclobber` runs under the same mailbox lock as `cancel()`,
+/// so a cancelled job can never commit a file to disk, and a job that already
+/// committed before `cancel()` is returned to the caller instead of discarded.
+pub(crate) struct ExportWorker {
+    shared: Arc<(Mutex<ExportMailbox>, Condvar)>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl ExportWorker {
+    pub(crate) fn spawn(wake: impl Fn() + Send + 'static) -> io::Result<Self> {
+        let shared = Arc::new((Mutex::new(ExportMailbox::default()), Condvar::new()));
+        let worker = Arc::clone(&shared);
+        let thread = thread::Builder::new()
+            .name("flame-hires-export".into())
+            .spawn(move || {
+                let (lock, available) = &*worker;
+                loop {
+                    let job = {
+                        let state = lock.lock().unwrap();
+                        let mut state = available
+                            .wait_while(state, |state| !state.closed && state.pending.is_none())
+                            .unwrap();
+                        if state.closed {
+                            break;
+                        }
+                        state.pending.take().unwrap()
+                    };
+                    let staged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        render_and_stage_hires_png(&job.request, &job.cancelled)
+                    }))
+                    .unwrap_or_else(|_| Err("hi-res export panicked".into()));
+                    let mut state = lock.lock().unwrap();
+                    if job.cancelled.load(Relaxed) {
+                        drop(staged);
+                        continue;
+                    }
+                    let outcome = match staged {
+                        Ok(pair) => commit_staged_hires_png(pair, &job.request),
+                        Err(err) => Err(err),
+                    };
+                    state.ready = Some(outcome);
+                    state.active = None;
+                    drop(state);
+                    wake();
+                }
+            })?;
+        Ok(Self {
+            shared,
+            thread: Some(thread),
+        })
+    }
+
+    pub(crate) fn submit(&self, request: HiresRequest) {
+        let (lock, available) = &*self.shared;
+        let mut state = lock.lock().unwrap();
+        let _ = state.cancel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        state.active = Some(Arc::clone(&cancelled));
+        state.pending = Some(ExportJob { request, cancelled });
+        available.notify_one();
+    }
+
+    /// Cancels any pending/in-flight export. Returns `Some(outcome)` if the
+    /// export had already committed to disk before cancellation took effect.
+    pub(crate) fn cancel(&self) -> Option<Result<HiresOutcome, String>> {
+        self.shared.0.lock().unwrap().cancel()
+    }
+
+    pub(crate) fn take(&self) -> Option<Result<HiresOutcome, String>> {
+        self.shared.0.lock().unwrap().ready.take()
+    }
+}
+
+impl Drop for ExportWorker {
+    fn drop(&mut self) {
+        let (lock, available) = &*self.shared;
+        let mut state = lock.lock().unwrap();
+        let _ = state.cancel();
+        state.closed = true;
+        available.notify_one();
+        drop(state);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn stage_bounded_png(
+    destination: &Path,
+    frame: &Frame,
+    max_edge: usize,
+    max_pixels: usize,
+    max_bytes: u64,
+) -> io::Result<tempfile::NamedTempFile> {
+    validate(frame, max_edge, max_pixels)?;
 
     let parent = destination
         .parent()
@@ -53,7 +290,7 @@ pub(crate) fn write_preview_png(destination: &Path, frame: &Frame) -> io::Result
         .unwrap_or_else(|| Path::new("."));
     let mut staged = tempfile::NamedTempFile::new_in(parent)?;
     {
-        let mut limited = LimitedWriter::new(staged.as_file_mut(), MAX_EXPORT_BYTES);
+        let mut limited = LimitedWriter::new(staged.as_file_mut(), max_bytes);
         let width = u32::try_from(frame.size[0]).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "preview width is too large")
         })?;
@@ -68,13 +305,10 @@ pub(crate) fn write_preview_png(destination: &Path, frame: &Frame) -> io::Result
         writer.finish().map_err(encode_error)?;
     }
     staged.as_file().sync_all()?;
-    staged
-        .persist_noclobber(destination)
-        .map_err(|error| error.error)?;
-    Ok(())
+    Ok(staged)
 }
 
-fn validate(frame: &Frame) -> io::Result<()> {
+fn validate(frame: &Frame, max_edge: usize, max_pixels: usize) -> io::Result<()> {
     let [width, height] = frame.size;
     if width == 0 || height == 0 {
         return Err(io::Error::new(
@@ -82,18 +316,16 @@ fn validate(frame: &Frame) -> io::Result<()> {
             "preview frame has a zero dimension",
         ));
     }
-    if width > MAX_EXPORT_EDGE || height > MAX_EXPORT_EDGE {
+    if width > max_edge || height > max_edge {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!(
-                "preview frame {width} x {height} exceeds the {MAX_EXPORT_EDGE} px export bound"
-            ),
+            format!("preview frame {width} x {height} exceeds the {max_edge} px export bound"),
         ));
     }
     let pixels = width.checked_mul(height).ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "preview dimensions overflow")
     })?;
-    if pixels > MAX_EXPORT_PIXELS {
+    if pixels > max_pixels {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "preview frame exceeds the export pixel bound",
@@ -270,6 +502,103 @@ mod tests {
         let (width, height, pixels) = decode(&destination);
         assert_eq!((width, height), (320, 240));
         assert_eq!(pixels, frame.rgb);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn hires_export_renders_multithreaded_no_clobber_and_cancels_cleanly() {
+        let xml = include_str!("../../../fixtures/translation-only.flame");
+        let document = rwildfire_flame_document::FlameDocument::open(xml).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("hires.png");
+        let req = HiresRequest {
+            destination: dest.clone(),
+            snapshot: Snapshot::new(&document, Path::new("demo.flame")).with_threads(4),
+            width: 240,
+            height: 180,
+            quality: 20,
+        };
+        let export_sync = |request: &HiresRequest, cancelled: &AtomicBool| {
+            let staged = render_and_stage_hires_png(request, cancelled)?;
+            if cancelled.load(Relaxed) {
+                return Err("render cancelled".into());
+            }
+            commit_staged_hires_png(staged, request)
+        };
+        let out = export_sync(&req, &AtomicBool::new(false)).unwrap();
+        assert_eq!(out.size, [240, 180]);
+        assert_eq!(out.threads, 4);
+        let (w, h, pixels) = decode(&dest);
+        assert_eq!((w, h), (240, 180));
+        assert!(pixels.iter().any(|&v| v > 24));
+
+        // Second export to same path must refuse to clobber and leave original bytes intact.
+        let first_bytes = fs::read(&dest).unwrap();
+        let err = export_sync(&req, &AtomicBool::new(false)).err().unwrap();
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!(fs::read(&dest).unwrap(), first_bytes);
+
+        // Pre-cancelled export creates no output file.
+        let cancelled_dest = dir.path().join("cancelled.png");
+        let cancelled_req = HiresRequest {
+            destination: cancelled_dest.clone(),
+            snapshot: Snapshot::new(&document, Path::new("demo.flame")).with_threads(4),
+            width: 240,
+            height: 180,
+            quality: 20,
+        };
+        assert_eq!(
+            export_sync(&cancelled_req, &AtomicBool::new(true))
+                .err()
+                .as_deref(),
+            Some("render cancelled")
+        );
+        assert!(!cancelled_dest.exists());
+
+        // Background ExportWorker completes off-thread and notifies caller.
+        let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+        let worker = ExportWorker::spawn(move || {
+            let _ = wake_tx.send(());
+        })
+        .unwrap();
+        let async_dest = dir.path().join("async-hires.png");
+        worker.submit(HiresRequest {
+            destination: async_dest.clone(),
+            snapshot: Snapshot::new(&document, Path::new("demo.flame")).with_threads(4),
+            width: 160,
+            height: 120,
+            quality: 15,
+        });
+        wake_rx
+            .recv_timeout(std::time::Duration::from_secs(15))
+            .unwrap();
+        let async_out = worker.take().unwrap().unwrap();
+        assert_eq!(async_out.size, [160, 120]);
+        assert!(async_dest.is_file());
+
+        // Atomic cancel-vs-commit guarantee: cancelling an in-flight heavy job either
+        // prevents any file from being committed (None) or returns the already-committed outcome (Some(Ok)).
+        let inflight_dest = dir.path().join("inflight-cancel.png");
+        worker.submit(HiresRequest {
+            destination: inflight_dest.clone(),
+            snapshot: Snapshot::new(&document, Path::new("demo.flame")).with_threads(4),
+            width: 800,
+            height: 600,
+            quality: 40,
+        });
+        let early_outcome = worker.cancel();
+        drop(worker);
+        match early_outcome {
+            None => assert!(
+                !inflight_dest.exists(),
+                "cancelled hi-res export must not leave a committed file"
+            ),
+            Some(Ok(out)) => assert!(
+                out.destination.is_file(),
+                "committed outcome must exist on disk"
+            ),
+            Some(Err(_)) => assert!(!inflight_dest.exists()),
+        }
     }
 
     #[test]

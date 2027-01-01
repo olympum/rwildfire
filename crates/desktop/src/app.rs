@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::document::{Drag, OpenDocument};
-use crate::export::{self, ReadyPreview};
+use crate::export::{self, ExportWorker, HiresRequest, ReadyPreview};
 use crate::preview::{self, Mode, Snapshot, Worker};
 use eframe::egui::{self, pos2, vec2, Color32, Context, Key, Modifiers, Rect, Stroke, Ui};
+use rwildfire_cpu::default_render_threads;
 use rwildfire_flame_document::{Diagnostic, Layout, TransformId};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -65,6 +66,12 @@ enum Dialog {
     Open(String),
     SaveCopy(String),
     ExportPreview(String),
+    ExportHires {
+        path: String,
+        width: String,
+        height: String,
+        quality: String,
+    },
     DropOpen(PathBuf),
     Close,
 }
@@ -72,6 +79,8 @@ enum Dialog {
 struct Editor {
     file: Option<OpenDocument>,
     worker: Worker,
+    export_worker: ExportWorker,
+    exporting_hires: bool,
     texture: Option<egui::TextureHandle>,
     ready: Option<ReadyPreview>,
     revision: u64,
@@ -85,15 +94,20 @@ struct Editor {
     dialog_focus: bool,
     close_allowed: bool,
     cpu_no_denoising: bool,
+    single_thread_parity: bool,
     notice: Option<(String, bool)>,
 }
 
 impl Editor {
     fn new(ctx: Context, file: Option<OpenDocument>) -> std::io::Result<Self> {
-        let worker = Worker::spawn(preview::render, move || ctx.request_repaint())?;
+        let preview_ctx = ctx.clone();
+        let worker = Worker::spawn(preview::render, move || preview_ctx.request_repaint())?;
+        let export_worker = ExportWorker::spawn(move || ctx.request_repaint())?;
         let mut editor = Self {
             file: None,
             worker,
+            export_worker,
+            exporting_hires: false,
             texture: None,
             ready: None,
             revision: 0,
@@ -107,12 +121,21 @@ impl Editor {
             dialog_focus: false,
             close_allowed: false,
             cpu_no_denoising: false,
+            single_thread_parity: false,
             notice: None,
         };
         if let Some(file) = file {
             editor.install(file);
         }
         Ok(editor)
+    }
+
+    fn render_threads(&self) -> usize {
+        if self.single_thread_parity {
+            1
+        } else {
+            default_render_threads()
+        }
     }
 
     fn install(&mut self, file: OpenDocument) {
@@ -170,13 +193,15 @@ impl Editor {
             self.status = PreviewStatus::Unsupported(mode.unavailable_reason());
             return;
         }
+        let threads = self.render_threads();
         let snapshot = match &self.drag {
             None => Snapshot::new(&file.document, &file.path)
-                .with_cpu_no_denoising(self.cpu_no_denoising),
+                .with_cpu_no_denoising(self.cpu_no_denoising)
+                .with_threads(threads),
             Some(drag) => match drag.preview(&file.document) {
-                Ok(draft) => {
-                    Snapshot::new(&draft, &file.path).with_cpu_no_denoising(self.cpu_no_denoising)
-                }
+                Ok(draft) => Snapshot::new(&draft, &file.path)
+                    .with_cpu_no_denoising(self.cpu_no_denoising)
+                    .with_threads(threads),
                 Err(error) => {
                     self.status = PreviewStatus::Failed(error.to_string());
                     return;
@@ -275,6 +300,120 @@ impl Editor {
             self.notice = None;
             self.dialog = Some(Dialog::ExportPreview(path.to_string_lossy().into_owned()));
             self.dialog_focus = true;
+        }
+    }
+
+    fn export_hires_dialog(&mut self) {
+        self.abort_drag();
+        let Some(file) = &self.file else {
+            return;
+        };
+        let mode = Mode::for_document(&file.document);
+        if !mode.supported() {
+            self.notice = Some((mode.unavailable_reason().into(), true));
+            return;
+        }
+        let stem = file.path.file_stem().unwrap_or_default().to_string_lossy();
+        let path = file.path.with_file_name(format!("{stem}-render.png"));
+        self.notice = None;
+        self.dialog = Some(Dialog::ExportHires {
+            path: path.to_string_lossy().into_owned(),
+            width: "800".into(),
+            height: "600".into(),
+            quality: "40".into(),
+        });
+        self.dialog_focus = true;
+    }
+
+    fn start_hires_export(
+        &mut self,
+        path: PathBuf,
+        width_str: &str,
+        height_str: &str,
+        quality_str: &str,
+    ) -> bool {
+        let Some(file) = &self.file else {
+            return false;
+        };
+        let Ok(width) = width_str.trim().parse::<usize>() else {
+            self.notice = Some(("Enter a valid positive integer width.".into(), true));
+            return false;
+        };
+        let Ok(height) = height_str.trim().parse::<usize>() else {
+            self.notice = Some(("Enter a valid positive integer height.".into(), true));
+            return false;
+        };
+        let Ok(quality) = quality_str.trim().parse::<usize>() else {
+            self.notice = Some(("Enter a valid positive integer quality.".into(), true));
+            return false;
+        };
+        if width == 0
+            || height == 0
+            || width > export::MAX_HIRES_EDGE
+            || height > export::MAX_HIRES_EDGE
+            || quality == 0
+        {
+            self.notice = Some((
+                format!(
+                    "Width and height must be 1..={} and quality >= 1.",
+                    export::MAX_HIRES_EDGE
+                ),
+                true,
+            ));
+            return false;
+        }
+        let snapshot = Snapshot::new(&file.document, &file.path)
+            .with_cpu_no_denoising(self.cpu_no_denoising)
+            .with_threads(self.render_threads());
+        self.export_worker.submit(HiresRequest {
+            destination: path.clone(),
+            snapshot,
+            width,
+            height,
+            quality,
+        });
+        self.exporting_hires = true;
+        self.notice = Some((
+            format!(
+                "Exporting {} x {} px (q={quality}, {} threads) to {}…",
+                width,
+                height,
+                self.render_threads(),
+                path.display()
+            ),
+            false,
+        ));
+        true
+    }
+
+    fn apply_hires_outcome(&mut self, result: Result<export::HiresOutcome, String>) {
+        self.exporting_hires = false;
+        match result {
+            Ok(out) => {
+                self.notice = Some((
+                    format!(
+                        "Exported hi-res PNG: {} ({} x {} px, q={}, {} thread(s))",
+                        out.destination.display(),
+                        out.size[0],
+                        out.size[1],
+                        out.quality,
+                        out.threads
+                    ),
+                    false,
+                ));
+            }
+            Err(error) => {
+                self.notice = Some((error, true));
+            }
+        }
+    }
+
+    fn cancel_hires_export(&mut self) {
+        if let Some(already_done) = self.export_worker.cancel() {
+            self.apply_hires_outcome(already_done);
+        } else {
+            self.exporting_hires = false;
+            self.notice = Some(("Hi-res PNG export cancelled.".into(), false));
         }
     }
 
@@ -393,6 +532,55 @@ This is not a full-resolution production render.",
                             } else {
                                 self.open_path(path)
                             };
+                        }
+                        close |= ui.button("Cancel").clicked();
+                    });
+                }
+                Dialog::ExportHires {
+                    path,
+                    width,
+                    height,
+                    quality,
+                } => {
+                    ui.heading("Export hi-res PNG");
+                    ui.label(format!(
+                        "Renders in the background on {} CPU thread(s) and writes a new PNG without overwriting existing files.",
+                        self.render_threads()
+                    ));
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Width");
+                        ui.add(egui::TextEdit::singleline(width).desired_width(72.0));
+                        ui.label("Height");
+                        ui.add(egui::TextEdit::singleline(height).desired_width(72.0));
+                        ui.label("Quality");
+                        ui.add(egui::TextEdit::singleline(quality).desired_width(72.0));
+                    });
+                    ui.add_space(6.0);
+                    let text = ui.add(
+                        egui::TextEdit::singleline(path)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("path/to/render.png"),
+                    );
+                    if self.dialog_focus {
+                        text.request_focus();
+                        self.dialog_focus = false;
+                    }
+                    let accept = !path.trim().is_empty();
+                    let enter =
+                        text.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(accept, egui::Button::new("Render & export PNG"))
+                            .clicked()
+                            || (accept && enter)
+                        {
+                            close = self.start_hires_export(
+                                PathBuf::from(path.as_str()),
+                                width.as_str(),
+                                height.as_str(),
+                                quality.as_str(),
+                            );
                         }
                         close |= ui.button("Cancel").clicked();
                     });
@@ -543,6 +731,17 @@ This is not a full-resolution production render.",
             if no_denoising.changed() {
                 self.request_preview();
             }
+            let parity_toggle = ui
+                .add_enabled(
+                    self.file.is_some() && self.drag.is_none(),
+                    egui::Checkbox::new(&mut self.single_thread_parity, "1T parity"),
+                )
+                .on_hover_text(
+                    "Pin CPU previews and hi-res exports to 1 thread for exact JWildfire 9.20 single-thread bit parity. Unchecked uses deterministic multi-threading.",
+                );
+            if parity_toggle.changed() {
+                self.request_preview();
+            }
         });
     }
 
@@ -684,6 +883,24 @@ This is not a full-resolution production render.",
                 {
                     self.export_dialog();
                 }
+                let can_hires = self.drag.is_none()
+                    && !self.exporting_hires
+                    && self
+                        .file
+                        .as_ref()
+                        .is_some_and(|file| Mode::for_document(&file.document).supported());
+                if ui
+                    .add_enabled(can_hires, egui::Button::new("Export hi-res PNG…"))
+                    .on_hover_text(
+                        "Renders a custom-size PNG in the background using the CPU renderer",
+                    )
+                    .clicked()
+                {
+                    self.export_hires_dialog();
+                }
+                if self.exporting_hires && ui.button("Cancel export").clicked() {
+                    self.cancel_hires_export();
+                }
             }
         });
         ui.add_space(5.0);
@@ -775,6 +992,10 @@ This is not a full-resolution production render.",
             } else {
                 ui.ctx().request_repaint_after(wait);
             }
+        }
+        if let Some(result) = self.export_worker.take() {
+            self.apply_hires_outcome(result);
+            ui.ctx().request_repaint();
         }
         if let Some(result) = self.worker.take() {
             match result {
