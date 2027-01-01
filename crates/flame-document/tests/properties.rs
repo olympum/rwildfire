@@ -1600,3 +1600,277 @@ fn v2_pr1_mutator_regressions_layered_indexed_floor_casing_and_scale() {
     assert!(!sq.xml().contains(" polar="));
     assert!(!sq.xml().contains(" butterfly="));
 }
+
+#[test]
+fn v2_pr2_finalxform_post_3d_planes_chaos_and_layers_lossless_and_guards() {
+    use rwildfire_flame_document::{AffineVertex, DocumentError, MAX_LAYERS};
+
+    let pal = synthetic_palette_hex(false).replace('\n', "\r\n");
+    let ord_xml = format!(
+        "<!-- header -->\r\n<flame size=\"160 120\" scale=\"50\">\r\n  <xform weight=\"1\" color=\"0.1\" coefs=\"0.5 0 0 0.5 -0.3 0.2\" linear3D=\"1\" />\r\n  <xform weight=\"1\" color=\"0.8\" coefs=\"0.5 0 0 0.5 0.3 -0.2\" spherical=\"1\" chaos=\"1  2.5\" />\r\n  <palette count=\"256\" format=\"RGB\">\r\n{pal}\r\n  </palette>\r\n</flame>\r\n"
+    );
+    let mut doc = FlameDocument::open(&ord_xml).unwrap();
+    assert!(doc.final_transform(None).is_none());
+    assert!(doc.layers().is_empty());
+    // Layer operations fail closed on ordinary flames.
+    assert!(matches!(
+        doc.add_layer(),
+        Err(DocumentError::NotLayeredDocument)
+    ));
+    assert!(matches!(
+        doc.set_layer_weight(0, 0.5),
+        Err(DocumentError::NotLayeredDocument)
+    ));
+    assert!(matches!(
+        doc.delete_layer(0),
+        Err(DocumentError::NotLayeredDocument)
+    ));
+
+    // 1. Add, edit, and remove <finalxform> (with post, yzCoefs, zxCoefs, indexed variation).
+    let fid = doc.add_final_transform(None).unwrap();
+    assert_eq!(fid, TransformId::ordinary_final());
+    assert_eq!(fid.to_string(), "finalxform");
+    assert!(matches!(
+        doc.add_final_transform(None),
+        Err(DocumentError::FinalTransformAlreadyExists)
+    ));
+    // <finalxform> rejects weight, duplicate, delete_transform, and chaos_row.
+    assert!(doc.set_weight(fid, 1.0).is_err());
+    assert!(doc.duplicate_transform(fid).is_err());
+    assert!(doc.delete_transform(fid).is_err());
+    assert!(doc.chaos_row(fid).is_err());
+
+    assert!(doc.translate(fid, 0.25, -0.5).unwrap());
+    assert_eq!(
+        doc.transform(fid).unwrap().translation(),
+        Some([0.25, -0.5])
+    );
+    assert!(doc.set_color(fid, 0.42).unwrap());
+    assert!(doc.set_symmetry(fid, 0.75).unwrap());
+    assert!(doc.set_opacity(fid, 0.9).unwrap());
+    assert!(doc
+        .add_xform_variation(fid, "nBlur#1#", 0.35, &[("nBlur#1#_numEdges", 5.0)])
+        .unwrap());
+    assert!(doc.xml().contains("nBlur#1#=\"0.35\""));
+    assert!(doc.xml().contains("nBlur#1#_numEdges=\"5\""));
+
+    // Post-affine & 3D planes on <finalxform>.
+    assert!(doc.translate_post(fid, 0.1, -0.2).unwrap());
+    assert_eq!(
+        doc.transform(fid).unwrap().post_coefs(),
+        Some([1.0, 0.0, 0.0, 1.0, 0.1, -0.2])
+    );
+    assert!(doc.rotate_post(fid, std::f64::consts::FRAC_PI_2).unwrap());
+    assert!(doc.scale_post(fid, 0.5, 2.0).unwrap());
+    assert!(doc
+        .set_post_vertex(fid, AffineVertex::XAxis, [2.0, 1.0])
+        .unwrap());
+    assert!(doc
+        .set_post_coefs(fid, [f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0])
+        .is_err());
+    assert!(doc.clear_post_coefs(fid).unwrap());
+    assert!(doc.transform(fid).unwrap().post_coefs().is_none());
+    assert!(!doc.clear_post_coefs(fid).unwrap());
+
+    let yz = [0.8, 0.1, -0.1, 0.8, 0.05, -0.05];
+    let zx = [0.9, -0.2, 0.2, 0.9, -0.1, 0.15];
+    assert!(doc.set_yz_coefs(fid, yz).unwrap());
+    assert_eq!(doc.transform(fid).unwrap().yz_coefs(), Some(yz));
+    assert!(doc.set_zx_coefs(fid, zx).unwrap());
+    assert_eq!(doc.transform(fid).unwrap().zx_coefs(), Some(zx));
+    assert!(doc
+        .set_yz_coefs(fid, [f64::INFINITY, 0.0, 0.0, 1.0, 0.0, 0.0])
+        .is_err());
+    assert!(doc.clear_yz_coefs(fid).unwrap());
+    assert!(doc.clear_zx_coefs(fid).unwrap());
+    assert!(doc.transform(fid).unwrap().yz_coefs().is_none());
+    assert!(doc.transform(fid).unwrap().zx_coefs().is_none());
+
+    assert!(doc.remove_final_transform(None).unwrap());
+    assert!(doc.final_transform(None).is_none());
+    assert!(!doc.remove_final_transform(None).unwrap());
+    assert!(doc.xml().contains("<!-- header -->"));
+
+    // 2. Direct chaos matrix cell editing & whitespace preservation.
+    let x0 = TransformId::ordinary(0);
+    let x1 = TransformId::ordinary(1);
+    assert_eq!(doc.chaos_row(x0).unwrap(), vec![1.0, 1.0]);
+    assert_eq!(doc.chaos_row(x1).unwrap(), vec![1.0, 2.5]);
+    // No-op when absent and setting 1.0.
+    assert!(!doc.set_chaos_weight(x0, 0, 1.0).unwrap());
+    // Fail-closed negative, NaN, out-of-range.
+    assert!(doc.set_chaos_weight(x0, 0, -0.1).is_err());
+    assert!(doc.set_chaos_weight(x0, 0, f64::NAN).is_err());
+    assert!(doc.set_chaos_weight(x0, 2, 1.0).is_err());
+    // Insert chaos row on x0.
+    assert!(doc.set_chaos_weight(x0, 1, 0.25).unwrap());
+    assert_eq!(doc.chaos_row(x0).unwrap(), vec![1.0, 0.25]);
+    // Splice single token on x1 preserving double-space separator (`chaos="1  2.5"` -> `chaos="0.5  2.5"`).
+    assert!(doc.set_chaos_weight(x1, 0, 0.5).unwrap());
+    assert!(doc.xml().contains("chaos=\"0.5  2.5\""));
+    assert_eq!(doc.chaos_row(x1).unwrap(), vec![0.5, 2.5]);
+    // Single-undo clear_chaos_row restores default [1.0, 1.0].
+    let rev_before_clear = doc.revision();
+    assert!(doc.clear_chaos_row(x1).unwrap());
+    assert_eq!(doc.revision(), rev_before_clear + 1);
+    assert_eq!(doc.chaos_row(x1).unwrap(), vec![1.0, 1.0]);
+    assert!(doc.undo());
+    assert!(doc.xml().contains("chaos=\"0.5  2.5\""));
+
+    // Undo all the way back restores exact original bytes!
+    while doc.undo() {}
+    assert_eq!(doc.xml(), ord_xml);
+
+    // 3. Layered <jwf-flame> Layer Manager (weight, density, add, duplicate, delete, last-layer & max-layer guards).
+    let pal_lf = synthetic_palette_hex(false);
+    let layered_xml = format!(
+        "<!-- layered -->\n<jwf-flame size=\"120 120\" scale=\"40\">\n  <layer weight=\"0.8\" density=\"0.9\" visible=\"1\">\n    <xform weight=\"1\" color=\"0.2\" coefs=\"0.5 0 0 0.5 0 0\" linear3D=\"1\" />\n    <palette count=\"256\" format=\"RGB\">\n{pal_lf}\n    </palette>\n  </layer>\n</jwf-flame>\n"
+    );
+    let mut ldoc = FlameDocument::open(&layered_xml).unwrap();
+    assert_eq!(ldoc.layers().len(), 1);
+    assert_eq!(ldoc.layers()[0].weight, 0.8);
+    assert_eq!(ldoc.layers()[0].density, 0.9);
+    assert!(matches!(
+        ldoc.delete_layer(0),
+        Err(DocumentError::CannotDeleteLastLayer)
+    ));
+    assert!(ldoc.set_layer_weight(0, 1.5).is_err());
+    assert!(ldoc.set_layer_density(0, -0.1).is_err());
+    assert!(ldoc.set_layer_weight(5, 0.5).is_err());
+
+    assert!(ldoc.set_layer_weight(0, 0.65).unwrap());
+    assert!(ldoc.set_layer_density(0, 0.75).unwrap());
+    assert_eq!(ldoc.layers()[0].weight, 0.65);
+    assert_eq!(ldoc.layers()[0].density, 0.75);
+
+    let l1 = ldoc.add_layer().unwrap();
+    assert_eq!(l1, 1);
+    assert_eq!(ldoc.layer_count(), 2);
+    let l1_fid = ldoc.add_final_transform(Some(1)).unwrap();
+    assert_eq!(l1_fid, TransformId::layered_final(1));
+    assert_eq!(l1_fid.to_string(), "layer[1]/finalxform");
+    assert!(ldoc.layers()[1].has_final_xform);
+
+    let l2 = ldoc.duplicate_layer(1).unwrap();
+    assert_eq!(l2, 2);
+    assert_eq!(ldoc.layer_count(), 3);
+    assert!(ldoc.layers()[2].has_final_xform);
+
+    ldoc.delete_layer(2).unwrap();
+    assert_eq!(ldoc.layer_count(), 2);
+    assert!(ldoc.xml().contains("<!-- layered -->"));
+
+    // Undo/redo round-trip back to original XML.
+    let before_undo_layered = ldoc.xml().to_owned();
+    let mut undo_steps = 0;
+    while ldoc.undo() {
+        undo_steps += 1;
+    }
+    assert!(undo_steps >= 5);
+    assert_eq!(ldoc.xml(), layered_xml);
+    for _ in 0..undo_steps {
+        assert!(ldoc.redo());
+    }
+    assert_eq!(ldoc.xml(), before_undo_layered);
+    while ldoc.undo() {}
+    assert_eq!(ldoc.xml(), layered_xml);
+
+    // Layer cap guard (MAX_LAYERS = 16).
+    while ldoc.layer_count() < MAX_LAYERS {
+        ldoc.add_layer().unwrap();
+    }
+    assert!(matches!(
+        ldoc.add_layer(),
+        Err(DocumentError::TooManyLayers { max: 16 })
+    ));
+    assert!(matches!(
+        ldoc.duplicate_layer(0),
+        Err(DocumentError::TooManyLayers { max: 16 })
+    ));
+}
+
+#[test]
+fn v2_pr2_codex_regressions_entities_nbsp_multiple_finals_self_closing_and_mixed_newlines() {
+    use rwildfire_flame_document::{AffineVertex, Diagnostic};
+
+    // 1. Entity-encoded chaos whitespace (`1&#32;2 &#32;`): splices exact token 0 without corrupting
+    //    row or clearing redo on any error.
+    let chaos_xml = "<flame size=\"100 100\"><xform weight=\"1\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" chaos=\"1&#32;2 &#32;\" /><xform weight=\"1\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /></flame>";
+    let mut doc = FlameDocument::open(chaos_xml).unwrap();
+    let x0 = TransformId::ordinary(0);
+    assert_eq!(doc.chaos_row(x0).unwrap(), vec![1.0, 2.0]);
+    assert!(doc.set_chaos_weight(x0, 0, 0.5).unwrap());
+    assert_eq!(doc.chaos_row(x0).unwrap(), vec![0.5, 2.0]);
+    assert!(doc.undo());
+    assert!(doc.can_redo());
+    let rev_before = doc.revision();
+    // Invalid negative chaos edit must leave XML, revision, undo, and redo untouched.
+    assert!(doc.set_chaos_weight(x0, 0, -1.0).is_err());
+    assert_eq!(doc.xml(), chaos_xml);
+    assert_eq!(doc.revision(), rev_before);
+    assert!(doc.can_redo());
+
+    // 2. Entity-encoded & NBSP-separated `coefs` and `post`: parses cleanly, preserves untouched
+    //    entity spellings (`&#49;`) and double-space separators, and `1e17` no-op vertex edit is a no-op.
+    let ent_xml = "<flame size=\"100 100\"><xform weight=\"1\" coefs=\"&#49;  0 0 1 0 0\" post=\"&#49;  0 0 1 1e17 0\" yzCoefs=\"2&#xA0;0 0 1 0 0\" linear3D=\"1\" /></flame>";
+    let mut edoc = FlameDocument::open(ent_xml).unwrap();
+    assert_eq!(
+        edoc.transform(x0).unwrap().coefs(),
+        Some([1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+    );
+    assert_eq!(
+        edoc.transform(x0).unwrap().yz_coefs(),
+        Some([2.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+    );
+    assert!(edoc.translate(x0, 0.25, 0.0).unwrap());
+    assert!(edoc.xml().contains("coefs=\"&#49;  0 0 1 0.25 0\""));
+    // No-op Origin vertex at 1e17 must not collapse X basis.
+    assert!(!edoc
+        .set_post_vertex(x0, AffineVertex::Origin, [1e17, 0.0])
+        .unwrap());
+    assert!(edoc
+        .set_post_coefs(x0, [1.0, 0.0, 0.0, 1.0, 1e17, 0.5])
+        .unwrap());
+    assert!(edoc.xml().contains("post=\"&#49;  0 0 1 1e17 0.5\""));
+
+    // 3. Multiple <finalxform> elements are all exposed with distinct indexed IDs and targeted removal;
+    //    missing-coefs <finalxform> reports MissingCoefs and can be repaired via set_coefs.
+    let multi_f_xml = "<flame size=\"100 100\">\n  <xform weight=\"1\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" />\n  <finalxform linear3D=\"1\" />\n  <finalxform coefs=\"0.5 0 0 0.5 0.1 0.2\" spherical=\"1\" />\n</flame>\n";
+    let mut mf = FlameDocument::open(multi_f_xml).unwrap();
+    assert_eq!(mf.final_transforms().len(), 2);
+    let f0 = TransformId::ordinary_final_at(0);
+    let f1 = TransformId::ordinary_final_at(1);
+    assert_eq!(f0.to_string(), "finalxform");
+    assert_eq!(f1.to_string(), "finalxform[1]");
+    assert!(f0 < f1);
+    assert!(mf
+        .diagnostics()
+        .contains(&Diagnostic::MissingCoefs { transform: f0 }));
+    // Repair missing coefs on f0.
+    assert!(mf.set_coefs(f0, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]).unwrap());
+    assert!(!mf
+        .diagnostics()
+        .contains(&Diagnostic::MissingCoefs { transform: f0 }));
+    // Remove f1 specifically, leaving f0 intact.
+    mf.remove_final_transform_by_id(f1).unwrap();
+    assert_eq!(mf.final_transforms().len(), 1);
+    assert!(mf.xml().contains("linear3D=\"1\""));
+    assert!(!mf.xml().contains("spherical=\"1\""));
+
+    // 4. Self-closing <flame/> and <jwf-flame/> containers + mixed CRLF header / LF body local newline.
+    let mut sc_ord = FlameDocument::open("<flame size=\"100 100\" />").unwrap();
+    let sc_f = sc_ord.add_final_transform(None).unwrap();
+    assert!(sc_ord.transform(sc_f).is_some());
+    assert!(sc_ord.xml().contains("</flame>"));
+
+    let mut sc_lay = FlameDocument::open("<jwf-flame size=\"100 100\" />").unwrap();
+    assert_eq!(sc_lay.add_layer().unwrap(), 0);
+    assert_eq!(sc_lay.layer_count(), 1);
+    assert!(sc_lay.xml().contains("</jwf-flame>"));
+
+    let mixed_nl = "<!-- crlf header -->\r\n<flame size=\"100 100\">\n  <xform weight=\"1\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" />\n</flame>\n";
+    let mut mdoc = FlameDocument::open(mixed_nl).unwrap();
+    mdoc.add_final_transform(None).unwrap();
+    // Only the header had CRLF; the inserted finalxform line inside the LF body must use LF.
+    assert_eq!(mdoc.xml().matches("\r\n").count(), 1);
+}

@@ -552,7 +552,7 @@ pub fn generate_palette_rgb(seed: u64) -> [[u8; 3]; 256] {
     palette
 }
 
-fn format_palette_hex(rgb: &[[u8; 3]; 256]) -> String {
+pub(crate) fn format_palette_hex(rgb: &[[u8; 3]; 256]) -> String {
     let mut out = String::with_capacity(256 * 6 + 32 * 2);
     for (i, [r, g, b]) in rgb.iter().enumerate() {
         out.push_str(&format!("{r:02X}{g:02X}{b:02X}"));
@@ -1107,8 +1107,9 @@ fn build_palette_mutated_xml(
 }
 
 impl FlameDocument {
-    /// Losslessly mutates all editable transforms' 2×3 affine coefficients atomically
-    /// in a **single undo step** (`O(source.len())` memory), preserving every other XML byte untouched.
+    /// Losslessly mutates all editable ordinary `<xform>` transforms' 2×3 affine coefficients
+    /// atomically in a **single undo step** (`O(source.len())` memory), preserving every other
+    /// XML byte untouched (including `<finalxform>` elements).
     pub fn mutate_affines(&mut self, seed: u64, strength: f64) -> Result<bool, DocumentError> {
         validate_strength(strength)?;
         if strength == 0.0 {
@@ -1121,7 +1122,8 @@ impl FlameDocument {
     }
 
     /// Losslessly mutates recognized active variation weights (and optionally blends a safe
-    /// cross-platform variation) across transforms in a **single undo step** (`O(source.len())` memory).
+    /// cross-platform variation) across ordinary `<xform>` transforms in a **single undo step**
+    /// (`O(source.len())` memory), leaving `<finalxform>` elements untouched.
     pub fn mutate_variations(&mut self, seed: u64, strength: f64) -> Result<bool, DocumentError> {
         validate_strength(strength)?;
         if strength == 0.0 {

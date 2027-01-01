@@ -95,6 +95,7 @@ pub(crate) enum DragKind {
 /// one Undo reverses the entire drag.
 pub(crate) struct Drag {
     pub(crate) id: TransformId,
+    pub(crate) post: bool,
     pub(crate) kind: DragKind,
     pub(crate) target: [f64; 2],
     initial_coefs: [f64; 6],
@@ -114,6 +115,7 @@ impl Drag {
         let coefs = [1.0, 0.0, 0.0, 1.0, initial[0], initial[1]];
         Self {
             id,
+            post: false,
             kind: DragKind::Translate,
             target: initial,
             initial_coefs: coefs,
@@ -121,6 +123,31 @@ impl Drag {
             start,
             units_per_point,
         }
+    }
+
+    /// Starts a whole-triangle post-affine translation drag preserving all 6 `post` coefficients.
+    pub(crate) fn new_post_translate(
+        id: TransformId,
+        initial_coefs: [f64; 6],
+        start: [f32; 2],
+        units_per_point: f64,
+    ) -> Self {
+        Self {
+            id,
+            post: true,
+            kind: DragKind::Translate,
+            target: [initial_coefs[4], initial_coefs[5]],
+            initial_coefs,
+            target_coefs: initial_coefs,
+            start,
+            units_per_point,
+        }
+    }
+
+    /// Marks this drag as targeting the transform's post-affine (`post`) attribute.
+    pub(crate) fn for_post(mut self) -> Self {
+        self.post = true;
+        self
     }
 
     /// Starts a single-vertex drag (`Origin`, `XAxis`, or `YAxis`).
@@ -133,6 +160,7 @@ impl Drag {
     ) -> Self {
         Self {
             id,
+            post: false,
             kind: DragKind::Vertex(vertex),
             target: [initial_coefs[4], initial_coefs[5]],
             initial_coefs,
@@ -155,6 +183,7 @@ impl Drag {
         let start_angle = dy.atan2(dx);
         Self {
             id,
+            post: false,
             kind: DragKind::Rotate {
                 origin_screen,
                 start_angle,
@@ -184,6 +213,7 @@ impl Drag {
         }
         Some(Self {
             id,
+            post: false,
             kind: DragKind::Scale {
                 origin_screen,
                 start_dist,
@@ -276,12 +306,19 @@ impl Drag {
     }
 
     pub(crate) fn apply(&self, document: &mut FlameDocument) -> Result<bool, DocumentError> {
-        match self.kind {
-            DragKind::Translate => {
-                document.set_translation(self.id, self.target[0], self.target[1])
+        if self.post {
+            if self.target_coefs == self.initial_coefs {
+                return Ok(false);
             }
-            DragKind::Vertex(_) | DragKind::Rotate { .. } | DragKind::Scale { .. } => {
-                document.set_coefs(self.id, self.target_coefs)
+            document.set_post_coefs(self.id, self.target_coefs)
+        } else {
+            match self.kind {
+                DragKind::Translate => {
+                    document.set_translation(self.id, self.target[0], self.target[1])
+                }
+                DragKind::Vertex(_) | DragKind::Rotate { .. } | DragKind::Scale { .. } => {
+                    document.set_coefs(self.id, self.target_coefs)
+                }
             }
         }
     }
@@ -332,6 +369,12 @@ pub(crate) enum RootScalarTarget {
     SolidLightAltitude(usize),
     SolidLightAzimuth(usize),
     SolidLightIntensity(usize),
+    LayerWeight(usize),
+    LayerDensity(usize),
+    PostCoef(TransformId, usize),
+    YzCoef(TransformId, usize),
+    ZxCoef(TransformId, usize),
+    ChaosWeight(TransformId, usize),
 }
 
 pub(crate) fn apply_root_scalar(
@@ -378,6 +421,42 @@ pub(crate) fn apply_root_scalar(
         RootScalarTarget::SolidLightAltitude(i) => document.set_solid_light_altitude(i, value),
         RootScalarTarget::SolidLightAzimuth(i) => document.set_solid_light_azimuth(i, value),
         RootScalarTarget::SolidLightIntensity(i) => document.set_solid_light_intensity(i, value),
+        RootScalarTarget::LayerWeight(l) => document.set_layer_weight(l, value),
+        RootScalarTarget::LayerDensity(l) => document.set_layer_density(l, value),
+        RootScalarTarget::PostCoef(id, idx) => {
+            let mut coefs = document
+                .transform(id)
+                .ok_or(DocumentError::UnknownTransform(id))?
+                .post_coefs()
+                .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+            if idx < 6 {
+                coefs[idx] = value;
+            }
+            document.set_post_coefs(id, coefs)
+        }
+        RootScalarTarget::YzCoef(id, idx) => {
+            let mut coefs = document
+                .transform(id)
+                .ok_or(DocumentError::UnknownTransform(id))?
+                .yz_coefs()
+                .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+            if idx < 6 {
+                coefs[idx] = value;
+            }
+            document.set_yz_coefs(id, coefs)
+        }
+        RootScalarTarget::ZxCoef(id, idx) => {
+            let mut coefs = document
+                .transform(id)
+                .ok_or(DocumentError::UnknownTransform(id))?
+                .zx_coefs()
+                .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+            if idx < 6 {
+                coefs[idx] = value;
+            }
+            document.set_zx_coefs(id, coefs)
+        }
+        RootScalarTarget::ChaosWeight(id, to_idx) => document.set_chaos_weight(id, to_idx, value),
     }
 }
 

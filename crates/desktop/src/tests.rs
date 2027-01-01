@@ -1386,4 +1386,97 @@ mod proptest_specs {
             );
         }
     }
+
+    #[test]
+    fn v2_pr2_finalxform_post_3d_chaos_and_layers_validate_and_render_in_cpu() {
+        use rwildfire_flame_document::FlameTemplate;
+
+        // 1. Ordinary flame: add <finalxform>, drag its post-affine via Drag::for_post,
+        //    edit chaos weights, validate and render each step in rwildfire-cpu.
+        let mut doc = FlameTemplate::SierpinskiClassic.build();
+        let path = Path::new("v2-pr2-ord.flame");
+        let base_frame = preview::render(
+            Snapshot::new(&doc, path)
+                .with_threads(2)
+                .with_stage(preview::PreviewStage::Draft),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+
+        let fid = doc.add_final_transform(None).unwrap();
+        assert!(doc.rotate_affine(fid, 0.45).unwrap());
+        let mut post_drag =
+            Drag::new_post_translate(fid, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], [100.0, 100.0], 0.01);
+        assert!(post_drag.move_to([135.0, 80.0]));
+        assert!(post_drag.apply(&mut doc).unwrap());
+        assert!(doc.transform(fid).unwrap().post_coefs().is_some());
+        assert!(doc
+            .set_chaos_weight(TransformId::ordinary(0), 1, 0.1)
+            .unwrap());
+        let edited_snap = Snapshot::new(&doc, path)
+            .with_threads(2)
+            .with_stage(preview::PreviewStage::Draft);
+        preview::validate_snapshot(&edited_snap).unwrap();
+        let edited_frame = preview::render(edited_snap, &AtomicBool::new(false)).unwrap();
+        assert_ne!(base_frame.rgb, edited_frame.rgb);
+        assert!(doc.clear_chaos_row(TransformId::ordinary(0)).unwrap());
+        assert!(doc.remove_final_transform(None).unwrap());
+        preview::validate_snapshot(&Snapshot::new(&doc, path)).unwrap();
+
+        // 2. Solid 3D flame: yzCoefs, zxCoefs, post-affine, and <finalxform> validate in CPU renderer.
+        #[cfg(all(
+            any(target_os = "linux", target_os = "windows"),
+            target_arch = "x86_64"
+        ))]
+        {
+            let mut sdoc = FlameTemplate::SolidSculpt.build();
+            let spath = Path::new("v2-pr2-solid.flame");
+            let x0 = TransformId::ordinary(0);
+            assert!(sdoc
+                .set_yz_coefs(x0, [0.75, 0.2, -0.2, 0.75, 0.1, -0.1])
+                .unwrap());
+            assert!(sdoc
+                .set_zx_coefs(x0, [0.85, -0.1, 0.1, 0.85, 0.0, 0.15])
+                .unwrap());
+            assert!(sdoc
+                .set_post_coefs(x0, [0.95, 0.05, -0.05, 0.95, 0.02, -0.02])
+                .unwrap());
+            let sfid = sdoc.add_final_transform(None).unwrap();
+            assert!(sdoc.set_color(sfid, 0.5).unwrap());
+            let ssnap = Snapshot::new(&sdoc, spath)
+                .with_threads(2)
+                .with_stage(preview::PreviewStage::Draft);
+            preview::validate_snapshot(&ssnap).unwrap();
+            let _ = preview::render(ssnap, &AtomicBool::new(false)).unwrap();
+        }
+
+        // 3. Layered <jwf-flame>: add_layer, duplicate_layer, weight/density, layer finalxform,
+        //    and delete_layer all validate and render cleanly in rwildfire-cpu.
+        let pal = "FF9040".repeat(256);
+        let layered_xml = format!(
+            "<jwf-flame name=\"layered\" size=\"160 120\" center=\"0 0\" scale=\"45\" quality=\"15\" oversample=\"1\" filter=\"0.0\" brightness=\"4\" gamma=\"4\" gamma_threshold=\"0.04\" vibrancy=\"1\" background=\"0 0 0\" background_type=\"SINGLE_COLOR\" bg_transparency=\"0\">\n\
+  <layer weight=\"1\" density=\"1\" visible=\"1\">\n\
+    <xform weight=\"1\" color=\"0.2\" symmetry=\"0.2\" coefs=\"0.5 0 0 0.5 -0.3 0\" linear3D=\"1\" />\n\
+    <xform weight=\"1\" color=\"0.8\" symmetry=\"0.2\" coefs=\"0.5 0 0 0.5 0.3 0\" spherical=\"0.8\" linear3D=\"0.2\" />\n\
+    <palette count=\"256\" format=\"RGB\">{pal}</palette>\n\
+  </layer>\n\
+</jwf-flame>\n"
+        );
+        let mut ldoc = FlameDocument::open(&layered_xml).unwrap();
+        let lpath = Path::new("v2-pr2-layered.flame");
+        preview::validate_snapshot(&Snapshot::new(&ldoc, lpath)).unwrap();
+        let l1 = ldoc.add_layer().unwrap();
+        assert!(ldoc.set_layer_weight(l1, 0.6).unwrap());
+        assert!(ldoc.set_layer_density(l1, 0.8).unwrap());
+        let l1_fid = ldoc.add_final_transform(Some(l1)).unwrap();
+        assert!(ldoc.translate(l1_fid, 0.1, 0.1).unwrap());
+        let l2 = ldoc.duplicate_layer(l1).unwrap();
+        let lsnap = Snapshot::new(&ldoc, lpath)
+            .with_threads(2)
+            .with_stage(preview::PreviewStage::Draft);
+        preview::validate_snapshot(&lsnap).unwrap();
+        let _ = preview::render(lsnap, &AtomicBool::new(false)).unwrap();
+        ldoc.delete_layer(l2).unwrap();
+        preview::validate_snapshot(&Snapshot::new(&ldoc, lpath)).unwrap();
+    }
 }

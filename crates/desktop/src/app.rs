@@ -277,9 +277,12 @@ struct Editor {
     status: PreviewStatus,
     selected: Option<TransformId>,
     selected_layer: usize,
+    undo_selection: Vec<(Option<TransformId>, usize)>,
+    redo_selection: Vec<(Option<TransformId>, usize)>,
     drag: Option<Drag>,
     attr_drag: Option<(egui::Id, AttrDrag)>,
     root_drag: Option<(RootDragSource, RootDrag)>,
+    saw_active_root_widget_frame: bool,
     wheel_commit_due: Option<Instant>,
     escape_this_frame: bool,
     variation_search: String,
@@ -287,6 +290,7 @@ struct Editor {
     pending_draft_xml: Option<String>,
     displayed_draft_xml: Option<String>,
     show_guides: bool,
+    edit_post_on_canvas: bool,
     axis_extent: f64,
     dialog: Option<Dialog>,
     dialog_focus: bool,
@@ -318,9 +322,12 @@ impl Editor {
             status: PreviewStatus::Idle,
             selected: None,
             selected_layer: 0,
+            undo_selection: Vec::new(),
+            redo_selection: Vec::new(),
             drag: None,
             attr_drag: None,
             root_drag: None,
+            saw_active_root_widget_frame: false,
             wheel_commit_due: None,
             escape_this_frame: false,
             variation_search: String::new(),
@@ -328,6 +335,7 @@ impl Editor {
             pending_draft_xml: None,
             displayed_draft_xml: None,
             show_guides: true,
+            edit_post_on_canvas: false,
             axis_extent: 1.5,
             dialog: None,
             dialog_focus: false,
@@ -363,6 +371,8 @@ impl Editor {
             .find(|t| t.is_editable())
             .map(|t| t.id());
         self.selected_layer = self.selected.and_then(TransformId::layer).unwrap_or(0);
+        self.undo_selection.clear();
+        self.redo_selection.clear();
         self.axis_extent = file
             .document
             .transforms()
@@ -383,6 +393,7 @@ impl Editor {
         self.attr_drag = None;
         self.root_drag = None;
         self.wheel_commit_due = None;
+        self.edit_post_on_canvas = false;
         self.variation_search.clear();
         self.pending_draft_xml = None;
         self.displayed_draft_xml = None;
@@ -524,9 +535,17 @@ impl Editor {
 
     fn finish_drag(&mut self) {
         let Some(drag) = self.drag.take() else { return };
+        let prev_sel = (self.selected, self.selected_layer);
         let Some(file) = &mut self.file else { return };
-        if let Err(error) = drag.apply(&mut file.document) {
-            self.notice = Some((format!("Affine edit not applied: {error}"), true));
+        match drag.apply(&mut file.document) {
+            Ok(true) => {
+                self.record_undo_selection(prev_sel);
+                self.notice = None;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.notice = Some((format!("Affine edit not applied: {error}"), true));
+            }
         }
         self.request_preview();
     }
@@ -579,9 +598,11 @@ impl Editor {
             self.notice = Some((format!("{label} rejected by CPU renderer: {reason}"), true));
             return;
         }
+        let prev_sel = (self.selected, self.selected_layer);
         let Some(file) = &mut self.file else { return };
         match op(&mut file.document) {
             Ok(true) => {
+                self.record_undo_selection(prev_sel);
                 self.notice = None;
                 self.request_preview();
             }
@@ -633,11 +654,17 @@ impl Editor {
             self.request_preview();
             return;
         }
+        let prev_sel = (self.selected, self.selected_layer);
         let Some(file) = &mut self.file else { return };
-        if let Err(error) = root_drag.apply(&mut file.document) {
-            self.notice = Some((format!("Scene edit not applied: {error}"), true));
-        } else {
-            self.notice = None;
+        match root_drag.apply(&mut file.document) {
+            Ok(true) => {
+                self.record_undo_selection(prev_sel);
+                self.notice = None;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.notice = Some((format!("Scene edit not applied: {error}"), true));
+            }
         }
         self.request_preview();
     }
@@ -650,29 +677,87 @@ impl Editor {
         self.apply_root_edit("Scene edit", |doc| apply_root_scalar(doc, target, value));
     }
 
+    fn fit_axis_extent_for_selected(&mut self) {
+        let Some(file) = &self.file else { return };
+        let Some(id) = self.selected else { return };
+        let Some(tf) = file.document.transform(id) else {
+            return;
+        };
+        let verts = if self.edit_post_on_canvas {
+            let [a, b, c, d, e, f] = tf.post_coefs().unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+            [[e, f], [e + a, f + b], [e + c, f + d]]
+        } else if let Some(tri) = tf.triangle() {
+            tri
+        } else {
+            return;
+        };
+        let max_coord = verts
+            .iter()
+            .flatten()
+            .filter(|v| v.is_finite())
+            .map(|v| v.abs())
+            .fold(0.0_f64, f64::max);
+        let needed = (max_coord * 1.15).clamp(1.5, 64.0);
+        if needed > self.axis_extent {
+            self.axis_extent = needed;
+        }
+    }
+
+    fn record_undo_selection(&mut self, prev: (Option<TransformId>, usize)) {
+        self.undo_selection.push(prev);
+        self.redo_selection.clear();
+    }
+
     fn ensure_valid_selection(&mut self) {
         let Some(file) = &self.file else {
             self.selected = None;
             return;
         };
+        if file.document.layout() == Layout::Layered && file.document.layer_count() > 0 {
+            self.selected_layer = self.selected_layer.min(file.document.layer_count() - 1);
+        } else {
+            self.selected_layer = 0;
+        }
         if self
             .selected
             .is_some_and(|id| file.document.transform(id).is_some())
         {
+            if let Some(l) = self.selected.and_then(TransformId::layer) {
+                self.selected_layer = l;
+            }
             return;
         }
+        let target_layer =
+            (file.document.layout() == Layout::Layered).then_some(self.selected_layer);
         self.selected = file
             .document
             .transforms()
             .iter()
-            .find(|t| t.is_editable())
+            .find(|t| t.id().layer() == target_layer && t.is_editable())
+            .or_else(|| {
+                file.document
+                    .transforms()
+                    .iter()
+                    .find(|t| t.id().layer() == target_layer)
+            })
+            .or_else(|| file.document.transforms().iter().find(|t| t.is_editable()))
             .or_else(|| file.document.transforms().first())
             .map(|t| t.id());
+        if let Some(l) = self.selected.and_then(TransformId::layer) {
+            self.selected_layer = l;
+        }
     }
 
     fn undo(&mut self) {
         if !self.is_dragging() && self.file.as_mut().is_some_and(|file| file.document.undo()) {
+            let cur = (self.selected, self.selected_layer);
+            if let Some((prev_sel, prev_layer)) = self.undo_selection.pop() {
+                self.redo_selection.push(cur);
+                self.selected = prev_sel;
+                self.selected_layer = prev_layer;
+            }
             self.ensure_valid_selection();
+            self.fit_axis_extent_for_selected();
             self.notice = None;
             self.request_preview();
         }
@@ -680,7 +765,14 @@ impl Editor {
 
     fn redo(&mut self) {
         if !self.is_dragging() && self.file.as_mut().is_some_and(|file| file.document.redo()) {
+            let cur = (self.selected, self.selected_layer);
+            if let Some((next_sel, next_layer)) = self.redo_selection.pop() {
+                self.undo_selection.push(cur);
+                self.selected = next_sel;
+                self.selected_layer = next_layer;
+            }
             self.ensure_valid_selection();
+            self.fit_axis_extent_for_selected();
             self.notice = None;
             self.request_preview();
         }
@@ -690,6 +782,7 @@ impl Editor {
         if self.is_dragging() {
             return;
         }
+        let prev_sel = (self.selected, self.selected_layer);
         let Some(file) = &mut self.file else { return };
         let layer = match file.document.layout() {
             Layout::Ordinary => None,
@@ -702,10 +795,12 @@ impl Editor {
         };
         match file.document.add_transform(layer) {
             Ok(new_id) => {
+                self.record_undo_selection(prev_sel);
                 self.selected = Some(new_id);
                 if let Some(l) = new_id.layer() {
                     self.selected_layer = l;
                 }
+                self.fit_axis_extent_for_selected();
                 self.notice = None;
                 self.request_preview();
             }
@@ -719,10 +814,12 @@ impl Editor {
         if self.is_dragging() {
             return;
         }
+        let prev_sel = (self.selected, self.selected_layer);
         let Some(id) = self.selected else { return };
         let Some(file) = &mut self.file else { return };
         match file.document.duplicate_transform(id) {
             Ok(new_id) => {
+                self.record_undo_selection(prev_sel);
                 self.selected = Some(new_id);
                 self.notice = None;
                 self.request_preview();
@@ -734,10 +831,36 @@ impl Editor {
     }
 
     fn delete_selected_transform(&mut self) {
+        self.flush_wheel_zoom();
         if self.is_dragging() {
             return;
         }
         let Some(id) = self.selected else { return };
+        if id.is_final() {
+            self.remove_final_transform_by_id_action(id);
+            return;
+        }
+        let prev_sel = (self.selected, self.selected_layer);
+        let Some(file) = &self.file else { return };
+        let mut candidate = match rwildfire_flame_document::FlameDocument::open(file.document.xml())
+        {
+            Ok(doc) => doc,
+            Err(error) => {
+                self.notice = Some((format!("Could not delete transform: {error}"), true));
+                return;
+            }
+        };
+        if let Err(error) = candidate.delete_transform(id) {
+            self.notice = Some((format!("Could not delete transform: {error}"), true));
+            return;
+        }
+        if let Err(reason) = self.check_candidate_renderable(&candidate) {
+            self.notice = Some((
+                format!("Delete transform rejected by CPU renderer: {reason}"),
+                true,
+            ));
+            return;
+        }
         let Some(file) = &mut self.file else { return };
         match file.document.delete_transform(id) {
             Ok(()) => {
@@ -749,13 +872,266 @@ impl Editor {
                 self.selected = if file.document.transform(fallback).is_some() {
                     Some(fallback)
                 } else {
-                    file.document.transforms().first().map(|t| t.id())
+                    file.document
+                        .transforms()
+                        .iter()
+                        .find(|t| t.id().layer() == id.layer())
+                        .or_else(|| file.document.transforms().first())
+                        .map(|t| t.id())
                 };
+                self.record_undo_selection(prev_sel);
+                self.fit_axis_extent_for_selected();
                 self.notice = None;
                 self.request_preview();
             }
             Err(error) => {
                 self.notice = Some((format!("Could not delete transform: {error}"), true));
+            }
+        }
+    }
+
+    fn active_container_layer(&self) -> Option<usize> {
+        let file = self.file.as_ref()?;
+        match file.document.layout() {
+            Layout::Ordinary => None,
+            Layout::Layered => {
+                let lc = file.document.layer_count();
+                (lc > 0).then(|| self.selected_layer.min(lc - 1))
+            }
+        }
+    }
+
+    fn add_final_transform_action(&mut self) {
+        self.flush_wheel_zoom();
+        if self.is_dragging() {
+            return;
+        }
+        let prev_sel = (self.selected, self.selected_layer);
+        let Some(file) = &self.file else { return };
+        if file.document.layout() == Layout::Layered && file.document.layer_count() == 0 {
+            return;
+        }
+        let layer = self.active_container_layer();
+        let mut candidate = match rwildfire_flame_document::FlameDocument::open(file.document.xml())
+        {
+            Ok(doc) => doc,
+            Err(error) => {
+                self.notice = Some((format!("Could not add finalxform: {error}"), true));
+                return;
+            }
+        };
+        if let Err(error) = candidate.add_final_transform(layer) {
+            self.notice = Some((format!("Could not add finalxform: {error}"), true));
+            return;
+        }
+        if let Err(reason) = self.check_candidate_renderable(&candidate) {
+            self.notice = Some((
+                format!("Add finalxform rejected by CPU renderer: {reason}"),
+                true,
+            ));
+            return;
+        }
+        let Some(file) = &mut self.file else { return };
+        match file.document.add_final_transform(layer) {
+            Ok(id) => {
+                self.record_undo_selection(prev_sel);
+                self.selected = Some(id);
+                self.fit_axis_extent_for_selected();
+                self.notice = None;
+                self.request_preview();
+            }
+            Err(error) => {
+                self.notice = Some((format!("Could not add finalxform: {error}"), true));
+            }
+        }
+    }
+
+    fn remove_final_transform_by_id_action(&mut self, id: TransformId) {
+        self.flush_wheel_zoom();
+        if self.is_dragging() {
+            return;
+        }
+        let prev_sel = (self.selected, self.selected_layer);
+        let Some(file) = &self.file else { return };
+        let mut candidate = match rwildfire_flame_document::FlameDocument::open(file.document.xml())
+        {
+            Ok(doc) => doc,
+            Err(error) => {
+                self.notice = Some((format!("Could not remove finalxform: {error}"), true));
+                return;
+            }
+        };
+        if let Err(error) = candidate.remove_final_transform_by_id(id) {
+            self.notice = Some((format!("Could not remove finalxform: {error}"), true));
+            return;
+        }
+        if let Err(reason) = self.check_candidate_renderable(&candidate) {
+            self.notice = Some((
+                format!("Remove finalxform rejected by CPU renderer: {reason}"),
+                true,
+            ));
+            return;
+        }
+        let Some(file) = &mut self.file else { return };
+        match file.document.remove_final_transform_by_id(id) {
+            Ok(()) => {
+                self.record_undo_selection(prev_sel);
+                if let Some(l) = id.layer() {
+                    self.selected_layer = l;
+                }
+                if self.selected == Some(id) {
+                    self.selected = None;
+                }
+                self.ensure_valid_selection();
+                self.fit_axis_extent_for_selected();
+                self.notice = None;
+                self.request_preview();
+            }
+            Err(error) => {
+                self.notice = Some((format!("Could not remove finalxform: {error}"), true));
+            }
+        }
+    }
+
+    fn add_layer_action(&mut self) {
+        self.flush_wheel_zoom();
+        if self.is_dragging() {
+            return;
+        }
+        let prev_sel = (self.selected, self.selected_layer);
+        let Some(file) = &self.file else { return };
+        let mut candidate = match rwildfire_flame_document::FlameDocument::open(file.document.xml())
+        {
+            Ok(doc) => doc,
+            Err(error) => {
+                self.notice = Some((format!("Could not add layer: {error}"), true));
+                return;
+            }
+        };
+        if let Err(error) = candidate.add_layer() {
+            self.notice = Some((format!("Could not add layer: {error}"), true));
+            return;
+        }
+        if let Err(reason) = self.check_candidate_renderable(&candidate) {
+            self.notice = Some((
+                format!("Add layer rejected by CPU renderer: {reason}"),
+                true,
+            ));
+            return;
+        }
+        let Some(file) = &mut self.file else { return };
+        match file.document.add_layer() {
+            Ok(new_layer) => {
+                self.selected_layer = new_layer;
+                self.selected = file
+                    .document
+                    .transforms()
+                    .iter()
+                    .find(|t| t.id().layer() == Some(new_layer))
+                    .map(|t| t.id());
+                self.record_undo_selection(prev_sel);
+                self.fit_axis_extent_for_selected();
+                self.notice = None;
+                self.request_preview();
+            }
+            Err(error) => {
+                self.notice = Some((format!("Could not add layer: {error}"), true));
+            }
+        }
+    }
+
+    fn duplicate_layer_action(&mut self, layer: usize) {
+        self.flush_wheel_zoom();
+        if self.is_dragging() {
+            return;
+        }
+        let prev_sel = (self.selected, self.selected_layer);
+        let Some(file) = &self.file else { return };
+        let mut candidate = match rwildfire_flame_document::FlameDocument::open(file.document.xml())
+        {
+            Ok(doc) => doc,
+            Err(error) => {
+                self.notice = Some((format!("Could not duplicate layer: {error}"), true));
+                return;
+            }
+        };
+        if let Err(error) = candidate.duplicate_layer(layer) {
+            self.notice = Some((format!("Could not duplicate layer: {error}"), true));
+            return;
+        }
+        if let Err(reason) = self.check_candidate_renderable(&candidate) {
+            self.notice = Some((
+                format!("Duplicate layer rejected by CPU renderer: {reason}"),
+                true,
+            ));
+            return;
+        }
+        let Some(file) = &mut self.file else { return };
+        match file.document.duplicate_layer(layer) {
+            Ok(new_layer) => {
+                self.selected_layer = new_layer;
+                self.selected = file
+                    .document
+                    .transforms()
+                    .iter()
+                    .find(|t| t.id().layer() == Some(new_layer))
+                    .map(|t| t.id());
+                self.record_undo_selection(prev_sel);
+                self.fit_axis_extent_for_selected();
+                self.notice = None;
+                self.request_preview();
+            }
+            Err(error) => {
+                self.notice = Some((format!("Could not duplicate layer: {error}"), true));
+            }
+        }
+    }
+
+    fn delete_layer_action(&mut self, layer: usize) {
+        self.flush_wheel_zoom();
+        if self.is_dragging() {
+            return;
+        }
+        let prev_sel = (self.selected, self.selected_layer);
+        let Some(file) = &self.file else { return };
+        let mut candidate = match rwildfire_flame_document::FlameDocument::open(file.document.xml())
+        {
+            Ok(doc) => doc,
+            Err(error) => {
+                self.notice = Some((format!("Could not delete layer: {error}"), true));
+                return;
+            }
+        };
+        if let Err(error) = candidate.delete_layer(layer) {
+            self.notice = Some((format!("Could not delete layer: {error}"), true));
+            return;
+        }
+        if let Err(reason) = self.check_candidate_renderable(&candidate) {
+            self.notice = Some((
+                format!("Delete layer rejected by CPU renderer: {reason}"),
+                true,
+            ));
+            return;
+        }
+        let Some(file) = &mut self.file else { return };
+        match file.document.delete_layer(layer) {
+            Ok(()) => {
+                let lc = file.document.layer_count();
+                self.selected_layer = layer.min(lc.saturating_sub(1));
+                self.selected = file
+                    .document
+                    .transforms()
+                    .iter()
+                    .find(|t| t.id().layer() == Some(self.selected_layer))
+                    .or_else(|| file.document.transforms().first())
+                    .map(|t| t.id());
+                self.record_undo_selection(prev_sel);
+                self.fit_axis_extent_for_selected();
+                self.notice = None;
+                self.request_preview();
+            }
+            Err(error) => {
+                self.notice = Some((format!("Could not delete layer: {error}"), true));
             }
         }
     }
@@ -843,11 +1219,17 @@ impl Editor {
             self.request_preview();
             return;
         }
+        let prev_sel = (self.selected, self.selected_layer);
         let Some(file) = &mut self.file else { return };
-        if let Err(error) = attr_drag.apply(&mut file.document) {
-            self.notice = Some((format!("Attribute edit not applied: {error}"), true));
-        } else {
-            self.notice = None;
+        match attr_drag.apply(&mut file.document) {
+            Ok(true) => {
+                self.record_undo_selection(prev_sel);
+                self.notice = None;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.notice = Some((format!("Attribute edit not applied: {error}"), true));
+            }
         }
         self.request_preview();
     }
@@ -878,9 +1260,11 @@ impl Editor {
             self.notice = Some((format!("Edit rejected by CPU renderer: {reason}"), true));
             return;
         }
+        let prev_sel = (self.selected, self.selected_layer);
         let Some(file) = &mut self.file else { return };
         match file.document.set_xform_numeric_attr(id, attr, value) {
             Ok(true) => {
+                self.record_undo_selection(prev_sel);
                 self.notice = None;
                 self.request_preview();
             }
@@ -916,6 +1300,7 @@ impl Editor {
             self.notice = Some((format!("Could not add {}: {reason}", spec.name), true));
             return;
         }
+        let prev_sel = (self.selected, self.selected_layer);
         let Some(file) = &mut self.file else { return };
         match file.document.add_xform_variation(
             id,
@@ -924,6 +1309,7 @@ impl Editor {
             spec.extra_params,
         ) {
             Ok(true) => {
+                self.record_undo_selection(prev_sel);
                 self.notice = None;
                 self.request_preview();
             }
@@ -959,9 +1345,11 @@ impl Editor {
             self.notice = Some((format!("Cannot remove {name}: {reason}"), true));
             return;
         }
+        let prev_sel = (self.selected, self.selected_layer);
         let Some(file) = &mut self.file else { return };
         match file.document.remove_xform_variation(id, name) {
             Ok(true) => {
+                self.record_undo_selection(prev_sel);
                 self.notice = None;
                 self.request_preview();
             }
@@ -982,10 +1370,12 @@ impl Editor {
         if self.is_dragging() {
             return;
         }
+        let prev_sel = (self.selected, self.selected_layer);
         let Some(id) = self.selected else { return };
         let Some(file) = &mut self.file else { return };
         match op(&mut file.document, id) {
             Ok(true) => {
+                self.record_undo_selection(prev_sel);
                 self.notice = None;
                 self.request_preview();
             }
@@ -1577,6 +1967,7 @@ This is not a full-resolution production render.",
 
     fn input(&mut self, ctx: &Context) {
         self.escape_this_frame = false;
+        self.saw_active_root_widget_frame = false;
         if ctx.input(|i| i.viewport().close_requested()) && self.dirty() && !self.close_allowed {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.abort_drag();
@@ -1859,6 +2250,14 @@ This is not a full-resolution production render.",
     }
 
     fn inspector(&mut self, ui: &mut Ui) {
+        egui::ScrollArea::vertical()
+            .id_salt("left_inspector_scroll")
+            .show(ui, |ui| {
+                self.inspector_body(ui);
+            });
+    }
+
+    fn inspector_body(&mut self, ui: &mut Ui) {
         ui.add_space(8.0);
         ui.heading("Document");
         let Some(file) = &self.file else {
@@ -1892,39 +2291,209 @@ This is not a full-resolution production render.",
         if file.document.layout() == Layout::Layered {
             ui.small(format!("{} layers", file.document.layer_count()));
         }
-        ui.add_space(14.0);
+        let not_dragging = !self.is_dragging();
+        let canvas_dragging = self.drag.is_some()
+            || matches!(
+                self.root_drag,
+                Some((RootDragSource::Viewport(_) | RootDragSource::Wheel, _))
+            );
+        let active_drag_id = self.attr_drag.as_ref().map(|(wid, _)| *wid);
+        let active_root_widget_id = self.root_drag.as_ref().and_then(|(src, _)| match src {
+            RootDragSource::Widget(wid) => Some(*wid),
+            RootDragSource::Viewport(_) | RootDragSource::Wheel => None,
+        });
+        let escape_pressed = self.escape_this_frame || ui.input(|i| i.key_pressed(Key::Escape));
+        let doc_gen = self.doc_generation;
+        let doc_rev = file.document.revision();
+        let mut layer_action: Option<u8> = None;
+        let mut layer_clicked: Option<usize> = None;
+        enum LeftRootAction {
+            Stage(egui::Id, RootScalarTarget, f64),
+            Commit(egui::Id),
+            Direct(RootScalarTarget, f64),
+        }
+        let mut left_root_actions: Vec<LeftRootAction> = Vec::new();
+        if file.document.layout() == Layout::Layered {
+            ui.add_space(10.0);
+            ui.separator();
+            ui.heading("Layers");
+            let layers = file.document.layers().to_vec();
+            let lc = layers.len();
+            if lc > 0 {
+                self.selected_layer = self.selected_layer.min(lc - 1);
+            }
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        not_dragging && lc < rwildfire_flame_document::MAX_LAYERS,
+                        egui::Button::new("+ Layer"),
+                    )
+                    .clicked()
+                {
+                    layer_action = Some(1);
+                }
+                if ui
+                    .add_enabled(
+                        not_dragging && lc > 0 && lc < rwildfire_flame_document::MAX_LAYERS,
+                        egui::Button::new("Dup"),
+                    )
+                    .clicked()
+                {
+                    layer_action = Some(2);
+                }
+                if ui
+                    .add_enabled(not_dragging && lc > 1, egui::Button::new("Del"))
+                    .clicked()
+                {
+                    layer_action = Some(3);
+                }
+            });
+            egui::ScrollArea::vertical()
+                .id_salt("layer_list_scroll")
+                .max_height(110.0)
+                .show(ui, |ui| {
+                    for info in &layers {
+                        let selected = self.selected_layer == info.index;
+                        let label = format!(
+                            "Layer {} · w={:.2} d={:.2} ({})",
+                            info.index, info.weight, info.density, info.xform_count
+                        );
+                        if ui
+                            .add_enabled(not_dragging, egui::Button::selectable(selected, label))
+                            .clicked()
+                        {
+                            layer_clicked = Some(info.index);
+                        }
+                    }
+                });
+            if let Some(sel_info) = layers.get(self.selected_layer) {
+                egui::Grid::new(("layer_props_grid", doc_gen, sel_info.index))
+                    .num_columns(2)
+                    .spacing([6.0, 3.0])
+                    .show(ui, |ui| {
+                        for (lbl, key, target, cur) in [
+                            (
+                                "Weight",
+                                "layer_weight",
+                                RootScalarTarget::LayerWeight(sel_info.index),
+                                sel_info.weight,
+                            ),
+                            (
+                                "Density",
+                                "layer_density",
+                                RootScalarTarget::LayerDensity(sel_info.index),
+                                sel_info.density,
+                            ),
+                        ] {
+                            ui.small(lbl);
+                            let wid = ui.make_persistent_id((
+                                "left_root_prop",
+                                doc_gen,
+                                doc_rev,
+                                sel_info.index,
+                                key,
+                            ));
+                            let mut val =
+                                self.root_drag
+                                    .as_ref()
+                                    .and_then(|(src, d)| match (src, d) {
+                                        (
+                                            RootDragSource::Widget(w),
+                                            RootDrag::Scalar { value, .. },
+                                        ) if *w == wid => Some(*value),
+                                        _ => None,
+                                    })
+                                    .unwrap_or(cur);
+                            let resp = ui
+                                .push_id(("left_root_widget", doc_gen, sel_info.index, key), |ui| {
+                                    ui.add_enabled(
+                                        !canvas_dragging && active_drag_id.is_none(),
+                                        egui::DragValue::new(&mut val)
+                                            .range(0.0..=1.0)
+                                            .clamp_existing_to_range(false)
+                                            .speed(0.01)
+                                            .update_while_editing(false)
+                                            .max_decimals(3),
+                                    )
+                                })
+                                .inner;
+                            if active_root_widget_id == Some(wid) {
+                                self.saw_active_root_widget_frame = true;
+                            }
+                            if resp.drag_stopped_by(egui::PointerButton::Primary) {
+                                if !escape_pressed && active_root_widget_id == Some(wid) {
+                                    left_root_actions.push(LeftRootAction::Stage(wid, target, val));
+                                    left_root_actions.push(LeftRootAction::Commit(wid));
+                                }
+                            } else if resp.dragged_by(egui::PointerButton::Primary) {
+                                if !escape_pressed {
+                                    left_root_actions.push(LeftRootAction::Stage(wid, target, val));
+                                }
+                            } else if resp.changed() && !escape_pressed && val != cur {
+                                left_root_actions.push(LeftRootAction::Direct(target, val));
+                            }
+                            ui.end_row();
+                        }
+                    });
+            }
+        }
+        if let Some(clicked_l) = layer_clicked {
+            self.selected_layer = clicked_l;
+            if let Some(file) = &self.file {
+                self.selected = file
+                    .document
+                    .transforms()
+                    .iter()
+                    .find(|t| t.id().layer() == Some(clicked_l) && t.is_editable())
+                    .or_else(|| {
+                        file.document
+                            .transforms()
+                            .iter()
+                            .find(|t| t.id().layer() == Some(clicked_l))
+                    })
+                    .or_else(|| file.document.final_transform(Some(clicked_l)))
+                    .map(|t| t.id());
+            }
+            self.fit_axis_extent_for_selected();
+        }
+        match layer_action {
+            Some(1) => self.add_layer_action(),
+            Some(2) => self.duplicate_layer_action(self.selected_layer),
+            Some(3) => self.delete_layer_action(self.selected_layer),
+            _ => {}
+        }
+        for act in left_root_actions {
+            match act {
+                LeftRootAction::Stage(wid, target, val) => {
+                    self.saw_active_root_widget_frame = true;
+                    self.stage_root_scalar_drag(wid, target, val);
+                }
+                LeftRootAction::Commit(wid) => {
+                    self.saw_active_root_widget_frame = true;
+                    self.commit_root_drag(RootDragSource::Widget(wid));
+                }
+                LeftRootAction::Direct(target, val) => self.commit_root_scalar(target, val),
+            }
+        }
+
+        let Some(file) = &self.file else { return };
+        ui.add_space(10.0);
         ui.separator();
         ui.heading("Transforms");
         ui.small("Select a transform to edit its affine triangle, properties, and variations.");
         ui.add_space(4.0);
-        let not_dragging = !self.is_dragging();
         let can_add = not_dragging
             && (file.document.layout() == Layout::Ordinary || file.document.layer_count() > 0);
-        if file.document.layout() == Layout::Layered && file.document.layer_count() > 0 {
-            let layer_count = file.document.layer_count();
-            self.selected_layer = self.selected_layer.min(layer_count - 1);
-            ui.horizontal(|ui| {
-                ui.small("Target layer:");
-                for l in 0..layer_count {
-                    if ui
-                        .add_enabled(
-                            not_dragging,
-                            egui::Button::selectable(self.selected_layer == l, format!("{l}")),
-                        )
-                        .clicked()
-                    {
-                        self.selected_layer = l;
-                    }
-                }
-            });
-        }
+        let selected_is_ordinary = self.selected.is_some_and(|id| !id.is_final());
         let can_delete = self.selected.is_some_and(|sel| {
-            file.document
-                .transforms()
-                .iter()
-                .filter(|t| t.id().layer() == sel.layer())
-                .count()
-                > 1
+            !sel.is_final()
+                && file
+                    .document
+                    .transforms()
+                    .iter()
+                    .filter(|t| t.id().layer() == sel.layer())
+                    .count()
+                    > 1
         });
         let mut xform_action: Option<u8> = None;
         ui.horizontal(|ui| {
@@ -1937,10 +2506,10 @@ This is not a full-resolution production render.",
             }
             if ui
                 .add_enabled(
-                    not_dragging && self.selected.is_some(),
+                    not_dragging && selected_is_ordinary,
                     egui::Button::new("Dup"),
                 )
-                .on_hover_text("Duplicate selected transform verbatim")
+                .on_hover_text("Duplicate selected ordinary transform verbatim")
                 .clicked()
             {
                 xform_action = Some(2);
@@ -1960,9 +2529,10 @@ This is not a full-resolution production render.",
         if transforms.is_empty() {
             ui.label("No ordinary transforms");
         }
+        let mut selection_changed = false;
         egui::ScrollArea::vertical()
             .id_salt("transform_list")
-            .max_height(260.0)
+            .max_height(190.0)
             .show(ui, |ui| {
                 for transform in transforms {
                     let id = transform.id();
@@ -1987,14 +2557,78 @@ This is not a full-resolution production render.",
                             self.selected_layer = l;
                         }
                         self.show_guides = true;
+                        selection_changed = true;
                     }
                 }
             });
+
+        // Final transform entries for the active container/layer (exposing all present <finalxform>s).
+        let container_layer = match file.document.layout() {
+            Layout::Ordinary => None,
+            Layout::Layered => {
+                let lc = file.document.layer_count();
+                (lc > 0).then(|| self.selected_layer.min(lc - 1))
+            }
+        };
+        let finals_in_container: Vec<(TransformId, bool)> = file
+            .document
+            .final_transforms()
+            .iter()
+            .filter(|t| t.id().layer() == container_layer)
+            .map(|t| (t.id(), t.is_editable()))
+            .collect();
+        let mut add_final_clicked = false;
+        let mut remove_final_id: Option<TransformId> = None;
+        ui.add_space(4.0);
+        if finals_in_container.is_empty() {
+            if ui
+                .add_enabled(can_add, egui::Button::new("+ Add Final"))
+                .on_hover_text("Add a <finalxform> to the active flame/layer")
+                .clicked()
+            {
+                add_final_clicked = true;
+            }
+        } else {
+            for (fid, editable) in finals_in_container {
+                ui.horizontal(|ui| {
+                    let selected = self.selected == Some(fid);
+                    let lbl = if editable {
+                        fid.to_string()
+                    } else {
+                        format!("{fid} · no coefs")
+                    };
+                    if ui
+                        .add_enabled(not_dragging, egui::Button::selectable(selected, lbl))
+                        .clicked()
+                    {
+                        self.selected = Some(fid);
+                        selection_changed = true;
+                    }
+                    if ui
+                        .add_enabled(not_dragging, egui::Button::new("Del"))
+                        .on_hover_text(format!("Remove {fid}"))
+                        .clicked()
+                    {
+                        remove_final_id = Some(fid);
+                    }
+                });
+            }
+        }
+
+        if selection_changed {
+            self.fit_axis_extent_for_selected();
+        }
         match xform_action {
             Some(1) => self.add_transform_action(),
             Some(2) => self.duplicate_selected_transform(),
             Some(3) => self.delete_selected_transform(),
             _ => {}
+        }
+        if add_final_clicked {
+            self.add_final_transform_action();
+        }
+        if let Some(fid) = remove_final_id {
+            self.remove_final_transform_by_id_action(fid);
         }
         ui.add_space(8.0);
         if ui
@@ -2003,6 +2637,25 @@ This is not a full-resolution production render.",
             && !self.show_guides
         {
             self.abort_drag();
+        }
+        if self.show_guides {
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(&mut self.edit_post_on_canvas, "Edit post-affine on canvas")
+                    .changed()
+                {
+                    self.abort_drag();
+                    self.fit_axis_extent_for_selected();
+                }
+                if ui
+                    .small_button("Fit")
+                    .on_hover_text("Fit canvas guide bounds to selected transform")
+                    .clicked()
+                {
+                    self.axis_extent = 1.5;
+                    self.fit_axis_extent_for_selected();
+                }
+            });
         }
         let Some(file) = &self.file else { return };
         let diagnostics = file.document.diagnostics();
@@ -2091,32 +2744,59 @@ This is not a full-resolution production render.",
         let center = inner.center();
         let scale = f64::from(inner.width().min(inner.height()).max(1.0)) / 2.0 / self.axis_extent;
         let map = |p: [f64; 2]| center + vec2((p[0] * scale) as f32, (-p[1] * scale) as f32);
+        let edit_post = self.edit_post_on_canvas;
         let screen_triangles: Vec<(TransformId, [f64; 6], [[f32; 2]; 3])> = self
             .file
             .as_ref()
             .map(|file| {
-                file.document
-                    .transforms()
-                    .iter()
-                    .filter_map(|transform| {
-                        let base = transform.coefs()?;
-                        let coefs = self
-                            .drag
-                            .as_ref()
-                            .filter(|drag| drag.id == transform.id())
-                            .map_or(base, |drag| drag.effective_coefs(base));
-                        let [a, b, c, d, e, f] = coefs;
-                        let o = map([e, f]);
-                        let x = map([e + a, f + b]);
-                        let y = map([e + c, f + d]);
-                        let verts = [[o.x, o.y], [x.x, x.y], [y.x, y.y]];
-                        verts.iter().flatten().all(|v| v.is_finite()).then_some((
-                            transform.id(),
-                            coefs,
-                            verts,
-                        ))
-                    })
-                    .collect()
+                if edit_post {
+                    let Some(sel_id) = self.selected else {
+                        return Vec::new();
+                    };
+                    let Some(tf) = file.document.transform(sel_id) else {
+                        return Vec::new();
+                    };
+                    let base = tf.post_coefs().unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+                    let coefs = self
+                        .drag
+                        .as_ref()
+                        .filter(|drag| drag.id == sel_id && drag.post)
+                        .map_or(base, |drag| drag.effective_coefs(base));
+                    let [a, b, c, d, e, f] = coefs;
+                    let o = map([e, f]);
+                    let x = map([e + a, f + b]);
+                    let y = map([e + c, f + d]);
+                    let verts = [[o.x, o.y], [x.x, x.y], [y.x, y.y]];
+                    if verts.iter().flatten().all(|v| v.is_finite()) {
+                        vec![(sel_id, coefs, verts)]
+                    } else {
+                        Vec::new()
+                    }
+                } else {
+                    file.document
+                        .transforms()
+                        .iter()
+                        .chain(file.document.final_transforms().iter())
+                        .filter_map(|transform| {
+                            let base = transform.coefs()?;
+                            let coefs = self
+                                .drag
+                                .as_ref()
+                                .filter(|drag| drag.id == transform.id() && !drag.post)
+                                .map_or(base, |drag| drag.effective_coefs(base));
+                            let [a, b, c, d, e, f] = coefs;
+                            let o = map([e, f]);
+                            let x = map([e + a, f + b]);
+                            let y = map([e + c, f + d]);
+                            let verts = [[o.x, o.y], [x.x, x.y], [y.x, y.y]];
+                            verts.iter().flatten().all(|v| v.is_finite()).then_some((
+                                transform.id(),
+                                coefs,
+                                verts,
+                            ))
+                        })
+                        .collect()
+                }
             })
             .unwrap_or_default();
 
@@ -2241,12 +2921,21 @@ This is not a full-resolution production render.",
                                     if let Some(&(_, coefs, _)) =
                                         screen_triangles.iter().find(|&&(tid, _, _)| tid == id)
                                     {
-                                        self.drag = Some(Drag::new(
-                                            id,
-                                            [coefs[4], coefs[5]],
-                                            [pointer.x, pointer.y],
-                                            scale.recip(),
-                                        ));
+                                        self.drag = Some(if edit_post {
+                                            Drag::new_post_translate(
+                                                id,
+                                                coefs,
+                                                [pointer.x, pointer.y],
+                                                scale.recip(),
+                                            )
+                                        } else {
+                                            Drag::new(
+                                                id,
+                                                [coefs[4], coefs[5]],
+                                                [pointer.x, pointer.y],
+                                                scale.recip(),
+                                            )
+                                        });
                                     }
                                 }
                             }
@@ -2259,23 +2948,33 @@ This is not a full-resolution production render.",
                                     if let Some(&(_, coefs, verts)) =
                                         screen_triangles.iter().find(|&&(tid, _, _)| tid == id)
                                     {
-                                        let drag = if mods.shift && vertex != AffineVertex::Origin {
-                                            Drag::new_rotate(
-                                                id,
-                                                coefs,
-                                                verts[0],
-                                                [pointer.x, pointer.y],
-                                                scale.recip(),
-                                            )
-                                        } else if mods.alt && vertex != AffineVertex::Origin {
-                                            Drag::new_scale(
-                                                id,
-                                                coefs,
-                                                verts[0],
-                                                [pointer.x, pointer.y],
-                                                scale.recip(),
-                                            )
-                                            .unwrap_or_else(|| {
+                                        let mut drag =
+                                            if mods.shift && vertex != AffineVertex::Origin {
+                                                Drag::new_rotate(
+                                                    id,
+                                                    coefs,
+                                                    verts[0],
+                                                    [pointer.x, pointer.y],
+                                                    scale.recip(),
+                                                )
+                                            } else if mods.alt && vertex != AffineVertex::Origin {
+                                                Drag::new_scale(
+                                                    id,
+                                                    coefs,
+                                                    verts[0],
+                                                    [pointer.x, pointer.y],
+                                                    scale.recip(),
+                                                )
+                                                .unwrap_or_else(|| {
+                                                    Drag::new_vertex(
+                                                        id,
+                                                        coefs,
+                                                        vertex,
+                                                        [pointer.x, pointer.y],
+                                                        scale.recip(),
+                                                    )
+                                                })
+                                            } else {
                                                 Drag::new_vertex(
                                                     id,
                                                     coefs,
@@ -2283,16 +2982,10 @@ This is not a full-resolution production render.",
                                                     [pointer.x, pointer.y],
                                                     scale.recip(),
                                                 )
-                                            })
-                                        } else {
-                                            Drag::new_vertex(
-                                                id,
-                                                coefs,
-                                                vertex,
-                                                [pointer.x, pointer.y],
-                                                scale.recip(),
-                                            )
-                                        };
+                                            };
+                                        if edit_post {
+                                            drag = drag.for_post();
+                                        }
                                         self.drag = Some(drag);
                                     }
                                 }
@@ -2506,9 +3199,15 @@ This is not a full-resolution production render.",
                     let y = Pos2::new(y_xy[0], y_xy[1]);
                     let centroid = Pos2::new((o.x + x.x + y.x) / 3.0, (o.y + x.y + y.y) / 3.0);
                     if active {
+                        let fill = if edit_post {
+                            Color32::from_rgba_unmultiplied(245, 194, 96, 36)
+                        } else {
+                            Color32::from_rgba_unmultiplied(112, 225, 222, 28)
+                        };
+                        let origin_col = if edit_post { WARN } else { ACCENT };
                         guides.add(egui::Shape::convex_polygon(
                             vec![o, x, y],
-                            Color32::from_rgba_unmultiplied(112, 225, 222, 28),
+                            fill,
                             Stroke::NONE,
                         ));
                         guides.line_segment([x, y], Stroke::new(1.25, PALE));
@@ -2516,12 +3215,17 @@ This is not a full-resolution production render.",
                         guides.line_segment([o, y], Stroke::new(2.0, Y_AXIS_COLOR));
                         // Centroid translate diamond
                         guides.circle_filled(centroid, 4.5, Color32::from_rgb(18, 30, 40));
-                        guides.circle_stroke(centroid, 4.5, Stroke::new(1.5, ACCENT));
-                        // Vertex handles O, X, Y
+                        guides.circle_stroke(centroid, 4.5, Stroke::new(1.5, origin_col));
+                        // Vertex handles O, X, Y (prefixed with P in post-affine mode)
+                        let labels = if edit_post {
+                            ["PO", "PX", "PY"]
+                        } else {
+                            ["O", "X", "Y"]
+                        };
                         for (pt, color, label) in [
-                            (o, ACCENT, "O"),
-                            (x, X_AXIS_COLOR, "X"),
-                            (y, Y_AXIS_COLOR, "Y"),
+                            (o, origin_col, labels[0]),
+                            (x, X_AXIS_COLOR, labels[1]),
+                            (y, Y_AXIS_COLOR, labels[2]),
                         ] {
                             guides.circle_filled(pt, 7.5, Color32::from_rgb(18, 30, 40));
                             guides.circle_stroke(pt, 7.5, Stroke::new(1.75, color));
@@ -2561,14 +3265,24 @@ This is not a full-resolution production render.",
         let selected_id = self.selected;
         let selected_tf = selected_id.and_then(|id| {
             file.document.transform(id).map(|tf| {
+                let chaos = (!id.is_final()).then(|| file.document.chaos_row(id));
+                let has_raw_post = tf.attributes().iter().any(|a| a.name == "post");
+                let has_raw_yz = tf.attributes().iter().any(|a| a.name == "yzCoefs");
+                let has_raw_zx = tf.attributes().iter().any(|a| a.name == "zxCoefs");
+                let has_raw_chaos = tf.attributes().iter().any(|a| a.name == "chaos");
                 (
                     id,
                     tf.coefs(),
+                    tf.post_coefs(),
+                    tf.yz_coefs(),
+                    tf.zx_coefs(),
+                    (has_raw_post, has_raw_yz, has_raw_zx, has_raw_chaos),
                     tf.weight().unwrap_or(0.5),
                     tf.color().unwrap_or(0.0),
                     tf.symmetry().unwrap_or(0.0),
                     tf.opacity().unwrap_or(1.0),
                     tf.variations(),
+                    chaos,
                 )
             })
         });
@@ -2620,6 +3334,14 @@ This is not a full-resolution production render.",
             RemoveVar(TransformId, String),
             AddVar(TransformId, catalog::VariationSpec),
             AffineQuick(u8),
+            SetPostCoefs(TransformId, [f64; 6]),
+            ClearPostCoefs(TransformId),
+            PostQuick(TransformId, u8),
+            SetYzCoefs(TransformId, [f64; 6]),
+            ClearYzCoefs(TransformId),
+            SetZxCoefs(TransformId, [f64; 6]),
+            ClearZxCoefs(TransformId),
+            ResetChaosRow(TransformId),
             StageRootDrag(egui::Id, RootScalarTarget, f64),
             CommitRootDrag(egui::Id),
             CommitRootDirect(RootScalarTarget, f64),
@@ -2688,36 +3410,70 @@ This is not a full-resolution production render.",
                     if let Some((
                         id,
                         base_coefs,
+                        post_coefs,
+                        yz_coefs,
+                        zx_coefs,
+                        (has_raw_post, has_raw_yz, has_raw_zx, has_raw_chaos),
                         cur_weight,
                         cur_color,
                         cur_symmetry,
                         cur_opacity,
                         variations,
+                        chaos_row,
                     )) = &selected_tf
                     {
                         let id = *id;
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new(id.to_string()).strong().color(ACCENT));
+                            if id.is_final() {
+                                ui.colored_label(PALE, "Final");
+                            }
                             if is_solid {
                                 ui.colored_label(WARN, "Solid 3D");
                             }
                         });
+                        if id.is_final() {
+                            ui.small(
+                                "Note: finalxform defaults to color_type=\"NONE\" and ignores ordinary draw opacity in CPU preview.",
+                            );
+                        }
                         egui::Grid::new("xform_props_grid")
                             .num_columns(2)
                             .spacing([8.0, 4.0])
                             .show(ui, |ui| {
-                                for (label, attr, cur, range, speed) in [
-                                    ("Weight", "weight", *cur_weight, 0.0_f64..=f64::MAX, 0.02),
-                                    ("Color", "color", *cur_color, 0.0_f64..=1.0, 0.005),
-                                    (
-                                        "Color speed",
-                                        "symmetry",
-                                        *cur_symmetry,
-                                        -1.0_f64..=1.0,
-                                        0.01,
-                                    ),
-                                    ("Opacity", "opacity", *cur_opacity, 0.0_f64..=1.0, 0.01),
-                                ] {
+                                let props: Vec<(
+                                    &str,
+                                    &str,
+                                    f64,
+                                    std::ops::RangeInclusive<f64>,
+                                    f64,
+                                )> = if id.is_final() {
+                                    vec![
+                                        ("Color", "color", *cur_color, 0.0_f64..=1.0, 0.005),
+                                        (
+                                            "Color speed",
+                                            "symmetry",
+                                            *cur_symmetry,
+                                            -1.0_f64..=1.0,
+                                            0.01,
+                                        ),
+                                        ("Opacity", "opacity", *cur_opacity, 0.0_f64..=1.0, 0.01),
+                                    ]
+                                } else {
+                                    vec![
+                                        ("Weight", "weight", *cur_weight, 0.0_f64..=f64::MAX, 0.02),
+                                        ("Color", "color", *cur_color, 0.0_f64..=1.0, 0.005),
+                                        (
+                                            "Color speed",
+                                            "symmetry",
+                                            *cur_symmetry,
+                                            -1.0_f64..=1.0,
+                                            0.01,
+                                        ),
+                                        ("Opacity", "opacity", *cur_opacity, 0.0_f64..=1.0, 0.01),
+                                    ]
+                                };
+                                for (label, attr, cur, range, speed) in props {
                                     ui.label(label);
                                     let wid = ui.make_persistent_id((
                                         "xform_prop",
@@ -2779,7 +3535,7 @@ This is not a full-resolution production render.",
                             let [a, b, c, d, e, f] = self
                                 .drag
                                 .as_ref()
-                                .filter(|drag| drag.id == id)
+                                .filter(|drag| drag.id == id && !drag.post)
                                 .map_or(base, |drag| drag.effective_coefs(base));
                             ui.monospace(format!("O ({e:.3}, {f:.3})"));
                             ui.monospace(format!("X ({a:.3}, {b:.3})   Y ({c:.3}, {d:.3})"));
@@ -2799,6 +3555,17 @@ This is not a full-resolution production render.",
                                     }
                                 }
                             });
+                        } else if id.is_final() {
+                            ui.colored_label(WARN, "Missing or malformed coefs");
+                            if ui
+                                .add_enabled(
+                                    !is_any_dragging,
+                                    egui::Button::new("Set identity coefs"),
+                                )
+                                .clicked()
+                            {
+                                actions.push(InspectorAction::AffineQuick(7));
+                            }
                         } else {
                             ui.small("Affine coefs read-only");
                         }
@@ -3018,6 +3785,400 @@ This is not a full-resolution production render.",
                                     });
                                 }
                             });
+
+                        // === Post-Affine & 3D Planes ===
+                        ui.add_space(6.0);
+                        egui::CollapsingHeader::new(
+                            egui::RichText::new("Post-Affine & 3D Planes")
+                                .strong()
+                                .color(PALE),
+                        )
+                        .id_salt(("post_3d_planes", doc_gen, id))
+                        .default_open(
+                            post_coefs.is_some()
+                                || yz_coefs.is_some()
+                                || zx_coefs.is_some()
+                                || *has_raw_post
+                                || *has_raw_yz
+                                || *has_raw_zx,
+                        )
+                        .show(ui, |ui| {
+                            let id_matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+                            // Helper for one staged 6-tuple DragValue cell (single undo on release, Escape rollback).
+                            let plane_cell = |ui: &mut Ui,
+                                              actions: &mut Vec<InspectorAction>,
+                                              saw_active_root_widget: &mut bool,
+                                              key: &str,
+                                              lbl: &str,
+                                              target: RootScalarTarget,
+                                              cur: f64| {
+                                ui.horizontal(|ui| {
+                                    ui.small(lbl);
+                                    let wid = ui.make_persistent_id((
+                                        "plane_cell",
+                                        doc_gen,
+                                        doc_rev,
+                                        id,
+                                        key,
+                                    ));
+                                    let mut val = staged_root_val(wid, cur, &self.root_drag);
+                                    let resp = ui
+                                        .push_id(("plane_widget", doc_gen, id, key), |ui| {
+                                            ui.add_enabled(
+                                                !canvas_dragging && active_drag_id.is_none(),
+                                                egui::DragValue::new(&mut val)
+                                                    .clamp_existing_to_range(false)
+                                                    .speed(0.01)
+                                                    .update_while_editing(false)
+                                                    .max_decimals(4),
+                                            )
+                                        })
+                                        .inner;
+                                    if active_root_widget_id == Some(wid) {
+                                        *saw_active_root_widget = true;
+                                    }
+                                    if resp.drag_stopped_by(egui::PointerButton::Primary) {
+                                        if !escape_pressed && active_root_widget_id == Some(wid) {
+                                            actions.push(InspectorAction::StageRootDrag(
+                                                wid, target, val,
+                                            ));
+                                            actions.push(InspectorAction::CommitRootDrag(wid));
+                                        }
+                                    } else if resp.dragged_by(egui::PointerButton::Primary) {
+                                        if !escape_pressed {
+                                            actions.push(InspectorAction::StageRootDrag(
+                                                wid, target, val,
+                                            ));
+                                        }
+                                    } else if resp.changed() && !escape_pressed && val != cur {
+                                        actions.push(InspectorAction::CommitRootDirect(target, val));
+                                    }
+                                });
+                            };
+
+                            // Post-affine (`post`)
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("Post-Affine").strong());
+                                if post_coefs.is_some() {
+                                    ui.colored_label(WARN, "Active");
+                                } else if *has_raw_post {
+                                    ui.colored_label(WARN, "Malformed");
+                                } else {
+                                    ui.small("Identity");
+                                }
+                            });
+                            if let Some(base_post) = post_coefs.or_else(|| {
+                                self.drag
+                                    .as_ref()
+                                    .filter(|d| d.id == id && d.post)
+                                    .map(|_| id_matrix)
+                            }) {
+                                let [pa, pb, pc, pd, pe, pf] = self
+                                    .drag
+                                    .as_ref()
+                                    .filter(|d| d.id == id && d.post)
+                                    .map_or(base_post, |d| d.effective_coefs(base_post));
+                                if self.drag.as_ref().is_some_and(|d| d.id == id && d.post) {
+                                    ui.monospace(format!("PO ({pe:.3}, {pf:.3})"));
+                                    ui.monospace(format!(
+                                        "PX ({pa:.3}, {pb:.3})  PY ({pc:.3}, {pd:.3})"
+                                    ));
+                                }
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                if post_coefs.is_none() && !*has_raw_post {
+                                    if ui
+                                        .add_enabled(!is_any_dragging, egui::Button::new("Enable"))
+                                        .clicked()
+                                    {
+                                        actions.push(InspectorAction::SetPostCoefs(id, id_matrix));
+                                    }
+                                } else if post_coefs.is_none() {
+                                    if ui
+                                        .add_enabled(
+                                            !is_any_dragging,
+                                            egui::Button::new("Repair (identity)"),
+                                        )
+                                        .clicked()
+                                    {
+                                        actions.push(InspectorAction::SetPostCoefs(id, id_matrix));
+                                    }
+                                    if ui
+                                        .add_enabled(!is_any_dragging, egui::Button::new("Clear"))
+                                        .clicked()
+                                    {
+                                        actions.push(InspectorAction::ClearPostCoefs(id));
+                                    }
+                                } else {
+                                    for (btn, code) in [
+                                        ("-15°", 1u8),
+                                        ("+15°", 2),
+                                        ("0.9×", 3),
+                                        ("1.1×", 4),
+                                        ("Reset", 5),
+                                    ] {
+                                        if ui
+                                            .add_enabled(!is_any_dragging, egui::Button::new(btn))
+                                            .clicked()
+                                        {
+                                            actions.push(InspectorAction::PostQuick(id, code));
+                                        }
+                                    }
+                                    if ui
+                                        .add_enabled(!is_any_dragging, egui::Button::new("Clear"))
+                                        .clicked()
+                                    {
+                                        actions.push(InspectorAction::ClearPostCoefs(id));
+                                    }
+                                }
+                            });
+                            if let Some(cur_post) = *post_coefs {
+                                egui::Grid::new(("post_coefs_grid", doc_gen, doc_rev, id))
+                                    .num_columns(3)
+                                    .spacing([4.0, 3.0])
+                                    .show(ui, |ui| {
+                                        for (idx, lbl) in [
+                                            (0usize, "a"),
+                                            (1, "b"),
+                                            (4, "e"),
+                                            (2, "c"),
+                                            (3, "d"),
+                                            (5, "f"),
+                                        ] {
+                                            plane_cell(
+                                                ui,
+                                                &mut actions,
+                                                &mut saw_active_root_widget,
+                                                &format!("post_{idx}"),
+                                                lbl,
+                                                RootScalarTarget::PostCoef(id, idx),
+                                                cur_post[idx],
+                                            );
+                                            if idx == 4 || idx == 5 {
+                                                ui.end_row();
+                                            }
+                                        }
+                                    });
+                            }
+
+                            // 3D YZ and ZX planes (`yzCoefs`, `zxCoefs`)
+                            for (plane_label, plane_kind, cur_opt, has_raw) in [
+                                ("YZ Plane (yzCoefs)", 0u8, *yz_coefs, *has_raw_yz),
+                                ("ZX Plane (zxCoefs)", 1u8, *zx_coefs, *has_raw_zx),
+                            ] {
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new(plane_label).strong());
+                                    if cur_opt.is_some() {
+                                        if ui
+                                            .add_enabled(
+                                                !is_any_dragging,
+                                                egui::Button::new("Clear"),
+                                            )
+                                            .clicked()
+                                        {
+                                            if plane_kind == 0 {
+                                                actions.push(InspectorAction::ClearYzCoefs(id));
+                                            } else {
+                                                actions.push(InspectorAction::ClearZxCoefs(id));
+                                            }
+                                        }
+                                    } else if has_raw {
+                                        ui.colored_label(WARN, "Malformed");
+                                        if ui
+                                            .add_enabled(
+                                                !is_any_dragging,
+                                                egui::Button::new("Repair"),
+                                            )
+                                            .clicked()
+                                        {
+                                            if plane_kind == 0 {
+                                                actions.push(InspectorAction::SetYzCoefs(
+                                                    id, id_matrix,
+                                                ));
+                                            } else {
+                                                actions.push(InspectorAction::SetZxCoefs(
+                                                    id, id_matrix,
+                                                ));
+                                            }
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                !is_any_dragging,
+                                                egui::Button::new("Clear"),
+                                            )
+                                            .clicked()
+                                        {
+                                            if plane_kind == 0 {
+                                                actions.push(InspectorAction::ClearYzCoefs(id));
+                                            } else {
+                                                actions.push(InspectorAction::ClearZxCoefs(id));
+                                            }
+                                        }
+                                    } else if ui
+                                        .add_enabled(!is_any_dragging, egui::Button::new("Enable"))
+                                        .clicked()
+                                    {
+                                        if plane_kind == 0 {
+                                            actions
+                                                .push(InspectorAction::SetYzCoefs(id, id_matrix));
+                                        } else {
+                                            actions
+                                                .push(InspectorAction::SetZxCoefs(id, id_matrix));
+                                        }
+                                    }
+                                });
+                                if let Some(cur_plane) = cur_opt {
+                                    egui::Grid::new((
+                                        "plane_coefs_grid",
+                                        plane_kind,
+                                        doc_gen,
+                                        doc_rev,
+                                        id,
+                                    ))
+                                    .num_columns(3)
+                                    .spacing([4.0, 3.0])
+                                    .show(ui, |ui| {
+                                        for (idx, lbl) in [
+                                            (0usize, "a"),
+                                            (1, "b"),
+                                            (4, "e"),
+                                            (2, "c"),
+                                            (3, "d"),
+                                            (5, "f"),
+                                        ] {
+                                            let target = if plane_kind == 0 {
+                                                RootScalarTarget::YzCoef(id, idx)
+                                            } else {
+                                                RootScalarTarget::ZxCoef(id, idx)
+                                            };
+                                            plane_cell(
+                                                ui,
+                                                &mut actions,
+                                                &mut saw_active_root_widget,
+                                                &format!("plane_{plane_kind}_{idx}"),
+                                                lbl,
+                                                target,
+                                                cur_plane[idx],
+                                            );
+                                            if idx == 4 || idx == 5 {
+                                                ui.end_row();
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                        });
+
+                        // === Chaos Weights (ordinary xforms only) ===
+                        if let Some(chaos_res) = chaos_row {
+                            ui.add_space(6.0);
+                            egui::CollapsingHeader::new(
+                                egui::RichText::new("Chaos Weights").strong().color(PALE),
+                            )
+                            .id_salt(("chaos_weights", doc_gen, id))
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                if ui
+                                    .add_enabled(
+                                        !is_any_dragging && *has_raw_chaos,
+                                        egui::Button::new("Reset / Clear chaos"),
+                                    )
+                                    .on_hover_text(
+                                        "Remove chaos attribute to restore default all-1.0 weights",
+                                    )
+                                    .clicked()
+                                {
+                                    actions.push(InspectorAction::ResetChaosRow(id));
+                                }
+                                match chaos_res {
+                                    Ok(row) => {
+                                        egui::Grid::new(("chaos_grid", doc_gen, doc_rev, id))
+                                            .num_columns(2)
+                                            .spacing([8.0, 3.0])
+                                            .show(ui, |ui| {
+                                                for (to_idx, &w) in row.iter().enumerate() {
+                                                    ui.small(format!("-> xform[{to_idx}]"));
+                                                    let wid = ui.make_persistent_id((
+                                                        "chaos_cell",
+                                                        doc_gen,
+                                                        doc_rev,
+                                                        id,
+                                                        to_idx,
+                                                    ));
+                                                    let target =
+                                                        RootScalarTarget::ChaosWeight(id, to_idx);
+                                                    let mut val =
+                                                        staged_root_val(wid, w, &self.root_drag);
+                                                    let resp = ui
+                                                        .push_id(
+                                                            ("chaos_widget", doc_gen, id, to_idx),
+                                                            |ui| {
+                                                                ui.add_enabled(
+                                                                    !canvas_dragging
+                                                                        && active_drag_id.is_none(),
+                                                                    egui::DragValue::new(&mut val)
+                                                                        .range(0.0..=f64::MAX)
+                                                                        .clamp_existing_to_range(
+                                                                            false,
+                                                                        )
+                                                                        .speed(0.05)
+                                                                        .update_while_editing(false)
+                                                                        .max_decimals(3),
+                                                                )
+                                                            },
+                                                        )
+                                                        .inner;
+                                                    if active_root_widget_id == Some(wid) {
+                                                        saw_active_root_widget = true;
+                                                    }
+                                                    if resp
+                                                        .drag_stopped_by(egui::PointerButton::Primary)
+                                                    {
+                                                        if !escape_pressed
+                                                            && active_root_widget_id == Some(wid)
+                                                        {
+                                                            actions.push(
+                                                                InspectorAction::StageRootDrag(
+                                                                    wid, target, val,
+                                                                ),
+                                                            );
+                                                            actions.push(
+                                                                InspectorAction::CommitRootDrag(
+                                                                    wid,
+                                                                ),
+                                                            );
+                                                        }
+                                                    } else if resp
+                                                        .dragged_by(egui::PointerButton::Primary)
+                                                    {
+                                                        if !escape_pressed {
+                                                            actions.push(
+                                                                InspectorAction::StageRootDrag(
+                                                                    wid, target, val,
+                                                                ),
+                                                            );
+                                                        }
+                                                    } else if resp.changed()
+                                                        && !escape_pressed
+                                                        && val != w
+                                                    {
+                                                        actions.push(
+                                                            InspectorAction::CommitRootDirect(
+                                                                target, val,
+                                                            ),
+                                                        );
+                                                    }
+                                                    ui.end_row();
+                                                }
+                                            });
+                                    }
+                                    Err(err) => {
+                                        ui.colored_label(WARN, format!("Chaos read-only: {err}"));
+                                    }
+                                }
+                            });
+                        }
                     } else {
                         ui.small("Select a transform to edit its properties and variations.");
                     }
@@ -3604,6 +4765,37 @@ This is not a full-resolution production render.",
                     doc.set_coefs(tid, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
                 }),
                 InspectorAction::AffineQuick(_) => {}
+                InspectorAction::SetPostCoefs(tid, coefs) => {
+                    self.apply_root_edit("Post-affine edit", |doc| doc.set_post_coefs(tid, coefs));
+                }
+                InspectorAction::ClearPostCoefs(tid) => {
+                    self.apply_root_edit("Clear post-affine", |doc| doc.clear_post_coefs(tid));
+                }
+                InspectorAction::PostQuick(tid, code) => {
+                    self.apply_root_edit("Post-affine edit", |doc| match code {
+                        1 => doc.rotate_post(tid, quick_rotate_radians(false)),
+                        2 => doc.rotate_post(tid, quick_rotate_radians(true)),
+                        3 => doc.scale_post(tid, 0.9, 0.9),
+                        4 => doc.scale_post(tid, 1.1, 1.1),
+                        5 => doc.set_post_coefs(tid, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+                        _ => Ok(false),
+                    });
+                }
+                InspectorAction::SetYzCoefs(tid, coefs) => {
+                    self.apply_root_edit("YZ plane edit", |doc| doc.set_yz_coefs(tid, coefs));
+                }
+                InspectorAction::ClearYzCoefs(tid) => {
+                    self.apply_root_edit("Clear YZ plane", |doc| doc.clear_yz_coefs(tid));
+                }
+                InspectorAction::SetZxCoefs(tid, coefs) => {
+                    self.apply_root_edit("ZX plane edit", |doc| doc.set_zx_coefs(tid, coefs));
+                }
+                InspectorAction::ClearZxCoefs(tid) => {
+                    self.apply_root_edit("Clear ZX plane", |doc| doc.clear_zx_coefs(tid));
+                }
+                InspectorAction::ResetChaosRow(tid) => {
+                    self.apply_root_edit("Reset chaos row", |doc| doc.clear_chaos_row(tid));
+                }
                 InspectorAction::StageRootDrag(wid, target, val) => {
                     committed_or_staged_root = true;
                     self.stage_root_scalar_drag(wid, target, val);
@@ -3651,7 +4843,9 @@ This is not a full-resolution production render.",
         }
         if matches!(self.root_drag, Some((RootDragSource::Widget(_), _)))
             && !committed_or_staged_root
-            && (!saw_active_root_widget || !primary_down || escape_pressed)
+            && (!(saw_active_root_widget || self.saw_active_root_widget_frame)
+                || !primary_down
+                || escape_pressed)
         {
             self.abort_drag();
         }
@@ -3794,5 +4988,102 @@ mod v2_pr1_editor_tests {
         if editor.file.as_ref().unwrap().document.revision() == rev0 {
             assert!(editor.notice.is_some());
         }
+    }
+
+    #[test]
+    fn v2_pr2_editor_layer_selection_undo_cpu_delete_guard_and_preservation_no_clamp() {
+        let ctx = Context::default();
+        let pal = "FF8040".repeat(256);
+
+        // 1. Opening a layered preservation document with `<layer weight="1.5">` and running
+        //    an egui frame must NOT silently clamp weight or mark the clean file dirty.
+        let tmp = tempfile::tempdir().unwrap();
+        let pres_path = tmp.path().join("preserve-layer.flame");
+        let pres_xml = format!(
+            "<jwf-flame size=\"120 120\" scale=\"40\"><layer weight=\"1.5\" density=\"1.2\" visible=\"1\"><xform weight=\"1\" color=\"0.2\" coefs=\"0.5 0 0 0.5 0 0\" linear3D=\"1\" /><palette count=\"256\" format=\"RGB\">{pal}</palette></layer></jwf-flame>"
+        );
+        std::fs::write(&pres_path, &pres_xml).unwrap();
+        let open_pres = OpenDocument::open(pres_path).unwrap();
+        let mut editor = Editor::new(ctx.clone(), Some(open_pres)).unwrap();
+        assert!(!editor.dirty());
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::Panel::left("test_left")
+                .exact_size(225.0)
+                .show(ui, |ui| editor.inspector(ui));
+            egui::Panel::right("test_right")
+                .exact_size(295.0)
+                .show(ui, |ui| editor.right_inspector(ui));
+        });
+        out.textures_delta.clear();
+        assert!(
+            !editor.dirty(),
+            "rendering Layer Manager on out-of-range weight=1.5 must NOT silently clamp/rewrite XML"
+        );
+        assert_eq!(editor.file.as_ref().unwrap().document.xml(), pres_xml);
+
+        // 2. Duplicate Layer B (index 1 of 3) then Undo restores selection to Layer B (not Layer C).
+        let three_layers = format!(
+            "<jwf-flame name=\"3l\" size=\"120 120\" center=\"0 0\" scale=\"40\" quality=\"10\" oversample=\"1\" filter=\"0.0\" brightness=\"4\" gamma=\"4\" gamma_threshold=\"0.04\" vibrancy=\"1\" background=\"0 0 0\" background_type=\"SINGLE_COLOR\" bg_transparency=\"0\">\n\
+  <layer weight=\"1\" density=\"1\" visible=\"1\"><xform weight=\"1\" color=\"0.1\" coefs=\"0.5 0 0 0.5 -0.2 0\" linear3D=\"1\" /><palette count=\"256\" format=\"RGB\">{pal}</palette></layer>\n\
+  <layer weight=\"0.8\" density=\"1\" visible=\"1\"><xform weight=\"1\" color=\"0.5\" coefs=\"0.5 0 0 0.5 0 0\" linear3D=\"1\" /><palette count=\"256\" format=\"RGB\">{pal}</palette></layer>\n\
+  <layer weight=\"0.6\" density=\"1\" visible=\"1\"><xform weight=\"1\" color=\"0.9\" coefs=\"0.5 0 0 0.5 0.2 0\" linear3D=\"1\" /><palette count=\"256\" format=\"RGB\">{pal}</palette></layer>\n\
+</jwf-flame>\n"
+        );
+        let ldoc = rwildfire_flame_document::FlameDocument::open(&three_layers).unwrap();
+        editor.install(OpenDocument::from_generated(ldoc, "three.flame"));
+        editor.selected_layer = 1;
+        editor.selected = Some(TransformId::layered(1, 0));
+        editor.duplicate_layer_action(1);
+        assert_eq!(editor.file.as_ref().unwrap().document.layer_count(), 4);
+        assert_eq!(editor.selected_layer, 2);
+        assert_eq!(editor.selected, Some(TransformId::layered(2, 0)));
+        editor.undo();
+        assert_eq!(editor.file.as_ref().unwrap().document.layer_count(), 3);
+        assert_eq!(
+            editor.selected_layer, 1,
+            "undoing duplicate of layer 1 must restore selection to layer 1, not shift onto layer 2"
+        );
+        assert_eq!(editor.selected, Some(TransformId::layered(1, 0)));
+
+        // 3. Drag::for_post returning to its starting point leaves absent `post` attribute absent.
+        let mut plain_doc = FlameTemplate::SierpinskiClassic.build();
+        let x0 = TransformId::ordinary(0);
+        let mut pdrag = Drag::new_vertex(
+            x0,
+            [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            rwildfire_flame_document::AffineVertex::XAxis,
+            [100.0, 100.0],
+            0.01,
+        )
+        .for_post();
+        assert!(pdrag.move_to([120.0, 100.0]));
+        assert!(pdrag.move_to([100.0, 100.0]));
+        assert!(!pdrag.apply(&mut plain_doc).unwrap());
+        assert!(plain_doc.transform(x0).unwrap().post_coefs().is_none());
+
+        // 4. CPU-guarded deletion rejects removing a finalxform whose antialias_radius override
+        //    makes the flame valid (`antialias_radius="-1"` on root, `antialias_radius="0.5"` on final).
+        let aa_xml = format!(
+            "<flame name=\"aa\" size=\"120 120\" center=\"0 0\" scale=\"40\" quality=\"10\" oversample=\"1\" filter=\"0.0\" brightness=\"4\" gamma=\"4\" gamma_threshold=\"0.04\" vibrancy=\"1\" antialias_radius=\"-1\" background=\"0 0 0\" background_type=\"SINGLE_COLOR\" bg_transparency=\"0\">\n\
+  <xform weight=\"1\" color=\"0.2\" coefs=\"0.5 0 0 0.5 0 0\" linear3D=\"1\" />\n\
+  <finalxform color=\"0\" symmetry=\"1\" coefs=\"1 0 0 1 0 0\" antialias_radius=\"0.5\" linear3D=\"1\" />\n\
+  <palette count=\"256\" format=\"RGB\">{pal}</palette>\n\
+</flame>\n"
+        );
+        let aadoc = rwildfire_flame_document::FlameDocument::open(&aa_xml).unwrap();
+        editor.install(OpenDocument::from_generated(aadoc, "aa.flame"));
+        editor.remove_final_transform_by_id_action(TransformId::ordinary_final());
+        assert_eq!(
+            editor
+                .file
+                .as_ref()
+                .unwrap()
+                .document
+                .final_transforms()
+                .len(),
+            1,
+            "CPU guard must reject deleting finalxform that breaks renderable flame"
+        );
+        assert!(matches!(editor.notice, Some((_, true))));
     }
 }
