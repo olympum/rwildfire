@@ -4435,7 +4435,7 @@ proptest! {
             crate::PREVIEW_SEED,
             1,
             false,
-            false,
+            true,
         )
         .err()
         .unwrap_or_default();
