@@ -2,9 +2,9 @@
 use super::{
     display_attr_name, finite, ftoi, number, parse_subflame_xml, quat_div1, quat_mul, quat_sub,
     read_affine3d, read_waves22, required, strip_index, AttrLookup, BWRands, DcCarpet3D, Element,
-    EscapeFract, EscapeFractKind, Mobiq, Mobius3DWithInverse, MobiusN, PostSmartCrop, PostTrig,
-    SubFlameBudget, SubFlamePlan, TruchetAE, VarScope, Variation, VariationKind, Waves2B, Waves3Wf,
-    ZERO_PERLIN_SETTINGS,
+    EscapeFract, EscapeFractKind, Inversion, Mobiq, Mobius3DWithInverse, MobiusN, PostSmartCrop,
+    PostTrig, PreRecip, SubFlameBudget, SubFlamePlan, Truchet, TruchetAE, VarScope, Variation,
+    VariationKind, Waves2B, Waves3Wf, ZERO_PERLIN_SETTINGS,
 };
 
 pub(super) struct ParsedVariations {
@@ -159,7 +159,7 @@ pub(super) fn parse_xform_variations(
             "swirl" => VariationKind::Swirl,
             "heart" => VariationKind::Heart,
             "horseshoe" => VariationKind::Horseshoe,
-            "cross" => VariationKind::Cross,
+            "cross" | "cross2" => VariationKind::Cross,
             "eJulia" => {
                 if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
                     return Err("eJulia requires the Linux x86-64 Java math backend".into());
@@ -355,6 +355,91 @@ pub(super) fn parse_xform_variations(
             "post_ztranslate_wf" => VariationKind::PostZTranslateWf,
             "acosech" => VariationKind::Acosech,
             "arch" => VariationKind::Arch,
+            "pre_recip" => VariationKind::PreRecip(PreRecip {
+                reciprocalpow: number(c, "pre_recip_reciprocalpow", 1.0)?,
+                dividepow: number(c, "pre_recip_dividepow", 0.0)?,
+                sqrtpow: number(c, "pre_recip_sqrtpow", 0.0)?,
+                asinhpow: number(c, "pre_recip_asinhpow", 0.0)?,
+                acoshpow: number(c, "pre_recip_acoshpow", 0.0)?,
+                atanhpow: number(c, "pre_recip_atanhpow", 0.0)?,
+                asechpow: number(c, "pre_recip_asechpow", 0.0)?,
+                acosechpow: number(c, "pre_recip_acosechpow", 0.0)?,
+                acothpow: number(c, "pre_recip_acothpow", 0.0)?,
+                logpow: number(c, "pre_recip_logpow", 0.0)?,
+                exppow: number(c, "pre_recip_exppow", 0.0)?,
+                zx_mult: number(c, "pre_recip_zx_mult", 1.0)?,
+                zy_mult: number(c, "pre_recip_zy_mult", 1.0)?,
+                zx_add: number(c, "pre_recip_zx_add", 0.0)?,
+                zy_add: number(c, "pre_recip_zy_add", 0.0)?,
+            }),
+            "pre_bwraps2" => {
+                let cellsize = number(c, "pre_bwraps2_cellsize", 1.0)?;
+                let space = number(c, "pre_bwraps2_space", 0.0)?;
+                let gain = number(c, "pre_bwraps2_gain", 2.0)?;
+                let inner_twist = number(c, "pre_bwraps2_inner_twist", 0.0)?;
+                let outer_twist = number(c, "pre_bwraps2_outer_twist", 0.0)?;
+                let radius = 0.5 * (cellsize / (1.0 + space * space));
+                let g2 = gain * gain / cellsize + 1.0e-6;
+                let mut max_bubble = g2 * radius;
+                if max_bubble > 2.0 {
+                    max_bubble = 1.0;
+                } else {
+                    max_bubble *= 1.0 / ((max_bubble * max_bubble) / 4.0 + 1.0);
+                }
+                let r2 = radius * radius;
+                let rfactor = radius / max_bubble;
+                VariationKind::PreBWraps2 {
+                    cellsize,
+                    inner_twist,
+                    outer_twist,
+                    g2,
+                    r2,
+                    rfactor,
+                }
+            }
+            "circlize" => VariationKind::Circlize {
+                hole: number(c, "circlize_hole", 0.40)?,
+            },
+            "truchet" => {
+                let extended = ftoi(number(c, "truchet_extended", 0.0)?).clamp(0, 1);
+                let exponent = number(c, "truchet_exponent", 2.0)?.clamp(0.001, 2.0);
+                let arc_width = number(c, "truchet_arc_width", 0.5)?.clamp(0.001, 1.0);
+                let rotation = number(c, "truchet_rotation", 0.0)?;
+                let size = number(c, "truchet_size", 1.0)?.clamp(0.001, 10.0);
+                let seed = number(c, "truchet_seed", 50.0)?;
+                let direct_color = ftoi(number(c, "truchet_direct_color", 0.0)?).clamp(0, 1);
+                VariationKind::Truchet(Truchet {
+                    extended,
+                    exponent,
+                    arc_width,
+                    rotation,
+                    size,
+                    seed,
+                    direct_color,
+                })
+            }
+            "kaleidoscope" => VariationKind::Kaleidoscope {
+                pull: number(c, "kaleidoscope_pull", 0.0)?,
+                rotate: number(c, "kaleidoscope_rotate", 1.0)?,
+                line_up: number(c, "kaleidoscope_line_up", 1.0)?,
+                x: number(c, "kaleidoscope_x", 0.0)?,
+                y: number(c, "kaleidoscope_y", 0.0)?,
+            },
+            "cos" => VariationKind::Cos,
+            "post_rotate_x" => VariationKind::PostRotateX,
+            "post_rotate_y" => VariationKind::PostRotateY,
+            "squish" => {
+                let power = ftoi(number(c, "squish_power", 2.0)?).clamp(2, i32::MAX);
+                VariationKind::Squish {
+                    power,
+                    inv_power: 1.0 / f64::from(power),
+                }
+            }
+            "unpolar" => VariationKind::Unpolar,
+            "julia" => VariationKind::Julia,
+            "sineblur" => VariationKind::SineBlur {
+                power: number(c, "sineblur_power", 1.0)?,
+            },
             "w" => {
                 if c.attribute("w_angle").is_none() || c.attribute("w_hypergon").is_none() {
                     return Err(
@@ -1348,41 +1433,71 @@ pub(super) fn parse_xform_variations(
             }
             "inversion" => {
                 let param = |name, default| number(c, &format!("inversion_{name}"), default);
-                let shape_id = match param("shape", 0.0)? {
-                    4.0 => 4,
-                    5.0 => 5,
-                    6.0 => 6,
-                    _ => return Err("unsupported inversion shape (expected 4, 5 or 6)".into()),
+                let shape_raw = param("shape", 0.0)?;
+                let shape_i = shape_raw as i32;
+                let shape_id = match shape_i {
+                    0..=6 if f64::from(shape_i) == shape_raw => shape_i as u8,
+                    _ => return Err("unsupported inversion shape (expected 0..=6)".into()),
                 };
-                for (key, supported) in [
-                    ("imode", 0.0),
-                    ("hide_uninverted", 0.0),
-                    ("ring_mode", 0.0),
-                    ("pnorm_point", 2.0),
-                    ("pnorm_pmod", 1.0),
-                    ("pnorm_smod", 1.0),
-                    ("draw_shape", 0.0),
-                    ("passthrough", 0.0),
-                    ("color_measure", 0.0),
-                ] {
-                    if param(key, supported)? != supported {
-                        return Err(format!("unsupported inversion_{key}"));
+                let imode_raw = param("imode", 0.0)?;
+                let imode_i = imode_raw as i32;
+                let imode = match imode_i {
+                    0..=2 if f64::from(imode_i) == imode_raw => imode_i as u8,
+                    _ => return Err("unsupported inversion_imode".into()),
+                };
+                let hide_uninverted = param("hide_uninverted", 0.0)? == 1.0;
+                let ring_mode_raw = param("ring_mode", 0.0)?;
+                let ring_mode_i = ring_mode_raw as i32;
+                let ring_mode = match ring_mode_i {
+                    0..=2 if f64::from(ring_mode_i) == ring_mode_raw => ring_mode_i as u8,
+                    _ => return Err("unsupported inversion_ring_mode".into()),
+                };
+                let ring_scale = param("ring_scale", 1.0)?;
+                let pnorm_point = param("pnorm_point", 2.0)?;
+                let pnorm_shape = param("pnorm_shape", 2.0)?;
+                let pnorm_pmod = param("pnorm_pmod", 1.0)?;
+                let pnorm_smod = param("pnorm_smod", 1.0)?;
+                let draw_shape = param("draw_shape", 0.0)?;
+                let shape_thickness = param("shape_thickness", 0.0)?;
+                let passthrough = param("passthrough", 0.0)?;
+                let _ = param("guides_enabled", 1.0)?;
+                let color_measure_raw = param("color_measure", 0.0)?;
+                let color_measure_i = color_measure_raw as i32;
+                let color_measure = match color_measure_i {
+                    0..=4 if f64::from(color_measure_i) == color_measure_raw => {
+                        color_measure_i as u8
                     }
+                    _ => return Err("unsupported inversion_color_measure".into()),
+                };
+                let color_gradient_i = param("color_gradient", 1.0)? as i32;
+                let color_gradient = if color_gradient_i == 2 { 2 } else { 1 };
+                let color_low_thresh = param("color_low_threshold", 0.0)?;
+                let color_high_thresh = param("color_high_threshold", 1.0)?;
+                let generalized = shape_id < 4
+                    || (shape_id == 4 && pnorm_shape != 2.0)
+                    || imode != 0
+                    || hide_uninverted
+                    || ring_mode != 0
+                    || pnorm_point != 2.0
+                    || pnorm_pmod != 1.0
+                    || pnorm_smod != 1.0
+                    || draw_shape != 0.0
+                    || passthrough != 0.0
+                    || color_measure != 0;
+                if generalized && !is_canonical_tag() {
+                    return Err("inversion requires canonical double-quoted attributes".into());
                 }
-                for (key, default) in [
-                    ("ring_scale", 1.0),
-                    ("shape_thickness", 0.0),
-                    ("guides_enabled", 1.0),
-                    ("color_gradient", 1.0),
-                    ("color_low_threshold", 0.0),
-                    ("color_high_threshold", 1.0),
-                ] {
-                    param(key, default)?;
-                }
+                let scale = param("scale", 1.0)?;
+                let (ring_rmin, ring_rmax) = if ring_scale <= scale {
+                    let rmin = ring_scale * scale;
+                    (rmin, (scale * scale) / rmin)
+                } else {
+                    let rmax = ring_scale * scale;
+                    ((scale * scale) / rmax, rmax)
+                };
                 let a = param("a", 1.0)?;
                 let b = param("b", 1.0)?;
                 let offset = param("c", 0.0)?;
-                let pnorm_shape = param("pnorm_shape", 2.0)?;
                 if shape_id == 4 {
                     let k = a / b;
                     let single_ray = if k.fract() == 0.0 {
@@ -1390,13 +1505,13 @@ pub(super) fn parse_xform_variations(
                     } else {
                         a.fract() != 0.0 || b.fract() != 0.0
                     };
-                    if !k.is_finite() || !single_ray || pnorm_shape != 2.0 {
+                    if !k.is_finite() || !single_ray {
                         return Err("unsupported Rhodonea period or p-norm".into());
                     }
                 }
-                VariationKind::Inversion {
+                VariationKind::Inversion(Inversion {
                     shape_id,
-                    scale: param("scale", 1.0)?,
+                    scale,
                     rotation: param("rotation", 0.0)? * std::f64::consts::PI,
                     shape: [
                         a,
@@ -1406,8 +1521,24 @@ pub(super) fn parse_xform_variations(
                         param("e", 0.0)?,
                         param("f", 0.0)?,
                     ],
+                    imode,
+                    hide_uninverted,
+                    ring_mode,
+                    ring_scale,
+                    ring_rmin,
+                    ring_rmax,
+                    pnorm_point,
                     pnorm_shape,
-                }
+                    pnorm_pmod,
+                    pnorm_smod,
+                    draw_shape,
+                    shape_thickness,
+                    passthrough,
+                    color_measure,
+                    color_gradient,
+                    color_low_thresh,
+                    color_high_thresh,
+                })
             }
             "post_smartcrop" => {
                 if !is_canonical_tag() {
@@ -2188,6 +2319,8 @@ pub(super) fn parse_xform_variations(
                 | VariationKind::PreZTranslate
                 | VariationKind::PreCircleCrop { .. }
                 | VariationKind::PreAuger { .. }
+                | VariationKind::PreRecip(_)
+                | VariationKind::PreBWraps2 { .. }
                 | VariationKind::Crop { post: false, .. } => -1,
                 VariationKind::Crop { post: true, .. }
                 | VariationKind::Flatten
@@ -2197,6 +2330,8 @@ pub(super) fn parse_xform_variations(
                 | VariationKind::PostLogTile2 { .. }
                 | VariationKind::PostTrig(_)
                 | VariationKind::PostZTranslateWf
+                | VariationKind::PostRotateX
+                | VariationKind::PostRotateY
                 | VariationKind::PostPointCrop { .. }
                 | VariationKind::PostCircleCrop { .. }
                 | VariationKind::PostMirror { .. }

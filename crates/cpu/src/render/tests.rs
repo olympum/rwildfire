@@ -6160,3 +6160,300 @@ fn pr3_cluster_a_pins_java_bits_and_guards() {
         .replacen("\n  <xform ", "\n  <xform\n    ", 1);
     assert!(parse(&sib_nl).is_err());
 }
+
+#[test]
+fn pr4_cluster_b_pins_java_bits_and_guards() {
+    use crate::scene::{parse, StillContract};
+
+    let palette = "808080".repeat(256);
+    let eval_full = |attrs: &str, seed: i64, p_in: [f64; 3], c_in: f64| -> ([u64; 3], u64, bool) {
+        let xml = format!(
+            r#"<flame size="32 32" center="0 0" scale="10" preserve_z="1">
+  <xform weight="1" color="0.5" symmetry="1" coefs="1 0 0 1 0 0" {attrs}/>
+  <palette count="256" format="RGB">{palette}</palette>
+</flame>"#
+        );
+        let scene = parse(&xml).unwrap_or_else(|e| panic!("parse failed for {attrs}: {e}"));
+        let t = &scene.layers[0].transforms[0];
+        let mut rng = Marsaglia::seeded(seed);
+        let mut state = VariationState::new(t, &mut rng);
+        let mut p = Point {
+            x: p_in[0],
+            y: p_in[1],
+            z: p_in[2],
+            color: c_in,
+            palette_color: None,
+            material: 0.0,
+            color_mods: [0.0; 4],
+            hidden: false,
+        };
+        p.apply(t, &mut rng, &mut state, true);
+        (
+            [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()],
+            p.color.to_bits(),
+            p.hidden,
+        )
+    };
+
+    // Pinned JWildfire 9.20 reference bits (Temurin 8u512-b09):
+    // 1. pre_recip (pre-only + linear3D="1" pass-through, and all 8 sum ops).
+    let (v, _, _) = eval_full(
+        r#"pre_recip="0.9" pre_recip_reciprocalpow="0.8" pre_recip_dividepow="0.5" pre_recip_sqrtpow="0.7" pre_recip_zx_mult="1.2" pre_recip_zy_mult="-0.9" pre_recip_zx_add="0.15" pre_recip_zy_add="-0.25" linear3D="1""#,
+        17,
+        [0.45, -0.35, 0.2],
+        0.3,
+    );
+    assert_eq!(v[0], 0xbff6_7580_5da6_8231);
+    assert_eq!(v[1], 0x3fe9_fe05_41dc_e14a);
+    assert_eq!(v[2], (0.9 * 0.2_f64 + 0.2).to_bits());
+    let (v, _, _) = eval_full(
+        r#"pre_recip="0.75" pre_recip_reciprocalpow="0.4" pre_recip_asinhpow="0.2" pre_recip_acoshpow="0.25" pre_recip_atanhpow="0.15" pre_recip_asechpow="0.3" pre_recip_acosechpow="0.35" pre_recip_acothpow="0.18" pre_recip_logpow="0.22" pre_recip_exppow="0.12" linear3D="1""#,
+        29,
+        [0.6, -0.4, 0.3],
+        0.3,
+    );
+    assert_eq!(v[0], 0x3f88_687d_2d45_c6c0);
+    assert_eq!(v[1], 0xbfbd_2154_76e2_bdcb);
+    assert_eq!(v[2], (0.75 * 0.3_f64 + 0.3).to_bits());
+
+    // 2. pre_bwraps2 (inside bubble & outside bubble, passed through linear3D="1").
+    let (v, _, _) = eval_full(
+        r#"pre_bwraps2="0.85" pre_bwraps2_cellsize="1.2" pre_bwraps2_space="0.25" pre_bwraps2_gain="1.8" pre_bwraps2_inner_twist="0.4" pre_bwraps2_outer_twist="-0.6" linear3D="1""#,
+        7,
+        [0.55, 0.52, 0.3],
+        0.2,
+    );
+    assert_eq!(v, [0x3fda_6e01_65e3_ab0d, 0x3fdb_9ed2_b203_1864, 0x3fd3_3333_3333_3333]);
+    let (v, _, _) = eval_full(
+        r#"pre_bwraps2="0.85" pre_bwraps2_cellsize="1.2" pre_bwraps2_space="0.25" pre_bwraps2_gain="1.8" pre_bwraps2_inner_twist="0.4" pre_bwraps2_outer_twist="-0.6" linear3D="1""#,
+        7,
+        [0.05, 0.05, 0.3],
+        0.2,
+    );
+    assert_eq!(v, [0x3fa5_c28f_5c28_f5c3, 0x3fa5_c28f_5c28_f5c3, 0x3fd3_3333_3333_3333]);
+
+    // 3. cross2 (alias of cross).
+    assert_eq!(
+        eval_full(r#"cross2="0.7""#, 7, [0.45, -0.25, 0.3], 0.2).0,
+        [0x4001_ffff_ffff_ffff, 0xbff3_ffff_ffff_ffff, 0x3fca_e147_ae14_7ae1]
+    );
+
+    // 4. inversion shapes 0, 1, 2, 3 + imode + hide_uninverted + ring_mode + pnorm + color_measure.
+    let (v, _, hide) = eval_full(
+        r#"inversion="0.8" inversion_shape="0" inversion_scale="1.2" inversion_imode="1" inversion_hide_uninverted="1""#,
+        11,
+        [1.5, -0.6, 0.3],
+        0.4,
+    );
+    assert_eq!(v, [0x3fe5_2fab_4152_fab4, 0xbfd0_f2ef_6775_955d, 0x3fce_b851_eb85_1eb8]);
+    assert!(!hide);
+    let (v, _, hide) = eval_full(
+        r#"inversion="0.8" inversion_shape="0" inversion_scale="1.2" inversion_imode="1" inversion_hide_uninverted="1""#,
+        11,
+        [0.3, -0.2, 0.3],
+        0.4,
+    );
+    assert_eq!(v, [0x3fd3_3333_3333_3333, 0xbfc9_9999_9999_999a, 0x3fd3_3333_3333_3333]);
+    assert!(hide);
+    let (v, c, hide) = eval_full(
+        r#"inversion="0.9" inversion_shape="1" inversion_scale="1.1" inversion_rotation="0.25" inversion_a="1.3" inversion_b="0.8" inversion_pnorm_point="2.0" inversion_pnorm_shape="2.0" inversion_pnorm_pmod="0.776" inversion_pnorm_smod="0.672" inversion_color_measure="4" inversion_color_gradient="2" inversion_color_low_threshold="0.2" inversion_color_high_threshold="1.4""#,
+        13,
+        [0.7, -0.5, 0.25],
+        0.4,
+    );
+    assert_eq!(v, [0x3fe4_d4dd_1531_0d66, 0xbfdd_c260_676a_a56e, 0x3fcc_cccc_cccc_cccd]);
+    assert_eq!(c, 0x3fd7_096e_3325_03c1);
+    assert!(!hide);
+    assert_eq!(
+        eval_full(
+            r#"inversion="0.85" inversion_shape="2" inversion_a="1.2" inversion_b="1.5""#,
+            13,
+            [1.1, 0.2, 0.3],
+            0.4,
+        )
+        .0,
+        [0x3ff2_303e_3fce_335a, 0x3fca_74b7_a2a0_4ab1, 0x3fd0_51eb_851e_b852]
+    );
+    assert_eq!(
+        eval_full(
+            r#"inversion="0.9" inversion_shape="3" inversion_a="5.0" inversion_scale="1.3" inversion_rotation="0.15" inversion_ring_mode="1" inversion_ring_scale="0.5""#,
+            13,
+            [0.9, -0.4, 0.2],
+            0.4,
+        )
+        .0,
+        [0x3fef_ab19_6d9a_6d6a, 0xbfdc_264f_7dde_9a24, 0x3fc7_0a3d_70a3_d70b]
+    );
+
+    // 5. circlize, truchet (fast & extended), kaleidoscope (y>0 & y<0), cos.
+    assert_eq!(
+        eval_full(r#"circlize="0.8" circlize_hole="0.35""#, 7, [-0.6, 0.25, 0.3], 0.2).0,
+        [0xbfed_1feb_c923_aec2, 0x3fd3_c5e3_67a3_0d67, 0x3fce_b851_eb85_1eb8]
+    );
+    let (v, c, _) = eval_full(
+        r#"truchet="0.9" truchet_extended="0" truchet_exponent="1.7" truchet_arc_width="0.85" truchet_rotation="0.3" truchet_size="1.4" truchet_seed="42.0" truchet_direct_color="1""#,
+        7,
+        [0.35, 0.45, 0.3],
+        0.2,
+    );
+    assert_eq!(v, [0x3fe5_caee_9adc_15da, 0x3fec_04e9_a288_ae61, 0x3fd1_47ae_147a_e148]);
+    assert_eq!(c, 0x3fd4_e85b_36fc_a58a);
+    let (v, c, _) = eval_full(
+        r#"truchet="1.0" truchet_extended="1" truchet_exponent="2.0" truchet_arc_width="0.9" truchet_rotation="0.0" truchet_size="1.2" truchet_seed="17.5" truchet_direct_color="1""#,
+        7,
+        [0.45, 0.55, 0.3],
+        0.2,
+    );
+    assert_eq!(v, [0x3fe1_47ae_147a_e148, 0x3fe5_1eb8_51eb_851f, 0x3fd3_3333_3333_3333]);
+    assert_eq!(c, 0x3fd7_4549_4781_612a);
+    assert_eq!(
+        eval_full(
+            r#"kaleidoscope="0.8" kaleidoscope_pull="0.2" kaleidoscope_rotate="1.3" kaleidoscope_line_up="0.7" kaleidoscope_x="0.15" kaleidoscope_y="-0.25""#,
+            7,
+            [0.4, 0.5, 0.3],
+            0.2,
+        )
+        .0,
+        [0x3fe6_53af_d119_71fb, 0x3ff5_4f23_3999_137b, 0x3fce_b851_eb85_1eb8]
+    );
+    assert_eq!(
+        eval_full(
+            r#"kaleidoscope="0.8" kaleidoscope_pull="0.2" kaleidoscope_rotate="1.3" kaleidoscope_line_up="0.7" kaleidoscope_x="0.15" kaleidoscope_y="-0.25""#,
+            7,
+            [0.4, -0.5, 0.3],
+            0.2,
+        )
+        .0,
+        [0x3ff8_c724_ec2b_867e, 0xbfec_d5cb_3a34_115a, 0x3fce_b851_eb85_1eb8]
+    );
+    assert_eq!(
+        eval_full(r#"cos="0.75""#, 7, [0.6, -0.45, 0.3], 0.2).0,
+        [0x3fe5_d902_70de_1bf6, 0x3fc9_3963_d011_8dfa, 0x3fcc_cccc_cccc_cccc]
+    );
+
+    // 6. post_rotate_x, post_rotate_y, squish, unpolar, julia, sineblur.
+    assert_eq!(
+        eval_full(r#"linear3D="1" post_rotate_x="0.65""#, 7, [0.3, 0.7, -0.4], 0.2).0,
+        [0x3fd3_3333_3333_3333, 0x3f99_491a_739a_3750, 0xbfe9_c980_c83b_fcb8]
+    );
+    assert_eq!(
+        eval_full(r#"linear3D="1" post_rotate_y="-0.45""#, 7, [0.3, 0.7, -0.4], 0.2).0,
+        [0xbfa0_3567_120f_e404, 0x3fe6_6666_6666_6666, 0xbfdf_ef90_46fe_e838]
+    );
+    assert_eq!(
+        eval_full(r#"squish="0.85" squish_power="5""#, 19, [-0.6, 0.35, 0.3], 0.2).0,
+        [0xbfe0_51eb_851e_b852, 0x3fae_76c8_b439_5833, 0x3fd0_51eb_851e_b852]
+    );
+    assert_eq!(
+        eval_full(r#"unpolar="0.9""#, 7, [0.7, -0.4, 0.3], 0.2).0,
+        [0x3faf_ab82_34c6_0ff4, 0x3fb2_ccc9_64b0_cf3e, 0x3fd1_47ae_147a_e148]
+    );
+    assert_eq!(
+        eval_full(r#"julia="0.8""#, 23, [0.55, -0.35, 0.3], 0.2).0,
+        [0x3fd3_e49e_08c3_f5b3, 0x3fe2_1e8a_cab9_096f, 0x3fce_b851_eb85_1eb8]
+    );
+    assert_eq!(
+        eval_full(r#"sineblur="0.8" sineblur_power="1.0""#, 31, [0.2, 0.3, 0.4], 0.2).0,
+        [0x3fe2_3351_9fbe_7ecd, 0xbfb7_af88_2b57_05c5, 0x3fd4_7ae1_47ae_147c]
+    );
+    assert_eq!(
+        eval_full(r#"sineblur="0.8" sineblur_power="2.5""#, 31, [0.2, 0.3, 0.4], 0.2).0,
+        [0x3fe7_5d86_53c8_f3fd, 0xbfbe_6838_7d02_f24c, 0x3fd4_7ae1_47ae_147c]
+    );
+
+    // 7. Fail-closed guards across solid & ordinary (priorities, orphans, #N#, weighting fields, canonical tags).
+    let base = include_str!("../../../../fixtures/solid-waves22.flame");
+    let parse_solid = |xml: &str| crate::solid_still::prepare(xml, StillContract::LINUX_CORPUS);
+    for ok in [
+        r#"pre_recip="0.5" pre_recip_fx_priority="-1" pre_bwraps2="0.4" pre_bwraps2_fx_priority="-1" cross2="0.3" circlize="0.2" post_rotate_x="0.25" post_rotate_y="-0.15""#,
+        r#"truchet="0.5" truchet#1#="0.3" truchet#1#_seed="7" kaleidoscope="0.4" cos="0.2" squish="0.3" unpolar="0.2" julia="0.4" sineblur="0.2""#,
+        r#"inversion="0.8" inversion_shape="0" inversion_imode="2" inversion_ring_mode="1" inversion_ring_scale="0.6""#,
+    ] {
+        assert!(
+            parse_solid(&base.replacen(r#"linear3D="1""#, ok, 1)).is_ok(),
+            "{ok}"
+        );
+    }
+    for bad in [
+        r#"linear3D="1" pre_recip="0.5" pre_recip_fx_priority="0""#,
+        r#"linear3D="1" pre_recip_exppow="0.5""#,
+        r#"linear3D="1" pre_bwraps2="0.5" pre_bwraps2_fx_priority="0""#,
+        r#"linear3D="1" pre_bwraps2_gain="1.5""#,
+        r#"cross2="0.5" cross2_fx_priority="1""#,
+        r#"circlize="0.5" circlize_fx_priority="1""#,
+        r#"linear3D="1" circlize_hole="0.2""#,
+        r#"truchet="0.5" truchet_fx_priority="1""#,
+        r#"linear3D="1" truchet_seed="5""#,
+        r#"kaleidoscope="0.5" kaleidoscope_fx_priority="1""#,
+        r#"cos="0.5" cos_fx_priority="-1""#,
+        r#"linear3D="1" post_rotate_x="0.5" post_rotate_x_fx_priority="0""#,
+        r#"linear3D="1" post_rotate_y="0.5" post_rotate_y_fx_priority="0""#,
+        r#"squish="0.5" squish_fx_priority="1""#,
+        r#"unpolar="0.5" unpolar_fx_priority="1""#,
+        r#"julia="0.5" julia_fx_priority="1""#,
+        r#"sineblur="0.5" sineblur_fx_priority="1""#,
+        r#"wfield_type="VALUE_NOISE" julia="0.5""#,
+        "julia='0.5'",
+        "inversion='0.5' inversion_shape=\"0\"",
+        r#"inversion="1" inversion_shape="4" inversion_a="2" inversion_pnorm_shape='3'"#,
+        r#"inversion="0.5" inversion_shape="7""#,
+        r#"inversion="0.5" inversion_imode="3""#,
+        r#"inversion="0.5" inversion_ring_mode="3""#,
+        r#"inversion="0.5" inversion_color_measure="5""#,
+    ] {
+        assert!(
+            parse_solid(&base.replacen(r#"linear3D="1""#, bad, 1)).is_err(),
+            "expected err for: {bad}"
+        );
+    }
+
+    // 8. Regression checks from adversarial review:
+    // - Rhodonea NaN fallback retains (-0.0001, 0, 0) from getMaxCurvePoint -> (-1e-8, 0, 0.3).
+    assert_eq!(
+        eval_full(
+            r#"inversion="1" inversion_shape="4" inversion_a="1e308""#,
+            7,
+            [-1.0, 0.0, 0.3],
+            0.4,
+        )
+        .0,
+        [(-1.0e-8_f64).to_bits(), 0.0_f64.to_bits(), 0.3_f64.to_bits()]
+    );
+    // - inversion draw_shape and passthrough early returns skip preserve_z and consume expected RNG draws.
+    let (v_pass, _, _) = eval_full(
+        r#"inversion="0.8" inversion_shape="0" inversion_passthrough="1.0""#,
+        7,
+        [0.4, -0.3, 0.5],
+        0.2,
+    );
+    assert_eq!(v_pass, [0.4_f64.to_bits(), (-0.3_f64).to_bits(), 0.0_f64.to_bits()]);
+    let (v_draw, _, _) = eval_full(
+        r#"inversion="0.8" inversion_shape="0" inversion_scale="1.2" inversion_draw_shape="1.0" inversion_shape_thickness="2.0""#,
+        7,
+        [0.4, -0.3, 0.5],
+        0.2,
+    );
+    assert_eq!(v_draw[2], 0.0_f64.to_bits());
+    // - pre_recip exp finite boundary at x = 709.782712893384 (0x40862e42fefa39ef).
+    let (v_exp, _, _) = eval_full(
+        r#"pre_recip="1e-308" pre_recip_reciprocalpow="0" pre_recip_exppow="1" pre_recip_zx_mult="0" pre_recip_zy_mult="0" pre_recip_zx_add="709.782712893384" linear3D="1""#,
+        7,
+        [0.1, 0.2, 0.0],
+        0.2,
+    );
+    assert!(f64::from_bits(v_exp[0]).is_finite());
+    assert_eq!(v_exp[1], 0.0_f64.to_bits());
+    // - Adjacent <xform .../><xform .../> and <finalxform .../><finalxform .../> must be rejected by canonical_opening_tag.
+    let adj_xf = format!(
+        r#"<flame size="32 32" center="0 0" scale="10"><xform weight="1" color="0.5" symmetry="1" coefs="1 0 0 1 0 0" cross2="1"/><xform weight="1" color="0.5" symmetry="1" coefs="1 0 0 1 0 0" linear3D="1"/><palette count="256" format="RGB">{palette}</palette></flame>"#
+    );
+    assert!(parse(&adj_xf).is_err());
+    let sep_xf = adj_xf.replace("/><xform ", "/> <xform ");
+    assert!(parse(&sep_xf).is_ok());
+    let adj_final = format!(
+        r#"<flame size="32 32" center="0 0" scale="10"><xform weight="1" color="0.5" symmetry="1" coefs="1 0 0 1 0 0" linear3D="1"/><finalxform color="0" symmetry="1" coefs="1 0 0 1 0 0" julia="1"/><finalxform color="0" symmetry="1" coefs="1 0 0 1 0 0" linear3D="1"/><palette count="256" format="RGB">{palette}</palette></flame>"#
+    );
+    assert!(parse(&adj_final).is_err());
+    let sep_final = adj_final.replace("/><finalxform ", "/> <finalxform ");
+    assert!(parse(&sep_final).is_ok());
+}

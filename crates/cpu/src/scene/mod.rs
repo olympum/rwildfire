@@ -2161,7 +2161,7 @@ fn read_layer_inner(
             if !matches!(
                 variations.as_slice(),
                 [Variation {
-                    kind: VariationKind::Inversion { shape_id: 4, .. },
+                    kind: VariationKind::Inversion(Inversion { shape_id: 4, .. }),
                     ..
                 }]
             ) {

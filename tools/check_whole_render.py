@@ -1721,6 +1721,138 @@ def check_pr3_cluster_a(probe_pool, work, capture_bin):
     }
 
 
+def check_pr4_cluster_b(probe_pool, work, capture_bin):
+    """Verify PR 4 cluster B (pre_recip, pre_bwraps2, cross2, generalized inversion, circlize, truchet, kaleidoscope, cos, post_rotate_x/y, squish, unpolar, julia, sineblur)."""
+    base_tr = (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8")
+    base_solid = (oracle.ROOT / "fixtures/solid-waves22.flame").read_text(encoding="utf-8")
+    args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS))) + ["--corpus"]
+    solid_args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS))) + ["--solid"]
+
+    def run_ord(tag, xml_text):
+        src = work / f"pr4b-{tag}.flame"
+        src.write_text(xml_text, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"pr4b-{tag}-{rep}"
+            probe_pool.run([str(src), str(pref), *args], slot=rep)
+            j_caps.append(read_capture(pref, QUALITY, oversample=3, radius=0))
+        compare(j_caps[0], j_caps[1], f"pr4b {tag} Java repeatability")
+        rpref = work / f"pr4b-{tag}-rust"
+        _run_cmd([str(capture_bin), str(src), str(rpref), *args], cwd=oracle.ROOT, check=True, timeout=120)
+        rcap = read_capture(rpref, QUALITY, oversample=3, radius=0)
+        compare(j_caps[0], rcap, f"pr4b {tag} Rust vs Java")
+        return j_caps[0], rpref
+
+    def run_solid(tag, xml_text):
+        src = work / f"pr4b-solid-{tag}.flame"
+        src.write_text(xml_text, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"pr4b-solid-{tag}-{rep}"
+            probe_pool.run([str(src), str(pref), *solid_args], slot=rep)
+            j_caps.append(tuple(pref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")))
+        if j_caps[0] != j_caps[1]:
+            raise oracle.OracleError(f"pr4b solid {tag}: independent Java runs differ")
+        rpref = work / f"pr4b-solid-{tag}-rust"
+        _run_cmd([str(capture_bin), str(src), str(rpref), *args], cwd=oracle.ROOT, check=True, timeout=120)
+        rcap = tuple(rpref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb"))
+        if rcap != j_caps[0]:
+            raise oracle.OracleError(f"pr4b solid {tag}: Rust solid raster or RGB differs from pinned Java")
+        return j_caps[0], rpref
+
+    tr_base, _ = run_ord("base", base_tr)
+
+    # 1. Ordinary pack A: pre_recip + pre_bwraps2 + cross2 + generalized inversion (ellipse + pnorm + color_measure) + post_rotate_x/y.
+    ord_a_xml = base_tr.replace(
+        'linear3D="0.75" bubble="0.25"',
+        'pre_recip="0.8" pre_recip_fx_priority="-1" pre_recip_reciprocalpow="0.6" pre_recip_asinhpow="0.2" '
+        'pre_recip_asechpow="0.15" pre_recip_acothpow="0.1" pre_recip_zx_mult="1.1" pre_recip_zy_add="0.05" '
+        'pre_bwraps2="0.7" pre_bwraps2_cellsize="1.2" pre_bwraps2_gain="1.6" pre_bwraps2_inner_twist="0.3" '
+        'cross2="0.25" '
+        'inversion="0.6" inversion_shape="1" inversion_a="1.2" inversion_b="0.85" inversion_rotation="0.2" '
+        'inversion_pnorm_pmod="0.8" inversion_pnorm_smod="0.7" inversion_color_measure="4" inversion_color_gradient="2" '
+        'post_rotate_x="0.35" post_rotate_y="-0.2"',
+        1,
+    )
+    ord_a, ord_a_pref = run_ord("ord-a", ord_a_xml)
+    if ord_a[0] == tr_base[0] or ord_a[1] == tr_base[1]:
+        raise oracle.OracleError("pr4b: ordinary pack A must change raster and RGB")
+
+    # 2. Ordinary pack B: circlize + truchet (fast + extended #1#) + kaleidoscope + cos + squish + unpolar + julia + sineblur + inversion polygon/imode + finalxform.
+    ord_b_xml = base_tr.replace(
+        'linear3D="0.75" bubble="0.25"',
+        'circlize="0.3" circlize_hole="0.25" '
+        'truchet="0.35" truchet_extended="0" truchet_arc_width="0.7" truchet_direct_color="1" '
+        'truchet#1#="0.25" truchet#1#_extended="1" truchet#1#_seed="11" '
+        'kaleidoscope="0.2" kaleidoscope_pull="0.1" '
+        'cos="0.2" squish="0.25" squish_power="4" unpolar="0.2" julia="0.3" sineblur="0.2" sineblur_power="1.8" '
+        'inversion="0.3" inversion_shape="3" inversion_a="5" inversion_imode="1" inversion_ring_mode="1" inversion_ring_scale="0.5"',
+        1,
+    ).replace(
+        '</flame>',
+        '  <finalxform color="0" symmetry="1" julia="0.6" post_rotate_x="0.2" coefs="1 0 0 1 0 0"/>\n</flame>',
+        1,
+    )
+    ord_b, ord_b_pref = run_ord("ord-b", ord_b_xml)
+    if ord_b[0] == tr_base[0] or ord_b[1] == tr_base[1]:
+        raise oracle.OracleError("pr4b: ordinary pack B must change raster and RGB")
+
+    # 3. Solid (OFF shadow + preserve_z=1) exercising pre_recip, pre_bwraps2, cross2, inversion shape=0, circlize, cos, post_rotate_x/y, squish, julia, sineblur.
+    solid_off = base_solid.replace('sld_render_shadow_type="FAST"', 'sld_render_shadow_type="OFF"', 1)
+    solid_base, _ = run_solid("base", solid_off)
+    solid_pr4b_xml = solid_off.replace(
+        'linear3D="1"',
+        'pre_recip="0.85" pre_recip_reciprocalpow="0.7" pre_recip_exppow="0.25" '
+        'pre_bwraps2="0.75" pre_bwraps2_cellsize="1.1" '
+        'cross2="0.2" inversion="0.35" inversion_shape="0" inversion_scale="1.1" '
+        'circlize="0.2" cos="0.15" squish="0.2" julia="0.25" sineblur="0.15" '
+        'post_rotate_x="0.3" post_rotate_y="-0.25"',
+        1,
+    )
+    solid_pr4b, solid_pr4b_pref = run_solid("solid", solid_pr4b_xml)
+    if any(a == b for a, b in zip(solid_pr4b, solid_base)):
+        raise oracle.OracleError("pr4b: solid cluster B pack must change raster and RGB")
+
+    # 4. Fail-closed negative controls.
+    for tag, bad_xml, diag in (
+        ("prerecip-bad-prio", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" pre_recip="0.5" pre_recip_fx_priority="0"', 1),
+         b"unsupported pre_recip priority override"),
+        ("prerecip-orphan", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" pre_recip_asechpow="0.5"', 1),
+         b"pre_recip parameters require a pre_recip variation"),
+        ("prebwraps2-bad-prio", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" pre_bwraps2="0.5" pre_bwraps2_fx_priority="0"', 1),
+         b"unsupported pre_bwraps2 priority override"),
+        ("cross2-bad-prio", base_tr.replace('linear3D="0.75"', 'cross2="0.5" cross2_fx_priority="1"', 1),
+         b"unsupported cross2 priority override"),
+        ("inv-bad-shape", base_tr.replace('linear3D="0.75"', 'inversion="0.5" inversion_shape="7"', 1),
+         b"unsupported inversion shape"),
+        ("inv-bad-imode", base_tr.replace('linear3D="0.75"', 'inversion="0.5" inversion_imode="3"', 1),
+         b"unsupported inversion_imode"),
+        ("inv-single-quote", base_tr.replace('linear3D="0.75"', "inversion='0.5' inversion_shape=\"0\"", 1),
+         b"inversion requires canonical double-quoted attributes"),
+        ("truchet-orphan", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" truchet_seed="12"', 1),
+         b"truchet parameters require a truchet variation"),
+        ("postrotx-bad-prio", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" post_rotate_x="0.5" post_rotate_x_fx_priority="0"', 1),
+         b"unsupported post_rotate_x priority override"),
+        ("julia-weighted", base_tr.replace('linear3D="0.75"', 'wfield_type="VALUE_NOISE" julia="0.5"', 1),
+         b"julia does not support weighting fields"),
+    ):
+        src = work / f"pr4b-bad-{tag}.flame"
+        src.write_text(bad_xml, encoding="utf-8")
+        rej = work / f"pr4b-bad-{tag}-rust"
+        res = _run_cmd([str(capture_bin), str(src), str(rej), *args],
+                       cwd=oracle.ROOT, capture_output=True, timeout=120)
+        if res.returncode != 21 or diag not in res.stderr or list(work.glob(rej.name + ".*")):
+            raise oracle.OracleError(f"pr4b: must reject {tag} before writing output (rc={res.returncode}, stderr={res.stderr!r})")
+
+    print("PR4 cluster B (pre_recip, pre_bwraps2, cross2, inversion shapes 0/1/3, circlize, truchet, kaleidoscope, cos, post_rotate_x/y, squish, unpolar, julia, sineblur): "
+          "Rust matches 2x Java across 3 positive controls; 10 invalid controls rejected", flush=True)
+    return {
+        "ord_a_rgb_sha256": oracle.sha256_file(ord_a_pref.with_suffix(".rgb")),
+        "ord_b_rgb_sha256": oracle.sha256_file(ord_b_pref.with_suffix(".rgb")),
+        "solid_pr4b_rgb_sha256": oracle.sha256_file(solid_pr4b_pref.with_suffix(".rgb")),
+    }
+
+
 def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
     java = jdk["java"]
     capture_bin = rust_bins["capture_whole_render"]
@@ -6566,6 +6698,7 @@ def _check_scenes_and_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool
             ("pr5_post_pre_julia_complex", lambda: check_pr5_post_pre_julia_complex(probe_pool, work, capture_bin)),
             ("pr2_quick_wins", lambda: check_pr2_quick_wins(probe_pool, work, capture_bin)),
             ("pr3_cluster_a", lambda: check_pr3_cluster_a(probe_pool, work, capture_bin)),
+            ("pr4_cluster_b", lambda: check_pr4_cluster_b(probe_pool, work, capture_bin)),
         ]
         _aux_results = _run_pool(_aux_tasks, workers, on_abort=probe_pool.close)
         for _k, _ in _aux_tasks:

@@ -469,6 +469,61 @@ pub struct PostTrig {
 }
 
 #[derive(Clone, Copy)]
+pub struct PreRecip {
+    pub(crate) reciprocalpow: f64,
+    pub(crate) dividepow: f64,
+    pub(crate) sqrtpow: f64,
+    pub(crate) asinhpow: f64,
+    pub(crate) acoshpow: f64,
+    pub(crate) atanhpow: f64,
+    pub(crate) asechpow: f64,
+    pub(crate) acosechpow: f64,
+    pub(crate) acothpow: f64,
+    pub(crate) logpow: f64,
+    pub(crate) exppow: f64,
+    pub(crate) zx_mult: f64,
+    pub(crate) zy_mult: f64,
+    pub(crate) zx_add: f64,
+    pub(crate) zy_add: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Inversion {
+    pub(crate) shape_id: u8,
+    pub(crate) scale: f64,
+    pub(crate) rotation: f64,
+    pub(crate) shape: [f64; 6],
+    pub(crate) imode: u8,
+    pub(crate) hide_uninverted: bool,
+    pub(crate) ring_mode: u8,
+    pub(crate) ring_scale: f64,
+    pub(crate) ring_rmin: f64,
+    pub(crate) ring_rmax: f64,
+    pub(crate) pnorm_point: f64,
+    pub(crate) pnorm_shape: f64,
+    pub(crate) pnorm_pmod: f64,
+    pub(crate) pnorm_smod: f64,
+    pub(crate) draw_shape: f64,
+    pub(crate) shape_thickness: f64,
+    pub(crate) passthrough: f64,
+    pub(crate) color_measure: u8,
+    pub(crate) color_gradient: u8,
+    pub(crate) color_low_thresh: f64,
+    pub(crate) color_high_thresh: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Truchet {
+    pub(crate) extended: i32,
+    pub(crate) exponent: f64,
+    pub(crate) arc_width: f64,
+    pub(crate) rotation: f64,
+    pub(crate) size: f64,
+    pub(crate) seed: f64,
+    pub(crate) direct_color: i32,
+}
+
+#[derive(Clone, Copy)]
 pub struct PostSmartCrop {
     pub(crate) mode: bool,
     pub(crate) radial: bool,
@@ -755,14 +810,40 @@ pub enum VariationKind {
     PostZTranslateWf,
     Acosech,
     Arch,
-    Flatten,
-    Inversion {
-        shape_id: u8,
-        scale: f64,
-        rotation: f64,
-        shape: [f64; 6],
-        pnorm_shape: f64,
+    PreRecip(PreRecip),
+    PreBWraps2 {
+        cellsize: f64,
+        inner_twist: f64,
+        outer_twist: f64,
+        g2: f64,
+        r2: f64,
+        rfactor: f64,
     },
+    Circlize {
+        hole: f64,
+    },
+    Truchet(Truchet),
+    Kaleidoscope {
+        pull: f64,
+        rotate: f64,
+        line_up: f64,
+        x: f64,
+        y: f64,
+    },
+    Cos,
+    PostRotateX,
+    PostRotateY,
+    Squish {
+        power: i32,
+        inv_power: f64,
+    },
+    Unpolar,
+    Julia,
+    SineBlur {
+        power: f64,
+    },
+    Flatten,
+    Inversion(Inversion),
     PostSmartCrop(PostSmartCrop),
     PostPointCrop {
         offset: [f64; 3],
@@ -1170,7 +1251,11 @@ impl VariationKind {
                 | Self::PreZTranslate
                 | Self::PreCircleCrop { .. }
                 | Self::PreAuger { .. }
+                | Self::PreRecip(_)
+                | Self::PreBWraps2 { .. }
                 | Self::PostAuger { .. }
+                | Self::PostRotateX
+                | Self::PostRotateY
                 | Self::Crop { .. }
                 | Self::Flatten
                 | Self::PostSmartCrop(_)
@@ -1269,7 +1354,6 @@ impl VariationKind {
             | Self::CSin { .. }
             | Self::Eclipse { .. }
             | Self::Elliptic { .. }
-            | Self::Inversion { .. }
             | Self::Modulus { .. }
             | Self::LazySusan { .. }
             | Self::JuliaN { .. }
@@ -1279,7 +1363,14 @@ impl VariationKind {
             | Self::Auger { .. }
             | Self::LazyTravis { .. }
             | Self::Polar
-            | Self::Acosech => true,
+            | Self::Acosech
+            | Self::Circlize { .. }
+            | Self::Kaleidoscope { .. }
+            | Self::Cos
+            | Self::Squish { .. }
+            | Self::Unpolar
+            | Self::Julia
+            | Self::SineBlur { .. } => true,
             Self::Linear3D
             | Self::Affine3D(_)
             | Self::StrangeAttractor
@@ -1308,6 +1399,12 @@ impl VariationKind {
             | Self::PostSplits { .. }
             | Self::PostBWRands(_)
             | Self::PostVoron { .. }
+            | Self::Inversion(_)
+            | Self::PreRecip(_)
+            | Self::PreBWraps2 { .. }
+            | Self::Truchet(_)
+            | Self::PostRotateX
+            | Self::PostRotateY
             | Self::PostNoopPreWave3DWf
             | Self::PostZScaleWf { .. }
             | Self::PostMobiusN(_)
@@ -1479,11 +1576,23 @@ impl VariationKind {
             Self::PostZTranslateWf => "post_ztranslate_wf",
             Self::Acosech => "acosech",
             Self::Arch => "arch",
+            Self::PreRecip(_) => "pre_recip",
+            Self::PreBWraps2 { .. } => "pre_bwraps2",
+            Self::Circlize { .. } => "circlize",
+            Self::Truchet(_) => "truchet",
+            Self::Kaleidoscope { .. } => "kaleidoscope",
+            Self::Cos => "cos",
+            Self::PostRotateX => "post_rotate_x",
+            Self::PostRotateY => "post_rotate_y",
+            Self::Squish { .. } => "squish",
+            Self::Unpolar => "unpolar",
+            Self::Julia => "julia",
+            Self::SineBlur { .. } => "sineblur",
             Self::PlusRecip { .. } => "plusrecip",
             Self::PrePostCirclize { .. } => "prepost_circlize",
             Self::Modulus { .. } => "modulus",
             Self::PrePostMobius { .. } => "prepost_mobius",
-            Self::Inversion { .. } => "inversion",
+            Self::Inversion(_) => "inversion",
             Self::PostSmartCrop(_) => "post_smartcrop",
             Self::PostPointCrop { .. } => "post_point_crop",
             Self::PostCircleCrop { .. } => "post_circlecrop",
