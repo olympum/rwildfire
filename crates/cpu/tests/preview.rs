@@ -1180,23 +1180,34 @@ fn transform_color_modifiers_parse_and_reject_nonfinite() {
 }
 
 #[test]
-fn mixer_import_accepts_only_off_without_curves() {
+fn mixer_import_accepts_supported_modes_and_enforces_guards() {
     let fixture = include_str!("../../../fixtures/adaptive-mitchell.flame");
     assert!(parse(fixture).is_ok());
-    for mode in ["BRIGHTNESS", "RGB", "FULL", "unknown"] {
+    for mode in ["OFF", "BRIGHTNESS", "RGB", "FULL"] {
         let active = fixture.replace("mixer_mode=\"OFF\"", &format!("mixer_mode=\"{mode}\""));
-        assert!(
-            matches!(parse(&active), Err(message) if message == "unsupported mixer_mode"),
-            "{mode}"
-        );
+        assert!(parse(&active).is_ok(), "{mode}");
     }
-    let curve = fixture.replace(
+    let unknown = fixture.replace("mixer_mode=\"OFF\"", "mixer_mode=\"unknown\"");
+    assert!(matches!(parse(&unknown), Err(message) if message == "unsupported mixer_mode"));
+    let off_curve = fixture.replace(
         "mixer_mode=\"OFF\"",
-        "mixer_mode=\"OFF\" mixer_rr_curve_enabled=\"true\"",
+        "mixer_mode=\"OFF\" mixer_rr_curve_enabled=\"false\"",
+    );
+    assert!(parse(&off_curve).is_ok());
+    let parent = fixture.replace(
+        "mixer_mode=\"OFF\"",
+        "mixer_mode=\"BRIGHTNESS\" mixer_rr_curve_parent_curve=\"foo\"",
     );
     assert!(
-        matches!(parse(&curve), Err(message) if message == "unsupported flame attribute: mixer_rr_curve_enabled")
+        matches!(parse(&parent), Err(message) if message == "unsupported channel mixer parent_curve")
     );
+    let noncanon = fixture.replace("mixer_mode=\"OFF\"", "mixer_mode='BRIGHTNESS'");
+    assert!(parse(&noncanon).is_err());
+    let huge_span = fixture.replace(
+        "mixer_mode=\"OFF\"",
+        "mixer_mode=\"BRIGHTNESS\" mixer_rr_curve_point_count=\"2\" mixer_rr_curve_x0=\"0\" mixer_rr_curve_y0=\"0\" mixer_rr_curve_x1=\"1000000\" mixer_rr_curve_y1=\"25600\"",
+    );
+    assert!(parse(&huge_span).is_err());
 }
 
 #[test]

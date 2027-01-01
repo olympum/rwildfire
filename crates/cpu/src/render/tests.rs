@@ -5926,3 +5926,93 @@ fn shadowed_3d_cluster_pins_java_bits_and_guards() {
         );
     }
 }
+
+#[test]
+fn pr2_quick_wins_pin_java_bits_and_guards() {
+    use crate::scene::{parse, StillContract};
+
+    let parse_solid = |xml: &str| crate::solid_still::prepare(xml, StillContract::LINUX_CORPUS);
+    let eval_auger = |attrs: &str, init: [f64; 3]| -> [u64; 3] {
+        let xml = format!(
+            r#"<flame size="160 120" scale="25" center="0 0" preserve_z="1"><xform weight="1" color="0" symmetry="1" {attrs} coefs="1 0 0 1 0 0"/><palette count="256" format="RGB">{}</palette></flame>"#,
+            "FFFFFF".repeat(256)
+        );
+        let sc = parse(&xml).unwrap();
+        let xf = &sc.layers[0].transforms[0];
+        let mut rng = Marsaglia::seeded(1);
+        let mut vs = VariationState::new(xf, &mut rng);
+        let mut pt = Point {
+            x: init[0],
+            y: init[1],
+            z: init[2],
+            color: 0.0,
+            material: 0.0,
+            color_mods: [0.0; 4],
+            palette_color: None,
+            hidden: false,
+        };
+        pt.apply(xf, &mut rng, &mut vs, true);
+        [pt.x.to_bits(), pt.y.to_bits(), pt.z.to_bits()]
+    };
+
+    // Auger normal (fx_priority="0" / omitted) with preserve_z=1 matches Java 9.20 reference bits.
+    let norm_bits = eval_auger(
+        r#"auger="0.85" auger_freq="2.35" auger_weight="0.65" auger_sym="-0.4" auger_scale="1.75""#,
+        [0.7, -1.2, 0.45],
+    );
+    let expected_nx = f64::from_bits(0x3fe9c2b6dd68cb60) - 0.1;
+    let expected_ny = f64::from_bits(0xbfb3a3beb901f98b) + 0.2;
+    let expected_nz = f64::from_bits(0x3fe5d70a3d70a3d7) - 0.3;
+    assert!((f64::from_bits(norm_bits[0]) - expected_nx).abs() <= 1e-15);
+    assert!((f64::from_bits(norm_bits[1]) - expected_ny).abs() <= 1e-15);
+    assert!((f64::from_bits(norm_bits[2]) - expected_nz).abs() <= 1e-15);
+
+    // Auger post (fx_priority="1") after linear3D="1" matches exact Java 9.20 bits.
+    let post_bits = eval_auger(
+        r#"linear3D="1" auger="0.85" auger_fx_priority="1" auger_freq="2.35" auger_weight="0.65" auger_sym="-0.4" auger_scale="1.75""#,
+        [0.7, -1.2, 0.45],
+    );
+    assert_eq!(
+        post_bits,
+        [0x3ff67af5084dff4a, 0xbff13a3beb901f98, 0x3feaa3d70a3d70a4]
+    );
+
+    // Parser guards for inert de_filter_*, auger (-1/0/1 + #N# + finalxform), and multi-layer solid jwf-flame.
+    let ord = include_str!("../../../../fixtures/adaptive-mitchell.flame");
+    let with_de = ord.replacen(
+        "<flame ",
+        r#"<flame de_filter_amount="0.5" de_filter_curve="0.4" de_filter_adjust="0.2" "#,
+        1,
+    );
+    assert!(parse(&with_de).is_ok());
+    assert!(parse(&ord.replacen("<flame ", r#"<flame de_filter_amount='0.5' "#, 1)).is_err());
+    assert!(parse(&ord.replacen("<flame ", r#"<flame de_filter_curve="NaN" "#, 1)).is_err());
+
+    let with_auger = ord.replacen(
+        r#"linear3D="1""#,
+        r#"auger="0.4" auger_freq="2.1" auger#1#="0.2" auger#1#_fx_priority="1" auger#1#_sym="-0.3""#,
+        1,
+    );
+    assert!(parse(&with_auger).is_ok());
+    let bad_auger_prio = ord.replacen(r#"linear3D="1""#, r#"auger="0.4" auger_fx_priority="2""#, 1);
+    assert!(parse(&bad_auger_prio).is_err());
+
+    // Multi-layer solid jwf-flame parses cleanly with canonical_solid_xml (including XML entities in name).
+    let solid = include_str!("../../../../fixtures/solid-waves22.flame");
+    let body_start = solid.find('>').unwrap() + 1;
+    let body_end = solid.rfind("</flame>").unwrap();
+    let header = solid[..body_start - 1]
+        .replacen("<flame ", "<jwf-flame ", 1)
+        .replace(" smooth_gradient=\"1\"", "");
+    let inner = &solid[body_start..body_end];
+    let jwf_solid = format!(
+        "{}>\n  <layer weight=\"1\" visible=\"1\" density=\"1\" smooth_gradient=\"1\">\n{}\n  </layer>\n</jwf-flame>",
+        header,
+        inner,
+    );
+    assert!(parse_solid(&jwf_solid).is_ok());
+    let jwf_entity_name = jwf_solid.replacen(r#"name=""#, r#"name="A&amp;B "#, 1);
+    assert!(parse_solid(&jwf_entity_name).is_ok());
+    let jwf_bad_quote = jwf_solid.replacen("<jwf-flame ", "<jwf-flame cam_dof='0' ", 1);
+    assert!(parse_solid(&jwf_bad_quote).is_err());
+}

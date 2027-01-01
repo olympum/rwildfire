@@ -2058,7 +2058,7 @@ pub(super) fn parse_xform_variations(
                 c1: number(c, "pre_curl_c1", 0.0)?,
                 c2: number(c, "pre_curl_c2", 0.0)?,
             },
-            "auger" => VariationKind::PreAuger {
+            "auger" => VariationKind::Auger {
                 freq: number(c, "auger_freq", 1.0)?,
                 weight: number(c, "auger_weight", 0.5)?,
                 sym: number(c, "auger_sym", 0.1)?,
@@ -2179,6 +2179,38 @@ pub(super) fn parse_xform_variations(
             match (kind, priority.parse::<i32>().ok()) {
                 (VariationKind::Waves22(waves), Some(-1)) => {
                     kind = VariationKind::PreWaves22(waves);
+                }
+                (
+                    VariationKind::Auger {
+                        freq,
+                        weight,
+                        sym,
+                        scale,
+                    },
+                    Some(-1),
+                ) => {
+                    kind = VariationKind::PreAuger {
+                        freq,
+                        weight,
+                        sym,
+                        scale,
+                    };
+                }
+                (
+                    VariationKind::Auger {
+                        freq,
+                        weight,
+                        sym,
+                        scale,
+                    },
+                    Some(1),
+                ) => {
+                    kind = VariationKind::PostAuger {
+                        freq,
+                        weight,
+                        sym,
+                        scale,
+                    };
                 }
                 (VariationKind::Waves2B(waves), Some(1)) => {
                     kind = VariationKind::PostWaves2B(waves);

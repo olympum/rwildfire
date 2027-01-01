@@ -289,6 +289,7 @@ impl Point {
                 | VariationKind::PreZTranslate
                 | VariationKind::PreCircleCrop { .. }
                 | VariationKind::PreAuger { .. }
+                | VariationKind::PostAuger { .. }
                 | VariationKind::Crop { .. }
                 | VariationKind::Flatten
                 | VariationKind::PrePostCirclize { .. }
@@ -412,6 +413,19 @@ impl Point {
                     x += amount * ax;
                     y += amount * ay;
                     z += amount * az;
+                }
+                VariationKind::Auger {
+                    freq,
+                    weight,
+                    sym,
+                    scale,
+                } => {
+                    let s = crate::fast_sin::sin(freq * ax);
+                    let t = crate::fast_sin::sin(freq * ay);
+                    let dy = ay + weight * (scale * s * 0.5 + ay.abs() * s);
+                    let dx = ax + weight * (scale * t * 0.5 + ax.abs() * t);
+                    x += amount * (ax + sym * (dx - ax));
+                    y += amount * dy;
                 }
                 VariationKind::Linear => {
                     x += amount * ax;
@@ -3048,6 +3062,23 @@ impl Point {
                         if preserve_z {
                             z += v.amount * az;
                         }
+                    }
+                }
+                VariationKind::PostAuger {
+                    freq,
+                    weight,
+                    sym,
+                    scale,
+                } => {
+                    let (px, py, pz) = (x, y, z);
+                    let s = crate::fast_sin::sin(freq * px);
+                    let t = crate::fast_sin::sin(freq * py);
+                    let dy = py + weight * (scale * s * 0.5 + py.abs() * s);
+                    let dx = px + weight * (scale * t * 0.5 + px.abs() * t);
+                    x += v.amount * (px + sym * (dx - px));
+                    y += v.amount * dy;
+                    if preserve_z {
+                        z += v.amount * pz;
                     }
                 }
                 VariationKind::PostMirror {

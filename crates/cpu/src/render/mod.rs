@@ -2437,10 +2437,28 @@ fn shade(
                 for px in sx..sx + oversample {
                     for py in sy..sy + oversample {
                         if let Some((_, scale, bin)) = sample((px + border, py + border, 1.0)) {
-                            for ((channel, sum), balance) in
-                                rgb.iter_mut().zip(bin.rgb).zip(scene.balance)
-                            {
-                                *channel += scale * f64::from(sum) * balance;
+                            if scene.channel_mixer.is_active() {
+                                let count = f64::from(bin.count);
+                                let filter_scale = crate::channel_mixer::FILTER_SCALE;
+                                let raw = bin.rgb.map(|sum| f64::from(sum) * filter_scale / count);
+                                let mapped = scene.channel_mixer.map_rgb(raw);
+                                let use_simple = quality <= 10 && settings.filter_radius <= 1.0e-8;
+                                for ((channel, value), balance) in
+                                    rgb.iter_mut().zip(mapped).zip(scene.balance)
+                                {
+                                    if use_simple {
+                                        *channel += scale * value * count * balance / filter_scale;
+                                    } else {
+                                        *channel +=
+                                            (scale * count) * (value * balance) / filter_scale;
+                                    }
+                                }
+                            } else {
+                                for ((channel, sum), balance) in
+                                    rgb.iter_mut().zip(bin.rgb).zip(scene.balance)
+                                {
+                                    *channel += scale * f64::from(sum) * balance;
+                                }
                             }
                             intensity += scale * f64::from(bin.count) * white_level;
                         }
@@ -2449,9 +2467,23 @@ fn shade(
                 intensity
             } else {
                 for (weight, scale, bin) in color_filter.taps(sx, sy, border).filter_map(sample) {
-                    for ((channel, sum), balance) in rgb.iter_mut().zip(bin.rgb).zip(scene.balance)
-                    {
-                        *channel += weight * scale * (f64::from(sum) * balance);
+                    if scene.channel_mixer.is_active() {
+                        let count = f64::from(bin.count);
+                        let filter_scale = crate::channel_mixer::FILTER_SCALE;
+                        let raw = bin.rgb.map(|sum| f64::from(sum) * filter_scale / count);
+                        let mapped = scene.channel_mixer.map_rgb(raw);
+                        for ((channel, value), balance) in
+                            rgb.iter_mut().zip(mapped).zip(scene.balance)
+                        {
+                            let trans = value * count / filter_scale;
+                            *channel += (weight * scale) * (trans * balance);
+                        }
+                    } else {
+                        for ((channel, sum), balance) in
+                            rgb.iter_mut().zip(bin.rgb).zip(scene.balance)
+                        {
+                            *channel += weight * scale * (f64::from(sum) * balance);
+                        }
                     }
                 }
                 // Java substitutes Gaussian intensity only for a sharpening kernel.
@@ -2487,7 +2519,9 @@ fn shade(
             let alpha_byte = (alpha * 255.0 * alpha_scale + 0.5) as u8;
             let composite = std::array::from_fn(|i| {
                 let (channel, background) = (rgb[i], background[i]);
-                let channel = channel.max(0.0);
+                // Match Java LogDensityPoint.clip(): negative values clamp to 0.0,
+                // while NaN propagates into gamma correction so (int)(NaN + 0.5) == 0.
+                let channel = if channel < 0.0 { 0.0 } else { channel };
                 let scaled = gamma_scale * channel;
                 let mixed = if inverse_vibrancy > 0.0 {
                     scaled + inverse_vibrancy * channel.powf(gamma)
@@ -2725,97 +2759,112 @@ pub(crate) fn sample_solid(
         antialias: Antialias::default(),
     };
     let mut rng = Marsaglia::seeded(741103597);
-    let [layer] = scene.layers.as_slice() else {
-        return Err("expected one layer".into());
-    };
-    let mut orbit = Orbit::new(layer, &mut rng, scene.preserve_z, &cancelled)?;
-    orbit.warm_up_cancellable(&mut rng, &cancelled);
-    if let Some(err) = orbit.abort_error {
-        return Err(err.into());
-    }
-    check_cancelled(&cancelled)?;
-    let mut camera = Vec::new();
-    let mut light_buffers: Vec<Vec<[f64; 3]>> = vec![Vec::new(); lights.len()];
-
-    for iteration in 0..settings.sample_budget {
-        if iteration % 4096 == 0 {
-            check_cancelled(&cancelled)?;
-        }
-        if iteration % 1000 == 0
-            && ![orbit.state.x, orbit.state.y, orbit.state.z]
-                .iter()
-                .all(|v| v.is_finite())
-        {
-            orbit.warm_up_cancellable(&mut rng, &cancelled);
-            if let Some(err) = orbit.abort_error {
-                return Err(err.into());
-            }
-            check_cancelled(&cancelled)?;
-        }
-        if layer.density < 1.0 && rng.next() > layer.density * layer.density {
-            continue;
-        }
-        let (_, maybe_point) = orbit.advance_cancellable(&mut rng, &cancelled);
+    let mut orbits: Vec<_> = scene
+        .layers
+        .iter()
+        .map(|layer| Orbit::new(layer, &mut rng, scene.preserve_z, &cancelled))
+        .collect::<Result<Vec<_>, _>>()?;
+    for orbit in &mut orbits {
+        orbit.warm_up_cancellable(&mut rng, &cancelled);
         if let Some(err) = orbit.abort_error {
             return Err(err.into());
         }
-        if let Some(point) = maybe_point {
-            let world = [point.x, point.y, point.z];
-            if let Some(sample) = plotter.route(
-                PlotPoint {
-                    world,
-                    hidden: point.hidden,
-                    receive_only_shadows: false,
-                },
-                &mut rng,
-                |i, p| {
-                    let light = &mut light_buffers[i];
-                    light.push(p);
-                    if light.len() == PLOT_BUFFER_SIZE {
-                        light_batch(i, light);
-                        light.clear();
+        check_cancelled(&cancelled)?;
+    }
+    let layer_count = orbits.len();
+    let mut cameras: Vec<Vec<crate::solid_raster::CameraHit>> = vec![Vec::new(); layer_count];
+    let mut light_buffers: Vec<Vec<Vec<[f64; 3]>>> =
+        vec![vec![Vec::new(); lights.len()]; layer_count];
+
+    for (round, iteration) in (0..settings.sample_budget).step_by(layer_count).enumerate() {
+        if round % 4096 == 0 {
+            check_cancelled(&cancelled)?;
+        }
+        if iteration % 1000 == 0 {
+            for orbit in &mut orbits {
+                if ![orbit.state.x, orbit.state.y, orbit.state.z]
+                    .iter()
+                    .all(|v| v.is_finite())
+                {
+                    orbit.warm_up_cancellable(&mut rng, &cancelled);
+                    if let Some(err) = orbit.abort_error {
+                        return Err(err.into());
                     }
-                },
-            ) {
-                let rgb = plotted_color(
-                    layer,
-                    &Sample {
-                        transform: 0,
-                        point: [point.x, point.y],
-                        z: point.z,
-                        color: point.color,
-                        palette_index: point
-                            .palette_color
-                            .filter(|_| !layer.smooth_gradient)
-                            .map(palette_index),
-                        palette_color: point.palette_color,
-                        pixel: Some(sample.pixel),
-                        plot_position: None,
-                        color_mods: [0.0; 4],
+                    check_cancelled(&cancelled)?;
+                }
+            }
+        }
+        for ((orbit, camera), layer_lights) in
+            orbits.iter_mut().zip(&mut cameras).zip(&mut light_buffers)
+        {
+            let layer = orbit.layer;
+            if layer.density < 1.0 && rng.next() > layer.density * layer.density {
+                continue;
+            }
+            let (_, maybe_point) = orbit.advance_cancellable(&mut rng, &cancelled);
+            if let Some(err) = orbit.abort_error {
+                return Err(err.into());
+            }
+            if let Some(point) = maybe_point {
+                let world = [point.x, point.y, point.z];
+                if let Some(sample) = plotter.route(
+                    PlotPoint {
+                        world,
+                        hidden: point.hidden,
+                        receive_only_shadows: false,
                     },
-                )
-                .map(|channel| channel * layer.weight);
-                // The native camera sample uses material from the
-                // running orbit, not from its post-final copy.
-                camera.push(crate::solid_raster::CameraHit {
-                    pixel: sample.pixel,
-                    depth: sample.depth,
-                    origin: world,
-                    rgb,
-                    material: orbit.state.material,
-                    distance: sample.focus_distance,
-                    receive_only: false,
-                });
-                if camera.len() == PLOT_BUFFER_SIZE {
-                    camera_batch(&camera);
-                    camera.clear();
+                    &mut rng,
+                    |i, p| {
+                        let light = &mut layer_lights[i];
+                        light.push(p);
+                        if light.len() == PLOT_BUFFER_SIZE {
+                            light_batch(i, light);
+                            light.clear();
+                        }
+                    },
+                ) {
+                    let rgb = plotted_color(
+                        layer,
+                        &Sample {
+                            transform: 0,
+                            point: [point.x, point.y],
+                            z: point.z,
+                            color: point.color,
+                            palette_index: point
+                                .palette_color
+                                .filter(|_| !layer.smooth_gradient)
+                                .map(palette_index),
+                            palette_color: point.palette_color,
+                            pixel: Some(sample.pixel),
+                            plot_position: None,
+                            color_mods: [0.0; 4],
+                        },
+                    )
+                    .map(|channel| channel * layer.weight);
+                    // The native camera sample uses material from the
+                    // running orbit, not from its post-final copy.
+                    camera.push(crate::solid_raster::CameraHit {
+                        pixel: sample.pixel,
+                        depth: sample.depth,
+                        origin: world,
+                        rgb,
+                        material: orbit.state.material,
+                        distance: sample.focus_distance,
+                        receive_only: false,
+                    });
+                    if camera.len() == PLOT_BUFFER_SIZE {
+                        camera_batch(camera);
+                        camera.clear();
+                    }
                 }
             }
         }
     }
     check_cancelled(cancelled)?;
-    if !camera.is_empty() {
-        camera_batch(&camera);
+    for camera in &cameras {
+        if !camera.is_empty() {
+            camera_batch(camera);
+        }
     }
     // Java cleanup intentionally drops the pending light batch.
     Ok(settings)

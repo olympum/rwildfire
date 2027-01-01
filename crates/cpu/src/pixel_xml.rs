@@ -48,22 +48,37 @@ pub(super) fn resolve(
         None | Some("OFF") => false,
         _ => return Err("unsupported solid shadow type".into()),
     };
-    if n.tag_name().name() != "flame"
+    let valid_children = match n.tag_name().name() {
+        "flame" => n.children().filter(|c| c.is_element()).all(|c| {
+            matches!(
+                c.tag_name().name(),
+                "xform" | "finalxform" | "palette" | "color"
+            )
+        }),
+        "jwf-flame" => {
+            let layers: Vec<_> = n.children().filter(|c| c.is_element()).collect();
+            (1..=16).contains(&layers.len())
+                && layers.iter().all(|layer| {
+                    layer.tag_name().name() == "layer"
+                        && layer.children().filter(|c| c.is_element()).all(|c| {
+                            matches!(
+                                c.tag_name().name(),
+                                "xform" | "finalxform" | "palette" | "color"
+                            )
+                        })
+                })
+        }
+        _ => false,
+    };
+    if !valid_children
         || n.tag_name().namespace().is_some()
         || attr("sld_render_enabled") != Some("1")
         || !matches!(attr("bg_transparency"), None | Some("0"))
         || attr("background_image").is_some_and(|s| !s.is_empty())
-        || n.children().filter(|c| c.is_element()).any(|c| {
-            !matches!(
-                c.tag_name().name(),
-                "xform" | "finalxform" | "palette" | "color"
-            )
-        })
         || (!focus_validated && real("cam_dof", 0.0)? != 0.0)
     {
         return Err(
-            "expected opaque single-layer solid without active DOF or background transforms/images"
-                .into(),
+            "expected opaque solid without active DOF or background transforms/images".into(),
         );
     }
     let color = |key| -> Result<[u8; 3], Box<dyn std::error::Error>> {
