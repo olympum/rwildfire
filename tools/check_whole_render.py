@@ -1423,6 +1423,178 @@ def check_pr5_post_pre_julia_complex(probe_pool, work, capture_bin):
     }
 
 
+def check_pr2_quick_wins(probe_pool, work, capture_bin):
+    base_am = (oracle.ROOT / "fixtures/adaptive-mitchell.flame").read_text(encoding="utf-8")
+    base_tr = (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8")
+    base_solid = (oracle.ROOT / "fixtures/solid-waves22.flame").read_text(encoding="utf-8")
+    args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS))) + ["--corpus"]
+    solid_args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS))) + ["--solid"]
+
+    def run_ord(tag, xml_text, oversample=2, radius=1):
+        src = work / f"pr2-{tag}.flame"
+        src.write_text(xml_text, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"pr2-{tag}-{rep}"
+            probe_pool.run([str(src), str(pref), *args], slot=rep)
+            j_caps.append(read_capture(pref, QUALITY, oversample=oversample, radius=radius))
+        compare(j_caps[0], j_caps[1], f"pr2 {tag} Java repeatability")
+        rpref = work / f"pr2-{tag}-rust"
+        _run_cmd([str(capture_bin), str(src), str(rpref), *args], cwd=oracle.ROOT, check=True, timeout=120)
+        rcap = read_capture(rpref, QUALITY, oversample=oversample, radius=radius)
+        compare(j_caps[0], rcap, f"pr2 {tag} Rust vs Java")
+        return j_caps[0], rpref
+
+    def run_solid(tag, xml_text):
+        src = work / f"pr2-solid-{tag}.flame"
+        src.write_text(xml_text, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"pr2-solid-{tag}-{rep}"
+            probe_pool.run([str(src), str(pref), *solid_args], slot=rep)
+            j_caps.append(tuple(pref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")))
+        if j_caps[0] != j_caps[1]:
+            raise oracle.OracleError(f"pr2 solid {tag}: independent Java runs differ")
+        rpref = work / f"pr2-solid-{tag}-rust"
+        _run_cmd([str(capture_bin), str(src), str(rpref), *args], cwd=oracle.ROOT, check=True, timeout=120)
+        cand = tuple(rpref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb"))
+        if cand != j_caps[0]:
+            raise oracle.OracleError(f"pr2 solid {tag}: Rust solid raster or RGB differs from pinned Java")
+        return j_caps[0], rpref
+
+    # 1. Inert de_filter_amount/de_filter_curve/de_filter_adjust + mixer_mode="OFF" with leftover curves match baseline.
+    am_base, _ = run_ord("am-base", base_am, oversample=2, radius=1)
+    am_inert_xml = base_am.replace(
+        'mixer_mode="OFF"',
+        'de_filter_amount="0.5" de_filter_curve="0.4" de_filter_adjust="0.2" '
+        'mixer_mode="OFF" mixer_rr_curve_enabled="false" mixer_rr_curve_point_count="2" '
+        'mixer_rr_curve_x0="0" mixer_rr_curve_y0="0" mixer_rr_curve_x1="25600" mixer_rr_curve_y1="1000"',
+        1,
+    )
+    am_inert, _ = run_ord("am-inert", am_inert_xml, oversample=2, radius=1)
+    compare(am_base, am_inert, "pr2 inert de_filter_* + OFF mixer curves vs baseline")
+
+    # 2. Active channel mixer: BRIGHTNESS (SPLINE), RGB (SPLINE/BEZIER/LINEAR), and FULL (with cross-channel).
+    am_bright_xml = base_am.replace(
+        'mixer_mode="OFF"',
+        'mixer_mode="BRIGHTNESS" mixer_rr_curve_enabled="false" mixer_rr_curve_interpolation="SPLINE" '
+        'mixer_rr_curve_point_count="5" mixer_rr_curve_x0="0" mixer_rr_curve_y0="0" '
+        'mixer_rr_curve_x1="6400" mixer_rr_curve_y1="3200" mixer_rr_curve_x2="12800" mixer_rr_curve_y2="16400" '
+        'mixer_rr_curve_x3="19200" mixer_rr_curve_y3="22000" mixer_rr_curve_x4="25600" mixer_rr_curve_y4="25600"',
+        1,
+    )
+    am_bright, am_bright_pref = run_ord("am-bright", am_bright_xml, oversample=2, radius=1)
+    if am_bright[0] != am_base[0] or am_bright[1] == am_base[1]:
+        raise oracle.OracleError("pr2: BRIGHTNESS mixer must preserve raster and change RGB")
+
+    am_full_xml = base_am.replace(
+        'mixer_mode="OFF"',
+        'mixer_mode="FULL" mixer_rr_curve_enabled="false" mixer_rr_curve_interpolation="LINEAR" '
+        'mixer_rr_curve_point_count="3" mixer_rr_curve_x0="0" mixer_rr_curve_y0="0" '
+        'mixer_rr_curve_x1="12800" mixer_rr_curve_y1="9600" mixer_rr_curve_x2="25600" mixer_rr_curve_y2="25600" '
+        'mixer_rg_curve_interpolation="LINEAR" mixer_rg_curve_point_count="2" '
+        'mixer_rg_curve_x0="0" mixer_rg_curve_y0="0" mixer_rg_curve_x1="25600" mixer_rg_curve_y1="4000" '
+        'mixer_gg_curve_interpolation="BEZIER" mixer_gg_curve_point_count="4" '
+        'mixer_gg_curve_x0="0" mixer_gg_curve_y0="0" mixer_gg_curve_x1="8000" mixer_gg_curve_y1="10000" '
+        'mixer_gg_curve_x2="16000" mixer_gg_curve_y2="14000" mixer_gg_curve_x3="25600" mixer_gg_curve_y3="25600"',
+        1,
+    )
+    am_full, am_full_pref = run_ord("am-full", am_full_xml, oversample=2, radius=1)
+    if am_full[0] != am_base[0] or am_full[1] == am_base[1]:
+        raise oracle.OracleError("pr2: FULL mixer must preserve raster and change RGB")
+
+    # 3. Generalized auger across ordinary xform + finalxform with priorities -1/0/1 and #1# multi-instance,
+    #    plus unfiltered (radius=0) RGB channel mixer (quality=20 -> non-simple LogDensityFilter branch).
+    tr_base, _ = run_ord("tr-base", base_tr, oversample=3, radius=0)
+    tr_rgb_xml = base_tr.replace(
+        '<flame ',
+        '<flame mixer_mode="RGB" mixer_rr_curve_interpolation="LINEAR" mixer_rr_curve_point_count="2" '
+        'mixer_rr_curve_x0="0" mixer_rr_curve_y0="0" mixer_rr_curve_x1="25600" mixer_rr_curve_y1="19200" '
+        'mixer_gg_curve_interpolation="SPLINE" mixer_gg_curve_point_count="3" '
+        'mixer_gg_curve_x0="0" mixer_gg_curve_y0="0" mixer_gg_curve_x1="12800" mixer_gg_curve_y1="16000" '
+        'mixer_gg_curve_x2="25600" mixer_gg_curve_y2="25600" ',
+        1,
+    )
+    tr_rgb, tr_rgb_pref = run_ord("tr-rgb", tr_rgb_xml, oversample=3, radius=0)
+    if tr_rgb[0] != tr_base[0] or tr_rgb[1] == tr_base[1]:
+        raise oracle.OracleError("pr2: unfiltered RGB mixer must preserve raster and change RGB")
+
+    ord_auger_xml = base_tr.replace(
+        'linear3D="0.75" bubble="0.25"',
+        'auger="0.55" auger_freq="2.4" auger_weight="0.6" auger_sym="-0.25" auger_scale="1.2" '
+        'auger#1#="0.2" auger#1#_fx_priority="1" auger#1#_freq="1.5" auger#1#_sym="0.3" '
+        'bubble="0.25"',
+        1,
+    ).replace(
+        '</flame>',
+        '  <finalxform color="0" symmetry="1" auger="0.18" auger_fx_priority="-1" linear3D="1" coefs="1 0 0 1 0 0"/>\n</flame>',
+        1,
+    )
+    ord_auger, ord_auger_pref = run_ord("ord-auger", ord_auger_xml, oversample=3, radius=0)
+    if ord_auger[0] == tr_base[0] or ord_auger[1] == tr_base[1]:
+        raise oracle.OracleError("pr2: ordinary auger must change raster and RGB")
+
+    # 4. Multi-layer 2-layer <jwf-flame> solid with FAST shadows (verifies canonical_solid_xml + multi-layer sample_solid + per-layer shadow batches).
+    hdr_end = base_solid.index('>')
+    body_end = base_solid.rindex('</flame>')
+    header = (
+        base_solid[:hdr_end]
+        .replace('<flame ', '<jwf-flame ', 1)
+        .replace(' smooth_gradient="1"', '')
+        .replace('name="', 'name="A&amp;B ', 1)
+    )
+    layer1 = base_solid[hdr_end + 1:body_end]
+    layer2 = layer1.replace('linear3D="1"', 'linear3D="0.85" auger="0.25"', 1)
+    jwf_solid_xml = (
+        f'{header}>\n'
+        f'  <layer weight="0.65" visible="1" density="1" smooth_gradient="1">{layer1}  </layer>\n'
+        f'  <layer weight="0.55" visible="1" density="0.9" smooth_gradient="1">{layer2}  </layer>\n'
+        f'</jwf-flame>\n'
+    )
+    _, jwf_solid_pref = run_solid("jwf-2layer", jwf_solid_xml)
+
+    # 5. Fail-closed negative controls (including non-canonical layered solid delimiters).
+    for tag, bad_xml, diag in (
+        ("de-filter-amount-noncanon", base_am.replace('<flame ', "<flame de_filter_amount='0.5' ", 1),
+         b"de_filter_amount requires canonical double-quoted attributes"),
+        ("de-filter-curve-nan", base_am.replace('<flame ', '<flame de_filter_curve="NaN" ', 1),
+         b"invalid de_filter_curve"),
+        ("mixer-unknown", base_am.replace('mixer_mode="OFF"', 'mixer_mode="BOGUS"', 1),
+         b"unsupported mixer_mode"),
+        ("mixer-parent-curve", base_am.replace('mixer_mode="OFF"', 'mixer_mode="BRIGHTNESS" mixer_rr_curve_parent_curve="x"', 1),
+         b"unsupported channel mixer parent_curve"),
+        ("mixer-noncanon", base_am.replace('mixer_mode="OFF"', "mixer_mode='BRIGHTNESS'", 1),
+         b"channel mixer requires canonical double-quoted attributes"),
+        ("mixer-huge-span", base_am.replace('mixer_mode="OFF"', 'mixer_mode="BRIGHTNESS" mixer_rr_curve_point_count="2" mixer_rr_curve_x0="0" mixer_rr_curve_y0="0" mixer_rr_curve_x1="1000000" mixer_rr_curve_y1="25600"', 1),
+         b"channel mixer curve subdivision exceeds limit"),
+        ("auger-bad-prio", base_tr.replace('linear3D="0.75"', 'auger="0.5" auger_fx_priority="2"', 1),
+         b"unsupported auger priority override"),
+        ("auger-weighted", base_tr.replace('linear3D="0.75"', 'wfield_type="VALUE_NOISE" auger="0.5"', 1),
+         b"auger does not support weighting fields"),
+        ("jwf-solid-tab", jwf_solid_xml.replace('<jwf-flame ', '<jwf-flame\t', 1),
+         b"layered solid flames require canonical double-quoted attributes"),
+        ("jwf-solid-single-quote-layer", jwf_solid_xml.replace('weight="0.65"', "weight='0.65'", 1),
+         b"layered solid flames require canonical double-quoted attributes"),
+    ):
+        src = work / f"pr2-bad-{tag}.flame"
+        src.write_text(bad_xml, encoding="utf-8")
+        rej = work / f"pr2-bad-{tag}-rust"
+        res = _run_cmd([str(capture_bin), str(src), str(rej), *args],
+                       cwd=oracle.ROOT, capture_output=True, timeout=120)
+        if res.returncode != 21 or diag not in res.stderr or list(work.glob(rej.name + ".*")):
+            raise oracle.OracleError(f"pr2: must reject {tag} before writing output (rc={res.returncode}, stderr={res.stderr!r})")
+
+    print("PR2 (de_filter_*, ChannelMixerMode BRIGHTNESS/RGB/FULL+OFF, auger -1/0/1/#N#, 2-layer FAST solid jwf-flame): "
+          "Rust matches 2x Java across 6 positive controls; 10 invalid controls rejected", flush=True)
+    return {
+        "am_bright_rgb_sha256": oracle.sha256_file(am_bright_pref.with_suffix(".rgb")),
+        "am_full_rgb_sha256": oracle.sha256_file(am_full_pref.with_suffix(".rgb")),
+        "tr_rgb_rgb_sha256": oracle.sha256_file(tr_rgb_pref.with_suffix(".rgb")),
+        "ord_auger_rgb_sha256": oracle.sha256_file(ord_auger_pref.with_suffix(".rgb")),
+        "jwf_solid_rgb_sha256": oracle.sha256_file(jwf_solid_pref.with_suffix(".rgb")),
+    }
+
+
 def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
     java = jdk["java"]
     capture_bin = rust_bins["capture_whole_render"]
@@ -1820,10 +1992,10 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp_combo:
                 raise oracle.OracleError(f"auger {order_tag}: Rust solid raster or RGB differs from pinned Java")
         for tag, invalid, diagnostic in (
-            ("priority", auger_text.replace('auger_fx_priority="-1"', 'auger_fx_priority="0"'),
-             b"auger requires explicit pre priority -1"),
-            ("missing-priority", auger_text.replace(' auger_fx_priority="-1"', ''),
-             b"auger requires explicit pre priority -1"),
+            ("priority", auger_text.replace('auger_fx_priority="-1"', 'auger_fx_priority="2"'),
+             b"unsupported auger priority override"),
+            ("neg-priority", auger_text.replace('auger_fx_priority="-1"', 'auger_fx_priority="-2"'),
+             b"unsupported auger priority override"),
             ("single-quoted-priority", auger_text.replace('auger_fx_priority="-1"', "auger_fx_priority='-1'"),
              b"auger requires canonical double-quoted attributes"),
             ("spaced-priority", auger_text.replace('auger_fx_priority="-1"', 'auger_fx_priority= "-1"'),
@@ -1843,9 +2015,6 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             ("orphan", unscaled_text.replace('yzCoefs="1 0 0 1 0 2.4"',
                                              'yzCoefs="1 0 0 1 0 2.4" auger_freq="3.62"', 1),
              b"auger parameters require an auger variation"),
-            ("final", unscaled_text.replace('</flame>',
-                                            '  <finalxform color="0" symmetry="1" auger="0.236" auger_fx_priority="-1" coefs="1 0 0 1 0 0"/>\n</flame>', 1),
-             b"auger requires a supported solid xform"),
         ):
             source = work / f"solid-auger-bad-{tag}.flame"
             source.write_text(invalid, encoding="utf-8")
@@ -1854,7 +2023,7 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             if refusal.returncode != 21 or diagnostic not in refusal.stderr or list(work.glob(rejected.name + ".*")):
                 raise oracle.OracleError(f"auger must reject unsupported {tag} before writing output")
         print("solid auger: Rust matches Java raster and RGB (preserve_z=1 custom + preserve_z=0 defaults); "
-              "priority, FAST, weighting, orphan and final rejected", flush=True)
+              "bad priority, bad shadow, weighting, and orphan rejected", flush=True)
 
     def _solid_sec_5():
         # Shadow-free solid spatial oversampling 1..=6 and MITCHELL primary kernel.
@@ -6269,6 +6438,7 @@ def _check_scenes_and_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool
             ("pr3_legacy_smartcrop_ztrio", lambda: check_pr3_legacy_smartcrop_ztrio(probe_pool, work, capture_bin)),
             ("pr4_compact_vars", lambda: check_pr4_compact_vars(probe_pool, work, capture_bin)),
             ("pr5_post_pre_julia_complex", lambda: check_pr5_post_pre_julia_complex(probe_pool, work, capture_bin)),
+            ("pr2_quick_wins", lambda: check_pr2_quick_wins(probe_pool, work, capture_bin)),
         ]
         _aux_results = _run_pool(_aux_tasks, workers, on_abort=probe_pool.close)
         for _k, _ in _aux_tasks:

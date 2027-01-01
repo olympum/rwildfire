@@ -4,6 +4,7 @@ pub mod backdrop;
 mod camera_matrix;
 pub use backdrop::BackdropImage;
 mod cellular_noise;
+mod channel_mixer;
 mod crackle;
 mod cubic_noise;
 mod direct_perlin;

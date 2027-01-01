@@ -105,15 +105,13 @@ pub(super) fn canonical_solid_xml(n: Element<'_, '_>) -> bool {
     if text.contains("<!--") || text.contains("<?") || text.contains("<![CDATA[") {
         return false;
     }
-    let flame = if n.tag_name().name() == "flame" {
-        n
-    } else {
-        match n.parent_element() {
-            Some(parent) => parent,
-            None => return false,
-        }
+    let flame = n.document().root_element();
+    let flame_end = match flame.tag_name().name() {
+        "flame" => "</flame>",
+        "jwf-flame" => "</jwf-flame>",
+        _ => return false,
     };
-    if flame.tag_name().name() != "flame" || !text[flame.range()].ends_with("</flame>") {
+    if !text[flame.range()].ends_with(flame_end) {
         return false;
     }
     let root = n.document().root_element();
@@ -130,7 +128,10 @@ pub(super) fn canonical_solid_xml(n: Element<'_, '_>) -> bool {
         let Some(after_tag) = raw.strip_prefix('<').and_then(|s| s.strip_prefix(tag)) else {
             return false;
         };
-        let needs_space = matches!(tag, "flame" | "xform" | "finalxform" | "palette");
+        let needs_space = matches!(
+            tag,
+            "flame" | "jwf-flame" | "layer" | "xform" | "finalxform" | "palette"
+        );
         let starts_ok = if needs_space {
             after_tag.starts_with(' ')
         } else {
@@ -140,6 +141,9 @@ pub(super) fn canonical_solid_xml(n: Element<'_, '_>) -> bool {
             return false;
         }
         if matches!(tag, "xform" | "finalxform") && !raw.ends_with("/>") {
+            return false;
+        }
+        if tag == "layer" && !raw.ends_with("</layer>") {
             return false;
         }
         if tag == "palette" {
@@ -173,13 +177,17 @@ pub(super) fn canonical_solid_xml(n: Element<'_, '_>) -> bool {
             let ar = &text[arange.clone()];
             let k = a.name();
             let v = a.value();
-            if ar.len() != k.len() + v.len() + 3
+            if ar.len() < k.len() + 3
                 || !ar.starts_with(k)
                 || ar.as_bytes()[k.len()..k.len() + 2] != *b"=\""
                 || !ar.ends_with('"')
-                || &ar[k.len() + 2..ar.len() - 1] != v
-                || v.contains("/>")
-                || v.contains('>')
+            {
+                return false;
+            }
+            let inner = &ar[k.len() + 2..ar.len() - 1];
+            if inner.contains("/>")
+                || inner.contains('>')
+                || (k != "name" && !k.starts_with("meta_info_") && inner != v)
             {
                 return false;
             }

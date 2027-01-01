@@ -37,6 +37,7 @@ pub struct Scene {
     pub(crate) adaptive_filter: Option<AdaptiveFilter>,
     pub oversample: usize,
     pub(crate) solid_supported: bool,
+    pub(crate) channel_mixer: crate::channel_mixer::ChannelMixer,
     pub layers: Vec<Layer>,
 }
 
@@ -810,6 +811,18 @@ pub enum VariationKind {
         sym: f64,
         scale: f64,
     },
+    Auger {
+        freq: f64,
+        weight: f64,
+        sym: f64,
+        scale: f64,
+    },
+    PostAuger {
+        freq: f64,
+        weight: f64,
+        sym: f64,
+        scale: f64,
+    },
     Blob3D {
         low: f64,
         high: f64,
@@ -1126,6 +1139,7 @@ impl VariationKind {
                 | Self::PreZTranslate
                 | Self::PreCircleCrop { .. }
                 | Self::PreAuger { .. }
+                | Self::PostAuger { .. }
                 | Self::Crop { .. }
                 | Self::Flatten
                 | Self::PostSmartCrop(_)
@@ -1228,7 +1242,8 @@ impl VariationKind {
             | Self::JuliaN { .. }
             | Self::GlynnSim2 { .. }
             | Self::LazyJess { .. }
-            | Self::BrownianJs { .. } => true,
+            | Self::BrownianJs { .. }
+            | Self::Auger { .. } => true,
             Self::Linear3D
             | Self::Affine3D(_)
             | Self::StrangeAttractor
@@ -1313,6 +1328,7 @@ impl VariationKind {
             | Self::JuliaN2 { .. }
             | Self::PostLogTile2 { .. }
             | Self::PreAuger { .. }
+            | Self::PostAuger { .. }
             | Self::Waves23D { .. }
             | Self::Spherical3DWf { .. }
             | Self::ZTranslate
@@ -1444,7 +1460,7 @@ impl VariationKind {
             Self::ZTranslate => "ztranslate",
             Self::PreBlur3D => "pre_blur3D",
             Self::PostPointSymmetry { .. } => "post_point_symmetry_wf",
-            Self::PreAuger { .. } => "auger",
+            Self::PreAuger { .. } | Self::Auger { .. } | Self::PostAuger { .. } => "auger",
             Self::Blob3D { .. } => "blob3D",
             Self::Extrude { .. } => "extrude",
             Self::FlowerDb { .. } => "flower_db",

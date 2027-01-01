@@ -779,6 +779,9 @@ pub(crate) fn parse_still_root(
             "post_noise_filter",
             "post_noise_filter_threshold",
             "de_filter_radius",
+            "de_filter_amount",
+            "de_filter_curve",
+            "de_filter_adjust",
             "meta_info_uuid",
             "meta_info_author",
             "meta_info_creation_time",
@@ -814,6 +817,9 @@ pub(crate) fn parse_still_root(
             {
                 return Ok(true);
             }
+            if is_mixer_curve_attr(key) {
+                return Ok(true);
+            }
             if extra_root_attribute(key, value) {
                 return Ok(true);
             }
@@ -842,10 +848,17 @@ pub(crate) fn parse_still_root(
             return Err(format!("unsupported non-default {key}"));
         }
     }
-    if n.attribute("de_filter_radius").is_some() && !canonical_opening_tag(n) {
-        return Err("de_filter_radius requires canonical double-quoted attributes".into());
+    for key in [
+        "de_filter_radius",
+        "de_filter_amount",
+        "de_filter_curve",
+        "de_filter_adjust",
+    ] {
+        if n.attribute(key).is_some() && !canonical_opening_tag(n) {
+            return Err(format!("{key} requires canonical double-quoted attributes"));
+        }
+        number(n, key, 0.0)?;
     }
-    number(n, "de_filter_radius", 0.0)?;
     if number(n, "de_radius", 0.0)? != 0.0 && !contract.density_radius_zero {
         return Err("active density estimation is unsupported".into());
     }
@@ -884,9 +897,7 @@ pub(crate) fn parse_still_root(
             && n.attribute("post_optix_denoiser_blend").is_none() => {}
         _ => return Err("unsupported ai_post_denoiser settings".into()),
     }
-    if !matches!(n.attribute("mixer_mode"), None | Some("OFF")) {
-        return Err("unsupported mixer_mode".into());
-    }
+    let channel_mixer = parse_channel_mixer(n)?;
     let saturation = number(n, "saturation", 1.0)?;
     let solid_supported = is_supported_solid_root(n, allow_solid_focus);
     let max_oversample = if solid_supported { 6 } else { 3 };
@@ -1230,6 +1241,9 @@ pub(crate) fn parse_still_root(
     let mut antialias_amount = number(n, "antialias_amount", 0.25)?;
     let mut antialias_radius = number(n, "antialias_radius", 0.5)?;
     let layers = if layered {
+        if allow_solid_focus && !canonical_solid_xml(n) {
+            return Err("layered solid flames require canonical double-quoted attributes".into());
+        }
         if n.attribute("smooth_gradient").is_some_and(|v| v != "0") {
             return Err("smooth_gradient belongs on individual layers of a jwf-flame".into());
         }
@@ -1266,7 +1280,7 @@ pub(crate) fn parse_still_root(
                     node,
                     weight,
                     density,
-                    false,
+                    allow_solid_focus,
                     &mut antialias_amount,
                     &mut antialias_radius,
                 )
@@ -1378,8 +1392,205 @@ pub(crate) fn parse_still_root(
         adaptive_filter,
         oversample,
         solid_supported,
+        channel_mixer,
         layers,
     })
+}
+
+const MIXER_CURVE_PREFIXES: [&str; 9] = [
+    "mixer_rr_curve_",
+    "mixer_rg_curve_",
+    "mixer_rb_curve_",
+    "mixer_gr_curve_",
+    "mixer_gg_curve_",
+    "mixer_gb_curve_",
+    "mixer_br_curve_",
+    "mixer_bg_curve_",
+    "mixer_bb_curve_",
+];
+
+fn split_mixer_curve_attr(key: &str) -> Option<(&'static str, &str)> {
+    MIXER_CURVE_PREFIXES
+        .into_iter()
+        .find_map(|prefix| key.strip_prefix(prefix).map(|field| (prefix, field)))
+}
+
+fn is_mixer_curve_attr(key: &str) -> bool {
+    let Some((_, field)) = split_mixer_curve_attr(key) else {
+        return false;
+    };
+    if matches!(
+        field,
+        "enabled"
+            | "locked"
+            | "view_xmin"
+            | "view_xmax"
+            | "view_ymin"
+            | "view_ymax"
+            | "interpolation"
+            | "selected_idx"
+            | "point_count"
+            | "parent_curve"
+    ) {
+        return true;
+    }
+    if let Some(rest) = field.strip_prefix('x').or_else(|| field.strip_prefix('y')) {
+        return rest
+            .parse::<usize>()
+            .ok()
+            .is_some_and(|i| i < 256 && rest == i.to_string());
+    }
+    false
+}
+
+fn validate_mixer_curve_attrs(n: Element<'_, '_>) -> Result<bool, String> {
+    let mut saw_any = false;
+    for attr in n.attributes() {
+        let Some((_, field)) = split_mixer_curve_attr(attr.name()) else {
+            continue;
+        };
+        saw_any = true;
+        let k = attr.name();
+        let v = attr.value();
+        match field {
+            "parent_curve" => return Err("unsupported channel mixer parent_curve".into()),
+            "enabled" | "locked" => {
+                if !matches!(v, "true" | "false") {
+                    return Err(format!("invalid {k}"));
+                }
+            }
+            "interpolation" => {
+                if !matches!(v, "SPLINE" | "BEZIER" | "LINEAR") {
+                    return Err(format!("unsupported {k}: {v}"));
+                }
+            }
+            "view_xmin" | "view_xmax" | "selected_idx" => {
+                v.parse::<i32>().map_err(|_| format!("invalid {k}"))?;
+            }
+            "view_ymin" | "view_ymax" => {
+                finite(v, k)?;
+            }
+            "point_count" => {
+                let count = v.parse::<usize>().map_err(|_| format!("invalid {k}"))?;
+                if count > 256 {
+                    return Err(format!("{k} exceeds maximum point count"));
+                }
+            }
+            _ if field.starts_with('x') => {
+                v.parse::<i32>().map_err(|_| format!("invalid {k}"))?;
+            }
+            _ if field.starts_with('y') => {
+                finite(v, k)?;
+            }
+            _ => return Err(format!("unsupported flame attribute: {k}")),
+        }
+    }
+    Ok(saw_any)
+}
+
+fn parse_mixer_curve(
+    n: Element<'_, '_>,
+    prefix: &str,
+    default_identity: bool,
+    remaining_points: &mut usize,
+) -> Result<crate::channel_mixer::MixerCurve, String> {
+    use crate::channel_mixer::{CurveInterpolation, MixerCurve};
+    let interp_key = format!("{prefix}interpolation");
+    let interpolation = match n.attribute(interp_key.as_str()) {
+        None | Some("SPLINE") => CurveInterpolation::Spline,
+        Some("BEZIER") => CurveInterpolation::Bezier,
+        Some("LINEAR") => CurveInterpolation::Linear,
+        Some(other) => return Err(format!("unsupported {interp_key}: {other}")),
+    };
+    let count_key = format!("{prefix}point_count");
+    if let Some(raw_count) = n.attribute(count_key.as_str()) {
+        let count = raw_count
+            .parse::<usize>()
+            .map_err(|_| format!("invalid {count_key}"))?;
+        if count > 256 {
+            return Err(format!("{count_key} exceeds maximum point count"));
+        }
+        let mut x = vec![0i32; count];
+        let mut y = vec![0.0f64; count];
+        for i in 0..count {
+            let xk = format!("{prefix}x{i}");
+            if let Some(xv) = n.attribute(xk.as_str()) {
+                x[i] = xv.parse::<i32>().map_err(|_| format!("invalid {xk}"))?;
+            }
+            let yk = format!("{prefix}y{i}");
+            if let Some(yv) = n.attribute(yk.as_str()) {
+                y[i] = finite(yv, &yk)?;
+            }
+        }
+        MixerCurve::new_with_budget(x, y, interpolation, remaining_points)
+    } else if interpolation == CurveInterpolation::Spline {
+        let default_cost = 5 * (10240 + 5);
+        *remaining_points = remaining_points
+            .checked_sub(default_cost)
+            .ok_or_else(|| "channel mixer curve subdivision exceeds limit".to_string())?;
+        Ok(if default_identity {
+            MixerCurve::default_identity()
+        } else {
+            MixerCurve::default_zero()
+        })
+    } else {
+        let x = vec![0, 6400, 12800, 19200, 25600];
+        let y = if default_identity {
+            vec![0.0, 6400.0, 12800.0, 19200.0, 25600.0]
+        } else {
+            vec![0.0; 5]
+        };
+        MixerCurve::new_with_budget(x, y, interpolation, remaining_points)
+    }
+}
+
+fn parse_channel_mixer(n: Element<'_, '_>) -> Result<crate::channel_mixer::ChannelMixer, String> {
+    use crate::channel_mixer::{ChannelMixer, MAX_TOTAL_INTERP_POINTS};
+    let saw_curve_attrs = validate_mixer_curve_attrs(n)?;
+    let mode = n.attribute("mixer_mode");
+    if matches!(mode, None | Some("OFF")) {
+        if saw_curve_attrs && !canonical_opening_tag(n) {
+            return Err(
+                "channel mixer attributes require canonical double-quoted attributes".into(),
+            );
+        }
+        return Ok(ChannelMixer::Off);
+    }
+    if !canonical_opening_tag(n) {
+        return Err("channel mixer requires canonical double-quoted attributes".into());
+    }
+    let mut budget = MAX_TOTAL_INTERP_POINTS;
+    match mode {
+        Some("BRIGHTNESS") => Ok(ChannelMixer::Brightness(Box::new(parse_mixer_curve(
+            n,
+            "mixer_rr_curve_",
+            true,
+            &mut budget,
+        )?))),
+        Some("RGB") => Ok(ChannelMixer::Rgb(Box::new([
+            parse_mixer_curve(n, "mixer_rr_curve_", true, &mut budget)?,
+            parse_mixer_curve(n, "mixer_gg_curve_", true, &mut budget)?,
+            parse_mixer_curve(n, "mixer_bb_curve_", true, &mut budget)?,
+        ]))),
+        Some("FULL") => Ok(ChannelMixer::Full(Box::new([
+            [
+                parse_mixer_curve(n, "mixer_rr_curve_", true, &mut budget)?,
+                parse_mixer_curve(n, "mixer_rg_curve_", false, &mut budget)?,
+                parse_mixer_curve(n, "mixer_rb_curve_", false, &mut budget)?,
+            ],
+            [
+                parse_mixer_curve(n, "mixer_gr_curve_", false, &mut budget)?,
+                parse_mixer_curve(n, "mixer_gg_curve_", true, &mut budget)?,
+                parse_mixer_curve(n, "mixer_gb_curve_", false, &mut budget)?,
+            ],
+            [
+                parse_mixer_curve(n, "mixer_br_curve_", false, &mut budget)?,
+                parse_mixer_curve(n, "mixer_bg_curve_", false, &mut budget)?,
+                parse_mixer_curve(n, "mixer_bb_curve_", true, &mut budget)?,
+            ],
+        ]))),
+        _ => Err("unsupported mixer_mode".into()),
+    }
 }
 
 fn read_background_color(n: Element<'_, '_>, key: &str) -> Result<[u8; 3], String> {
@@ -1554,6 +1765,7 @@ fn validate_subflame_root_attrs(root: Element<'_, '_>) -> Result<(), String> {
             | "de_filter_radius"
             | "de_filter_amount"
             | "de_filter_curve"
+            | "de_filter_adjust"
             | "cam_zoom"
             | "cam_pitch"
             | "cam_yaw"

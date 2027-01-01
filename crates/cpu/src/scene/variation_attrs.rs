@@ -2135,24 +2135,13 @@ pub(super) fn validate_xform_variation_attrs(
                 if c.attribute("auger").is_none() {
                     return Err("auger parameters require an auger variation".into());
                 }
-                if !shadow_free_solid || is_final {
-                    return Err("auger requires a supported solid xform".into());
-                }
-                let elem = c.elem;
-                let canonical = |a: roxmltree::Attribute<'_, '_>| {
-                    let raw = &elem.document().input_text()[a.range()];
-                    let k = a.name();
-                    raw.len() == k.len() + a.value().len() + 3
-                        && raw.starts_with(k)
-                        && raw.as_bytes()[k.len()..k.len() + 2] == *b"=\""
-                        && raw.ends_with('"')
-                        && &raw[k.len() + 2..raw.len() - 1] == a.value()
-                };
-                if !in_subflame && !elem.attributes().all(canonical) {
+                if !in_subflame && !is_canonical_tag() {
                     return Err("auger requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("auger_fx_priority") != Some("-1") {
-                    return Err("auger requires explicit pre priority -1".into());
+                if let Some(prio) = c.attribute("auger_fx_priority") {
+                    if !matches!(prio, "-1" | "0" | "1") {
+                        return Err("unsupported auger priority override".into());
+                    }
                 }
                 if c.attribute("wfield_type").is_some() {
                     return Err("auger does not support weighting fields".into());
