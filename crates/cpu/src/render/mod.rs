@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Sampling equations adapted from JWildfire 9.20 (Andreas Maschke and contributors, LGPL-2.1-or-later).
 // This Rust port is distributed under GPL-3.0-or-later.
+pub(crate) mod cluster_o4_p2;
 mod point;
 mod variation_kernels;
 
@@ -550,6 +551,8 @@ struct VariationState {
     obj_meshes: Vec<(usize, crate::obj_mesh::ObjMesh)>,
     crackle: Vec<(usize, Box<crate::crackle::CrackleCache>)>,
     truchet_ae: Vec<(usize, [f64; 4])>,
+    grid3d_wf: Vec<(usize, cluster_o4_p2::Grid3DWfState)>,
+    scrambly: Vec<(usize, cluster_o4_p2::ScramblyTable)>,
     subflames: Vec<(usize, SubFlameState)>,
     point_crop_previous: Vec<(usize, [f64; 4])>,
     smart_crop_previous: Vec<(usize, [f64; 4])>,
@@ -882,6 +885,22 @@ impl VariationState {
                 }
                 VariationKind::TruchetAE(_) => {
                     state.truchet_ae.push((index, [0.0; 4]));
+                }
+                VariationKind::Grid3DWf(g) | VariationKind::PostGrid3DWf(g) if g.has_spread() => {
+                    state
+                        .grid3d_wf
+                        .push((index, cluster_o4_p2::Grid3DWfState::new(g)));
+                }
+                VariationKind::Scrambly {
+                    l,
+                    seed,
+                    byrows,
+                    cellsize,
+                } => {
+                    state.scrambly.push((
+                        index,
+                        cluster_o4_p2::ScramblyTable::try_new(l, seed, byrows, cellsize)?,
+                    ));
                 }
                 VariationKind::ObjMeshWf { .. } => {
                     state

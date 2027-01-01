@@ -1334,12 +1334,42 @@ pub(crate) fn parse_still_root(
                             | VariationKind::Blur3D
                             | VariationKind::RadialBlur { .. }
                             | VariationKind::SubFlameWf { .. }
+                    ) || matches!(
+                        v.kind,
+                        VariationKind::Grid3DWf(g) | VariationKind::PostGrid3DWf(g) if g.has_spread()
                     )
                 })
             {
                 return Err("motion blur with random variation setup is unsupported".into());
             }
         }
+    }
+    fn count_grid3d_spread(t: &Transform) -> usize {
+        let local = t
+            .variations
+            .iter()
+            .filter(|v| {
+                matches!(
+                    v.kind,
+                    VariationKind::Grid3DWf(g) | VariationKind::PostGrid3DWf(g) if g.has_spread()
+                )
+            })
+            .count();
+        let nested: usize = t
+            .subflames
+            .iter()
+            .flat_map(|sf| sf.transforms.iter().chain(&sf.final_transforms))
+            .map(count_grid3d_spread)
+            .sum();
+        local + nested
+    }
+    let total_grid3d_spread: usize = layers
+        .iter()
+        .flat_map(|l| l.transforms.iter().chain(&l.final_transforms))
+        .map(count_grid3d_spread)
+        .sum();
+    if total_grid3d_spread > 1 {
+        return Err("unsupported multiple grid3d_wf variations with nonzero spread".into());
     }
     Ok(Scene {
         width,
@@ -2471,6 +2501,7 @@ fn read_layer_inner(
         total_vars: &mut usize,
         crackle_count: &mut usize,
         point_sym_count: &mut usize,
+        grid3d_spread_count: &mut usize,
     ) -> Result<(), String> {
         if t.variations.len() > MAX_VARIATIONS_PER_TRANSFORM {
             return Err("transform exceeds maximum supported variation count".into());
@@ -2498,12 +2529,26 @@ fn read_layer_inner(
                         );
                     }
                 }
+                VariationKind::Grid3DWf(g) | VariationKind::PostGrid3DWf(g) if g.has_spread() => {
+                    *grid3d_spread_count += 1;
+                    if *grid3d_spread_count > 1 {
+                        return Err(
+                            "unsupported multiple grid3d_wf variations with nonzero spread".into(),
+                        );
+                    }
+                }
                 _ => {}
             }
         }
         for sf in &t.subflames {
             for sub_t in sf.transforms.iter().chain(sf.final_transforms.iter()) {
-                check_variation_budgets(sub_t, total_vars, crackle_count, point_sym_count)?;
+                check_variation_budgets(
+                    sub_t,
+                    total_vars,
+                    crackle_count,
+                    point_sym_count,
+                    grid3d_spread_count,
+                )?;
             }
         }
         Ok(())
@@ -2511,8 +2556,15 @@ fn read_layer_inner(
     let mut total_vars = 0usize;
     let mut crackle_count = 0usize;
     let mut point_sym_count = 0usize;
+    let mut grid3d_spread_count = 0usize;
     for t in transforms.iter().chain(final_transforms.iter()) {
-        check_variation_budgets(t, &mut total_vars, &mut crackle_count, &mut point_sym_count)?;
+        check_variation_budgets(
+            t,
+            &mut total_vars,
+            &mut crackle_count,
+            &mut point_sym_count,
+            &mut grid3d_spread_count,
+        )?;
     }
     fn count_subflame_retained_faces(t: &Transform, inside_subflame: bool) -> usize {
         let local = if inside_subflame {

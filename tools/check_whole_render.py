@@ -1974,6 +1974,142 @@ def check_o4_pr1_falloff_family(probe_pool, work, capture_bin):
     }
 
 
+def check_o4_pr2_procedural_3d_cluster(probe_pool, work, capture_bin):
+    """Verify Option 4 PR 2: synth, grid3d_wf, plane_wf, loonie2, circleRand, scrambly, bCollide, rays1, waffle, rippled, ripple, bMod, twoface, murl2."""
+    base_tr = (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8")
+    base_solid = (oracle.ROOT / "fixtures/solid-waves22.flame").read_text(encoding="utf-8")
+    args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS))) + ["--corpus"]
+    solid_args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS))) + ["--solid"]
+
+    def run_ord(tag, xml):
+        src = work / f"o4p2-{tag}.flame"
+        src.write_text(xml, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"o4p2-{tag}-{rep}"
+            probe_pool.run([str(src), str(pref), *args], slot=rep)
+            j_caps.append(read_capture(pref, QUALITY, oversample=3, radius=0))
+        compare(j_caps[0], j_caps[1], f"o4p2 {tag} Java repeatability")
+        rust = work / f"o4p2-{tag}-rust"
+        _run_cmd([str(capture_bin), str(src), str(rust), *args], cwd=oracle.ROOT, check=True, timeout=180)
+        cand = read_capture(rust, QUALITY, oversample=3, radius=0)
+        compare(j_caps[0], cand, f"o4p2 {tag} Rust vs Java")
+        return j_caps[0], rust
+
+    def run_solid(tag, xml):
+        src = work / f"o4p2-solid-{tag}.flame"
+        src.write_text(xml, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"o4p2-solid-{tag}-{rep}"
+            probe_pool.run([str(src), str(pref), *solid_args], slot=rep)
+            j_caps.append(tuple(pref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")))
+        if j_caps[0] != j_caps[1]:
+            raise oracle.OracleError(f"o4p2-solid-{tag}: Java repeat differed")
+        rust = work / f"o4p2-solid-{tag}-rust"
+        _run_cmd([str(capture_bin), str(src), str(rust), *args], cwd=oracle.ROOT, check=True, timeout=180)
+        cand = tuple(rust.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb"))
+        if cand != j_caps[0]:
+            raise oracle.OracleError(f"o4p2-solid-{tag}: Rust differed from Java")
+        return j_caps[0], rust
+
+    tr_base, _ = run_ord("base", base_tr)
+
+    # 1. Ordinary pack A: synth (mode 3 + bezier smooth + wave layers b/c + #1# mode 7), loonie2, circleRand, scrambly, bCollide, waffle.
+    ord_a_xml = base_tr.replace(
+        'linear3D="0.75"',
+        'synth="0.45" synth_a="1.1" synth_mode="3" synth_power="-1.5" synth_mix="0.8" synth_smooth="1" '
+        'synth_b="0.5" synth_b_type="2" synth_b_skew="0.2" synth_b_frq="3.0" synth_c="0.3" synth_c_type="7" synth_c_frq="4.0" synth_c_layer="1" '
+        'synth#1#="0.15" synth#1#_mode="7" synth#1#_b="0.4" synth#1#_b_type="0" '
+        'loonie2="0.25" loonie2_sides="5" loonie2_star="0.2" loonie2_circle="-0.1" '
+        'circleRand="0.2" circleRand_Sc="0.9" circleRand_Dens="0.65" circleRand_Seed="11" '
+        'scrambly="0.2" scrambly_l="4" scrambly_seed="77" scrambly_byrows="1" scrambly_cellsize="1.5" '
+        'waffle="0.2" waffle_slices="6" waffle_rotation="0.4"',
+        1,
+    ).replace(
+        '</flame>',
+        '  <finalxform color="0" symmetry="1" bCollide="0.85" bCollide_num="3" bCollide_a="0.35" coefs="1 0 0 1 0 0"/>\n</flame>',
+        1,
+    )
+    ord_a, ord_a_pref = run_ord("ord-a", ord_a_xml)
+    if ord_a[0] == tr_base[0] or ord_a[1] == tr_base[1]:
+        raise oracle.OracleError("o4p2: ordinary pack A must change raster and RGB")
+
+    # 2. Ordinary pack B: rays1 (on xform 1) + rippled, bMod, twoface, murl2 (additive after rays1),
+    #    ripple (on xform 2 so rays1 is never overwritten), and synth mode 1005 (in finalxform).
+    ord_b_xml = base_tr.replace(
+        'linear3D="0.75"',
+        'rays1="0.18" rippled="0.2" bMod="0.25" bMod_radius="1.4" bMod_distance="0.5" twoface="0.25" murl2="0.25" murl2_c="0.3" murl2_power="3.8"',
+        1,
+    ).replace(
+        'linear3D="0.7"',
+        'ripple="0.65" ripple_frequency="2.2" ripple_amplitude="0.6" ripple_phase="0.25" ripple_fixed_dist_calc="1"',
+        1,
+    ).replace(
+        '</flame>',
+        '  <finalxform color="0" symmetry="1" synth="0.8" synth_mode="1005" synth_power="1.1" synth_b="0.4" synth_b_type="8" synth_b_frq="4.0" coefs="1 0 0 1 0 0"/>\n</flame>',
+        1,
+    )
+    ord_b, ord_b_pref = run_ord("ord-b", ord_b_xml)
+    if ord_b[0] == tr_base[0] or ord_b[1] == tr_base[1]:
+        raise oracle.OracleError("o4p2: ordinary pack B must change raster and RGB")
+
+    # 3. Solid (OFF shadow) exercising grid3d_wf (with nonzero spread + rotation), post grid3d_wf (zero spread), and plane_wf (axis=2, color_mode=3).
+    solid_off = base_solid.replace('sld_render_shadow_type="FAST"', 'sld_render_shadow_type="OFF"', 1)
+    solid_base, _ = run_solid("base", solid_off)
+    solid_3d_xml = solid_off.replace(
+        'linear3D="1"',
+        'grid3d_wf="0.6" grid3d_wf_size="0.45" grid3d_wf_size_spread="0.4" grid3d_wf_spacing="0.8" grid3d_wf_alpha="0.25" grid3d_wf_beta_spread="0.3" '
+        'plane_wf="0.45" plane_wf_position="1.2" plane_wf_size="3.5" plane_wf_axis="2" plane_wf_direct_color="1" plane_wf_color_mode="3" '
+        'grid3d_wf#1#="0.2" grid3d_wf#1#_fx_priority="1" grid3d_wf#1#_size="0.3"',
+        1,
+    )
+    solid_3d, solid_3d_pref = run_solid("solid", solid_3d_xml)
+    if any(a == b for a, b in zip(solid_3d, solid_base)):
+        raise oracle.OracleError("o4p2: solid 3D pack must change raster and RGB")
+
+    # 4. Fail-closed negative controls.
+    for tag, bad_xml, diag in (
+        ("synth-bad-prio", base_tr.replace('linear3D="0.75"', 'synth="0.5" synth_fx_priority="1"', 1),
+         b"unsupported synth priority override"),
+        ("synth-orphan", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" synth_b_frq="2.0"', 1),
+         b"synth parameters require a synth variation"),
+        ("grid3d-dup-spread", base_tr.replace('linear3D="0.75"', 'grid3d_wf="0.5" grid3d_wf_size_spread="0.5" grid3d_wf#1#="0.5" grid3d_wf#1#_beta_spread="0.3"', 1),
+         b"unsupported multiple grid3d_wf variations with nonzero spread"),
+        ("plane-nonempty-cmap", base_tr.replace('linear3D="0.75"', 'plane_wf="0.5" plane_wf_colormap_filename="6162"', 1),
+         b"unsupported non-empty plane_wf_colormap_filename"),
+        ("plane-nonempty-displ", base_tr.replace('linear3D="0.75"', 'plane_wf="0.5" plane_wf_displ_map_filename="6162"', 1),
+         b"unsupported non-empty plane_wf_displ_map_filename"),
+        ("plane-recv-shadows", base_tr.replace('linear3D="0.75"', 'plane_wf="0.5" plane_wf_receive_only_shadows="1"', 1),
+         b"unsupported plane_wf_receive_only_shadows"),
+        ("plane-cmap-mode", base_tr.replace('linear3D="0.75"', 'plane_wf="0.5" plane_wf_direct_color="1" plane_wf_color_mode="0"', 1),
+         b"unsupported plane_wf colormap color_mode"),
+        ("loonie2-orphan", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" loonie2_sides="5"', 1),
+         b"loonie2 parameters require a loonie2 variation"),
+        ("murl2-single-quote", base_tr.replace('linear3D="0.75"', "murl2='0.5'", 1),
+         b"murl2 requires canonical double-quoted attributes"),
+        ("scrambly-oob-seed", base_tr.replace('linear3D="0.75"', 'scrambly="0.5" scrambly_l="4" scrambly_byrows="0" scrambly_seed="-1043945858"', 1),
+         b"scrambly PRNG produced out-of-bounds shuffle index"),
+        ("dla-nondet", base_tr.replace('linear3D="0.75"', 'dla_wf="0.5"', 1),
+         b"unsupported xform attribute: dla_wf"),
+    ):
+        src = work / f"o4p2-bad-{tag}.flame"
+        src.write_text(bad_xml, encoding="utf-8")
+        rej = work / f"o4p2-bad-{tag}-rust"
+        res = _run_cmd([str(capture_bin), str(src), str(rej), *args],
+                       cwd=oracle.ROOT, capture_output=True, timeout=120)
+        if res.returncode != 21 or diag not in res.stderr or list(work.glob(rej.name + ".*")):
+            raise oracle.OracleError(f"o4p2: must reject {tag} before writing output (rc={res.returncode}, stderr={res.stderr!r})")
+
+    print("O4 PR2 (synth, grid3d_wf, plane_wf, loonie2, circleRand, scrambly, bCollide, rays1, waffle, rippled, ripple, bMod, twoface, murl2): "
+          "Rust matches 2x Java across 3 positive controls; 11 invalid controls rejected", flush=True)
+    return {
+        "ord_a_rgb_sha256": oracle.sha256_file(ord_a_pref.with_suffix(".rgb")),
+        "ord_b_rgb_sha256": oracle.sha256_file(ord_b_pref.with_suffix(".rgb")),
+        "solid_3d_rgb_sha256": oracle.sha256_file(solid_3d_pref.with_suffix(".rgb")),
+    }
+
+
 def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
     java = jdk["java"]
     capture_bin = rust_bins["capture_whole_render"]
@@ -6821,6 +6957,7 @@ def _check_scenes_and_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool
             ("pr3_cluster_a", lambda: check_pr3_cluster_a(probe_pool, work, capture_bin)),
             ("pr4_cluster_b", lambda: check_pr4_cluster_b(probe_pool, work, capture_bin)),
             ("o4_pr1_falloff_family", lambda: check_o4_pr1_falloff_family(probe_pool, work, capture_bin)),
+            ("o4_pr2_procedural_3d_cluster", lambda: check_o4_pr2_procedural_3d_cluster(probe_pool, work, capture_bin)),
         ]
         _aux_results = _run_pool(_aux_tasks, workers, on_abort=probe_pool.close)
         for _k, _ in _aux_tasks:

@@ -493,6 +493,7 @@ impl Point {
                 | VariationKind::PreFalloff3(_)
                 | VariationKind::PostFalloff2(_)
                 | VariationKind::PostFalloff3(_)
+                | VariationKind::PostGrid3DWf(_)
                 | VariationKind::PostAuger { .. }
                 | VariationKind::Crop { .. }
                 | VariationKind::Flatten
@@ -1111,6 +1112,127 @@ impl Point {
                     y += v_out[1] * amount;
                     z += v_out[2] * amount;
                     color = (v_out[3] % 1.0).abs();
+                }
+                VariationKind::Synth(s) => {
+                    let ([sx, sy], overwrite) = cluster_o4_p2::eval_synth(&s, ax, ay, amount, rng);
+                    if overwrite {
+                        x = sx;
+                        y = sy;
+                    } else {
+                        x += sx;
+                        y += sy;
+                    }
+                }
+                VariationKind::Grid3DWf(g) => {
+                    let st = slot_get_mut(&mut variation_state.grid3d_wf, var_index);
+                    match cluster_o4_p2::eval_grid3d_wf(g, st, [ax, ay, az], rng) {
+                        Ok(([dx, dy, dz], next_color)) => {
+                            x += dx;
+                            y += dy;
+                            z += dz;
+                            if let Some(c) = next_color {
+                                color = c;
+                            }
+                        }
+                        Err(err) => {
+                            variation_state.abort_error = Some(err);
+                            return;
+                        }
+                    }
+                }
+                VariationKind::PlaneWf(p) => {
+                    let ([dx, dy, dz], next_color) = cluster_o4_p2::eval_plane_wf(p, amount, rng);
+                    x += dx;
+                    y += dy;
+                    z += dz;
+                    if let Some(c) = next_color {
+                        color = c;
+                    }
+                }
+                VariationKind::Loonie2 {
+                    sides,
+                    star,
+                    circle,
+                } => {
+                    let [dx, dy] = cluster_o4_p2::eval_loonie2(sides, star, circle, ax, ay, amount);
+                    x += dx;
+                    y += dy;
+                }
+                VariationKind::CircleRand {
+                    sc,
+                    dens,
+                    x: cx,
+                    y: cy,
+                    seed,
+                } => {
+                    let [dx, dy] =
+                        cluster_o4_p2::eval_circle_rand(sc, dens, cx, cy, seed, amount, rng);
+                    x += dx;
+                    y += dy;
+                }
+                VariationKind::Scrambly { .. } => {
+                    let table = slot_get(&variation_state.scrambly, var_index)
+                        .expect("initialized scrambly table");
+                    let [dx, dy] = table.eval(ax, ay, amount);
+                    x += dx;
+                    y += dy;
+                }
+                VariationKind::BCollide { num, a } => {
+                    let [dx, dy] = cluster_o4_p2::eval_bcollide(num, a, ax, ay, amount);
+                    x += dx;
+                    y += dy;
+                }
+                VariationKind::Rays1 => {
+                    let [nx, ny] = cluster_o4_p2::eval_rays1(ax, ay, amount);
+                    x = nx;
+                    y = ny;
+                }
+                VariationKind::Waffle {
+                    slices,
+                    xthickness,
+                    ythickness,
+                    rotation,
+                } => {
+                    let [dx, dy] = cluster_o4_p2::eval_waffle(
+                        slices, xthickness, ythickness, rotation, amount, rng,
+                    );
+                    x += dx;
+                    y += dy;
+                }
+                VariationKind::Rippled => {
+                    let d = ax * ax + ay * ay;
+                    x += amount / 2.0 * (crate::dragon_tanh::tanh(d + 1.0e-300) * (2.0 * ax));
+                    y += amount / 2.0 * (crate::fast_sin::cos(d + 1.0e-300) * (2.0 * ay));
+                }
+                VariationKind::Ripple(r) => {
+                    let [nx, ny] = cluster_o4_p2::eval_ripple(r, ax, ay, amount);
+                    x = nx;
+                    y = ny;
+                }
+                VariationKind::BMod { radius, distance } => {
+                    if let Some([dx, dy]) =
+                        cluster_o4_p2::eval_bmod(radius, distance, ax, ay, amount)
+                    {
+                        x += dx;
+                        y += dy;
+                        if preserve_z {
+                            z += amount * az;
+                        }
+                    }
+                }
+                VariationKind::TwoFace => {
+                    let r = if ax > 0.0 {
+                        amount / (ax * ax + ay * ay)
+                    } else {
+                        amount
+                    };
+                    x += r * ax;
+                    y += r * ay;
+                }
+                VariationKind::Murl2 { c, power } => {
+                    let [dx, dy] = cluster_o4_p2::eval_murl2(c, power, ax, ay, amount);
+                    x += dx;
+                    y += dy;
                 }
                 VariationKind::Crackle {
                     cellsize,
@@ -3776,6 +3898,23 @@ impl Point {
                     y = v_out[1] * v.amount;
                     z = v_out[2] * v.amount;
                     color = (v_out[3] % 1.0).abs();
+                }
+                VariationKind::PostGrid3DWf(g) => {
+                    let st = slot_get_mut(&mut variation_state.grid3d_wf, index);
+                    match cluster_o4_p2::eval_grid3d_wf(g, st, [x, y, z], rng) {
+                        Ok(([dx, dy, dz], next_color)) => {
+                            x += dx;
+                            y += dy;
+                            z += dz;
+                            if let Some(c) = next_color {
+                                color = c;
+                            }
+                        }
+                        Err(err) => {
+                            variation_state.abort_error = Some(err);
+                            return;
+                        }
+                    }
                 }
                 VariationKind::PostTrig(pt) => {
                     let m_2_pi = 2.0 / std::f64::consts::PI;

@@ -2,9 +2,10 @@
 use super::{
     display_attr_name, finite, ftoi, number, parse_subflame_xml, quat_div1, quat_mul, quat_sub,
     read_affine3d, read_waves22, required, strip_index, AttrLookup, BWRands, DcCarpet3D, Element,
-    EscapeFract, EscapeFractKind, Falloff2, Falloff3, Inversion, Mobiq, Mobius3DWithInverse,
-    MobiusN, PostSmartCrop, PostTrig, PreRecip, SubFlameBudget, SubFlamePlan, Truchet, TruchetAE,
-    VarScope, Variation, VariationKind, Waves2B, Waves3Wf, ZERO_PERLIN_SETTINGS,
+    EscapeFract, EscapeFractKind, Falloff2, Falloff3, Grid3DWf, Inversion, Mobiq,
+    Mobius3DWithInverse, MobiusN, PlaneWf, PostSmartCrop, PostTrig, PreRecip, Ripple,
+    SubFlameBudget, SubFlamePlan, Synth, SynthWave, Truchet, TruchetAE, VarScope, Variation,
+    VariationKind, Waves2B, Waves3Wf, ZERO_PERLIN_SETTINGS,
 };
 
 pub(super) struct ParsedVariations {
@@ -488,6 +489,184 @@ pub(super) fn parse_xform_variations(
                     _ => VariationKind::Falloff3(params),
                 }
             }
+            "synth" => {
+                let p = |k: &str, d| number(c, &format!("synth_{k}"), d);
+                let read_wave = |prefix: &str| -> Result<SynthWave, String> {
+                    Ok(SynthWave {
+                        amp: p(prefix, 0.0)?,
+                        wave_type: ftoi(p(&format!("{prefix}_type"), 0.0)?),
+                        skew: p(&format!("{prefix}_skew"), 0.0)?,
+                        frq: p(&format!("{prefix}_frq"), 1.0)?,
+                        phs: p(&format!("{prefix}_phs"), 0.0)?,
+                        layer: ftoi(p(&format!("{prefix}_layer"), 0.0)?),
+                    })
+                };
+                VariationKind::Synth(Synth {
+                    a: p("a", 1.0)?,
+                    mode: ftoi(p("mode", 3.0)?),
+                    power: p("power", -2.0)?,
+                    mix: p("mix", 1.0)?,
+                    smooth: ftoi(p("smooth", 0.0)?),
+                    waves: [
+                        read_wave("b")?,
+                        read_wave("c")?,
+                        read_wave("d")?,
+                        read_wave("e")?,
+                        read_wave("f")?,
+                    ],
+                })
+            }
+            "grid3d_wf" => {
+                let p = |k, d| number(c, &format!("grid3d_wf_{k}"), d);
+                let alpha = p("alpha", 0.0)?;
+                let alpha_spread = p("alpha_spread", 0.0)?;
+                let beta = p("beta", 0.0)?;
+                let beta_spread = p("beta_spread", 0.0)?;
+                let gamma = p("gamma", 0.0)?;
+                let gamma_spread = p("gamma_spread", 0.0)?;
+                let eps = 1.0e-8;
+                let do_rotate = alpha.abs() > eps
+                    || beta.abs() > eps
+                    || gamma.abs() > eps
+                    || alpha_spread.abs() > eps
+                    || beta_spread.abs() > eps
+                    || gamma_spread.abs() > eps;
+                VariationKind::Grid3DWf(Grid3DWf {
+                    size: p("size", 0.1)?,
+                    size_spread: p("size_spread", 0.0)?,
+                    spacing: p("spacing", 0.75)?,
+                    alpha,
+                    alpha_spread,
+                    beta,
+                    beta_spread,
+                    gamma,
+                    gamma_spread,
+                    c: [
+                        p("c1", 0.1)?.clamp(0.0, 1.0),
+                        p("c2", 0.2)?.clamp(0.0, 1.0),
+                        p("c3", 0.3)?.clamp(0.0, 1.0),
+                        p("c4", 0.4)?.clamp(0.0, 1.0),
+                        p("c5", 0.5)?.clamp(0.0, 1.0),
+                        p("c6", 0.6)?.clamp(0.0, 1.0),
+                    ],
+                    do_rotate,
+                })
+            }
+            "plane_wf" => {
+                for res_key in ["plane_wf_colormap_filename", "plane_wf_displ_map_filename"] {
+                    if let Some(raw_fn) = c.attribute(res_key) {
+                        if !raw_fn.len().is_multiple_of(2)
+                            || !raw_fn.bytes().all(|b| b.is_ascii_hexdigit())
+                        {
+                            return Err(format!("invalid {res_key} hex"));
+                        }
+                        if !raw_fn.is_empty() {
+                            return Err(format!("unsupported non-empty {res_key}"));
+                        }
+                    }
+                }
+                let p = |k, d| number(c, &format!("plane_wf_{k}"), d);
+                let position = p("position", 3.0)?;
+                let size = p("size", 10.0)?;
+                let axis = ftoi(p("axis", 2.0)?).clamp(0, 2) as u8;
+                let direct_color = ftoi(p("direct_color", 1.0)?).clamp(0, 1) > 0;
+                let color_mode = ftoi(p("color_mode", 3.0)?).clamp(0, 3) as u8;
+                let _ = ftoi(p("blend_colormap", 0.0)?).clamp(0, 1);
+                let _ = p("displ_amount", 0.0)?;
+                let _ = ftoi(p("blend_displ_map", 0.0)?).clamp(0, 1);
+                let _ = ftoi(p("calc_color_idx", 0.0)?).clamp(0, 1);
+                let receive_only_shadows = ftoi(p("receive_only_shadows", 0.0)?).clamp(0, 1);
+                if receive_only_shadows != 0 {
+                    return Err("unsupported plane_wf_receive_only_shadows".into());
+                }
+                if direct_color && color_mode == 0 {
+                    return Err("unsupported plane_wf colormap color_mode".into());
+                }
+                VariationKind::PlaneWf(PlaneWf {
+                    position,
+                    size,
+                    axis,
+                    direct_color,
+                    color_mode,
+                })
+            }
+            "loonie2" => VariationKind::Loonie2 {
+                sides: ftoi(number(c, "loonie2_sides", 4.0)?).clamp(1, 50),
+                star: number(c, "loonie2_star", 0.15)?.clamp(-1.0, 1.0),
+                circle: number(c, "loonie2_circle", 0.25)?.clamp(-1.0, 1.0),
+            },
+            "circleRand" => VariationKind::CircleRand {
+                sc: number(c, "circleRand_Sc", 1.0)?,
+                dens: number(c, "circleRand_Dens", 0.5)?,
+                x: number(c, "circleRand_X", 10.0)?,
+                y: number(c, "circleRand_Y", 10.0)?,
+                seed: ftoi(number(c, "circleRand_Seed", 0.0)?),
+            },
+            "scrambly" => {
+                let l = ftoi(number(c, "scrambly_l", 3.0)?);
+                let seed = ftoi(number(c, "scrambly_seed", 51.0)?);
+                let byrows = ftoi(number(c, "scrambly_byrows", 0.0)?);
+                let cellsize = number(c, "scrambly_cellsize", 0.1)?.clamp(1.0e-20, 1.0e20);
+                crate::render::cluster_o4_p2::ScramblyTable::try_new(l, seed, byrows, cellsize)?;
+                VariationKind::Scrambly {
+                    l,
+                    seed,
+                    byrows,
+                    cellsize,
+                }
+            }
+            "bCollide" => VariationKind::BCollide {
+                num: ftoi(number(c, "bCollide_num", 1.0)?).clamp(1, i32::MAX),
+                a: number(c, "bCollide_a", 0.0)?.clamp(0.0, 1.0),
+            },
+            "rays1" => VariationKind::Rays1,
+            "waffle" => VariationKind::Waffle {
+                slices: ftoi(number(c, "waffle_slices", 6.0)?),
+                xthickness: number(c, "waffle_xthickness", 0.5)?,
+                ythickness: number(c, "waffle_ythickness", 0.5)?,
+                rotation: number(c, "waffle_rotation", 0.0)?,
+            },
+            "rippled" => VariationKind::Rippled,
+            "ripple" => {
+                let p = |k, d| number(c, &format!("ripple_{k}"), d);
+                let frequency = p("frequency", 2.0)?;
+                let velocity = p("velocity", 1.0)?;
+                let amplitude = p("amplitude", 0.5)?;
+                let centerx = p("centerx", 0.0)?;
+                let centery = p("centery", 0.0)?;
+                let phase = p("phase", 0.0)?;
+                let scale = p("scale", 1.0)?;
+                let fixed_dist_calc = ftoi(p("fixed_dist_calc", 0.0)?) != 0;
+                let f = frequency * 5.0;
+                let a = amplitude * 0.01;
+                let pv = phase * std::f64::consts::TAU - std::f64::consts::PI;
+                let s = if scale == 0.0 { 1.0e-300 } else { scale };
+                let is = 1.0 / s;
+                let vxp = velocity * pv;
+                let pxa = pv * a;
+                let pixa = (std::f64::consts::PI - pv) * a;
+                VariationKind::Ripple(Ripple {
+                    f,
+                    s,
+                    p: pv,
+                    is,
+                    pxa,
+                    pixa,
+                    vxp,
+                    centerx,
+                    centery,
+                    fixed_dist_calc,
+                })
+            }
+            "bMod" => VariationKind::BMod {
+                radius: number(c, "bMod_radius", 1.0)?.clamp(0.0, f64::MAX),
+                distance: number(c, "bMod_distance", 0.0)?.clamp(0.0, 2.0),
+            },
+            "twoface" => VariationKind::TwoFace,
+            "murl2" => VariationKind::Murl2 {
+                c: number(c, "murl2_c", 0.1)?,
+                power: number(c, "murl2_power", 3.0)? as i32,
+            },
             "w" => {
                 if c.attribute("w_angle").is_none() || c.attribute("w_hypergon").is_none() {
                     return Err(
@@ -2463,6 +2642,9 @@ pub(super) fn parse_xform_variations(
                 }
                 (VariationKind::MobiusN(m), Some(1)) => {
                     kind = VariationKind::PostMobiusN(m);
+                }
+                (VariationKind::Grid3DWf(g), Some(1)) => {
+                    kind = VariationKind::PostGrid3DWf(g);
                 }
                 (
                     VariationKind::Curl3D { .. }

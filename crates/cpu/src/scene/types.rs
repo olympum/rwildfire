@@ -293,6 +293,73 @@ pub(crate) fn quat_div1(lhs: [f64; 4], rhs: [f64; 4]) -> [f64; 4] {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SynthWave {
+    pub(crate) amp: f64,
+    pub(crate) wave_type: i32,
+    pub(crate) skew: f64,
+    pub(crate) frq: f64,
+    pub(crate) phs: f64,
+    pub(crate) layer: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Synth {
+    pub(crate) a: f64,
+    pub(crate) mode: i32,
+    pub(crate) power: f64,
+    pub(crate) mix: f64,
+    pub(crate) smooth: i32,
+    pub(crate) waves: [SynthWave; 5],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grid3DWf {
+    pub(crate) size: f64,
+    pub(crate) size_spread: f64,
+    pub(crate) spacing: f64,
+    pub(crate) alpha: f64,
+    pub(crate) alpha_spread: f64,
+    pub(crate) beta: f64,
+    pub(crate) beta_spread: f64,
+    pub(crate) gamma: f64,
+    pub(crate) gamma_spread: f64,
+    pub(crate) c: [f64; 6],
+    pub(crate) do_rotate: bool,
+}
+
+impl Grid3DWf {
+    pub(crate) fn has_spread(self) -> bool {
+        self.size_spread > 1.0e-8
+            || self.alpha_spread > 1.0e-8
+            || self.beta_spread > 1.0e-8
+            || self.gamma_spread > 1.0e-8
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlaneWf {
+    pub(crate) position: f64,
+    pub(crate) size: f64,
+    pub(crate) axis: u8,
+    pub(crate) direct_color: bool,
+    pub(crate) color_mode: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ripple {
+    pub(crate) f: f64,
+    pub(crate) s: f64,
+    pub(crate) p: f64,
+    pub(crate) is: f64,
+    pub(crate) pxa: f64,
+    pub(crate) pixa: f64,
+    pub(crate) vxp: f64,
+    pub(crate) centerx: f64,
+    pub(crate) centery: f64,
+    pub(crate) fixed_dist_calc: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Falloff2 {
     pub(crate) rmax: f64,
     pub(crate) mindist: f64,
@@ -879,6 +946,50 @@ pub enum VariationKind {
     Falloff3(Falloff3),
     PreFalloff3(Falloff3),
     PostFalloff3(Falloff3),
+    Synth(Synth),
+    Grid3DWf(Grid3DWf),
+    PostGrid3DWf(Grid3DWf),
+    PlaneWf(PlaneWf),
+    Loonie2 {
+        sides: i32,
+        star: f64,
+        circle: f64,
+    },
+    CircleRand {
+        sc: f64,
+        dens: f64,
+        x: f64,
+        y: f64,
+        seed: i32,
+    },
+    Scrambly {
+        l: i32,
+        seed: i32,
+        byrows: i32,
+        cellsize: f64,
+    },
+    BCollide {
+        num: i32,
+        a: f64,
+    },
+    Rays1,
+    Waffle {
+        slices: i32,
+        xthickness: f64,
+        ythickness: f64,
+        rotation: f64,
+    },
+    Rippled,
+    Ripple(Ripple),
+    BMod {
+        radius: f64,
+        distance: f64,
+    },
+    TwoFace,
+    Murl2 {
+        c: f64,
+        power: i32,
+    },
     Flatten,
     Inversion(Inversion),
     PostSmartCrop(PostSmartCrop),
@@ -1293,6 +1404,7 @@ impl VariationKind {
                 | Self::PreFalloff3(_)
                 | Self::PostFalloff2(_)
                 | Self::PostFalloff3(_)
+                | Self::PostGrid3DWf(_)
                 | Self::PostAuger { .. }
                 | Self::PostRotateX
                 | Self::PostRotateY
@@ -1410,7 +1522,18 @@ impl VariationKind {
             | Self::Squish { .. }
             | Self::Unpolar
             | Self::Julia
-            | Self::SineBlur { .. } => true,
+            | Self::SineBlur { .. }
+            | Self::Synth(_)
+            | Self::Loonie2 { .. }
+            | Self::CircleRand { .. }
+            | Self::Scrambly { .. }
+            | Self::BCollide { .. }
+            | Self::Rays1
+            | Self::Waffle { .. }
+            | Self::Rippled
+            | Self::Ripple(_)
+            | Self::TwoFace
+            | Self::Murl2 { .. } => true,
             Self::Linear3D
             | Self::Affine3D(_)
             | Self::StrangeAttractor
@@ -1450,6 +1573,10 @@ impl VariationKind {
             | Self::Falloff3(_)
             | Self::PreFalloff3(_)
             | Self::PostFalloff3(_)
+            | Self::Grid3DWf(_)
+            | Self::PostGrid3DWf(_)
+            | Self::PlaneWf(_)
+            | Self::BMod { .. }
             | Self::PostNoopPreWave3DWf
             | Self::PostZScaleWf { .. }
             | Self::PostMobiusN(_)
@@ -1638,6 +1765,20 @@ impl VariationKind {
             Self::Falloff3(_) => "falloff3",
             Self::PreFalloff3(_) => "pre_falloff3",
             Self::PostFalloff3(_) => "post_falloff3",
+            Self::Synth(_) => "synth",
+            Self::Grid3DWf(_) | Self::PostGrid3DWf(_) => "grid3d_wf",
+            Self::PlaneWf(_) => "plane_wf",
+            Self::Loonie2 { .. } => "loonie2",
+            Self::CircleRand { .. } => "circleRand",
+            Self::Scrambly { .. } => "scrambly",
+            Self::BCollide { .. } => "bCollide",
+            Self::Rays1 => "rays1",
+            Self::Waffle { .. } => "waffle",
+            Self::Rippled => "rippled",
+            Self::Ripple(_) => "ripple",
+            Self::BMod { .. } => "bMod",
+            Self::TwoFace => "twoface",
+            Self::Murl2 { .. } => "murl2",
             Self::PlusRecip { .. } => "plusrecip",
             Self::PrePostCirclize { .. } => "prepost_circlize",
             Self::Modulus { .. } => "modulus",

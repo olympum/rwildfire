@@ -2554,6 +2554,200 @@ pub(super) fn validate_xform_variation_attrs(
                     return Ok(true);
                 }
             }
+            if key == "synth"
+                || key.strip_prefix("synth_").is_some_and(|rest| {
+                    matches!(
+                        rest,
+                        "fx_priority"
+                            | "a"
+                            | "mode"
+                            | "power"
+                            | "mix"
+                            | "smooth"
+                            | "b"
+                            | "b_type"
+                            | "b_skew"
+                            | "b_frq"
+                            | "b_phs"
+                            | "b_layer"
+                            | "c"
+                            | "c_type"
+                            | "c_skew"
+                            | "c_frq"
+                            | "c_phs"
+                            | "c_layer"
+                            | "d"
+                            | "d_type"
+                            | "d_skew"
+                            | "d_frq"
+                            | "d_phs"
+                            | "d_layer"
+                            | "e"
+                            | "e_type"
+                            | "e_skew"
+                            | "e_frq"
+                            | "e_phs"
+                            | "e_layer"
+                            | "f"
+                            | "f_type"
+                            | "f_skew"
+                            | "f_frq"
+                            | "f_phs"
+                            | "f_layer"
+                    )
+                })
+            {
+                if c.attribute("synth").is_none() {
+                    return Err("synth parameters require a synth variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("synth requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("synth requires canonical double-quoted attributes".into());
+                }
+                if c.attribute("wfield_type").is_some() {
+                    return Err("synth does not support weighting fields".into());
+                }
+                return Ok(true);
+            }
+            if key == "grid3d_wf"
+                || key.strip_prefix("grid3d_wf_").is_some_and(|rest| {
+                    matches!(
+                        rest,
+                        "fx_priority"
+                            | "size"
+                            | "size_spread"
+                            | "spacing"
+                            | "alpha"
+                            | "alpha_spread"
+                            | "beta"
+                            | "beta_spread"
+                            | "gamma"
+                            | "gamma_spread"
+                            | "c1"
+                            | "c2"
+                            | "c3"
+                            | "c4"
+                            | "c5"
+                            | "c6"
+                    )
+                })
+            {
+                if c.attribute("grid3d_wf").is_none() {
+                    return Err("grid3d_wf parameters require a grid3d_wf variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("grid3d_wf requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("grid3d_wf requires canonical double-quoted attributes".into());
+                }
+                if c.attribute("wfield_type").is_some() {
+                    return Err("grid3d_wf does not support weighting fields".into());
+                }
+                return Ok(true);
+            }
+            if key == "plane_wf"
+                || key.strip_prefix("plane_wf_").is_some_and(|rest| {
+                    matches!(
+                        rest,
+                        "fx_priority"
+                            | "position"
+                            | "size"
+                            | "axis"
+                            | "direct_color"
+                            | "color_mode"
+                            | "blend_colormap"
+                            | "displ_amount"
+                            | "blend_displ_map"
+                            | "calc_color_idx"
+                            | "receive_only_shadows"
+                            | "colormap_filename"
+                            | "displ_map_filename"
+                    )
+                })
+            {
+                if c.attribute("plane_wf").is_none() {
+                    return Err("plane_wf parameters require a plane_wf variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("plane_wf requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("plane_wf requires canonical double-quoted attributes".into());
+                }
+                if c.attribute("wfield_type").is_some() {
+                    return Err("plane_wf does not support weighting fields".into());
+                }
+                return Ok(true);
+            }
+            for (var_name, suffixes) in [
+                ("loonie2", &["fx_priority", "sides", "star", "circle"][..]),
+                (
+                    "circleRand",
+                    &["fx_priority", "Sc", "Dens", "X", "Y", "Seed"][..],
+                ),
+                (
+                    "scrambly",
+                    &["fx_priority", "l", "seed", "byrows", "cellsize"][..],
+                ),
+                ("bCollide", &["fx_priority", "num", "a"][..]),
+                ("rays1", &["fx_priority"][..]),
+                (
+                    "waffle",
+                    &[
+                        "fx_priority",
+                        "slices",
+                        "xthickness",
+                        "ythickness",
+                        "rotation",
+                    ][..],
+                ),
+                ("rippled", &["fx_priority"][..]),
+                (
+                    "ripple",
+                    &[
+                        "fx_priority",
+                        "frequency",
+                        "velocity",
+                        "amplitude",
+                        "centerx",
+                        "centery",
+                        "phase",
+                        "scale",
+                        "fixed_dist_calc",
+                    ][..],
+                ),
+                ("bMod", &["fx_priority", "radius", "distance"][..]),
+                ("twoface", &["fx_priority"][..]),
+                ("murl2", &["fx_priority", "c", "power"][..]),
+            ] {
+                if key == var_name
+                    || key
+                        .strip_prefix(var_name)
+                        .and_then(|r| r.strip_prefix('_'))
+                        .is_some_and(|rest| suffixes.contains(&rest))
+                {
+                    if c.attribute(var_name).is_none() {
+                        return Err(format!(
+                            "{var_name} parameters require a {var_name} variation"
+                        ));
+                    }
+                    if !shadow_free_solid {
+                        return Err(format!("{var_name} requires a supported solid xform"));
+                    }
+                    if !is_canonical_tag() {
+                        return Err(format!(
+                            "{var_name} requires canonical double-quoted attributes"
+                        ));
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err(format!("{var_name} does not support weighting fields"));
+                    }
+                    return Ok(true);
+                }
+            }
             if matches!(
                 key,
                 "blob3D" | "blob3D_fx_priority" | "blob3D_low" | "blob3D_high" | "blob3D_waves"
