@@ -107,7 +107,7 @@ impl SolidRaster {
             .all(|light| light.as_ref().is_none_or(|(_, map)| map.is_ready()))
     }
 
-    #[allow(dead_code)]
+    #[allow(dead_code)] // Included directly by standalone oracle examples.
     pub(crate) fn estimated_bytes_for(
         [w, h]: [usize; 2],
         lights: &[Option<(LightProjection, FastShadowMap)>],
@@ -123,6 +123,34 @@ impl SolidRaster {
             .filter_map(|l| l.as_ref().map(|(_, map)| map.estimated_bytes()))
             .fold(0usize, usize::saturating_add);
         camera_bytes.saturating_add(light_bytes)
+    }
+
+    #[allow(dead_code)] // Included directly by standalone oracle examples.
+    pub(crate) fn estimated_peak_bytes_for(
+        [w, h]: [usize; 2],
+        lights: &[Option<(LightProjection, FastShadowMap)>],
+        smooth_shadows: bool,
+    ) -> usize {
+        let base = Self::estimated_bytes_for([w, h], lights);
+        let pixels = w.saturating_mul(h);
+        let light_count = lights.len();
+        let casting_lights = lights.iter().filter(|l| l.is_some()).count();
+        let smooth_acc_bytes = if smooth_shadows {
+            pixels
+                .saturating_mul(casting_lights)
+                .saturating_mul(std::mem::size_of::<f32>())
+        } else {
+            0
+        };
+        // Peak during finish_cancellable_with_shadows*: depth (f32) + normals ([f32; 3])
+        // + occlusion (f32) + resolved bins + visibility (light_count * f32) + optional smooth acc maps.
+        let finish_per_pixel = std::mem::size_of::<f32>()
+            + std::mem::size_of::<[f32; 3]>()
+            + std::mem::size_of::<f32>()
+            + std::mem::size_of::<Bin>()
+            + light_count.saturating_mul(std::mem::size_of::<f32>());
+        base.saturating_add(pixels.saturating_mul(finish_per_pixel))
+            .saturating_add(smooth_acc_bytes)
     }
 
     #[allow(dead_code)]

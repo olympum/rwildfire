@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Sampling equations adapted from JWildfire 9.20 (Andreas Maschke and contributors, LGPL-2.1-or-later).
 // This Rust port is distributed under GPL-3.0-or-later.
+pub(crate) mod cluster_o3_p3;
 pub(crate) mod cluster_o4_p2;
 mod point;
 mod variation_kernels;
@@ -12,7 +13,7 @@ use self::variation_kernels::*;
 use crate::{
     filter::Kernel,
     marsaglia::Marsaglia,
-    scene::{DrawMode, Layer, Scene, Transform, VariationKind},
+    scene::{ColorType, DrawMode, Layer, Scene, Transform, VariationKind},
 };
 
 const TABLE_SIZE: usize = 1024;
@@ -94,6 +95,7 @@ fn table(transforms: &[Transform], chaos: Option<&[f64]>) -> Option<[usize; TABL
 struct Point {
     hidden: bool,
     palette_color: Option<f64>,
+    direct_palette_index: Option<usize>,
     x: f64,
     y: f64,
     z: f64,
@@ -587,6 +589,7 @@ struct VariationState {
     post: AffinePath,
     blur3d: Vec<(usize, BlurState<4>)>,
     dc_cylinder2: Vec<(usize, DcCylinder2State)>,
+    dc_dmodulus_old_color: Vec<(usize, f64)>,
     radial_blur: Vec<(usize, BlurState<4>)>,
     nblur: Vec<(usize, NBlurGeometry)>,
     pre_blur: Vec<(usize, BlurState<6>)>,
@@ -654,6 +657,7 @@ impl SubFlameState {
         let zero = Point {
             hidden: false,
             palette_color: None,
+            direct_palette_index: None,
             x: 0.0,
             y: 0.0,
             z: 0.0,
@@ -732,6 +736,7 @@ impl SubFlameState {
         self.q = Point {
             hidden: false,
             palette_color: None,
+            direct_palette_index: None,
             x: 0.0,
             y: 0.0,
             z: 0.0,
@@ -756,6 +761,7 @@ impl SubFlameState {
         self.p = Point {
             hidden: false,
             palette_color: None,
+            direct_palette_index: None,
             x: rng.next() - 0.5,
             y: rng.next() - 0.5,
             z: 0.0,
@@ -889,10 +895,14 @@ impl VariationState {
                     ));
                 }
                 VariationKind::Blur3D => state.blur3d.push((index, BlurState::new(rng))),
-                VariationKind::DcCylinder2 { scale, .. } => {
+                VariationKind::DcCylinder2 { scale, .. }
+                | VariationKind::DcCylinder { scale, .. } => {
                     state
                         .dc_cylinder2
                         .push((index, DcCylinder2State::new(scale, rng)));
+                }
+                VariationKind::DcDModulus(_) => {
+                    state.dc_dmodulus_old_color.push((index, 0.5));
                 }
                 VariationKind::RadialBlur { .. } => {
                     state.radial_blur.push((index, BlurState::new(rng)));
@@ -1058,9 +1068,15 @@ impl VariationState {
                         *st = BlurState::new(rng);
                     }
                 }
-                VariationKind::DcCylinder2 { scale, .. } => {
+                VariationKind::DcCylinder2 { scale, .. }
+                | VariationKind::DcCylinder { scale, .. } => {
                     if let Some(st) = slot_get_mut(&mut self.dc_cylinder2, index) {
                         *st = DcCylinder2State::new(scale, rng);
+                    }
+                }
+                VariationKind::DcDModulus(_) => {
+                    if let Some(old) = slot_get_mut(&mut self.dc_dmodulus_old_color, index) {
+                        *old = 0.5;
                     }
                 }
                 VariationKind::RadialBlur { .. } => {
@@ -1258,6 +1274,7 @@ impl<'a> Orbit<'a> {
             state: Point {
                 hidden: false,
                 palette_color: None,
+                direct_palette_index: None,
                 x: 0.0,
                 y: 0.0,
                 z: 0.0,
@@ -1282,6 +1299,7 @@ impl<'a> Orbit<'a> {
         let mut state = Point {
             hidden: false,
             palette_color: None,
+            direct_palette_index: None,
             x: 2.0 * rng.next() - 1.0,
             y: 2.0 * rng.next() - 1.0,
             z: 0.0,
@@ -1393,6 +1411,8 @@ impl<'a> Orbit<'a> {
     ) -> Sample {
         let (transform, plot) = self.advance_cancellable(rng, cancelled);
         let palette_color = plot.map_or(self.state.palette_color, |p| p.palette_color);
+        let direct_palette_index =
+            plot.map_or(self.state.direct_palette_index, |p| p.direct_palette_index);
         let plot_position = plot.filter(|p| !p.hidden).map(|p| [p.x, p.y, p.z]);
         let pixel = plot_position.and_then(|p| view.plot_pixel(p, rng, cancelled));
         Sample {
@@ -1400,9 +1420,12 @@ impl<'a> Orbit<'a> {
             point: [self.state.x, self.state.y],
             z: self.state.z,
             color: self.state.color,
-            palette_index: palette_color
-                .filter(|_| !self.layer.smooth_gradient)
-                .map(palette_index),
+            palette_index: direct_palette_index.or_else(|| {
+                palette_color
+                    .filter(|_| !self.layer.smooth_gradient)
+                    .map(palette_index)
+            }),
+            direct_palette_index,
             palette_color,
             pixel,
             plot_position,
@@ -1755,6 +1778,7 @@ pub struct Sample {
     pub color: f64,
     /// Discrete palette entry; absent before the first diffusion lookup or on smooth layers.
     pub palette_index: Option<usize>,
+    direct_palette_index: Option<usize>,
     palette_color: Option<f64>,
     pub pixel: Option<[usize; 2]>,
     plot_position: Option<[f64; 3]>,
@@ -1961,6 +1985,9 @@ fn transform_plot_color(
 }
 
 fn plotted_color(layer: &Layer, sample: &Sample) -> [f64; 3] {
+    if let Some(i) = sample.direct_palette_index {
+        return layer.palette[i].map(raster_channel);
+    }
     if let Some(map) = &layer.fallback_gradient_map {
         return mapped_color(map, sample);
     }
@@ -3326,10 +3353,13 @@ pub(crate) fn sample_solid_with_settings(
                             point: [point.x, point.y],
                             z: point.z,
                             color: point.color,
-                            palette_index: point
-                                .palette_color
-                                .filter(|_| !layer.smooth_gradient)
-                                .map(palette_index),
+                            palette_index: point.direct_palette_index.or_else(|| {
+                                point
+                                    .palette_color
+                                    .filter(|_| !layer.smooth_gradient)
+                                    .map(palette_index)
+                            }),
+                            direct_palette_index: point.direct_palette_index,
                             palette_color: point.palette_color,
                             pixel: Some(sample.pixel),
                             plot_position: None,
@@ -3487,10 +3517,13 @@ fn sample_solid_rounds(
                             point: [point.x, point.y],
                             z: point.z,
                             color: point.color,
-                            palette_index: point
-                                .palette_color
-                                .filter(|_| !layer.smooth_gradient)
-                                .map(palette_index),
+                            palette_index: point.direct_palette_index.or_else(|| {
+                                point
+                                    .palette_color
+                                    .filter(|_| !layer.smooth_gradient)
+                                    .map(palette_index)
+                            }),
+                            direct_palette_index: point.direct_palette_index,
                             palette_color: point.palette_color,
                             pixel: Some(sample.pixel),
                             plot_position: None,

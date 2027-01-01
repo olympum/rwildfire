@@ -2,7 +2,8 @@
 use super::canonical::canonical_attr_tokens;
 use super::{
     affine_plane, allowed_xform_attrs, child_elements, finite, number, required, strip_index,
-    AttrLookup, Element, AFFINE3D_PARAMS, ATTRACTOR_FIXED, ATTRACTOR_NUMERIC, ZERO_PERLIN_SETTINGS,
+    AttrLookup, ColorType, Element, AFFINE3D_PARAMS, ATTRACTOR_FIXED, ATTRACTOR_NUMERIC,
+    ZERO_PERLIN_SETTINGS,
 };
 
 pub(super) struct XformHeader {
@@ -11,7 +12,7 @@ pub(super) struct XformHeader {
     pub(super) weight: f64,
     pub(super) color: f64,
     pub(super) symmetry: f64,
-    pub(super) diffuse_color: bool,
+    pub(super) color_type: ColorType,
     pub(super) affine: [f64; 6],
     pub(super) affine_yz_zx: [[f64; 6]; 2],
     pub(super) post: [[f64; 6]; 3],
@@ -2443,6 +2444,125 @@ pub(super) fn validate_xform_variation_attrs(
                 ("bMod", &["fx_priority", "radius", "distance"][..]),
                 ("twoface", &["fx_priority"][..]),
                 ("murl2", &["fx_priority", "c", "power"][..]),
+                ("jac_cn", &["fx_priority", "k"][..]),
+                (
+                    "xtrb",
+                    &["fx_priority", "power", "radius", "width", "dist", "a", "b"][..],
+                ),
+                ("squarize", &["fx_priority"][..]),
+                (
+                    "dc_dmodulus",
+                    &[
+                        "fx_priority",
+                        "x",
+                        "y",
+                        "angle",
+                        "shiftx",
+                        "shifty",
+                        "color1",
+                        "speed1",
+                        "color2",
+                        "speed2",
+                        "square",
+                    ][..],
+                ),
+                (
+                    "intersection",
+                    &[
+                        "fx_priority",
+                        "xwidth",
+                        "xtilesize",
+                        "xmod1",
+                        "xmod2",
+                        "xheight",
+                        "yheight",
+                        "ytilesize",
+                        "ymod1",
+                        "ymod2",
+                        "ywidth",
+                    ][..],
+                ),
+                ("linearT3D", &["fx_priority", "powX", "powY", "powZ"][..]),
+                ("starblur", &["fx_priority", "power", "range"][..]),
+                ("circlize2", &["fx_priority", "hole"][..]),
+                ("murl", &["fx_priority", "c", "power"][..]),
+                ("boarders2", &["fx_priority", "c", "left", "right"][..]),
+                ("pre_boarders2", &["fx_priority", "c", "left", "right"][..]),
+                (
+                    "crop",
+                    &[
+                        "fx_priority",
+                        "left",
+                        "right",
+                        "top",
+                        "bottom",
+                        "scatter_area",
+                        "zero",
+                    ][..],
+                ),
+                ("handkerchief", &["fx_priority"][..]),
+                ("rays2", &["fx_priority"][..]),
+                ("ortho", &["fx_priority", "in", "out"][..]),
+                ("cylinder_apo", &["fx_priority"][..]),
+                ("hyperbolic", &["fx_priority"][..]),
+                ("tanh", &["fx_priority"][..]),
+                ("eSwirl", &["fx_priority", "in", "out"][..]),
+                ("butterfly3D", &["fx_priority"][..]),
+                (
+                    "sphere_nja",
+                    &[
+                        "fx_priority",
+                        "circle_a",
+                        "circle_b",
+                        "shift_x",
+                        "shift_y",
+                        "shift_z",
+                        "stretch",
+                    ][..],
+                ),
+                (
+                    "post_heat",
+                    &[
+                        "fx_priority",
+                        "theta_period",
+                        "theta_phase",
+                        "theta_amp",
+                        "phi_period",
+                        "phi_phase",
+                        "phi_amp",
+                        "r_period",
+                        "r_phase",
+                        "r_amp",
+                    ][..],
+                ),
+                ("target", &["fx_priority", "even", "odd", "size"][..]),
+                ("asteria", &["fx_priority", "alpha"][..]),
+                (
+                    "glynnSim3",
+                    &[
+                        "fx_priority",
+                        "radius",
+                        "thickness",
+                        "thickness2",
+                        "contrast",
+                        "pow",
+                    ][..],
+                ),
+                ("juliaq", &["fx_priority", "power", "divisor"][..]),
+                ("escher", &["fx_priority", "beta"][..]),
+                (
+                    "dc_cylinder",
+                    &[
+                        "fx_priority",
+                        "offset",
+                        "angle",
+                        "scale",
+                        "x",
+                        "y",
+                        "blur",
+                        "description",
+                    ][..],
+                ),
             ] {
                 if key == var_name
                     || key
@@ -2465,6 +2585,33 @@ pub(super) fn validate_xform_variation_attrs(
                     }
                     return Ok(true);
                 }
+            }
+            if matches!(key, "lT_powX" | "lT_powY" | "lT_powZ") {
+                if !c.has_any_variation("linearT3D") {
+                    return Err("linearT3D parameters require a linearT3D variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("linearT3D requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("linearT3D requires canonical double-quoted attributes".into());
+                }
+                return Ok(true);
+            }
+            if matches!(
+                key,
+                "dc_cyl_offset" | "dc_cyl_angle" | "dc_cyl_scale" | "cyl_x" | "cyl_y" | "cyl_blur"
+            ) {
+                if !c.has_any_variation("dc_cylinder") {
+                    return Err("dc_cylinder parameters require a dc_cylinder variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("dc_cylinder requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("dc_cylinder requires canonical double-quoted attributes".into());
+                }
+                return Ok(true);
             }
             if matches!(
                 key,
@@ -2693,10 +2840,24 @@ pub(super) fn validate_xform_variation_attrs(
         }
     }
     let symmetry = number(c, "symmetry", 0.)?;
-    let diffuse_color = match c.attribute("color_type") {
-        None | Some("UNSET") => in_subflame || !is_final,
-        Some("DIFFUSION") => true,
-        Some("NONE") => false,
+    let color_type = match c.attribute("color_type") {
+        None | Some("UNSET") => {
+            if in_subflame || !is_final {
+                ColorType::Diffusion
+            } else {
+                ColorType::None
+            }
+        }
+        Some("DIFFUSION") => ColorType::Diffusion,
+        Some("NONE") => ColorType::None,
+        Some("DISTANCE") => {
+            if !in_subflame && !is_canonical_tag() {
+                return Err(
+                    "color_type=\"DISTANCE\" requires canonical double-quoted attributes".into(),
+                );
+            }
+            ColorType::Distance
+        }
         Some(mode) => return Err(format!("unsupported color_type: {mode}")),
     };
     let affine = affine_plane(c, "coefs", true)?;
@@ -3119,7 +3280,7 @@ pub(super) fn validate_xform_variation_attrs(
         weight,
         color,
         symmetry,
-        diffuse_color,
+        color_type,
         affine,
         affine_yz_zx,
         post,

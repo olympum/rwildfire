@@ -20,27 +20,23 @@ fn gradient_map_fallback_is_scoped_to_missing_windows_resources() {
 }
 
 #[test]
-fn circlize_rejects_non_native_priority_and_staged_peers() {
+fn circlize_generalizes_staged_peers_and_rejects_non_native_priority() {
     let source = include_str!("../../../fixtures/circlize-modulus.flame");
     assert!(parse(source).is_ok());
-    for (old, new, diagnostic) in [
-        (
+    assert_eq!(
+        parse(&source.replace(
             r#"prepost_circlize_fx_priority="2""#,
             r#"prepost_circlize_fx_priority="0""#,
-            "unsupported prepost_circlize priority override",
-        ),
-        (
-            r#"prepost_circlize_fx_priority="2""#,
-            r#"prepost_circlize_fx_priority="2" pre_blur="0.2""#,
-            "prepost_circlize requires an ordinary xform and no other staged variations",
-        ),
-    ] {
-        assert_eq!(source.matches(old).count(), 1);
-        assert_eq!(
-            parse(&source.replace(old, new)).err().as_deref(),
-            Some(diagnostic)
-        );
-    }
+        ))
+        .err()
+        .as_deref(),
+        Some("unsupported prepost_circlize priority override")
+    );
+    assert!(parse(&source.replace(
+        r#"prepost_circlize_fx_priority="2""#,
+        r#"prepost_circlize_fx_priority="2" pre_blur="0.2""#,
+    ))
+    .is_ok());
 }
 
 #[test]
