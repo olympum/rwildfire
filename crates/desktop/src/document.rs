@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use rwildfire_flame_document::{AffineVertex, DocumentError, FlameDocument, TransformId};
+use rwildfire_flame_document::{
+    AffineVertex, CameraSettings, DocumentError, FlameDocument, TransformId,
+};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -291,5 +293,302 @@ impl AttrDrag {
 
     pub(crate) fn apply(&self, document: &mut FlameDocument) -> Result<bool, DocumentError> {
         document.set_xform_numeric_attr(self.id, &self.attr, self.value)
+    }
+}
+
+/// Identifies a single numeric root-level setting edited from the Scene inspector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RootScalarTarget {
+    CenterX,
+    CenterY,
+    Scale,
+    Rotate,
+    CamPitchDeg,
+    CamYawDeg,
+    CamPerspective,
+    Brightness,
+    Gamma,
+    GammaThreshold,
+    Vibrancy,
+    Saturation,
+    BackgroundR,
+    BackgroundG,
+    BackgroundB,
+    SolidAoIntensity,
+    SolidSmoothRadius,
+    SolidLightAltitude(usize),
+    SolidLightAzimuth(usize),
+    SolidLightIntensity(usize),
+}
+
+pub(crate) fn apply_root_scalar(
+    document: &mut FlameDocument,
+    target: RootScalarTarget,
+    value: f64,
+) -> Result<bool, DocumentError> {
+    match target {
+        RootScalarTarget::CenterX => {
+            let cur = document.camera().center;
+            document.set_center([value, cur[1]])
+        }
+        RootScalarTarget::CenterY => {
+            let cur = document.camera().center;
+            document.set_center([cur[0], value])
+        }
+        RootScalarTarget::Scale => document.set_scale(value),
+        RootScalarTarget::Rotate => document.set_rotate(value),
+        RootScalarTarget::CamPitchDeg => document.set_cam_pitch(value.to_radians()),
+        RootScalarTarget::CamYawDeg => document.set_cam_yaw(value.to_radians()),
+        RootScalarTarget::CamPerspective => document.set_cam_perspective(value),
+        RootScalarTarget::Brightness => document.set_brightness(value),
+        RootScalarTarget::Gamma => document.set_gamma(value),
+        RootScalarTarget::GammaThreshold => document.set_gamma_threshold(value),
+        RootScalarTarget::Vibrancy => document.set_vibrancy(value),
+        RootScalarTarget::Saturation => document.set_saturation(value),
+        RootScalarTarget::BackgroundR => {
+            let mut bg = document.tone().background;
+            bg[0] = value;
+            document.set_background(bg)
+        }
+        RootScalarTarget::BackgroundG => {
+            let mut bg = document.tone().background;
+            bg[1] = value;
+            document.set_background(bg)
+        }
+        RootScalarTarget::BackgroundB => {
+            let mut bg = document.tone().background;
+            bg[2] = value;
+            document.set_background(bg)
+        }
+        RootScalarTarget::SolidAoIntensity => document.set_solid_ao_intensity(value),
+        RootScalarTarget::SolidSmoothRadius => document.set_solid_shadow_smooth_radius(value),
+        RootScalarTarget::SolidLightAltitude(i) => document.set_solid_light_altitude(i, value),
+        RootScalarTarget::SolidLightAzimuth(i) => document.set_solid_light_azimuth(i, value),
+        RootScalarTarget::SolidLightIntensity(i) => document.set_solid_light_intensity(i, value),
+    }
+}
+
+/// Computes the exact screen-point-to-camera-unit scale and inverse 2D roll angle
+/// for viewport panning, matching `rwildfire-cpu`'s `pixels_per_unit` (`scale * cam_zoom * size_ratio`)
+/// and ordinary 2D roll projection.
+pub(crate) fn viewport_pan_mapping(
+    cam: CameraSettings,
+    is_solid: bool,
+    preview_native: Option<[f32; 2]>,
+    displayed_size: [f32; 2],
+    fallback_extent: f32,
+) -> (f64, f64) {
+    let fallback = 2.0 / f64::from(fallback_extent.max(1.0));
+    let units_per_point = match (preview_native, cam.size) {
+        (Some([tw, th]), Some([doc_w, doc_h]))
+            if tw.is_finite()
+                && th.is_finite()
+                && tw > 0.0
+                && th > 0.0
+                && displayed_size[0].is_finite()
+                && displayed_size[0] > 0.0 =>
+        {
+            let size_ratio = (f64::from(tw) / doc_w as f64 + f64::from(th) / doc_h as f64) * 0.5;
+            let eff_ppu = cam.scale * cam.cam_zoom * size_ratio;
+            let px_per_pt = f64::from(tw) / f64::from(displayed_size[0]);
+            let upp = px_per_pt / eff_ppu;
+            if upp.is_finite() && upp > 0.0 {
+                upp
+            } else {
+                fallback
+            }
+        }
+        (Some([tw, _]), None)
+            if tw.is_finite()
+                && tw > 0.0
+                && displayed_size[0].is_finite()
+                && displayed_size[0] > 0.0 =>
+        {
+            let eff_ppu = cam.scale * cam.cam_zoom;
+            let upp = (f64::from(tw) / f64::from(displayed_size[0])) / eff_ppu;
+            if upp.is_finite() && upp > 0.0 {
+                upp
+            } else {
+                fallback
+            }
+        }
+        _ => fallback,
+    };
+    let roll_rad =
+        if !is_solid && cam.cam_pitch == 0.0 && cam.cam_yaw == 0.0 && cam.cam_perspective == 0.0 {
+            -std::f64::consts::PI * cam.rotate / 180.0
+        } else {
+            0.0
+        };
+    (units_per_point, roll_rad)
+}
+
+/// Reciprocal exponential zoom factor for mouse-wheel deltas:
+/// `wheel_zoom_factor(d) * wheel_zoom_factor(-d) == 1.0`.
+pub(crate) fn wheel_zoom_factor(scroll_y: f32) -> f64 {
+    if !scroll_y.is_finite() {
+        return 1.0;
+    }
+    2.0_f64.powf((f64::from(scroll_y) / 400.0).clamp(-1.0, 1.0))
+}
+
+/// Staged root-level edit gesture (viewport pan/orbit/wheel-zoom or Scene inspector slider drag).
+/// Live preview renders drafts without mutating the authoritative document; releasing
+/// commits once for single-step Undo/Redo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum RootDrag {
+    Pan {
+        start_center: [f64; 2],
+        current_center: [f64; 2],
+        start_screen: [f32; 2],
+        units_per_point: f64,
+        roll_rad: f64,
+    },
+    Orbit {
+        start_yaw: f64,
+        start_pitch: f64,
+        current_yaw: f64,
+        current_pitch: f64,
+        start_screen: [f32; 2],
+    },
+    Zoom {
+        start_scale: f64,
+        current_scale: f64,
+    },
+    Scalar {
+        target: RootScalarTarget,
+        value: f64,
+    },
+}
+
+const ORBIT_RADIANS_PER_POINT: f64 = 0.008;
+
+impl RootDrag {
+    pub(crate) fn new_pan(
+        start_center: [f64; 2],
+        start_screen: [f32; 2],
+        units_per_point: f64,
+        roll_rad: f64,
+    ) -> Self {
+        Self::Pan {
+            start_center,
+            current_center: start_center,
+            start_screen,
+            units_per_point,
+            roll_rad,
+        }
+    }
+
+    pub(crate) fn new_orbit(start_yaw: f64, start_pitch: f64, start_screen: [f32; 2]) -> Self {
+        Self::Orbit {
+            start_yaw,
+            start_pitch,
+            current_yaw: start_yaw,
+            current_pitch: start_pitch,
+            start_screen,
+        }
+    }
+
+    pub(crate) fn new_zoom(start_scale: f64) -> Self {
+        Self::Zoom {
+            start_scale,
+            current_scale: start_scale,
+        }
+    }
+
+    pub(crate) fn new_scalar(target: RootScalarTarget, value: f64) -> Self {
+        Self::Scalar { target, value }
+    }
+
+    pub(crate) fn apply_wheel_delta(&mut self, scroll_y: f32) -> bool {
+        let Self::Zoom { current_scale, .. } = self else {
+            return false;
+        };
+        let factor = wheel_zoom_factor(scroll_y);
+        let next = *current_scale * factor;
+        if !next.is_finite() || next <= 0.0 || next == *current_scale {
+            return false;
+        }
+        *current_scale = next;
+        true
+    }
+
+    pub(crate) fn move_pointer(&mut self, point: [f32; 2]) -> bool {
+        if !point[0].is_finite() || !point[1].is_finite() {
+            return false;
+        }
+        match self {
+            Self::Pan {
+                start_center,
+                current_center,
+                start_screen,
+                units_per_point,
+                roll_rad,
+            } => {
+                // Dragging pointer right/down shifts the fractal right/down by moving
+                // the camera window center by the inverse-rolled negative screen delta.
+                let dx_s = f64::from(point[0] - start_screen[0]) * *units_per_point;
+                let dy_s = f64::from(point[1] - start_screen[1]) * *units_per_point;
+                let (s, c) = roll_rad.sin_cos();
+                let dcx = -(dx_s * c - dy_s * s);
+                let dcy = -(dx_s * s + dy_s * c);
+                let next = [start_center[0] + dcx, start_center[1] + dcy];
+                if !next.iter().all(|v| v.is_finite()) || *current_center == next {
+                    return false;
+                }
+                *current_center = next;
+                true
+            }
+            Self::Orbit {
+                start_yaw,
+                start_pitch,
+                current_yaw,
+                current_pitch,
+                start_screen,
+            } => {
+                let dyaw = f64::from(point[0] - start_screen[0]) * ORBIT_RADIANS_PER_POINT;
+                let dpitch = f64::from(point[1] - start_screen[1]) * ORBIT_RADIANS_PER_POINT;
+                let next_yaw = *start_yaw + dyaw;
+                let next_pitch = *start_pitch + dpitch;
+                if !next_yaw.is_finite()
+                    || !next_pitch.is_finite()
+                    || (*current_yaw == next_yaw && *current_pitch == next_pitch)
+                {
+                    return false;
+                }
+                *current_yaw = next_yaw;
+                *current_pitch = next_pitch;
+                true
+            }
+            Self::Zoom { .. } | Self::Scalar { .. } => false,
+        }
+    }
+
+    pub(crate) fn preview(&self, document: &FlameDocument) -> Result<FlameDocument, DocumentError> {
+        let mut draft = FlameDocument::open(document.xml())?;
+        self.apply(&mut draft)?;
+        Ok(draft)
+    }
+
+    pub(crate) fn apply(&self, document: &mut FlameDocument) -> Result<bool, DocumentError> {
+        match *self {
+            Self::Pan { current_center, .. } => document.set_center(current_center),
+            Self::Orbit {
+                current_yaw,
+                current_pitch,
+                ..
+            } => document.set_camera_orbit(current_yaw, current_pitch),
+            Self::Zoom {
+                start_scale,
+                current_scale,
+            } => {
+                if current_scale == start_scale {
+                    Ok(false)
+                } else {
+                    document.set_scale(current_scale)
+                }
+            }
+            Self::Scalar { target, value } => apply_root_scalar(document, target, value),
+        }
     }
 }

@@ -2598,6 +2598,10 @@ fn resolve(scene: &Scene, request: RenderRequest, cap: usize) -> Result<Resolved
     if sample_budget > cap {
         return Err(format!("sample budget exceeds {cap} iterations"));
     }
+    let ppu = pixels_per_unit(scene, width, height);
+    if !ppu.is_finite() || ppu <= 0.0 {
+        return Err("effective pixels_per_unit must be finite and positive".into());
+    }
     let settings = StillSettings {
         request,
         border,
@@ -2605,7 +2609,7 @@ fn resolve(scene: &Scene, request: RenderRequest, cap: usize) -> Result<Resolved
         raster_width,
         raster_height,
         sample_budget,
-        pixels_per_unit: pixels_per_unit(scene, width, height),
+        pixels_per_unit: ppu,
         filter_radius: scene.filter_radius,
     };
     Ok(ResolvedStill {

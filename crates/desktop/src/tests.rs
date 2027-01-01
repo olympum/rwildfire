@@ -848,4 +848,169 @@ mod proptest_specs {
         while doc.undo() {}
         assert_eq!(doc.xml(), ORDINARY);
     }
+
+    #[test]
+    fn root_camera_tone_palette_and_solid_lighting_edits_validate_and_render_in_cpu_preview() {
+        use crate::document::{
+            apply_root_scalar, viewport_pan_mapping, wheel_zoom_factor, RootDrag, RootScalarTarget,
+        };
+        use rwildfire_flame_document::SolidShadowType;
+
+        // 0. Exact viewport pan mapping (cam_zoom + output/doc size ratio + 2D inverse roll)
+        //    and reciprocal wheel zoom coalescing!
+        let zoomed_rolled_xml =
+            ORDINARY.replacen("size=\"160 120\"", "size=\"160 120\" cam_zoom=\"2\"", 1);
+        let mut zoomed_doc = FlameDocument::open(&zoomed_rolled_xml).unwrap();
+        assert!(zoomed_doc.set_rotate(90.0).unwrap());
+        let zcam = zoomed_doc.camera();
+        let (upp, roll_rad) =
+            viewport_pan_mapping(zcam, false, Some([320.0, 240.0]), [320.0, 240.0], 240.0);
+        // Document 160x120 -> preview 320x240 (size_ratio=2), cam_zoom=2, scale=zcam.scale:
+        // eff_ppu = scale * 2 * 2 = 4 * scale; 1:1 display => upp = 1 / (4 * scale).
+        let expected_upp = 1.0 / (zcam.scale * 4.0);
+        assert!((upp - expected_upp).abs() < 1e-12);
+        assert!((roll_rad - (-std::f64::consts::FRAC_PI_2)).abs() < 1e-12);
+        // Dragging +40 points right with 90° roll shifts center along +Y (inverse of -90°).
+        let mut rolled_pan = RootDrag::new_pan([0.0, 0.0], [100.0, 100.0], upp, roll_rad);
+        assert!(rolled_pan.move_pointer([140.0, 100.0]));
+        let rolled_draft = rolled_pan.preview(&zoomed_doc).unwrap();
+        assert!(rolled_draft.camera().center[0].abs() < 1e-12);
+        assert!((rolled_draft.camera().center[1] - (40.0 * expected_upp)).abs() < 1e-12);
+
+        // Reciprocal wheel zoom: +100 then -100 cancels back to exact starting scale,
+        // and multi-step wheel gesture coalesces into a single Undo step.
+        assert!((wheel_zoom_factor(100.0) * wheel_zoom_factor(-100.0) - 1.0).abs() < 1e-12);
+        let mut wheel_doc = FlameDocument::open(ORDINARY).unwrap();
+        let start_scale = wheel_doc.camera().scale;
+        let mut z_drag = RootDrag::new_zoom(start_scale);
+        assert!(z_drag.apply_wheel_delta(100.0));
+        assert!(z_drag.apply_wheel_delta(100.0));
+        assert!(z_drag.apply(&mut wheel_doc).unwrap());
+        assert_eq!(
+            wheel_doc.revision(),
+            1,
+            "coalesced wheel zoom is 1 undo step"
+        );
+        assert!((wheel_doc.camera().scale - start_scale * 2.0_f64.powf(0.5)).abs() < 1e-9);
+        assert!(wheel_doc.undo());
+        assert_eq!(wheel_doc.xml(), ORDINARY);
+
+        // 1. Ordinary flame: RootDrag Pan/Orbit/Scalar + palette shift pixel diff + camera reset.
+        let mut doc = FlameDocument::open(ORDINARY).unwrap();
+        let orig_cam = doc.camera();
+        let path = Path::new("scene_test.flame");
+        let base_frame = preview::render(
+            Snapshot::new(&doc, path)
+                .with_threads(2)
+                .with_stage(preview::PreviewStage::Draft),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+
+        let (ord_upp, ord_roll) =
+            viewport_pan_mapping(orig_cam, false, Some([160.0, 120.0]), [160.0, 120.0], 120.0);
+        let mut pan = RootDrag::new_pan(orig_cam.center, [100.0, 100.0], ord_upp, ord_roll);
+        assert!(pan.move_pointer([150.0, 125.0]));
+        let draft = pan.preview(&doc).unwrap();
+        assert_eq!(doc.xml(), ORDINARY, "draft preview must not mutate doc");
+        assert!(preview::validate_snapshot(&Snapshot::new(&draft, path).with_threads(1)).is_ok());
+        assert!(pan.apply(&mut doc).unwrap());
+        assert_eq!(doc.revision(), 1);
+
+        let mut orbit = RootDrag::new_orbit(0.0, 0.0, [200.0, 200.0]);
+        assert!(orbit.move_pointer([250.0, 175.0]));
+        assert!(orbit.apply(&mut doc).unwrap());
+        assert!(preview::validate_snapshot(&Snapshot::new(&doc, path).with_threads(1)).is_ok());
+
+        assert!(doc.zoom_camera(1.25).unwrap());
+        assert!(apply_root_scalar(&mut doc, RootScalarTarget::Rotate, 15.0).unwrap());
+        assert!(apply_root_scalar(&mut doc, RootScalarTarget::CamPerspective, 0.15).unwrap());
+        assert!(apply_root_scalar(&mut doc, RootScalarTarget::Brightness, 5.5).unwrap());
+        assert!(apply_root_scalar(&mut doc, RootScalarTarget::Gamma, 3.5).unwrap());
+        assert!(apply_root_scalar(&mut doc, RootScalarTarget::GammaThreshold, 0.06).unwrap());
+        assert!(apply_root_scalar(&mut doc, RootScalarTarget::Vibrancy, 0.9).unwrap());
+        assert!(apply_root_scalar(&mut doc, RootScalarTarget::Saturation, 1.2).unwrap());
+        assert!(apply_root_scalar(&mut doc, RootScalarTarget::BackgroundR, 0.1).unwrap());
+        assert!(doc.rotate_palette(None, 32).unwrap());
+        assert!(preview::validate_snapshot(&Snapshot::new(&doc, path).with_threads(1)).is_ok());
+        let edited_frame = preview::render(
+            Snapshot::new(&doc, path)
+                .with_threads(2)
+                .with_stage(preview::PreviewStage::Draft),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_ne!(
+            base_frame.rgb, edited_frame.rgb,
+            "camera/tone/palette edits must visibly change rendered pixels"
+        );
+
+        // Reset camera restores original camera in 1 atomic undo step.
+        let rev_before_reset = doc.revision();
+        assert!(doc.set_camera(orig_cam).unwrap());
+        assert_eq!(doc.revision(), rev_before_reset + 1);
+        assert_eq!(doc.camera(), orig_cam);
+        assert!(preview::validate_snapshot(&Snapshot::new(&doc, path).with_threads(1)).is_ok());
+
+        while doc.undo() {}
+        assert_eq!(doc.xml(), ORDINARY);
+
+        // 2. Solid flame: OFF -> SMOOTH -> FAST, AO toggle/intensity, light edits -> real pixel diff!
+        #[cfg(all(
+            any(target_os = "linux", target_os = "windows"),
+            target_arch = "x86_64"
+        ))]
+        {
+            let mut sld = FlameDocument::open(SOLID).unwrap();
+            let spath = Path::new("solid_scene.flame");
+            assert!(sld.is_solid());
+            let solid_before = preview::render(
+                Snapshot::new(&sld, spath)
+                    .with_threads(2)
+                    .with_stage(preview::PreviewStage::Draft),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            // SOLID starts at FAST, so setting Fast is a no-op; switching OFF -> SMOOTH modifies XML.
+            assert!(!sld.set_solid_shadow_type(SolidShadowType::Fast).unwrap());
+            assert!(sld.set_solid_shadow_type(SolidShadowType::Off).unwrap());
+            assert!(
+                preview::validate_snapshot(&Snapshot::new(&sld, spath).with_threads(1)).is_ok()
+            );
+            assert!(sld.set_solid_shadow_type(SolidShadowType::Smooth).unwrap());
+            assert!(apply_root_scalar(&mut sld, RootScalarTarget::SolidSmoothRadius, 1.5).unwrap());
+            assert!(sld.set_solid_ao_enabled(false).unwrap());
+            assert!(apply_root_scalar(&mut sld, RootScalarTarget::SolidAoIntensity, 0.9).unwrap());
+            assert!(
+                apply_root_scalar(&mut sld, RootScalarTarget::SolidLightAltitude(0), 20.0).unwrap()
+            );
+            assert!(
+                apply_root_scalar(&mut sld, RootScalarTarget::SolidLightAzimuth(0), 75.0).unwrap()
+            );
+            assert!(
+                apply_root_scalar(&mut sld, RootScalarTarget::SolidLightIntensity(0), 1.5).unwrap()
+            );
+            assert!(sld.set_solid_light_cast_shadows(0, false).unwrap());
+            assert!(sld.set_solid_light_cast_shadows(0, true).unwrap());
+            assert!(
+                preview::validate_snapshot(&Snapshot::new(&sld, spath).with_threads(1)).is_ok()
+            );
+
+            let solid_after = preview::render(
+                Snapshot::new(&sld, spath)
+                    .with_threads(2)
+                    .with_stage(preview::PreviewStage::Draft),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            assert_eq!(solid_after.size, [96, 72]);
+            assert_ne!(
+                solid_before.rgb, solid_after.rgb,
+                "solid lighting & shadow edits must visibly change rendered pixels"
+            );
+
+            while sld.undo() {}
+            assert_eq!(sld.xml(), SOLID);
+        }
+    }
 }

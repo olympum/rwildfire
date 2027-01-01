@@ -41,7 +41,12 @@ use std::ops::Range;
 
 use roxmltree::{Document, Node};
 
+mod root_edit;
 mod xform_edit;
+
+pub use root_edit::{
+    CameraSettings, SolidLightSettings, SolidLightingSettings, SolidShadowType, ToneSettings,
+};
 
 /// The XML layout of an opened flame document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -300,6 +305,19 @@ pub enum DocumentError {
         attribute: &'static str,
         reason: String,
     },
+    /// A root flame attribute is outside its valid domain.
+    InvalidRootValue {
+        attribute: &'static str,
+        reason: String,
+    },
+    /// A `<palette>` element is missing, unsupported, or malformed.
+    InvalidPalette { reason: String },
+    /// A solid lighting edit was attempted on a non-solid flame.
+    NotSolidDocument,
+    /// A solid light index is out of range for the flame's configured lights.
+    InvalidLightIndex { index: usize, count: usize },
+    /// The root element's byte span could not be validated against the XML source.
+    InvalidRootSpan,
     /// Refused deleting the last remaining `<xform>` in a container.
     CannotDeleteLastTransform,
     /// A `chaos` matrix row could not be safely updated to match the new transform count.
@@ -337,6 +355,19 @@ impl fmt::Display for DocumentError {
             }
             Self::InvalidTransformValue { attribute, reason } => {
                 write!(f, "invalid {attribute}: {reason}")
+            }
+            Self::InvalidRootValue { attribute, reason } => {
+                write!(f, "invalid {attribute}: {reason}")
+            }
+            Self::InvalidPalette { reason } => write!(f, "invalid palette: {reason}"),
+            Self::NotSolidDocument => {
+                write!(f, "solid lighting edits require sld_render_enabled=\"1\"")
+            }
+            Self::InvalidLightIndex { index, count } => {
+                write!(f, "solid light index {index} out of range (0..{count})")
+            }
+            Self::InvalidRootSpan => {
+                write!(f, "could not validate XML root element span")
             }
             Self::CannotDeleteLastTransform => {
                 write!(f, "cannot delete the last remaining transform")
