@@ -48,7 +48,7 @@ pub use solid_still::{
 pub use solid_still::{
     render_solid_preview, render_solid_preview_no_denoising,
     render_solid_preview_no_denoising_threads, render_solid_preview_threads,
-    render_solid_still_threads, SOLID_PREVIEW_SIZE,
+    render_solid_still_threads, validate_solid_still, SOLID_PREVIEW_SIZE,
 };
 #[cfg(test)]
 mod proptest_specs;

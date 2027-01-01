@@ -10,7 +10,8 @@ include!("types.rs");
 
 type Element<'a, 'i> = Node<'a, 'i>;
 
-pub(crate) use crate::indexed_xml::{normalize_indexed_attrs, IDX_MARKER};
+pub use crate::indexed_xml::normalize_indexed_attrs;
+pub(crate) use crate::indexed_xml::IDX_MARKER;
 
 trait AttrLookup<'a>: Copy {
     fn attribute(&self, key: &str) -> Option<&'a str>;

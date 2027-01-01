@@ -582,6 +582,44 @@ pub fn render_solid_preview_no_denoising_threads(
     .map_err(|error| error.to_string())
 }
 
+/// Validate solid XML, pixel/bokeh/shadow settings, dimensions, budget, thread count,
+/// and multi-threaded memory ceiling without sampling any orbits.
+#[allow(clippy::too_many_arguments)]
+pub fn validate_solid_still(
+    xml: &str,
+    width: usize,
+    height: usize,
+    quality: usize,
+    seed: i64,
+    threads: usize,
+    accept_optix_metadata: bool,
+    explicit_no_denoising: bool,
+) -> Result<[usize; 2], String> {
+    let threads = render::validate_threads(threads)?;
+    let contract = if explicit_no_denoising {
+        if accept_optix_metadata {
+            scene::StillContract::CPU_NO_DENOISING
+        } else {
+            scene::StillContract::EXPLICIT_NO_DENOISING
+        }
+    } else {
+        if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            return Err("solid still verification requires Linux x86-64".into());
+        }
+        scene::StillContract::LINUX_CORPUS
+    };
+    let pipeline = prepare_pipeline(xml, contract, width, height, quality, seed)
+        .map_err(|error| error.to_string())?;
+    if threads > 1 {
+        let estimated =
+            solid_raster::SolidRaster::estimated_bytes_for(pipeline.dims, &pipeline.raster_lights);
+        if estimated > render::MAX_TOTAL_RASTER_BYTES {
+            return Err("solid raster exceeds multi-threaded memory budget".into());
+        }
+    }
+    Ok([pipeline.scene.width, pipeline.scene.height])
+}
+
 /// Multi-threaded solid still render at custom `(width, height, quality, seed)`.
 /// `threads == 1` runs the exact single-thread oracle sampling loop.
 #[allow(clippy::too_many_arguments)]
