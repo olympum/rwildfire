@@ -2474,6 +2474,86 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 return Ok(true);
             }
+            for var_name in ["falloff2", "post_falloff2"] {
+                if key == var_name
+                    || key.strip_prefix(var_name).is_some_and(|rest| {
+                        matches!(
+                            rest,
+                            "_fx_priority"
+                                | "_scatter"
+                                | "_mindist"
+                                | "_mul_x"
+                                | "_mul_y"
+                                | "_mul_z"
+                                | "_mul_c"
+                                | "_x0"
+                                | "_y0"
+                                | "_z0"
+                                | "_invert"
+                                | "_type"
+                        )
+                    })
+                {
+                    if c.attribute(var_name).is_none() {
+                        return Err(format!(
+                            "{var_name} parameters require a {var_name} variation"
+                        ));
+                    }
+                    if !shadow_free_solid {
+                        return Err(format!("{var_name} requires a supported solid xform"));
+                    }
+                    if !is_canonical_tag() {
+                        return Err(format!(
+                            "{var_name} requires canonical double-quoted attributes"
+                        ));
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err(format!("{var_name} does not support weighting fields"));
+                    }
+                    return Ok(true);
+                }
+            }
+            for var_name in ["falloff3", "pre_falloff3", "post_falloff3"] {
+                if key == var_name
+                    || key.strip_prefix(var_name).is_some_and(|rest| {
+                        matches!(
+                            rest,
+                            "_fx_priority"
+                                | "_blur_type"
+                                | "_blur_shape"
+                                | "_blur_strength"
+                                | "_min_distance"
+                                | "_invert_distance"
+                                | "_mul_x"
+                                | "_mul_y"
+                                | "_mul_z"
+                                | "_mul_c"
+                                | "_center_x"
+                                | "_center_y"
+                                | "_center_z"
+                                | "_alpha"
+                        )
+                    })
+                {
+                    if c.attribute(var_name).is_none() {
+                        return Err(format!(
+                            "{var_name} parameters require a {var_name} variation"
+                        ));
+                    }
+                    if !shadow_free_solid {
+                        return Err(format!("{var_name} requires a supported solid xform"));
+                    }
+                    if !is_canonical_tag() {
+                        return Err(format!(
+                            "{var_name} requires canonical double-quoted attributes"
+                        ));
+                    }
+                    if c.attribute("wfield_type").is_some() {
+                        return Err(format!("{var_name} does not support weighting fields"));
+                    }
+                    return Ok(true);
+                }
+            }
             if matches!(
                 key,
                 "blob3D" | "blob3D_fx_priority" | "blob3D_low" | "blob3D_high" | "blob3D_waves"

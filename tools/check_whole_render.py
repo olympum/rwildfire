@@ -1853,6 +1853,127 @@ def check_pr4_cluster_b(probe_pool, work, capture_bin):
     }
 
 
+def check_o4_pr1_falloff_family(probe_pool, work, capture_bin):
+    """Verify Option 4 PR 1: falloff2, post_falloff2, falloff3, pre_falloff3, post_falloff3 + spaced-attr fail-closed guards."""
+    base_tr = (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8")
+    base_solid = (oracle.ROOT / "fixtures/solid-waves22.flame").read_text(encoding="utf-8")
+    args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS))) + ["--corpus"]
+    solid_args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS))) + ["--solid"]
+
+    def run_ord(tag, xml):
+        src = work / f"o4p1-{tag}.flame"
+        src.write_text(xml, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"o4p1-{tag}-{rep}"
+            probe_pool.run([str(src), str(pref), *args], slot=rep)
+            j_caps.append(read_capture(pref, QUALITY, oversample=3, radius=0))
+        compare(j_caps[0], j_caps[1], f"o4p1 {tag} Java repeatability")
+        rust = work / f"o4p1-{tag}-rust"
+        _run_cmd([str(capture_bin), str(src), str(rust), *args], cwd=oracle.ROOT, check=True, timeout=180)
+        cand = read_capture(rust, QUALITY, oversample=3, radius=0)
+        compare(j_caps[0], cand, f"o4p1 {tag} Rust vs Java")
+        return j_caps[0], rust
+
+    def run_solid(tag, xml):
+        src = work / f"o4p1-solid-{tag}.flame"
+        src.write_text(xml, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"o4p1-solid-{tag}-{rep}"
+            probe_pool.run([str(src), str(pref), *solid_args], slot=rep)
+            j_caps.append(tuple(pref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")))
+        if j_caps[0] != j_caps[1]:
+            raise oracle.OracleError(f"o4p1-solid-{tag}: Java repeat differed")
+        rust = work / f"o4p1-solid-{tag}-rust"
+        _run_cmd([str(capture_bin), str(src), str(rust), *args], cwd=oracle.ROOT, check=True, timeout=180)
+        cand = tuple(rust.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb"))
+        if cand != j_caps[0]:
+            raise oracle.OracleError(f"o4p1-solid-{tag}: Rust differed from Java")
+        return j_caps[0], rust
+
+    tr_base, _ = run_ord("base", base_tr)
+
+    # 1. Ordinary flame exercising falloff2 (type 0/1/2 + #1#), post_falloff2 (type 1 + finalxform), and color modulation.
+    ord_f2_xml = base_tr.replace(
+        'linear3D="0.75"',
+        'falloff2="0.6" falloff2_scatter="2.2" falloff2_mindist="0.15" falloff2_mul_x="0.9" falloff2_mul_y="0.7" falloff2_mul_z="0.4" falloff2_mul_c="0.5" falloff2_type="1" falloff2_invert="1" '
+        'falloff2#1#="0.3" falloff2#1#_scatter="1.5" falloff2#1#_type="2" '
+        'post_falloff2="0.25" post_falloff2_scatter="1.8" post_falloff2_type="0" post_falloff2_mul_c="0.3"',
+        1,
+    ).replace(
+        '</flame>',
+        '  <finalxform color="0" symmetry="1" linear3D="1" post_falloff2="0.15" post_falloff2_type="1" post_falloff2_scatter="1.4" coefs="1 0 0 1 0 0"/>\n</flame>',
+        1,
+    )
+    ord_f2, ord_f2_pref = run_ord("ord-f2", ord_f2_xml)
+    if ord_f2[0] == tr_base[0] or ord_f2[1] == tr_base[1]:
+        raise oracle.OracleError("o4p1: ordinary falloff2 pack must change raster and RGB")
+
+    # 2. Ordinary flame exercising pre_falloff3 (log+square), falloff3 (radial+circle), and post_falloff3 (gaussian+invert).
+    ord_f3_xml = base_tr.replace(
+        'linear3D="0.75"',
+        'pre_falloff3="0.9" pre_falloff3_blur_type="2" pre_falloff3_blur_shape="1" pre_falloff3_blur_strength="2.0" pre_falloff3_min_distance="0.1" pre_falloff3_mul_c="0.4" pre_falloff3_alpha="0.3" '
+        'falloff3="0.75" falloff3_blur_type="1" falloff3_blur_shape="0" falloff3_blur_strength="2.5" falloff3_min_distance="0.1" falloff3_mul_c="0.5" falloff3_alpha="0.25" '
+        'post_falloff3="0.95" post_falloff3_fx_priority="1" post_falloff3_blur_type="0" post_falloff3_blur_shape="1" post_falloff3_blur_strength="1.8" post_falloff3_invert_distance="1" post_falloff3_mul_c="0.35"',
+        1,
+    )
+    ord_f3, ord_f3_pref = run_ord("ord-f3", ord_f3_xml)
+    if ord_f3[0] == tr_base[0] or ord_f3[1] == tr_base[1]:
+        raise oracle.OracleError("o4p1: ordinary falloff3 pack must change raster and RGB")
+
+    # 3. Solid (OFF shadow + preserve_z=1) exercising all 5 falloff variations together.
+    solid_off = base_solid.replace('sld_render_shadow_type="FAST"', 'sld_render_shadow_type="OFF"', 1)
+    solid_base, _ = run_solid("base", solid_off)
+    solid_fo_xml = solid_off.replace(
+        'linear3D="1"',
+        'pre_falloff3="0.95" pre_falloff3_blur_type="1" pre_falloff3_blur_strength="1.8" pre_falloff3_mul_c="0.5" '
+        'falloff2="0.55" falloff2_type="2" falloff2_scatter="1.6" falloff2_mul_c="0.6" '
+        'falloff3="0.45" falloff3_blur_type="2" falloff3_blur_shape="1" falloff3_blur_strength="1.9" falloff3_mul_c="0.3" '
+        'post_falloff2="0.2" post_falloff2_type="1" post_falloff2_mul_c="0.25" '
+        'post_falloff3="0.9" post_falloff3_blur_type="0" post_falloff3_blur_strength="1.5" post_falloff3_mul_c="0.4"',
+        1,
+    )
+    solid_fo, solid_fo_pref = run_solid("solid", solid_fo_xml)
+    if any(a == b for a, b in zip(solid_fo, solid_base)):
+        raise oracle.OracleError("o4p1: solid falloff pack must change raster and RGB")
+
+    # 4. Fail-closed negative controls (orphan params, bad priority, non-canonical quotes, weighting field, malformed spaced attrs).
+    for tag, bad_xml, diag in (
+        ("f2-bad-prio", base_tr.replace('linear3D="0.75"', 'falloff2="0.5" falloff2_fx_priority="1"', 1),
+         b"unsupported falloff2 priority override"),
+        ("f2-orphan", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" falloff2_scatter="2.0"', 1),
+         b"falloff2 parameters require a falloff2 variation"),
+        ("pf2-bad-prio", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" post_falloff2="0.5" post_falloff2_fx_priority="0"', 1),
+         b"unsupported post_falloff2 priority override"),
+        ("pre3-bad-prio", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" pre_falloff3="0.5" pre_falloff3_fx_priority="0"', 1),
+         b"unsupported pre_falloff3 priority override"),
+        ("f3-orphan", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" falloff3_blur_strength="2.0"', 1),
+         b"falloff3 parameters require a falloff3 variation"),
+        ("pf3-single-quote", base_tr.replace('linear3D="0.75"', "linear3D=\"0.75\" post_falloff3='0.5'", 1),
+         b"post_falloff3 requires canonical double-quoted attributes"),
+        ("f3-weighted", base_tr.replace('linear3D="0.75"', 'wfield_type="VALUE_NOISE" falloff3="0.5"', 1),
+         b"falloff3 does not support weighting fields"),
+        ("spaced-attr-smush", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" smush rod="1.0"', 1),
+         b"expected '='"),
+    ):
+        src = work / f"o4p1-bad-{tag}.flame"
+        src.write_text(bad_xml, encoding="utf-8")
+        rej = work / f"o4p1-bad-{tag}-rust"
+        res = _run_cmd([str(capture_bin), str(src), str(rej), *args],
+                       cwd=oracle.ROOT, capture_output=True, timeout=120)
+        if res.returncode != 21 or diag not in res.stderr or list(work.glob(rej.name + ".*")):
+            raise oracle.OracleError(f"o4p1: must reject {tag} before writing output (rc={res.returncode}, stderr={res.stderr!r})")
+
+    print("O4 PR1 (falloff2, post_falloff2, falloff3, pre_falloff3, post_falloff3): "
+          "Rust matches 2x Java across 3 positive controls; 8 invalid controls rejected", flush=True)
+    return {
+        "ord_f2_rgb_sha256": oracle.sha256_file(ord_f2_pref.with_suffix(".rgb")),
+        "ord_f3_rgb_sha256": oracle.sha256_file(ord_f3_pref.with_suffix(".rgb")),
+        "solid_fo_rgb_sha256": oracle.sha256_file(solid_fo_pref.with_suffix(".rgb")),
+    }
+
+
 def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
     java = jdk["java"]
     capture_bin = rust_bins["capture_whole_render"]
@@ -6699,6 +6820,7 @@ def _check_scenes_and_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool
             ("pr2_quick_wins", lambda: check_pr2_quick_wins(probe_pool, work, capture_bin)),
             ("pr3_cluster_a", lambda: check_pr3_cluster_a(probe_pool, work, capture_bin)),
             ("pr4_cluster_b", lambda: check_pr4_cluster_b(probe_pool, work, capture_bin)),
+            ("o4_pr1_falloff_family", lambda: check_o4_pr1_falloff_family(probe_pool, work, capture_bin)),
         ]
         _aux_results = _run_pool(_aux_tasks, workers, on_abort=probe_pool.close)
         for _k, _ in _aux_tasks:

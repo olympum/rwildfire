@@ -6457,3 +6457,432 @@ fn pr4_cluster_b_pins_java_bits_and_guards() {
     let sep_final = adj_final.replace("/><finalxform ", "/> <finalxform ");
     assert!(parse(&sep_final).is_ok());
 }
+
+#[test]
+fn o4_pr1_falloff2_and_falloff3_pin_java_bits_and_guards() {
+    use crate::scene::{parse, StillContract};
+
+    // Direct kernel reference-bit pins captured from pinned JWildfire 9.20 (Temurin 8u512-b09):
+    let run_f2 = |kind: u8,
+                  invert: bool,
+                  scatter: f64,
+                  mindist: f64,
+                  muls: [f64; 4],
+                  center: [f64; 3],
+                  in_p: [f64; 3],
+                  base_vp: [f64; 3],
+                  vc: f64,
+                  amount: f64| {
+        let mut rng = Marsaglia::seeded(741_103_597);
+        let f = crate::scene::Falloff2 {
+            rmax: 0.04 * scatter,
+            mindist,
+            mul_x: muls[0],
+            mul_y: muls[1],
+            mul_z: muls[2],
+            mul_c: muls[3],
+            x0: center[0],
+            y0: center[1],
+            z0: center[2],
+            invert,
+            kind,
+        };
+        let ([dx, dy, dz], c) =
+            eval_falloff2(f, in_p[0], in_p[1], in_p[2], vc, amount, &mut rng);
+        (
+            [
+                (base_vp[0] + dx).to_bits(),
+                (base_vp[1] + dy).to_bits(),
+                (base_vp[2] + dz).to_bits(),
+                c.to_bits(),
+            ],
+            rng.next().to_bits(),
+        )
+    };
+    assert_eq!(
+        run_f2(
+            0,
+            false,
+            2.5,
+            0.2,
+            [0.8, 0.6, 0.4, 0.5],
+            [0.1, -0.2, 0.05],
+            [0.6, -0.4, 0.25],
+            [0.1, -0.1, 0.2],
+            0.7,
+            0.75,
+        ),
+        (
+            [
+                0x3fe223f06e0ef5ce,
+                0xbfd8a6ebc7605380,
+                0x3fd95c1bb448e98d,
+                0x3fe6ba72dd4fe5e1,
+            ],
+            0x3feb0239a9f60473,
+        )
+    );
+    assert_eq!(
+        run_f2(
+            1,
+            true,
+            2.5,
+            0.2,
+            [0.8, 0.6, 0.4, 0.5],
+            [0.1, -0.2, 0.05],
+            [0.6, -0.4, 0.25],
+            [0.1, -0.1, 0.2],
+            0.7,
+            0.75,
+        ),
+        (
+            [
+                0x3fe1f1fce4b8944c,
+                0xbfd98ebef692595e,
+                0x3fdcd47f69b99e8b,
+                0x3fe69906449df444,
+            ],
+            0x3feb0239a9f60473,
+        )
+    );
+    assert_eq!(
+        run_f2(
+            2,
+            false,
+            2.5,
+            0.2,
+            [0.8, 0.6, 0.4, 0.5],
+            [0.1, -0.2, 0.05],
+            [0.6, -0.4, 0.25],
+            [0.1, -0.1, 0.2],
+            0.7,
+            0.75,
+        ),
+        (
+            [
+                0x3fe225eb6e10c03c,
+                0xbfd983c1ce60b210,
+                0x3fd8e602ccd0fa74,
+                0x3fe6ba72dd4fe5e1,
+            ],
+            0x3feb0239a9f60473,
+        )
+    );
+    // post_falloff2 (type 1): reads pVarTP and adds back into pVarTP.
+    assert_eq!(
+        run_f2(
+            1,
+            false,
+            1.8,
+            0.1,
+            [0.9, 0.7, 0.5, 0.6],
+            [0.0, 0.0, 0.0],
+            [-0.5, 0.7, -0.2],
+            [-0.5, 0.7, -0.2],
+            0.45,
+            0.8,
+        ),
+        (
+            [
+                0xbfee147bdca32278,
+                0x3ff45dc04de36cc8,
+                0xbfd755cca295d4fc,
+                0x3fddfc8fcafa9a94,
+            ],
+            0x3feb0239a9f60473,
+        )
+    );
+
+    let run_f3 = |blur_type: u8,
+                  blur_shape: u8,
+                  blur_strength: f64,
+                  min_distance: f64,
+                  invert_distance: bool,
+                  muls: [f64; 4],
+                  center: [f64; 3],
+                  alpha: f64,
+                  in_p: [f64; 4],
+                  base_vp: Option<[f64; 3]>,
+                  amount: f64| {
+        let mut rng = Marsaglia::seeded(741_103_597);
+        let f = crate::scene::Falloff3 {
+            blur_type,
+            blur_shape,
+            r_max: 0.04 * blur_strength,
+            min_distance,
+            invert_distance,
+            mul_x: muls[0],
+            mul_y: muls[1],
+            mul_z: muls[2],
+            mul_c: muls[3],
+            center_x: center[0],
+            center_y: center[1],
+            center_z: center[2],
+            alpha,
+        };
+        let v_out = eval_falloff3(f, in_p[0], in_p[1], in_p[2], in_p[3], &mut rng);
+        let [bx, by, bz] = base_vp.unwrap_or([0.0, 0.0, 0.0]);
+        (
+            [
+                (bx + v_out[0] * amount).to_bits(),
+                (by + v_out[1] * amount).to_bits(),
+                (bz + v_out[2] * amount).to_bits(),
+                (v_out[3] % 1.0).abs().to_bits(),
+            ],
+            rng.next().to_bits(),
+        )
+    };
+    assert_eq!(
+        run_f3(
+            0,
+            0,
+            2.0,
+            0.15,
+            false,
+            [0.9, 0.7, 0.5, 0.4],
+            [0.1, -0.1, 0.05],
+            0.35,
+            [0.5, -0.6, 0.3, 0.25],
+            Some([0.1, 0.2, -0.1]),
+            0.9,
+        ),
+        (
+            [
+                0x3fe1e0f468e1b4b7,
+                0xbfd5be6190425e4b,
+                0x3fc5d2dcd43b4dc1,
+                0x3fd00d851d6db86d,
+            ],
+            0x3feb0239a9f60473,
+        )
+    );
+    assert_eq!(
+        run_f3(
+            1,
+            1,
+            2.0,
+            0.15,
+            false,
+            [0.9, 0.7, 0.5, 0.4],
+            [0.1, -0.1, 0.05],
+            0.35,
+            [0.5, -0.6, 0.3, 0.25],
+            Some([0.1, 0.2, -0.1]),
+            0.9,
+        ),
+        (
+            [
+                0x3fe20aa99a59d16f,
+                0xbfd55dce7d248bfb,
+                0x3fc660130fef4703,
+                0x3fd008ce39d423a2,
+            ],
+            0x3feb0239a9f60473,
+        )
+    );
+    assert_eq!(
+        run_f3(
+            2,
+            0,
+            2.0,
+            0.15,
+            true,
+            [0.9, 0.7, 0.5, 0.4],
+            [0.1, -0.1, 0.05],
+            0.35,
+            [0.5, -0.6, 0.3, 0.25],
+            Some([0.1, 0.2, -0.1]),
+            0.9,
+        ),
+        (
+            [
+                0x3fe10f3a68d663d4,
+                0xbfd6d86fcfa1d293,
+                0x3fc3eb0ad1bdce11,
+                0x3fce683802a305ad,
+            ],
+            0x3feb0239a9f60473,
+        )
+    );
+    // pre_falloff3 (blur_type=2, blur_shape=1): overwrites affine point.
+    assert_eq!(
+        run_f3(
+            2,
+            1,
+            3.0,
+            0.1,
+            false,
+            [0.8, 0.6, 0.4, 0.5],
+            [0.0, 0.0, 0.0],
+            0.5,
+            [0.6, -0.5, 0.2, 0.4],
+            None,
+            0.85,
+        ),
+        (
+            [
+                0x3fe1da22aad27521,
+                0xbfd82a599dbfe908,
+                0x3fcac235bc92ca7a,
+                0x3fdc448520bf66cc,
+            ],
+            0x3feb0239a9f60473,
+        )
+    );
+    // post_falloff3 (blur_type=1, blur_shape=0): overwrites pVarTP and updates color.
+    assert_eq!(
+        run_f3(
+            1,
+            0,
+            2.5,
+            0.1,
+            false,
+            [0.7, 0.8, 0.5, 0.6],
+            [0.0, 0.0, 0.0],
+            0.25,
+            [-0.4, 0.6, -0.3, 0.65],
+            None,
+            0.7,
+        ),
+        (
+            [
+                0xbfd3601bf809a96a,
+                0x3fdaa063ae7198dd,
+                0xbfcaab50e76ebfc6,
+                0x3fe4dcdce67abe1b,
+            ],
+            0x3feb0239a9f60473,
+        )
+    );
+    // Radial falloff3 at exact origin returns input unchanged without NaN.
+    let mut rng_origin = Marsaglia::seeded(741_103_597);
+    let f3_rad = crate::scene::Falloff3 {
+        blur_type: 1,
+        blur_shape: 0,
+        r_max: 0.08,
+        min_distance: 0.0,
+        invert_distance: false,
+        mul_x: 1.0,
+        mul_y: 1.0,
+        mul_z: 1.0,
+        mul_c: 1.0,
+        center_x: 0.0,
+        center_y: 0.0,
+        center_z: 0.0,
+        alpha: 0.5,
+    };
+    assert_eq!(
+        eval_falloff3(f3_rad, 0.0, 0.0, 0.0, 0.35, &mut rng_origin),
+        [0.0, 0.0, 0.0, 0.35]
+    );
+    assert_eq!(rng_origin.next().to_bits(), 0x3feb0239a9f60473);
+
+    // End-to-end Point::apply color lifecycle check:
+    // - pre_falloff3 writes pVarTP.color in Java, which TransformationPrepareVariationsStep
+    //   immediately overwrites back to affine_color, so final color remains affine_color.
+    // - falloff3 reads affine_color (not an earlier falloff2's mutated pVarTP.color).
+    let palette = "808080".repeat(256);
+    let xml_pre = format!(
+        r#"<flame size="32 32" center="0 0" scale="10" preserve_z="1">
+  <xform weight="1" color="0.5" symmetry="1" coefs="1 0 0 1 0 0" pre_falloff3="1" pre_falloff3_blur_strength="4" pre_falloff3_min_distance="0" pre_falloff3_mul_c="1" linear3D="1"/>
+  <palette count="256" format="RGB">{palette}</palette>
+</flame>"#
+    );
+    let sc_pre = parse(&xml_pre).unwrap();
+    let t_pre = &sc_pre.layers[0].transforms[0];
+    let mut rng_pre = Marsaglia::seeded(741_103_597);
+    let mut st_pre = VariationState::new(t_pre, &mut rng_pre);
+    let mut p_pre = Point {
+        x: 0.6,
+        y: -0.5,
+        z: 0.2,
+        color: 0.4,
+        palette_color: None,
+        material: 0.0,
+        color_mods: [0.0; 4],
+        hidden: false,
+    };
+    p_pre.apply(t_pre, &mut rng_pre, &mut st_pre, true);
+    assert_eq!(p_pre.color.to_bits(), 0.4_f64.to_bits());
+
+    // falloff2 mutates pVarTP.color, then falloff3 (mul_c=0) reads affine_color (0.4), NOT pVarTP.color.
+    let xml_f2_f3 = format!(
+        r#"<flame size="32 32" center="0 0" scale="10" preserve_z="1">
+  <xform weight="1" color="0.5" symmetry="1" coefs="1 0 0 1 0 0" falloff2="1" falloff2_scatter="4" falloff2_mindist="0" falloff2_mul_c="1" falloff3="1" falloff3_blur_strength="4" falloff3_min_distance="0" falloff3_mul_c="0"/>
+  <palette count="256" format="RGB">{palette}</palette>
+</flame>"#
+    );
+    let sc_f2_f3 = parse(&xml_f2_f3).unwrap();
+    let t_f2_f3 = &sc_f2_f3.layers[0].transforms[0];
+    let mut rng_f2_f3 = Marsaglia::seeded(741_103_597);
+    let mut st_f2_f3 = VariationState::new(t_f2_f3, &mut rng_f2_f3);
+    let mut p_f2_f3 = Point {
+        x: 0.6,
+        y: -0.5,
+        z: 0.2,
+        color: 0.4,
+        palette_color: None,
+        material: 0.0,
+        color_mods: [0.0; 4],
+        hidden: false,
+    };
+    p_f2_f3.apply(t_f2_f3, &mut rng_f2_f3, &mut st_f2_f3, true);
+    assert_eq!(p_f2_f3.color.to_bits(), 0.4_f64.to_bits());
+
+    // Staged-only transforms with pre_falloff3/post_falloff2/post_falloff3 alone must not satisfy is_ordinary().
+    for staged_only in [
+        r#"pre_falloff3="1""#,
+        r#"post_falloff2="1""#,
+        r#"post_falloff3="1""#,
+    ] {
+        let xml_staged = format!(
+            r#"<flame size="32 32" center="0 0" scale="10">
+  <xform weight="1" color="0.5" symmetry="1" coefs="1 0 0 1 0 0" {staged_only}/>
+  <palette count="256" format="RGB">{palette}</palette>
+</flame>"#
+        );
+        assert!(
+            parse(&xml_staged).is_err(),
+            "staged-only {staged_only} must be rejected without an ordinary variation"
+        );
+    }
+
+    // Fail-closed guards across ordinary & solid, including #N#, bad priorities, orphans,
+    // weighting fields, non-canonical tags, and malformed spaced attribute names.
+    let base_solid = include_str!("../../../../fixtures/solid-waves22.flame");
+    let parse_solid = |xml: &str| crate::solid_still::prepare(xml, StillContract::LINUX_CORPUS);
+    for ok in [
+        r#"falloff2="0.7" falloff2_type="2" falloff2_invert="1" falloff2#1#="0.3" falloff2#1#_scatter="2.0""#,
+        r#"linear3D="1" post_falloff2="0.5" post_falloff2_fx_priority="1" post_falloff2_type="1""#,
+        r#"pre_falloff3="0.8" pre_falloff3_fx_priority="-1" pre_falloff3_blur_type="2" linear3D="1""#,
+        r#"falloff3="0.6" falloff3_fx_priority="0" post_falloff3="0.9" post_falloff3_fx_priority="1" post_falloff3_blur_shape="1""#,
+    ] {
+        assert!(
+            parse_solid(&base_solid.replacen(r#"linear3D="1""#, ok, 1)).is_ok(),
+            "{ok}"
+        );
+    }
+    for bad in [
+        r#"falloff2="0.5" falloff2_fx_priority="1""#,
+        r#"linear3D="1" falloff2_scatter="2.0""#,
+        r#"falloff2="0.5" falloff2#1#_scatter="2.0""#,
+        r#"linear3D="1" post_falloff2="0.5" post_falloff2_fx_priority="0""#,
+        r#"linear3D="1" post_falloff2_mindist="0.2""#,
+        r#"falloff3="0.5" falloff3_fx_priority="1""#,
+        r#"linear3D="1" falloff3_alpha="0.3""#,
+        r#"linear3D="1" pre_falloff3="0.5" pre_falloff3_fx_priority="0""#,
+        r#"linear3D="1" pre_falloff3_blur_type="1""#,
+        r#"linear3D="1" post_falloff3="0.5" post_falloff3_fx_priority="0""#,
+        r#"linear3D="1" post_falloff3_blur_shape="1""#,
+        r#"wfield_type="VALUE_NOISE" falloff2="0.5""#,
+        r#"wfield_type="VALUE_NOISE" post_falloff3="0.5""#,
+        "falloff2='0.5'",
+        r#"linear3D="1" smush rod="1.0""#,
+        r#"linear3D="1" hourglass_pinch z="0.0""#,
+    ] {
+        assert!(
+            parse_solid(&base_solid.replacen(r#"linear3D="1""#, bad, 1)).is_err(),
+            "expected err for: {bad}"
+        );
+    }
+}

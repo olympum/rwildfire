@@ -63,7 +63,7 @@ pub(crate) fn acos(value: f64) -> f64 {
 }
 
 // Exact port of odk.lang.FastMath.asin (USE_POWTABS_FOR_ASIN is false).
-fn asin(mut value: f64) -> f64 {
+pub(crate) fn asin(mut value: f64) -> f64 {
     let negative = if value < 0.0 {
         value = -value;
         true
