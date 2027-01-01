@@ -1056,3 +1056,350 @@ fn solid_lighting_layered_palette_and_fail_closed_root_guards() {
     assert!(g_doc.xml().contains("background_type=\"SINGLE_COLOR\""));
     assert!(!g_doc.set_single_color_background_mode().unwrap());
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    /// PR 4 audited proptest 1: randomized xform add/duplicate/delete/undo/redo sequences
+    /// preserve exact chaos matrix presence & column values on EVERY `<xform>` and
+    /// `<finalxform>`, never allow deleting the last remaining xform, and preserve sibling layers.
+    #[test]
+    fn dt_pr4_xform_lifecycle_and_chaos_matrix_invariants(
+        layered in any::<bool>(),
+        initial_count in 1_usize..=3,
+        ops in prop::collection::vec((0_u8..=4, 0_usize..=5), 1..=14),
+    ) {
+        let make_chaos_vec = |n: usize, row_seed: usize| -> Vec<String> {
+            (0..n)
+                .map(|c| format!("{:.2}", ((row_seed + c + 1) as f64) * 0.25))
+                .collect()
+        };
+        let mut xforms_xml = String::new();
+        let mut xform_rows: Vec<Option<Vec<String>>> = Vec::new();
+        for i in 0..initial_count {
+            let row = make_chaos_vec(initial_count, i);
+            xforms_xml.push_str(&format!(
+                "  <xform weight=\"{}\" color=\"0\" coefs=\"1 0 0 1 {} 0\" linear3D=\"1\" chaos=\"{}\" />\n",
+                i + 1,
+                i,
+                row.join(" "),
+            ));
+            xform_rows.push(Some(row));
+        }
+        let mut final_row = make_chaos_vec(initial_count, 9);
+        xforms_xml.push_str(&format!(
+            "  <finalxform color=\"0\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" chaos=\"{}\" />\n",
+            final_row.join(" "),
+        ));
+        let sibling_layer = "  <layer weight=\"1\" density=\"1\">\n    <!-- sibling untouched -->\n    <xform weight=\"1\" color=\"0\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" chaos=\"1\" />\n  </layer>\n";
+        let xml = if layered {
+            format!(
+                "<jwf-flame size=\"100 100\" scale=\"50\">\n  <layer weight=\"1\" density=\"1\">\n{xforms_xml}  </layer>\n{sibling_layer}</jwf-flame>"
+            )
+        } else {
+            format!("<flame size=\"100 100\" scale=\"50\">\n<!-- keep comment -->\n{xforms_xml}</flame>")
+        };
+
+        let mut doc = FlameDocument::open(&xml).unwrap();
+        let target_layer = layered.then_some(0);
+        type ChaosRow = Vec<String>;
+        let mut history: Vec<(String, Vec<Option<ChaosRow>>, ChaosRow)> =
+            vec![(xml.clone(), xform_rows.clone(), final_row.clone())];
+        let mut cursor = 0_usize;
+
+        for (op, arg) in ops {
+            let count = xform_rows.len();
+            match op {
+                0 => {
+                    // Add transform appends "1" to every existing chaos row and adds a new xform without chaos.
+                    let new_id = doc.add_transform(target_layer).unwrap();
+                    prop_assert_eq!(new_id.index(), count);
+                    for row in xform_rows.iter_mut().flatten() {
+                        row.push("1".to_owned());
+                    }
+                    xform_rows.push(None);
+                    final_row.push("1".to_owned());
+                    history.truncate(cursor + 1);
+                    history.push((doc.xml().to_owned(), xform_rows.clone(), final_row.clone()));
+                    cursor += 1;
+                }
+                1 => {
+                    // Duplicate transform clones source xform at idx + 1 and clones column idx in every chaos row.
+                    let idx = arg % count;
+                    let id = if layered {
+                        TransformId::layered(0, idx)
+                    } else {
+                        TransformId::ordinary(idx)
+                    };
+                    let new_id = doc.duplicate_transform(id).unwrap();
+                    prop_assert_eq!(new_id.index(), idx + 1);
+                    for row in xform_rows.iter_mut().flatten() {
+                        let col = row[idx].clone();
+                        row.insert(idx + 1, col);
+                    }
+                    let dup_row = xform_rows[idx].clone();
+                    xform_rows.insert(idx + 1, dup_row);
+                    let fcol = final_row[idx].clone();
+                    final_row.insert(idx + 1, fcol);
+                    history.truncate(cursor + 1);
+                    history.push((doc.xml().to_owned(), xform_rows.clone(), final_row.clone()));
+                    cursor += 1;
+                }
+                2 => {
+                    // Delete transform removes xform idx and exact column idx, or refuses when count == 1.
+                    let idx = arg % count;
+                    let id = if layered {
+                        TransformId::layered(0, idx)
+                    } else {
+                        TransformId::ordinary(idx)
+                    };
+                    let before_xml = doc.xml().to_owned();
+                    let before_rev = doc.revision();
+                    if count == 1 {
+                        prop_assert_eq!(
+                            doc.delete_transform(id),
+                            Err(DocumentError::CannotDeleteLastTransform)
+                        );
+                        prop_assert_eq!(doc.xml(), before_xml.as_str());
+                        prop_assert_eq!(doc.revision(), before_rev);
+                    } else {
+                        doc.delete_transform(id).unwrap();
+                        xform_rows.remove(idx);
+                        for row in xform_rows.iter_mut().flatten() {
+                            row.remove(idx);
+                        }
+                        final_row.remove(idx);
+                        history.truncate(cursor + 1);
+                        history.push((doc.xml().to_owned(), xform_rows.clone(), final_row.clone()));
+                        cursor += 1;
+                    }
+                }
+                3 => {
+                    let undone = doc.undo();
+                    prop_assert_eq!(undone, cursor > 0);
+                    if undone {
+                        cursor -= 1;
+                        xform_rows = history[cursor].1.clone();
+                        final_row = history[cursor].2.clone();
+                        prop_assert_eq!(doc.xml(), history[cursor].0.as_str());
+                    }
+                }
+                _ => {
+                    let redone = doc.redo();
+                    prop_assert_eq!(redone, cursor + 1 < history.len());
+                    if redone {
+                        cursor += 1;
+                        xform_rows = history[cursor].1.clone();
+                        final_row = history[cursor].2.clone();
+                        prop_assert_eq!(doc.xml(), history[cursor].0.as_str());
+                    }
+                }
+            }
+
+            // Independently verify every <xform> and the required <finalxform> against our exact model!
+            let parsed = roxmltree::Document::parse(doc.xml()).unwrap();
+            let root = parsed.root_element();
+            let container = if layered {
+                prop_assert!(doc.xml().contains(sibling_layer));
+                root.children()
+                    .find(|n| n.is_element() && n.tag_name().name() == "layer")
+                    .unwrap()
+            } else {
+                prop_assert!(doc.xml().contains("<!-- keep comment -->"));
+                root
+            };
+            let mut observed_xforms: Vec<Option<Vec<String>>> = Vec::new();
+            let mut saw_final = false;
+            for elem in container.children().filter(|n| n.is_element()) {
+                match elem.tag_name().name() {
+                    "xform" => {
+                        let row = elem.attribute("chaos").map(|c| {
+                            c.split_ascii_whitespace()
+                                .map(str::to_owned)
+                                .collect::<Vec<_>>()
+                        });
+                        observed_xforms.push(row);
+                    }
+                    "finalxform" => {
+                        saw_final = true;
+                        let chaos = elem.attribute("chaos");
+                        prop_assert!(chaos.is_some(), "finalxform lost its chaos attribute");
+                        let toks: Vec<String> = chaos
+                            .unwrap()
+                            .split_ascii_whitespace()
+                            .map(str::to_owned)
+                            .collect();
+                        prop_assert_eq!(toks, final_row.clone());
+                    }
+                    _ => {}
+                }
+            }
+            prop_assert!(saw_final, "finalxform element must always be present");
+            prop_assert_eq!(observed_xforms, xform_rows.clone());
+        }
+
+        while doc.undo() {}
+        prop_assert_eq!(doc.xml(), xml.as_str());
+        while doc.redo() {}
+        prop_assert_eq!(doc.xml(), history.last().unwrap().0.as_str());
+    }
+
+    /// PR 4 audited proptest 2: root vector entity/separator preservation, namespaced metadata
+    /// isolation, perspective alias preservation, CRLF palette rotation composition, and solid
+    /// default-light materialization & out-of-range guards.
+    #[test]
+    fn dt_pr4_root_vector_alias_palette_composition_and_solid_contracts(
+        new_cx in -100.0_f64..=100.0,
+        new_persp in -1.5_f64..=1.5,
+        k1 in -512_i32..=512,
+        k2 in -512_i32..=512,
+        alt0 in -90.0_f64..=90.0,
+        az1 in -180.0_f64..=180.0,
+        int0 in 0.0_f64..=5.0,
+        use_both_persp in any::<bool>(),
+    ) {
+        let pal_crlf = synthetic_palette_hex(true).replace('\n', "\r\n");
+        let persp_attr = if use_both_persp {
+            "cam_persp=\"0.1\" cam_perspective=\"0.2\""
+        } else {
+            "cam_persp=\"0.1\""
+        };
+        let xml = format!(
+            "<flame xmlns:meta=\"urn:meta\" meta:scale=\"9\" size=\"100 100\" center='0\t&#x31;.00' scale=\"50\" {persp_attr} sld_render_enabled=\"1\" sld_render_ao_enabled='1'>\r\n  <xform weight=\"1\" color=\"0\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" />\r\n  <palette count=\"256\" format=\"RGB\">\r\n{pal_crlf}\r\n  </palette>\r\n</flame>"
+        );
+        let mut doc = FlameDocument::open(&xml).unwrap();
+        let orig_pal = doc.palette_rgb(None).unwrap();
+
+        // 1. Vector splice actually updates X while preserving tab + entity-encoded Y token verbatim.
+        let _ = doc.set_center([new_cx, 1.0]).unwrap();
+        prop_assert_eq!(doc.camera().center, [new_cx, 1.0]);
+        let expected_center = format!(
+            "center='{}\t&#x31;.00'",
+            if new_cx == 0.0 { 0.0 } else { new_cx }
+        );
+        prop_assert!(doc.xml().contains(&expected_center));
+        prop_assert!(doc.xml().contains("meta:scale=\"9\""));
+
+        // 2. Perspective alias: never introduces duplicate cam_perspective when only cam_persp exists.
+        let _ = doc.set_cam_perspective(new_persp).unwrap();
+        prop_assert_eq!(doc.camera().cam_perspective, new_persp);
+        if use_both_persp {
+            prop_assert!(doc.xml().contains("cam_persp=\"0.1\""));
+            prop_assert!(doc.xml().contains("cam_perspective=\""));
+        } else {
+            prop_assert!(!doc.xml().contains("cam_perspective="));
+        }
+
+        // 3. Solid default-light materialization + canonical double quoting + exact out-of-range error.
+        let _ = doc.set_solid_light_altitude(0, alt0).unwrap();
+        let _ = doc.set_solid_light_azimuth(1, az1).unwrap();
+        let _ = doc.set_solid_light_intensity(0, int0).unwrap();
+        let _ = doc.set_solid_ao_enabled(false).unwrap();
+        prop_assert!(doc.xml().contains("sld_render_ao_enabled=\"0\""));
+        let before_oob_xml = doc.xml().to_owned();
+        let before_oob_rev = doc.revision();
+        prop_assert_eq!(
+            doc.set_solid_light_altitude(2, 10.0),
+            Err(DocumentError::InvalidLightIndex { index: 2, count: 2 })
+        );
+        prop_assert_eq!(doc.xml(), before_oob_xml.as_str());
+        prop_assert_eq!(doc.revision(), before_oob_rev);
+        let sld = doc.solid_lighting().unwrap();
+        if alt0 != 55.0 || az1 != 55.0 || int0 != 0.8 {
+            prop_assert_eq!(sld.explicit_light_count, Some(2));
+        }
+        prop_assert_eq!(sld.lights[0].altitude, alt0);
+        prop_assert_eq!(sld.lights[1].azimuth, az1);
+        prop_assert_eq!(sld.lights[0].intensity, int0);
+
+        // 4. Palette rotation group law: rotate(k1) then rotate(k2) == rotate(k1 + k2) byte-for-byte,
+        //    and rotate(-(k1 + k2)) restores the exact pre-rotation CRLF bytes!
+        let before_rot = doc.xml().to_owned();
+        let mut combined = FlameDocument::open(&before_rot).unwrap();
+        let _ = doc.rotate_palette(None, k1).unwrap();
+        let _ = doc.rotate_palette(None, k2).unwrap();
+        let _ = combined.rotate_palette(None, k1 + k2).unwrap();
+        prop_assert_eq!(doc.xml(), combined.xml());
+        let norm = (k1 + k2).rem_euclid(256) as usize;
+        prop_assert_eq!(doc.palette_rgb(None).unwrap()[norm], orig_pal[0]);
+        let _ = doc.rotate_palette(None, -(k1 + k2)).unwrap();
+        prop_assert_eq!(doc.xml(), before_rot.as_str());
+
+        while doc.undo() {}
+        prop_assert_eq!(doc.xml(), xml.as_str());
+    }
+
+    /// PR 4 audited proptest 3: overlapping underscore variations (`waves2` / `waves2_3D` /
+    /// `waves2_radial`), `#N#`-indexed sibling instances, and literal `-N-` collision attributes
+    /// accurately apply edits and remain completely isolated under removal.
+    #[test]
+    fn dt_pr4_variation_ownership_and_indexed_isolation(
+        w_amt in -5.0_f64..=5.0,
+        nb1_edges in 3_u32..=24,
+        remove_target in 0_u8..=2,
+    ) {
+        let xml = "<flame size=\"100 100\" scale=\"50\"><xform weight=\"1\" color=\"0\" coefs=\"1 0 0 1 0 0\" waves2=\"0.5\" waves2_freqx=\"2\" waves2_3D=\"0.4\" waves2_3D_freqx=\"3\" waves2_radial=\"0.2\" nBlur=\"0.3\" nb_numEdges=\"5\" nBlur#1#=\"0.6\" nBlur#1#_numEdges=\"7\" nBlur-1-=\"keep\" orphan_fx_priority=\"1\" /></flame>";
+        let mut doc = FlameDocument::open(xml).unwrap();
+        let id = TransformId::ordinary(0);
+
+        let _ = doc.set_xform_numeric_attr(id, "waves2", w_amt).unwrap();
+        let _ = doc
+            .set_xform_numeric_attr(id, "nBlur#1#_numEdges", f64::from(nb1_edges))
+            .unwrap();
+        // Verify BOTH edited values immediately through public transform attributes before any removal.
+        let tf = doc.transform(id).unwrap();
+        let attr_num = |name: &str| {
+            tf.attributes()
+                .iter()
+                .find(|a| a.name == name)
+                .and_then(|a| a.numeric)
+        };
+        prop_assert_eq!(attr_num("waves2"), Some(w_amt));
+        prop_assert_eq!(attr_num("nBlur#1#_numEdges"), Some(f64::from(nb1_edges)));
+        prop_assert_eq!(attr_num("waves2_3D"), Some(0.4));
+        prop_assert_eq!(attr_num("waves2_3D_freqx"), Some(3.0));
+        prop_assert_eq!(attr_num("waves2_radial"), Some(0.2));
+        prop_assert_eq!(attr_num("nb_numEdges"), Some(5.0));
+        prop_assert!(doc.xml().contains("nBlur-1-=\"keep\""));
+        prop_assert!(doc.xml().contains("orphan_fx_priority=\"1\""));
+
+        let expected_nb1 = format!("nBlur#1#_numEdges=\"{nb1_edges}\"");
+        match remove_target {
+            0 => {
+                prop_assert!(doc.remove_xform_variation(id, "waves2").unwrap());
+                prop_assert!(!doc.xml().contains(" waves2=\""));
+                prop_assert!(!doc.xml().contains("waves2_freqx="));
+                prop_assert!(doc.xml().contains("waves2_3D=\"0.4\""));
+                prop_assert!(doc.xml().contains("waves2_3D_freqx=\"3\""));
+                prop_assert!(doc.xml().contains("waves2_radial=\"0.2\""));
+                prop_assert!(doc.xml().contains(&expected_nb1));
+            }
+            1 => {
+                prop_assert!(doc.remove_xform_variation(id, "nBlur#1#").unwrap());
+                prop_assert!(!doc.xml().contains("nBlur#1#"));
+                prop_assert!(doc.xml().contains("nBlur=\"0.3\""));
+                prop_assert!(doc.xml().contains("nb_numEdges=\"5\""));
+                prop_assert!(doc.xml().contains("nBlur-1-=\"keep\""));
+                let tf2 = doc.transform(id).unwrap();
+                prop_assert_eq!(
+                    tf2.attributes().iter().find(|a| a.name == "waves2").and_then(|a| a.numeric),
+                    Some(w_amt)
+                );
+            }
+            _ => {
+                prop_assert!(doc.remove_xform_variation(id, "nBlur").unwrap());
+                prop_assert!(!doc.xml().contains(" nBlur=\""));
+                prop_assert!(doc.xml().contains("nb_numEdges=\"5\""));
+                prop_assert!(doc.xml().contains("nBlur#1#=\"0.6\""));
+                prop_assert!(doc.xml().contains(&expected_nb1));
+                prop_assert!(doc.remove_xform_variation(id, "nBlur#1#").unwrap());
+                prop_assert!(!doc.xml().contains("nBlur#1#"));
+                prop_assert!(!doc.xml().contains("nb_numEdges="));
+                prop_assert!(doc.xml().contains("nBlur-1-=\"keep\""));
+            }
+        }
+        prop_assert!(doc.xml().contains("orphan_fx_priority=\"1\""));
+        while doc.undo() {}
+        prop_assert_eq!(doc.xml(), xml);
+    }
+}

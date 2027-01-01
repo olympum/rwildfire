@@ -18,6 +18,7 @@ directory, and run:
 ```powershell
 rustup target add x86_64-pc-windows-msvc
 cargo --config 'target.x86_64-pc-windows-msvc.rustflags=["-C","target-feature=-crt-static"]' build --offline --locked --release -p rwildfire-desktop --target x86_64-pc-windows-msvc
+cargo --config 'target.x86_64-pc-windows-msvc.rustflags=["-C","target-feature=-crt-static"]' build --offline --locked --release -p rwildfire-cpu --bin rwildfire --target x86_64-pc-windows-msvc
 ```
 
 Except for the source override below, the archive carries unmodified,

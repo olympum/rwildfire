@@ -62,7 +62,9 @@ try {
     $env:CARGO_HOME = $seedHome
     $env:CARGO_REGISTRIES_CRATES_IO_PROTOCOL = 'sparse'
     cargo --config $crt build --locked --release -p rwildfire-desktop --target $target --target-dir $seedBuild
-    if ($LASTEXITCODE -ne 0) { throw 'Target-scoped seed build failed' }
+    if ($LASTEXITCODE -ne 0) { throw 'Target-scoped desktop seed build failed' }
+    cargo --config $crt build --locked --release -p rwildfire-cpu --bin rwildfire --target $target --target-dir $seedBuild
+    if ($LASTEXITCODE -ne 0) { throw 'Target-scoped CLI seed build failed' }
     python scripts/stage-windows-registry.py $sourceRoot $seedHome
     if ($LASTEXITCODE -ne 0) { throw 'Could not stage locked dependency sources' }
     New-Item -ItemType Directory -Force -Path .cargo | Out-Null
@@ -107,14 +109,18 @@ Push-Location (Join-Path $rebuild 'rwildfire')
 try {
     $env:CARGO_HOME = $cargoHome
     cargo --config $crt build --offline --locked --release -p rwildfire-desktop --target $target --target-dir $build
-    if ($LASTEXITCODE -ne 0) { throw 'Offline release build from the source archive failed' }
+    if ($LASTEXITCODE -ne 0) { throw 'Offline desktop release build from the source archive failed' }
+    cargo --config $crt build --offline --locked --release -p rwildfire-cpu --bin rwildfire --target $target --target-dir $build
+    if ($LASTEXITCODE -ne 0) { throw 'Offline CLI release build from the source archive failed' }
 } finally {
     Pop-Location
     $env:CARGO_HOME = $previousCargoHome
 }
-Write-Host 'Built the release executable offline from the extracted source archive and empty Cargo home'
+Write-Host 'Built release desktop and CLI executables offline from the extracted source archive and empty Cargo home'
 $exe = 'rwildfire-desktop.exe'
+$cliExe = 'rwildfire.exe'
 Copy-Item -LiteralPath "$build/$target/release/$exe" -Destination "$output/stage/$exe"
+Copy-Item -LiteralPath "$build/$target/release/$cliExe" -Destination "$output/stage/$cliExe"
 $documents = @('README.md', 'LICENSE', 'LICENSE-APACHE-2.0', 'LICENSE-FASTNOISE', 'LICENSE-LGPL-2.1', 'NOTICE.md', 'THIRD-PARTY-NOTICES.txt', 'SOURCE.txt')
 foreach ($file in $documents | Where-Object { $_ -ne 'SOURCE.txt' }) {
     Copy-Item -LiteralPath "$rebuild/rwildfire/$file" -Destination "$output/stage/$file"
@@ -153,7 +159,7 @@ $zip = "$output/download/rwildfire-desktop-windows-x64.zip"
 $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip).Path)
 try {
     $noticeEntries = @(Get-ChildItem -LiteralPath $noticeDir -File | ForEach-Object { "rust-licenses/$($_.Name)" })
-    $expected = (($documents + $exe + $noticeEntries) | Sort-Object) -join ','
+    $expected = (($documents + $exe + $cliExe + $noticeEntries) | Sort-Object) -join ','
     $actual = ($archive.Entries | Where-Object Name | ForEach-Object FullName | Sort-Object) -join ','
     if ($actual -cne $expected) { throw 'Unexpected ZIP contents' }
 } finally { $archive.Dispose() }
@@ -163,14 +169,37 @@ $candidates = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudi
 if ($LASTEXITCODE -ne 0 -or $candidates.Count -eq 0) { throw 'MSVC dumpbin was not located' }
 $dumpbin = $candidates[0]
 $report = & $dumpbin /nologo /headers /dependents "$output/extracted/$exe"
-if ($LASTEXITCODE -ne 0 -or -not ($report -match '^\s*8664 machine \(x64\)')) { throw 'Expected an x64 PE executable' }
+if ($LASTEXITCODE -ne 0 -or -not ($report -match '^\s*8664 machine \(x64\)')) { throw 'Expected an x64 PE executable (desktop)' }
 $imports = @($report | ForEach-Object { if ($_ -match '^\s*([A-Za-z0-9_.-]+[.]dll)\s*$') { $Matches[1] } } | Sort-Object -Unique)
-if ('KERNEL32.dll' -notin $imports) { throw 'Expected Windows import list was not found' }
-if ('VCRUNTIME140.dll' -notin $imports) { throw 'Expected separately installed Visual C++ runtime import' }
-Write-Host "Packaged x64 PE imports: $($imports -join ', ')"
-$version = & "$output/extracted/$exe" --version
-if ($LASTEXITCODE -ne 0 -or $version -notmatch '^rwildfire-desktop [0-9]+[.][0-9]+[.][0-9]+$') { throw 'Packaged executable version smoke failed' }
-Write-Host "Extracted Windows executable: $version"
+if ('KERNEL32.dll' -notin $imports) { throw 'Expected Windows import list was not found (desktop)' }
+if ('VCRUNTIME140.dll' -notin $imports) { throw 'Expected separately installed Visual C++ runtime import (desktop)' }
+Write-Host "Packaged x64 PE imports (desktop): $($imports -join ', ')"
+$cliReport = & $dumpbin /nologo /headers /dependents "$output/extracted/$cliExe"
+if ($LASTEXITCODE -ne 0 -or -not ($cliReport -match '^\s*8664 machine \(x64\)')) { throw 'Expected an x64 PE executable (CLI)' }
+$cliImports = @($cliReport | ForEach-Object { if ($_ -match '^\s*([A-Za-z0-9_.-]+[.]dll)\s*$') { $Matches[1] } } | Sort-Object -Unique)
+if ('KERNEL32.dll' -notin $cliImports) { throw 'Expected Windows import list was not found (CLI)' }
+if ('VCRUNTIME140.dll' -notin $cliImports) { throw 'Expected separately installed Visual C++ runtime import (CLI)' }
+Write-Host "Packaged x64 PE imports (CLI): $($cliImports -join ', ')"
+$versionLines = @(& "$output/extracted/$exe" --version)
+if ($LASTEXITCODE -ne 0 -or $versionLines.Count -ne 1 -or $versionLines[0] -notmatch '^rwildfire-desktop [0-9]+[.][0-9]+[.][0-9]+$') { throw 'Packaged desktop executable version smoke failed' }
+$version = [string]$versionLines[0]
+Write-Host "Extracted Windows desktop executable: $version"
+$cliVersionLines = @(& "$output/extracted/$cliExe" --version)
+if ($LASTEXITCODE -ne 0 -or $cliVersionLines.Count -ne 1 -or $cliVersionLines[0] -notmatch '^rwildfire [0-9]+[.][0-9]+[.][0-9]+$') { throw 'Packaged CLI executable version smoke failed' }
+$cliVersion = [string]$cliVersionLines[0]
+Write-Host "Extracted Windows CLI executable: $cliVersion"
+$inspectLines = @(& "$output/extracted/$cliExe" inspect fixtures/translation-only.flame --json)
+if ($LASTEXITCODE -ne 0 -or $inspectLines.Count -ne 1) { throw 'Packaged CLI inspect smoke failed' }
+$inspectJson = [string]$inspectLines[0] | ConvertFrom-Json
+if ($inspectJson.admitted -isnot [bool] -or -not $inspectJson.admitted -or $inspectJson.layout -cne 'flat') { throw "Unexpected packaged CLI inspect output: $($inspectLines[0])" }
+$dryRunOut = "$output/cli-dry-run.png"
+$dryRunLines = @(& "$output/extracted/$cliExe" render fixtures/translation-only.flame -o $dryRunOut --dry-run --json)
+if ($LASTEXITCODE -ne 0 -or $dryRunLines.Count -ne 1) { throw 'Packaged CLI render --dry-run smoke failed' }
+$dryRunJson = [string]$dryRunLines[0] | ConvertFrom-Json
+if ($dryRunJson.ok -isnot [bool] -or -not $dryRunJson.ok -or $dryRunJson.dry_run -isnot [bool] -or -not $dryRunJson.dry_run -or (Test-Path -LiteralPath $dryRunOut)) {
+    throw "Unexpected packaged CLI dry-run output or stray file: $($dryRunLines[0])"
+}
+Write-Host 'Packaged Windows CLI inspect and render --dry-run smoke checks passed'
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
 @("$hash  rwildfire-desktop-windows-x64.zip", "$sourceHash  $sourceZip") | Set-Content -Encoding ascii "$output/download/SHA256SUMS"
 [ordered]@{
@@ -180,7 +209,9 @@ $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant
     attempt = $env:GITHUB_RUN_ATTEMPT
     target = $target
     version = $version
+    cli_version = $cliVersion
     pe_imports = $imports
+    cli_pe_imports = $cliImports
     cargo_lock_lf_sha256 = $lockSha
     zip_sha256 = $hash
     interactive_windows_tested = $false
