@@ -14,7 +14,7 @@ pub(crate) const IDX_MARKER: &str = "__rwf_idx_";
 ///   start with `<xform ` / `<finalxform ` (literal ASCII space, matching
 ///   JWildfire's scanner) and use canonical double-quoted `key="value"` syntax
 ///   across its attributes.
-pub(crate) fn normalize_indexed_attrs(xml: &str) -> Result<std::borrow::Cow<'_, str>, String> {
+pub fn normalize_indexed_attrs(xml: &str) -> Result<std::borrow::Cow<'_, str>, String> {
     if !xml.contains('#') && !xml.contains(IDX_MARKER) {
         return Ok(std::borrow::Cow::Borrowed(xml));
     }

@@ -105,6 +105,9 @@ jobs:
       - name: Test portable editor, document, and synthetic preview contracts
         run: cargo test --locked -p rwildfire-desktop -p rwildfire-flame-document --target x86_64-pc-windows-msvc
 
+      - name: Test the Windows rwildfire CLI binary
+        run: cargo test --locked -p rwildfire-cpu --bin rwildfire --test cli_rwildfire --target x86_64-pc-windows-msvc
+
       - name: Compare public Windows CPU captures with pinned Java
         run: |
           python tools/oracle.py prepare
