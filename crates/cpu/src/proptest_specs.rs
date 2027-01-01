@@ -2648,3 +2648,470 @@ proptest! {
         );
     }
 }
+
+fn encode_png_bytes(
+    width: u32,
+    height: u32,
+    color_type: png::ColorType,
+    bit_depth: png::BitDepth,
+    trns: Option<&[u8]>,
+    data: &[u8],
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(color_type);
+        encoder.set_depth(bit_depth);
+        if let Some(trns_bytes) = trns {
+            encoder.set_trns(trns_bytes.to_vec());
+        }
+        let mut writer = encoder.write_header().expect("png header");
+        writer.write_image_data(data).expect("png data");
+        writer.finish().expect("png finish");
+    }
+    out
+}
+
+fn ref_saturate(rgb: [u8; 3], adjustment: f64) -> [u8; 3] {
+    if adjustment == 0.0 {
+        return rgb;
+    }
+    let [red, green, blue] = rgb.map(|c| f64::from(c) / 255.0);
+    let max = red.max(green.max(blue));
+    let min = red.min(green.min(blue));
+    let light = (min + max) / 2.0;
+    let delta = max - min;
+    let (hue, sat) = if delta == 0.0 {
+        (1.0, 0.0)
+    } else {
+        let sat = delta
+            / if light <= 0.5 {
+                min + max
+            } else {
+                2.0 - max - min
+            };
+        let raw_hue = if red == max {
+            if green == min {
+                5.0 + (max - blue) / delta
+            } else {
+                1.0 - (max - green) / delta
+            }
+        } else if green == max {
+            if blue == min {
+                1.0 + (max - red) / delta
+            } else {
+                3.0 - (max - blue) / delta
+            }
+        } else if red == min {
+            3.0 + (max - green) / delta
+        } else {
+            5.0 - (max - red) / delta
+        };
+        (raw_hue / 6.0, sat)
+    };
+    let sat = (sat + adjustment).clamp(0.0, 1.0);
+    let v = if light <= 0.5 {
+        light * (1.0 + sat)
+    } else {
+        light + sat - light * sat
+    };
+    if v <= 0.0 {
+        return [0; 3];
+    }
+    let h = hue.clamp(0.0, 1.0) * 6.0;
+    let sector = h as u8;
+    let frac = h - f64::from(sector);
+    let y = 2.0 * light - v;
+    let x = y + (v - y) * frac;
+    let z = v - (v - y) * frac;
+    match sector {
+        1 => [z, v, y],
+        2 => [y, v, x],
+        3 => [y, z, v],
+        4 => [x, y, v],
+        5 => [v, y, z],
+        _ => [v, x, y],
+    }
+    .map(|ch| (ch * 255.0 + 0.5) as u8)
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    #[test]
+    fn backdrop_png_decoding_premultiplication_and_bilinear_sampling_match_spec(
+        width in 2usize..=5usize,
+        height in 2usize..=5usize,
+        rgba in any::<bool>(),
+        seed in any::<u8>(),
+        alpha_choice in prop_oneof![Just(0u8), Just(1u8), Just(127u8), Just(128u8), Just(254u8), Just(255u8), 2u8..=253u8],
+    ) {
+        let mut expected_rgb = vec![[0u8; 3]; width * height];
+        let bpp = if rgba { 4 } else { 3 };
+        let mut raw = Vec::with_capacity(width * height * bpp);
+        for (i, dst) in expected_rgb.iter_mut().enumerate() {
+            let r = seed.wrapping_add((i * 37) as u8);
+            let g = seed.wrapping_add((i * 73 + 19) as u8);
+            let b = seed.wrapping_add((i * 113 + 7) as u8);
+            raw.extend_from_slice(&[r, g, b]);
+            if rgba {
+                let a = if i % 2 == 0 { alpha_choice } else { ((i * 53 + 17) & 0xff) as u8 };
+                raw.push(a);
+                let alpha = u32::from(a);
+                let recip = ((255_u32 << 24) + alpha / 2).checked_div(alpha).unwrap_or(0);
+                *dst = [r, g, b].map(|ch| {
+                    let premul = (u32::from(ch) * alpha + 127) / 255;
+                    ((premul * recip + (1 << 23)) >> 24) as u8
+                });
+            } else {
+                *dst = [r, g, b];
+            }
+        }
+        let encoded = encode_png_bytes(
+            width as u32,
+            height as u32,
+            if rgba { png::ColorType::Rgba } else { png::ColorType::Rgb },
+            png::BitDepth::Eight,
+            None,
+            &raw,
+        );
+        let backdrop = crate::BackdropImage::read_png(std::io::Cursor::new(encoded)).unwrap();
+
+        // Exact same-size sampling and out-of-bounds zero fallback.
+        for y in 0..height {
+            for x in 0..width {
+                prop_assert_eq!(backdrop.sample(x, y, width, height), expected_rgb[y * width + x]);
+            }
+        }
+        prop_assert_eq!(backdrop.sample(width, 0, width, height), [0; 3]);
+        prop_assert_eq!(backdrop.sample(0, height, width, height), [0; 3]);
+
+        // Bilinear endpoint-mapped resampling into strictly larger non-square target.
+        let (out_w, out_h) = (width * 2 + 1, height * 2 + 1);
+        let pixel = |px: usize, py: usize| -> [u8; 3] {
+            if px >= width || py >= height { [0; 3] } else { expected_rgb[py * width + px] }
+        };
+        for oy in 0..out_h {
+            for ox in 0..out_w {
+                let sx = ox as f64 * (width - 1) as f64 / (out_w - 1) as f64;
+                let sy = oy as f64 * (height - 1) as f64 / (out_h - 1) as f64;
+                let (ix, iy) = (sx as usize, sy as usize);
+                let (tx, ty) = (sx.fract(), sy.fract());
+                let (ul, ur, ll, lr) = (
+                    pixel(ix, iy),
+                    pixel(ix + 1, iy),
+                    pixel(ix, iy + 1),
+                    pixel(ix + 1, iy + 1),
+                );
+                let exp: [u8; 3] = std::array::from_fn(|c| {
+                    let top = f64::from(ul[c]) + (f64::from(ur[c]) - f64::from(ul[c])) * tx;
+                    let bot = f64::from(ll[c]) + (f64::from(lr[c]) - f64::from(ll[c])) * tx;
+                    (top + (bot - top) * ty + 0.5) as u8
+                });
+                prop_assert_eq!(backdrop.sample(ox, oy, out_w, out_h), exp);
+            }
+        }
+    }
+
+    #[test]
+    fn camera_matrix_is_orthonormal_proper_rotation_and_matches_euler_formula(
+        pitch in -180.0_f64..=180.0_f64,
+        yaw in -180.0_f64..=180.0_f64,
+        roll in -180.0_f64..=180.0_f64,
+        bank in -180.0_f64..=180.0_f64,
+    ) {
+        let m = crate::camera_matrix::matrix(pitch, yaw, roll, bank);
+        let [sp, sy, sr, sb] = [pitch, -yaw, roll, bank].map(|v| v.to_radians().sin());
+        let [cp, cy, cr, cb] = [pitch, -yaw, roll, bank].map(|v| v.to_radians().cos());
+        let a = sp * sb * sr - cb * cr;
+        let b = cr * sp * sb + cb * sr;
+        let expected = [
+            [-cp * sr * sy - a * cy, -cp * cy * sr + a * sy, cb * sp * sr + cr * sb],
+            [cp * cr * sy + b * cy, cp * cr * cy - b * sy, -cb * cr * sp + sb * sr],
+            [-cp * cy * sb + sp * sy, cp * sb * sy + cy * sp, cp * cb],
+        ];
+        for r in 0..3 {
+            for c in 0..3 {
+                prop_assert!((m[r][c] - expected[r][c]).abs() <= 1.0e-11);
+                let dot: f64 = (0..3).map(|k| m[r][k] * m[c][k]).sum();
+                let want = if r == c { 1.0 } else { 0.0 };
+                prop_assert!((dot - want).abs() <= 1.0e-11);
+            }
+        }
+        let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+        prop_assert!((det - 1.0).abs() <= 1.0e-11);
+    }
+
+    #[test]
+    fn saturation_matches_independent_hsl_model_across_all_sectors(
+        hi in 160u8..=255u8,
+        mid in 80u8..=159u8,
+        lo in 0u8..=79u8,
+        sector in 0u8..6u8,
+        adj in -1.2_f64..=1.2_f64,
+        shift_high in any::<bool>(),
+    ) {
+        let base = match sector {
+            0 => [hi, mid, lo],
+            1 => [hi, lo, mid],
+            2 => [mid, hi, lo],
+            3 => [lo, hi, mid],
+            4 => [lo, mid, hi],
+            _ => [mid, lo, hi],
+        };
+        let rgb = if shift_high {
+            base.map(|v| v.saturating_add(64).max(128))
+        } else {
+            base.map(|v| v / 2)
+        };
+        prop_assert_eq!(saturate(rgb, adj), ref_saturate(rgb, adj));
+    }
+
+    #[test]
+    fn solid_camera_projection_matches_perspective_translation_and_quintic_fade(
+        pitch in -60.0_f64..=60.0_f64,
+        yaw in -60.0_f64..=60.0_f64,
+        persp in 0.05_f64..=0.4_f64,
+        tx in -0.5_f64..=0.5_f64,
+        ty in -0.5_f64..=0.5_f64,
+        tz in -0.4_f64..=0.8_f64,
+        area in 0.2_f64..=1.5_f64,
+        t in 0.1_f64..=0.9_f64,
+        pt_z in -0.4_f64..=0.4_f64,
+    ) {
+        let border = 4usize;
+        let ppu = 20.0;
+        let image = [100usize, 80usize];
+        let raster = [120usize, 96usize];
+        let center = [0.25, -0.15];
+        let view = View::new(
+            Camera {
+                orientation: [pitch, yaw, 15.0, -10.0],
+                perspective: persp,
+                position: [tx, ty, tz],
+                #[cfg(all(any(target_os = "linux", target_os = "windows"), target_arch = "x86_64"))]
+                focus: Some(Focus::New { center: [0.0, 0.0, 0.0], area }),
+            },
+            image,
+            raster,
+            border,
+            ppu,
+            center,
+        );
+        let m = crate::camera_matrix::matrix(pitch, yaw, 15.0, -10.0);
+        let world = [0.1, -0.05, pt_z];
+        let [cx0, cy0, cz0] = m.map(|[a, b, c]| a * world[0] + b * world[1] + c * world[2]);
+        let (cx, cy, cz) = (cx0 + tx, cy0 + ty, cz0 + tz);
+        let zr = 1.0 - persp * cz + tz;
+        prop_assume!(zr >= 1e-3);
+        let corner = [center[0] - image[0] as f64 / ppu / 2.0, center[1] - image[1] as f64 / ppu / 2.0];
+        let border_units = border as f64 / ppu;
+        let origin = [corner[0] - border_units, corner[1] - border_units];
+        let span = [image[0] as f64 / ppu + 2.0 * border_units, image[1] as f64 / ppu + 2.0 * border_units];
+        let scale = [raster[0] as f64 / span[0], raster[1] as f64 / span[1]];
+        let sx = cx / zr - origin[0];
+        let sy = cy / zr - origin[1];
+        prop_assume!(sx >= 0.0 && sx <= span[0] && sy >= 0.0 && sy <= span[1]);
+
+        let got = view.project(world).expect("inside view");
+        prop_assert!((got[0] - sx * scale[0]).abs() <= 1.0e-10);
+        prop_assert!((got[1] - sy * scale[1]).abs() <= 1.0e-10);
+        prop_assert!((got[2] - cz * scale[0]).abs() <= 1.0e-10);
+
+        // Exact quintic smoothstep check inside Focus::New transition band.
+        let fade_view = View::new(
+            Camera {
+                orientation: [0.0; 4],
+                perspective: 0.0,
+                position: [0.0; 3],
+                #[cfg(all(any(target_os = "linux", target_os = "windows"), target_arch = "x86_64"))]
+                focus: Some(Focus::New { center: [0.0; 3], area }),
+            },
+            [100, 100],
+            [100, 100],
+            0,
+            10.0,
+            [0.0, 0.0],
+        );
+        let fade = area / 2.25;
+        let near = area - fade;
+        let dist = near + t * fade;
+        let got_fade = fade_view.project([0.0, 0.0, dist]).expect("in fade band");
+        #[cfg(all(any(target_os = "linux", target_os = "windows"), target_arch = "x86_64"))]
+        {
+            let expected_dist = t * t * t * (t * (t * 6.0 - 15.0) + 10.0) * dist;
+            prop_assert!((got_fade[3] - expected_dist).abs() <= 1.0e-11);
+        }
+        #[cfg(not(all(any(target_os = "linux", target_os = "windows"), target_arch = "x86_64")))]
+        prop_assert_eq!(got_fade[3], 0.0);
+    }
+
+    #[test]
+    fn solid_geometry_tracks_depth_winner_and_sixteen_pair_normals(
+        a in -0.5_f64..=0.5_f64,
+        b in -0.5_f64..=0.5_f64,
+        c in -0.5_f64..=0.5_f64,
+        d in -1.0_f64..=1.0_f64,
+        e in -1.0_f64..=1.0_f64,
+        mask in 0u8..=255u8,
+    ) {
+        use crate::solid_geometry::SolidGeometry;
+
+        let mut geo = SolidGeometry::new(3, 3);
+        prop_assert_eq!(geo.depth_at(1, 1), None);
+        prop_assert_eq!(geo.normal_at(1, 1), None);
+
+        // Plot f32-narrowed tie-break: equal f32 depth retains first origin.
+        prop_assert!(geo.plot(0, 0, 1.0, [0.0, 0.0, 1.0]));
+        prop_assert!(!geo.plot(0, 0, 1.0 + 1e-12, [9.0, 9.0, 9.0]));
+        prop_assert!(!geo.plot(0, 0, 0.5, [8.0, 8.0, 8.0]));
+        prop_assert_eq!(geo.depth_at(0, 0), Some(1.0_f32));
+        prop_assert!(geo.plot(0, 0, 1.5, [1.0, 1.0, 1.5]));
+        prop_assert_eq!(geo.depth_at(0, 0), Some(1.5_f32));
+
+        // Populate 3x3 grid with non-planar surface and verify all 16 neighbor pairs.
+        let mut grid = SolidGeometry::new(3, 3);
+        let mut origins = [[None::<[f64; 3]>; 3]; 3];
+        let surface = |x: usize, y: usize| {
+            let (fx, fy) = (x as f64 - 1.0, y as f64 - 1.0);
+            [fx, fy, a * fx * fx + b * fy * fy + c * fx * fy + d * fx + e * fy]
+        };
+        let center_o = surface(1, 1);
+        grid.plot(1, 1, center_o[2], center_o);
+        origins[1][1] = Some(center_o.map(|v| f64::from(v as f32)));
+        let neighbors = [
+            (0usize, 1usize), (1, 0), (2, 1), (1, 2),
+            (0, 0), (2, 0), (2, 2), (0, 2),
+        ];
+        for (bit, &(nx, ny)) in neighbors.iter().enumerate() {
+            if (mask & (1 << bit)) != 0 {
+                let p = surface(nx, ny);
+                grid.plot(nx, ny, p[2], p);
+                origins[ny][nx] = Some(p.map(|v| f64::from(v as f32)));
+            }
+        }
+        let pairs: [[(isize, isize); 2]; 16] = [
+            [(0, 1), (1, 0)], [(1, 0), (0, -1)], [(0, -1), (-1, 0)], [(-1, 0), (0, 1)],
+            [(-1, 1), (1, 1)], [(1, 1), (1, -1)], [(1, -1), (-1, -1)], [(-1, -1), (-1, 1)],
+            [(0, 1), (1, 1)], [(1, 1), (1, 0)], [(1, 0), (1, -1)], [(1, -1), (0, -1)],
+            [(0, -1), (-1, -1)], [(-1, -1), (-1, 0)], [(-1, 0), (-1, 1)], [(-1, 1), (0, 1)],
+        ];
+        let c3 = origins[1][1].unwrap();
+        let diff = |(dx, dy): (isize, isize)| -> Option<[f64; 3]> {
+            let p = origins[(1 + dy) as usize][(1 + dx) as usize]?;
+            Some(std::array::from_fn(|i| c3[i] - p[i]))
+        };
+        let (mut nx, mut ny, mut nz, mut count) = (0.0, 0.0, 0.0, 0);
+        for [pa, pb] in pairs {
+            if let (Some(va), Some(vb)) = (diff(pa), diff(pb)) {
+                nx += va[1] * vb[2] - va[2] * vb[1];
+                ny += va[2] * vb[0] - va[0] * vb[2];
+                nz += va[0] * vb[1] - va[1] * vb[0];
+                count += 1;
+                if count == 8 { break; }
+            }
+        }
+        let r = (nx * nx + ny * ny + nz * nz).sqrt();
+        let expected = if r > 1e-8 {
+            Some([(nx / r) as f32, (ny / r) as f32, (nz / r) as f32])
+        } else {
+            None
+        };
+        match (grid.normal_at(1, 1), expected) {
+            (None, None) => {}
+            (Some(got), Some(exp)) => {
+                for i in 0..3 {
+                    prop_assert!((got[i] - exp[i]).abs() <= 1.0e-5, "got={got:?} exp={exp:?}");
+                }
+            }
+            (got, exp) => prop_assert!(false, "normal mismatch got={got:?} exp={exp:?}"),
+        }
+    }
+}
+
+#[test]
+fn backdrop_read_png_rejects_invalid_dimensions_and_formats() {
+    for bad in [
+        encode_png_bytes(
+            1,
+            2,
+            png::ColorType::Rgb,
+            png::BitDepth::Eight,
+            None,
+            &[0; 6],
+        ),
+        encode_png_bytes(
+            2,
+            1,
+            png::ColorType::Rgb,
+            png::BitDepth::Eight,
+            None,
+            &[0; 6],
+        ),
+        encode_png_bytes(
+            2,
+            2,
+            png::ColorType::Grayscale,
+            png::BitDepth::Eight,
+            None,
+            &[0; 4],
+        ),
+        encode_png_bytes(
+            2,
+            2,
+            png::ColorType::Rgb,
+            png::BitDepth::Sixteen,
+            None,
+            &[0; 24],
+        ),
+        encode_png_bytes(
+            2,
+            2,
+            png::ColorType::Rgb,
+            png::BitDepth::Eight,
+            Some(&[0, 0, 0, 0, 0, 0]),
+            &[0; 12],
+        ),
+    ] {
+        assert!(crate::BackdropImage::read_png(std::io::Cursor::new(bad)).is_err());
+    }
+}
+
+#[test]
+fn solid_geometry_normal_exercises_cardinal_and_diagonal_minus_one_pairs() {
+    use crate::solid_geometry::SolidGeometry;
+
+    // Pair index 2: [(0, -1), (-1, 0)] — only (1, 0) and (0, 1) present around (1, 1).
+    let mut g1 = SolidGeometry::new(3, 3);
+    g1.plot(1, 1, 0.0, [0.0, 0.0, 0.0]);
+    g1.plot(1, 0, 0.0, [0.0, -1.0, 0.5]);
+    g1.plot(0, 1, 0.0, [-1.0, 0.0, -0.25]);
+    let n1 = g1.normal_at(1, 1).expect("pair [(0,-1),(-1,0)] normal");
+    let raw1: [f64; 3] = [
+        1.0 * 0.25 - (-0.5) * 0.0,
+        (-0.5) * 1.0 - 0.0 * 0.25,
+        0.0 * 0.0 - 1.0 * 1.0,
+    ];
+    let r1 = (raw1[0] * raw1[0] + raw1[1] * raw1[1] + raw1[2] * raw1[2]).sqrt();
+    for i in 0..3 {
+        assert!((n1[i] - (raw1[i] / r1) as f32).abs() <= 1.0e-6);
+    }
+
+    // Pair index 12: [(0, -1), (-1, -1)] — only (1, 0) and (0, 0) present around (1, 1).
+    let mut g2 = SolidGeometry::new(3, 3);
+    g2.plot(1, 1, 0.0, [0.0, 0.0, 0.0]);
+    g2.plot(1, 0, 0.0, [0.0, -1.0, 0.3]);
+    g2.plot(0, 0, 0.0, [-1.0, -1.0, -0.4]);
+    let n2 = g2.normal_at(1, 1).expect("pair [(0,-1),(-1,-1)] normal");
+    let raw2: [f64; 3] = [
+        1.0 * 0.4 - (-0.3) * 1.0,
+        (-0.3) * 1.0 - 0.0 * 0.4,
+        0.0 * 1.0 - 1.0 * 1.0,
+    ];
+    let r2 = (raw2[0] * raw2[0] + raw2[1] * raw2[1] + raw2[2] * raw2[2]).sqrt();
+    for i in 0..3 {
+        assert!((n2[i] - (raw2[i] / r2) as f32).abs() <= 1.0e-6);
+    }
+}

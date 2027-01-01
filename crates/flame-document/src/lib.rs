@@ -946,4 +946,190 @@ mod tests {
         assert!(doc.undo());
         assert_eq!(doc.source, xml);
     }
+
+    #[test]
+    fn sanitize_indexed_xform_attrs_handles_eof_and_malformed_boundaries() {
+        use super::{sanitize_indexed_xform_attrs, FlameDocument};
+        use std::borrow::Cow;
+
+        // Truncated/EOF inputs must terminate cleanly without panicking or allocating.
+        for truncated in [
+            "<!-- unclosed a#1#",
+            "<![CDATA[ unclosed a#1#",
+            "<?pi unclosed a#1#",
+            "<!DOCTYPE unclosed a#1#",
+            "<xform a#1#=\"1\"><",
+            "<xform",
+            "<xform ",
+            "<xform a",
+            "<xform a ",
+            "<xform a=",
+            "<xform a=\"unclosed",
+            "<xform a='unclosed",
+            "<xform /",
+        ] {
+            let out = sanitize_indexed_xform_attrs(truncated);
+            assert!(
+                truncated.contains("a#1#") || matches!(out, Cow::Borrowed(_)),
+                "unexpected rewrite for {truncated:?}: {out:?}"
+            );
+            assert_eq!(out.len(), truncated.len(), "{truncated:?}");
+        }
+
+        // Invalid indexed attribute names inside <xform> must not be rewritten and must fail open.
+        for bad_attr in [
+            "#1#=\"1\"",
+            "a##=\"1\"",
+            "a#12345#=\"1\"",
+            "a#1x#=\"1\"",
+            "a#1#z=\"1\"",
+            "a#1#_=\"1\"",
+            "a#1=\"1\"",
+            "a-b#1#=\"1\"",
+        ] {
+            let xml = format!("<flame><xform coefs=\"1 0 0 1 0 0\" {bad_attr}/></flame>");
+            let sanitized = sanitize_indexed_xform_attrs(&xml);
+            assert!(
+                matches!(sanitized, Cow::Borrowed(_)),
+                "invalid attr rewritten: {bad_attr} -> {sanitized:?}"
+            );
+            assert!(
+                FlameDocument::open(&xml).is_err(),
+                "invalid attr should be rejected by XML parser: {bad_attr}"
+            );
+        }
+
+        // Declaration and closing tags skip to `>` rather than entering quote parsing.
+        let after_decl = "  <!x a='><xform a#1#=\"1\"/>";
+        assert_eq!(
+            sanitize_indexed_xform_attrs(after_decl).as_ref(),
+            "  <!x a='><xform a-1-=\"1\"/>"
+        );
+        let after_close = "  </x a='><xform a#1#=\"1\"/>";
+        assert_eq!(
+            sanitize_indexed_xform_attrs(after_close).as_ref(),
+            "  </x a='><xform a-1-=\"1\"/>"
+        );
+        // Embedded `<xform ...>` inside a declaration tag is not rewritten.
+        let decl_inner = "  <! <xform a#1#=\"1\" >";
+        assert!(matches!(
+            sanitize_indexed_xform_attrs(decl_inner),
+            Cow::Borrowed(_)
+        ));
+        // Comments, CDATA, and PIs with zero-length bodies do not re-enter or loop.
+        assert_eq!(
+            sanitize_indexed_xform_attrs("  <!----><xform a#1#=\"1\"/>").as_ref(),
+            "  <!----><xform a-1-=\"1\"/>"
+        );
+        assert_eq!(
+            sanitize_indexed_xform_attrs("  <![CDATA[]]><xform a#1#=\"1\"/>").as_ref(),
+            "  <![CDATA[]]><xform a-1-=\"1\"/>"
+        );
+        assert_eq!(
+            sanitize_indexed_xform_attrs("  <??><xform a#1#=\"1\"/>").as_ref(),
+            "  <??><xform a-1-=\"1\"/>"
+        );
+
+        // Lone `/` inside an opening tag does not terminate the tag before subsequent attrs,
+        // and whitespace around `=` plus single/double quotes preserve inner `#` values.
+        let lone_slash = "<xform / a#1# = 'v k#2#=1' b#3#=\"w m#4#=2\" flag />";
+        assert_eq!(
+            sanitize_indexed_xform_attrs(lone_slash).as_ref(),
+            "<xform / a-1- = 'v k#2#=1' b-3-=\"w m#4#=2\" flag />"
+        );
+
+        // Valid mixed document with non-tag whitespace, PI, comment, CDATA, non-xform
+        // tag, closing tag, <xform>, and <finalxform> preserves offsets through open/edit/undo.
+        let mixed = concat!(
+            "<?target padding=payload?>\n",
+            "<!-- comment padding with a#1#='1' -->\n",
+            "<flame name=\"f#9#\">\n",
+            "  <xform coefs=\"1 0 0 1 1 2\" name=\"v a#8#='1'\" my_var#1#=\"0.5\" my_var#1234#_p_2=\"3\" />\n",
+            "  <finalxform coefs=\"1 0 0 1 0 0\" nBlur#2#_edge=\"4\"></finalxform>\n",
+            "  <![CDATA[cdata padding a#7#='1']]>\n",
+            "</flame>\n",
+        );
+        let expected = concat!(
+            "<?target padding=payload?>\n",
+            "<!-- comment padding with a#1#='1' -->\n",
+            "<flame name=\"f#9#\">\n",
+            "  <xform coefs=\"1 0 0 1 1 2\" name=\"v a#8#='1'\" my_var-1-=\"0.5\" my_var-1234-_p_2=\"3\" />\n",
+            "  <finalxform coefs=\"1 0 0 1 0 0\" nBlur-2-_edge=\"4\"></finalxform>\n",
+            "  <![CDATA[cdata padding a#7#='1']]>\n",
+            "</flame>\n",
+        );
+        let sanitized = sanitize_indexed_xform_attrs(mixed);
+        assert!(matches!(sanitized, Cow::Owned(_)));
+        assert_eq!(sanitized.as_ref(), expected);
+
+        let mut doc = FlameDocument::open(mixed).expect("open mixed indexed flame");
+        let id = doc.transforms()[0].id;
+        assert!(doc.translate(id, 3.0, -1.0).expect("translate mixed"));
+        assert!(doc.xml().contains("coefs=\"1 0 0 1 4 1\""));
+        assert!(doc
+            .xml()
+            .contains("my_var#1#=\"0.5\" my_var#1234#_p_2=\"3\""));
+        assert!(doc.undo());
+        assert_eq!(doc.xml(), mixed);
+    }
+
+    mod sanitize_proptest {
+        use super::super::sanitize_indexed_xform_attrs;
+        use proptest::prelude::*;
+        use std::borrow::Cow;
+
+        fn config() -> ProptestConfig {
+            ProptestConfig {
+                cases: 64,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            }
+        }
+
+        proptest! {
+            #![proptest_config(config())]
+
+            #[test]
+            fn sanitizer_rewrites_only_valid_xform_indexed_attr_names(
+                tag in prop_oneof![Just("xform"), Just("finalxform")],
+                other in prop_oneof![Just("flame"), Just("bgxform"), Just("layer"), Just("custom")],
+                base in "[a-zA-Z_][a-zA-Z0-9_]{0,6}",
+                idx in 0u16..=9999u16,
+                tail in prop_oneof![Just(String::new()), "[a-zA-Z0-9_]{1,6}".prop_map(|s| format!("_{s}"))],
+                pad in "[a-z ]{4,12}",
+                quote in prop_oneof![Just('"'), Just('\'')],
+                eq_ws in prop_oneof![Just(""), Just(" "), Just("\t")],
+                val in -99i32..=99i32,
+            ) {
+                // Documents with no `#` or with `#` only outside xform attr names stay Borrowed.
+                let plain = format!("<{other}>\n  <{tag} {base}={quote}{val}{quote}/>\n</{other}>");
+                prop_assert!(matches!(sanitize_indexed_xform_attrs(&plain), Cow::Borrowed(_)));
+
+                let outside = format!(
+                    "<?pi {pad} {base}#{idx}#?>\n\
+                     <!-- {pad} {base}#{idx}# -->\n\
+                     <!DECL {pad}>\n\
+                     <{other} {base}#{idx}#={quote}{val}{quote}>\n  \
+                     <{tag} note={quote}{base}#{idx}#={val}{quote}/>\n  \
+                     <![CDATA[{pad} {base}#{idx}#]]>\n\
+                     </{other}>"
+                );
+                let outside_out = sanitize_indexed_xform_attrs(&outside);
+                prop_assert!(matches!(outside_out, Cow::Borrowed(_)));
+                prop_assert_eq!(outside_out.as_ref(), outside.as_str());
+
+                // Only the valid `#N#` attribute name on <xform>/<finalxform> changes byte-for-byte.
+                let prefix = format!(
+                    "<?pi {pad}?>\n<!-- {pad} {base}#{idx}# -->\n<{other} name={quote}{base}#{idx}#{quote}>\n  <{tag} note={quote}k {base}#{idx}#=1{quote} "
+                );
+                let suffix = format!("{eq_ws}={eq_ws}{quote}{val}{quote} >\n  <![CDATA[{pad} {base}#{idx}#]]>\n  </{tag}>\n</{other}>");
+                let input = format!("{prefix}{base}#{idx}#{tail}{suffix}");
+                let expected = format!("{prefix}{base}-{idx}-{tail}{suffix}");
+                let out = sanitize_indexed_xform_attrs(&input);
+                prop_assert!(matches!(out, Cow::Owned(_)));
+                prop_assert_eq!(out.as_ref(), expected.as_str());
+                prop_assert_eq!(out.len(), input.len());
+            }
+        }
+    }
 }

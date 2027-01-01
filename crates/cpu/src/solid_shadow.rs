@@ -331,5 +331,33 @@ mod tests {
             base_vis.to_bits(),
             "stride=2 must sample even-offset neighbor"
         );
+
+        // Non-symmetric stride (radius = 16 -> stride = 3, visiting -16,-13,...,+2,...,+14)
+        // pins `+k` / `+l` direction and exact weighted `+= f64::from(v) * intensity`.
+        let k16 = SmoothShadowKernel::new(16.0 / 6.0, 1000.0).expect("radius 16");
+        assert_eq!(k16.radius, 16);
+        assert_eq!(k16.stride, 3);
+        let side16 = 33usize;
+        let c16 = 16usize;
+        let mut grid16 = vec![0.0_f32; side16 * side16];
+        grid16[(c16 + 2) * side16 + (c16 + 2)] = 0.5;
+        let mut total16 = 0.0_f64;
+        let mut k = -16_isize;
+        while k <= 16 {
+            let mut l = -16_isize;
+            while l <= 16 {
+                total16 += k16.weights[((k + 16) as usize) * k16.size + ((l + 16) as usize)];
+                l += 3;
+            }
+            k += 3;
+        }
+        let w22 = k16.weights[18 * k16.size + 18];
+        let expected16 = ((1.0 + 0.5 * w22) / total16).clamp(0.0, 1.0);
+        assert_eq!(
+            k16.evaluate(&grid16, side16, side16, c16, c16, 0.0)
+                .to_bits(),
+            expected16.to_bits(),
+            "asymmetric stride=3 grid must sample (+2, +2) with +k/+l and exact weight"
+        );
     }
 }
