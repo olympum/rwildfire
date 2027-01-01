@@ -2,7 +2,9 @@
 //! Specification-based property tests for `rwildfire-flame-document`.
 
 use proptest::prelude::*;
-use rwildfire_flame_document::{Diagnostic, DocumentError, FlameDocument, Layout, TransformId};
+use rwildfire_flame_document::{
+    AffineVertex, Diagnostic, DocumentError, FlameDocument, Layout, TransformId,
+};
 
 fn config() -> ProptestConfig {
     ProptestConfig {
@@ -262,6 +264,218 @@ proptest! {
         prop_assert_eq!(lay.index(), index);
         prop_assert_eq!(lay.to_string(), format!("layer[{layer}]/xform[{index}]"));
     }
+
+    #[test]
+    fn full_2x3_affine_splicing_preserves_untouched_tokens_and_geometric_invariants(
+        c0 in coord(),
+        c1 in coord(),
+        c2 in coord(),
+        c3 in coord(),
+        c4 in coord(),
+        c5 in coord(),
+        n0 in coord(),
+        n1 in coord(),
+        n2 in coord(),
+        n3 in coord(),
+        n4 in coord(),
+        n5 in coord(),
+        sep1 in ws(),
+        sep2 in ws(),
+        sep3 in ws(),
+        sep4 in ws(),
+        sep5 in ws(),
+        angle_deg in -360i32..=360i32,
+        sx in prop_oneof![-4.0_f64..-0.25_f64, 0.25_f64..=4.0_f64],
+        sy in prop_oneof![-4.0_f64..-0.25_f64, 0.25_f64..=4.0_f64],
+        shx in -2.0_f64..=2.0_f64,
+        shy in -2.0_f64..=2.0_f64,
+        wx in coord(),
+        wy in coord(),
+    ) {
+        let prefix = "<!-- header --><flame custom=\"keep &amp; ok\">\n  <xform weight=\"1\" coefs=\"";
+        let suffix = "\" linear3D=\"1\" nBlur#1#=\"0.5\" />\n  <unknown-node/>\n</flame>\n";
+        let init_coefs = [c0, c1, c2, c3, c4, c5];
+        let next_coefs = [n0, n1, n2, n3, n4, n5];
+        let init_str = [
+            c0.to_string(),
+            c1.to_string(),
+            c2.to_string(),
+            c3.to_string(),
+            c4.to_string(),
+            c5.to_string(),
+        ];
+        let xml = format!(
+            "{prefix}{}{sep1}{}{sep2}{}{sep3}{}{sep4}{}{sep5}{}{suffix}",
+            init_str[0], init_str[1], init_str[2], init_str[3], init_str[4], init_str[5]
+        );
+        let id = TransformId::ordinary(0);
+
+        // 1. set_coefs splices ONLY changed tokens, preserving exact whitespace & surrounding bytes.
+        let mut doc = FlameDocument::open(&xml).unwrap();
+        let changed = doc.set_coefs(id, next_coefs).unwrap();
+        prop_assert_eq!(changed, init_coefs != next_coefs);
+        let exp_tok: Vec<String> = (0..6)
+            .map(|i| {
+                if init_coefs[i] == next_coefs[i] {
+                    init_str[i].clone()
+                } else {
+                    next_coefs[i].to_string()
+                }
+            })
+            .collect();
+        let expected_xml = format!(
+            "{prefix}{}{sep1}{}{sep2}{}{sep3}{}{sep4}{}{sep5}{}{suffix}",
+            exp_tok[0], exp_tok[1], exp_tok[2], exp_tok[3], exp_tok[4], exp_tok[5]
+        );
+        prop_assert_eq!(doc.xml(), expected_xml.as_str());
+        if changed {
+            prop_assert!(doc.undo());
+            prop_assert_eq!(doc.xml(), xml.as_str());
+            prop_assert!(doc.redo());
+            prop_assert_eq!(doc.xml(), expected_xml.as_str());
+        }
+
+        // 2. rotate_affine matches exact CCW rotation of both basis vectors and leaves origin untouched.
+        let mut rot_doc = FlameDocument::open(&xml).unwrap();
+        let rad = f64::from(angle_deg).to_radians();
+        let (sin_r, cos_r) = rad.sin_cos();
+        let _ = rot_doc.rotate_affine(id, rad).unwrap();
+        let r = rot_doc.transform(id).unwrap().coefs().unwrap();
+        prop_assert_eq!(r[4].to_bits(), c4.to_bits());
+        prop_assert_eq!(r[5].to_bits(), c5.to_bits());
+        prop_assert!((r[0] - (c0 * cos_r - c1 * sin_r)).abs() <= 1e-10);
+        prop_assert!((r[1] - (c0 * sin_r + c1 * cos_r)).abs() <= 1e-10);
+        prop_assert!((r[2] - (c2 * cos_r - c3 * sin_r)).abs() <= 1e-10);
+        prop_assert!((r[3] - (c2 * sin_r + c3 * cos_r)).abs() <= 1e-10);
+
+        // 3. scale_affine scales X by sx, Y by sy, leaving origin (e, f) untouched.
+        let mut sc_doc = FlameDocument::open(&xml).unwrap();
+        let _ = sc_doc.scale_affine(id, sx, sy).unwrap();
+        let s = sc_doc.transform(id).unwrap().coefs().unwrap();
+        prop_assert_eq!(s[4].to_bits(), c4.to_bits());
+        prop_assert_eq!(s[5].to_bits(), c5.to_bits());
+        prop_assert!((s[0] - c0 * sx).abs() <= 1e-11);
+        prop_assert!((s[1] - c1 * sx).abs() <= 1e-11);
+        prop_assert!((s[2] - c2 * sy).abs() <= 1e-11);
+        prop_assert!((s[3] - c3 * sy).abs() <= 1e-11);
+
+        // 4. shear_affine matches exact basis shear, leaves origin untouched, and shear(0, 0) is no-op.
+        let mut sh_doc = FlameDocument::open(&xml).unwrap();
+        prop_assert!(!sh_doc.shear_affine(id, 0.0, 0.0).unwrap());
+        prop_assert_eq!(sh_doc.revision(), 0);
+        let _ = sh_doc.shear_affine(id, shx, shy).unwrap();
+        let sh = sh_doc.transform(id).unwrap().coefs().unwrap();
+        prop_assert_eq!(sh[4].to_bits(), c4.to_bits());
+        prop_assert_eq!(sh[5].to_bits(), c5.to_bits());
+        prop_assert!((sh[0] - (c0 + shx * c1)).abs() <= 1e-10);
+        prop_assert!((sh[1] - (shy * c0 + c1)).abs() <= 1e-10);
+        prop_assert!((sh[2] - (c2 + shx * c3)).abs() <= 1e-10);
+        prop_assert!((sh[3] - (shy * c2 + c3)).abs() <= 1e-10);
+
+        // 5. move_affine_vertex moves ONLY the named triangle vertex in world space and keeps the other two pinned.
+        let [o0, x0, y0] = FlameDocument::open(&xml)
+            .unwrap()
+            .transform(id)
+            .unwrap()
+            .triangle()
+            .unwrap();
+        for (vertex, expected_verts) in [
+            (AffineVertex::Origin, [[wx, wy], x0, y0]),
+            (AffineVertex::XAxis, [o0, [wx, wy], y0]),
+            (AffineVertex::YAxis, [o0, x0, [wx, wy]]),
+        ] {
+            let mut vdoc = FlameDocument::open(&xml).unwrap();
+            let _ = vdoc.move_affine_vertex(id, vertex, [wx, wy]).unwrap();
+            let [o1, x1, y1] = vdoc.transform(id).unwrap().triangle().unwrap();
+            for (got, exp) in [o1, x1, y1].into_iter().zip(expected_verts) {
+                prop_assert!((got[0] - exp[0]).abs() <= 1e-10);
+                prop_assert!((got[1] - exp[1]).abs() <= 1e-10);
+            }
+            if vdoc.can_undo() {
+                prop_assert!(vdoc.undo());
+                prop_assert_eq!(vdoc.xml(), xml.as_str());
+            }
+        }
+
+        // 6. Non-finite inputs, unknown ids, and finite overflow fail closed without corrupting undo/redo.
+        let mut nf = FlameDocument::open(&xml).unwrap();
+        let _ = nf.set_coefs(id, [1.5, 0.25, -0.25, 1.5, 0.5, -0.5]).unwrap();
+        let _ = nf.set_coefs(id, [2.0, 0.0, 0.0, 2.0, 1.0, 1.0]).unwrap();
+        prop_assert!(nf.undo());
+        let saved_xml = nf.xml().to_owned();
+        let saved_rev = nf.revision();
+        let saved_undo = nf.can_undo();
+        let saved_redo = nf.can_redo();
+        prop_assert_eq!(
+            nf.set_coefs(id, [f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0]),
+            Err(DocumentError::NonFiniteCoefs)
+        );
+        prop_assert_eq!(nf.rotate_affine(id, f64::INFINITY), Err(DocumentError::NonFiniteCoefs));
+        prop_assert_eq!(nf.scale_affine(id, f64::NAN, 1.0), Err(DocumentError::NonFiniteCoefs));
+        prop_assert_eq!(nf.shear_affine(id, 0.0, f64::NEG_INFINITY), Err(DocumentError::NonFiniteCoefs));
+        prop_assert_eq!(
+            nf.move_affine_vertex(id, AffineVertex::XAxis, [f64::NAN, 0.0]),
+            Err(DocumentError::NonFiniteCoefs)
+        );
+        prop_assert_eq!(
+            nf.set_coefs(TransformId::ordinary(99), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+            Err(DocumentError::UnknownTransform(TransformId::ordinary(99)))
+        );
+        prop_assert_eq!(nf.xml(), saved_xml.as_str());
+        prop_assert_eq!(nf.revision(), saved_rev);
+        prop_assert_eq!(nf.can_undo(), saved_undo);
+        prop_assert_eq!(nf.can_redo(), saved_redo);
+    }
+}
+
+#[test]
+fn affine_edge_cases_preserve_spellings_shortcircuit_large_origin_and_handle_overflow_safe_centroid(
+) {
+    // 1. Preserved `-0` and exponent spellings stay verbatim on untouched tokens.
+    let spell_xml = "<flame><xform coefs=\"1e0 -0.0 0.00 1.0e+0 0.5 -0.25\" /></flame>";
+    let mut doc = FlameDocument::open(spell_xml).unwrap();
+    let id = TransformId::ordinary(0);
+    assert!(doc.set_coefs(id, [1.0, 0.0, 0.0, 1.0, 2.0, -0.25]).unwrap());
+    assert_eq!(
+        doc.xml(),
+        "<flame><xform coefs=\"1e0 -0.0 0.00 1.0e+0 2 -0.25\" /></flame>"
+    );
+
+    // 2. Moving Origin to its exact current large value is a no-op (no basis loss, Redo preserved).
+    let large_xml = "<flame><xform coefs=\"1 0 0 1 9007199254740992 0\" /></flame>";
+    let mut ldoc = FlameDocument::open(large_xml).unwrap();
+    assert!(ldoc
+        .move_affine_vertex(id, AffineVertex::Origin, [9007199254740992.0, 1.0])
+        .unwrap());
+    assert!(ldoc.undo());
+    assert!(ldoc.can_redo());
+    assert!(!ldoc
+        .move_affine_vertex(id, AffineVertex::Origin, [9007199254740992.0, 0.0])
+        .unwrap());
+    assert!(ldoc.can_redo());
+    assert_eq!(ldoc.xml(), large_xml);
+
+    // 3. Overflow-safe centroid succeeds even when all three vertices are at f64::MAX.
+    let max_xml = format!("<flame><xform coefs=\"0 0 0 0 {} 0\" /></flame>", f64::MAX);
+    let mdoc = FlameDocument::open(&max_xml).unwrap();
+    let centroid = mdoc.transform(id).unwrap().triangle_centroid().unwrap();
+    assert!(centroid[0].is_finite() && (centroid[0] - f64::MAX).abs() / f64::MAX < 1e-12);
+
+    // 4. Finite scale/shear arithmetic overflow fails closed without changing XML.
+    let mut odoc = FlameDocument::open(&format!(
+        "<flame><xform coefs=\"{} 0 0 1 0 0\" /></flame>",
+        1.0e308_f64
+    ))
+    .unwrap();
+    assert_eq!(
+        odoc.scale_affine(id, 10.0, 1.0),
+        Err(DocumentError::NonFiniteCoefs)
+    );
+    assert_eq!(
+        odoc.shear_affine(id, 0.0, 10.0),
+        Err(DocumentError::NonFiniteCoefs)
+    );
+    assert_eq!(odoc.revision(), 0);
 }
 
 #[test]

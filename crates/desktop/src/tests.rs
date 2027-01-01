@@ -485,4 +485,266 @@ mod proptest_specs {
         open.save_copy(&copy).unwrap();
         assert!(!open.dirty());
     }
+
+    #[test]
+    fn vertex_rotate_and_scale_drags_coalesce_to_one_undo_step_and_hit_test_prioritizes_handles() {
+        use crate::app::{hit_test_triangles, CanvasHit};
+        use rwildfire_flame_document::AffineVertex;
+
+        let source = "<flame><xform coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /><xform coefs=\"0.5 0 0 0.5 2 0\" linear3D=\"1\" /></flame>";
+        let mut doc = FlameDocument::open(source).unwrap();
+        let id0 = TransformId::ordinary(0);
+        let id1 = TransformId::ordinary(1);
+
+        // 1. Vertex drag on XAxis moves only X tip and coalesces multiple pointer moves into one undo step.
+        let init = doc.transform(id0).unwrap().coefs().unwrap();
+        let mut vdrag = Drag::new_vertex(id0, init, AffineVertex::XAxis, [100.0, 100.0], 0.01);
+        assert!(vdrag.move_to([150.0, 80.0]));
+        assert!(vdrag.move_to([180.0, 60.0]));
+        assert_eq!(
+            doc.xml(),
+            source,
+            "vertex preview must not mutate authoritative doc"
+        );
+        let preview_doc = vdrag.preview(&doc).unwrap();
+        let preview_c = preview_doc.transform(id0).unwrap().coefs().unwrap();
+        assert!((preview_c[0] - 1.8).abs() < 1e-9 && (preview_c[1] - 0.4).abs() < 1e-9);
+        assert_eq!(&preview_c[2..6], &[0.0, 1.0, 0.0, 0.0]);
+        assert!(vdrag.apply(&mut doc).unwrap());
+        assert_eq!(doc.revision(), 1);
+        assert!(doc.undo());
+        assert_eq!(doc.xml(), source);
+
+        // 2. Rotate drag (90 deg CCW from +X to +Y), Scale drag (2x), pivot guard, and quick-rotate sign.
+        let mut rdrag = Drag::new_rotate(id0, init, [100.0, 100.0], [150.0, 100.0], 0.01);
+        assert!(rdrag.move_to([100.0, 50.0]));
+        assert!(rdrag.apply(&mut doc).unwrap());
+        let rc = doc.transform(id0).unwrap().coefs().unwrap();
+        assert!(rc[0].abs() < 1e-9 && (rc[1] - 1.0).abs() < 1e-9);
+        assert!((rc[2] + 1.0).abs() < 1e-9 && rc[3].abs() < 1e-9);
+        assert!(doc.undo());
+        assert_eq!(doc.xml(), source);
+
+        // Scale drag too close to pivot returns None; valid scale drag returning to start is a strict no-op.
+        assert!(Drag::new_scale(id0, init, [100.0, 100.0], [100.5, 100.0], 0.01).is_none());
+        let mut sdrag = Drag::new_scale(id0, init, [100.0, 100.0], [150.0, 100.0], 0.01).unwrap();
+        assert!(sdrag.move_to([200.0, 100.0]));
+        assert!(sdrag.move_to([150.0, 100.0]));
+        assert!(
+            !sdrag.apply(&mut doc).unwrap(),
+            "returning scale drag to start must be no-op"
+        );
+        assert!(sdrag.move_to([200.0, 100.0]));
+        assert!(sdrag.apply(&mut doc).unwrap());
+        let sc = doc.transform(id0).unwrap().coefs().unwrap();
+        assert!((sc[0] - 2.0).abs() < 1e-9 && (sc[3] - 2.0).abs() < 1e-9);
+        assert!(doc.undo());
+        assert_eq!(doc.xml(), source);
+
+        // Inspector +15° lifts identity X tip upward (+Y in world space); -15° lowers it (-Y).
+        assert!(crate::app::quick_rotate_radians(true) > 0.0);
+        assert!(crate::app::quick_rotate_radians(false) < 0.0);
+        assert!(doc
+            .rotate_affine(id0, crate::app::quick_rotate_radians(true))
+            .unwrap());
+        assert!(doc.transform(id0).unwrap().coefs().unwrap()[1] > 0.25);
+        assert!(doc.undo());
+        assert!(doc
+            .rotate_affine(id0, crate::app::quick_rotate_radians(false))
+            .unwrap());
+        assert!(doc.transform(id0).unwrap().coefs().unwrap()[1] < -0.25);
+        assert!(doc.undo());
+
+        // 3. Triangle hit-testing: nearest explicit handle (incl. centroid), degenerate/collinear rejection.
+        let tris = vec![
+            (id0, [[100.0_f32, 100.0], [200.0, 100.0], [100.0, 0.0]]),
+            (id1, [[300.0_f32, 100.0], [360.0, 100.0], [300.0, 40.0]]),
+        ];
+        assert_eq!(
+            hit_test_triangles([202.0, 101.0], Some(id0), &tris, 13.0),
+            Some(CanvasHit::Vertex {
+                id: id0,
+                vertex: AffineVertex::XAxis
+            })
+        );
+        assert_eq!(
+            hit_test_triangles([101.0, 3.0], Some(id0), &tris, 13.0),
+            Some(CanvasHit::Vertex {
+                id: id0,
+                vertex: AffineVertex::YAxis
+            })
+        );
+        assert_eq!(
+            hit_test_triangles([102.0, 99.0], Some(id0), &tris, 13.0),
+            Some(CanvasHit::Vertex {
+                id: id0,
+                vertex: AffineVertex::Origin
+            })
+        );
+        assert_eq!(
+            hit_test_triangles([125.0, 75.0], Some(id0), &tris, 13.0),
+            Some(CanvasHit::Translate { id: id0 })
+        );
+        assert_eq!(
+            hit_test_triangles([315.0, 85.0], Some(id0), &tris, 13.0),
+            Some(CanvasHit::Select { id: id1 })
+        );
+        assert_eq!(
+            hit_test_triangles([500.0, 500.0], Some(id0), &tris, 13.0),
+            None
+        );
+
+        // Collapsed/collinear selected triangle must NOT intercept clicks anywhere else on the canvas.
+        let collapsed = vec![
+            (id0, [[100.0_f32, 100.0], [100.0, 100.0], [100.0, 100.0]]),
+            (id1, [[300.0_f32, 100.0], [360.0, 100.0], [300.0, 40.0]]),
+        ];
+        assert_eq!(
+            hit_test_triangles([315.0, 85.0], Some(id0), &collapsed, 13.0),
+            Some(CanvasHit::Select { id: id1 })
+        );
+        assert_eq!(
+            hit_test_triangles([500.0, 500.0], Some(id0), &collapsed, 13.0),
+            None
+        );
+        // On a small triangle where handles overlap, clicking right on the centroid selects Translate.
+        let small = vec![(id0, [[100.0_f32, 100.0], [112.0, 100.0], [100.0, 88.0]])];
+        assert_eq!(
+            hit_test_triangles([104.0, 96.0], Some(id0), &small, 13.0),
+            Some(CanvasHit::Translate { id: id0 })
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn progressive_draft_and_final_stages_render_and_draft_is_never_exportable() {
+        use crate::app::{initial_preview_stage, should_refine_after_frame};
+        use crate::export::{write_preview_png, ReadyPreview};
+        use crate::preview::{Frame, PreviewStage, Worker};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        // Progressive policy checks:
+        assert_eq!(
+            initial_preview_stage(false, false, false),
+            PreviewStage::Draft
+        );
+        assert_eq!(
+            initial_preview_stage(false, true, false),
+            PreviewStage::Final
+        );
+        assert_eq!(
+            initial_preview_stage(false, false, true),
+            PreviewStage::Final
+        );
+        assert_eq!(
+            initial_preview_stage(true, true, false),
+            PreviewStage::Draft
+        );
+        assert!(should_refine_after_frame(PreviewStage::Draft, false));
+        assert!(!should_refine_after_frame(PreviewStage::Draft, true));
+        assert!(!should_refine_after_frame(PreviewStage::Final, false));
+
+        // Controlled Worker round-trip: Draft -> auto Final refinement -> superseded Draft filtered.
+        let (tx, rx) = mpsc::channel();
+        let worker = Worker::spawn(
+            move |snap, _cancelled| {
+                Ok(Frame {
+                    size: [2, 2],
+                    rgb: vec![u8::from(snap.stage() == PreviewStage::Final); 12],
+                    stage: snap.stage(),
+                })
+            },
+            move || {
+                let _ = tx.send(());
+            },
+        )
+        .unwrap();
+        let doc = FlameDocument::open(ORDINARY).unwrap();
+        let path = Path::new("demo.flame");
+        worker.submit(
+            Snapshot::new(&doc, path).with_stage(initial_preview_stage(false, false, false)),
+        );
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let f1 = worker.take().unwrap().unwrap();
+        assert_eq!(f1.stage, PreviewStage::Draft);
+        assert!(should_refine_after_frame(f1.stage, false));
+        worker.submit(Snapshot::new(&doc, path).with_stage(PreviewStage::Final));
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let f2 = worker.take().unwrap().unwrap();
+        assert_eq!(f2.stage, PreviewStage::Final);
+        assert!(!should_refine_after_frame(f2.stage, false));
+
+        let cancel = AtomicBool::new(false);
+        let draft = preview::render(
+            Snapshot::new(&doc, path)
+                .with_threads(4)
+                .with_stage(PreviewStage::Draft),
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(draft.stage, PreviewStage::Draft);
+        assert_eq!(draft.size, [160, 120]);
+        assert!(draft.rgb.iter().any(|&v| v > 20));
+
+        // Direct write_preview_png must reject Draft frames before creating any file.
+        let dir = tempfile::tempdir().unwrap();
+        let draft_out = dir.path().join("draft.png");
+        assert_eq!(
+            write_preview_png(&draft_out, &draft).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+        assert!(
+            !draft_out.exists(),
+            "rejected Draft must not create output file"
+        );
+
+        // Defense in depth: a Draft frame wrapped in ReadyPreview is NEVER returned for export.
+        let draft_ready = ReadyPreview::new(42, draft);
+        assert!(
+            draft_ready.frame_if_current(42).is_none(),
+            "Draft frame must never be exposed for preview PNG export"
+        );
+
+        let final_frame = preview::render(
+            Snapshot::new(&doc, path)
+                .with_threads(4)
+                .with_stage(PreviewStage::Final),
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(final_frame.stage, PreviewStage::Final);
+        assert_eq!(final_frame.size, [320, 240]);
+        let final_ready = ReadyPreview::new(42, final_frame);
+        assert!(final_ready.frame_if_current(42).is_some());
+
+        #[cfg(target_arch = "x86_64")]
+        {
+            let solid_doc = FlameDocument::open(SOLID).unwrap();
+            let solid_draft = preview::render(
+                Snapshot::new(&solid_doc, Path::new("solid.flame"))
+                    .with_threads(4)
+                    .with_stage(PreviewStage::Draft),
+                &cancel,
+            )
+            .unwrap();
+            assert_eq!(solid_draft.stage, PreviewStage::Draft);
+            assert_eq!(solid_draft.size, [96, 72]);
+            assert!(solid_draft.rgb.iter().any(|&v| v > 0));
+
+            // Solid draft respects cpu_no_denoising OPTIX contract without rewriting XML.
+            let optix_solid = SOLID.replacen("<flame ", r#"<flame ai_post_denoiser="OPTIX" "#, 1);
+            let optix_doc = FlameDocument::open(&optix_solid).unwrap();
+            let solid_optix_draft = preview::render(
+                Snapshot::new(&optix_doc, Path::new("solid.flame"))
+                    .with_cpu_no_denoising(true)
+                    .with_threads(4)
+                    .with_stage(PreviewStage::Draft),
+                &cancel,
+            )
+            .unwrap();
+            assert_eq!(solid_optix_draft.stage, PreviewStage::Draft);
+            assert_eq!(solid_optix_draft.size, [96, 72]);
+        }
+    }
 }

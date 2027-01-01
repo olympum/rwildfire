@@ -6,7 +6,7 @@
 //! full-production image. A staged temporary file plus a no-clobber persist
 //! keeps a failed or repeated export from touching an existing path.
 
-use crate::preview::{self, Frame, Snapshot};
+use crate::preview::{self, Frame, PreviewStage, Snapshot};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -41,9 +41,10 @@ impl ReadyPreview {
     }
 
     /// Returns the frame only while it still belongs to the editor's current
-    /// preview revision.
+    /// preview revision and is a completed `Final` preview (never a `Draft`).
     pub(crate) fn frame_if_current(&self, revision: u64) -> Option<&Frame> {
-        (self.revision == revision).then_some(&self.frame)
+        (self.revision == revision && self.frame.stage == PreviewStage::Final)
+            .then_some(&self.frame)
     }
 }
 
@@ -53,6 +54,12 @@ impl ReadyPreview {
 /// document or a symlink. The image is written to a temporary file in the
 /// destination directory and persisted only after it is complete and synced.
 pub(crate) fn write_preview_png(destination: &Path, frame: &Frame) -> io::Result<()> {
+    if frame.stage != PreviewStage::Final {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "cannot export an incomplete Draft preview frame",
+        ));
+    }
     let staged = stage_bounded_png(
         destination,
         frame,
@@ -407,6 +414,7 @@ mod tests {
         Frame {
             size: [width, height],
             rgb,
+            stage: PreviewStage::Final,
         }
     }
 
@@ -480,7 +488,15 @@ mod tests {
             ([2, 2], vec![0; 11]),
             ([MAX_EXPORT_EDGE + 1, 1], vec![0; (MAX_EXPORT_EDGE + 1) * 3]),
         ] {
-            let error = write_preview_png(&destination, &Frame { size, rgb }).unwrap_err();
+            let error = write_preview_png(
+                &destination,
+                &Frame {
+                    size,
+                    rgb,
+                    stage: PreviewStage::Final,
+                },
+            )
+            .unwrap_err();
             assert_eq!(error.kind(), ErrorKind::InvalidInput, "{size:?}");
             assert!(!destination.exists());
         }
@@ -684,6 +700,7 @@ mod tests {
         let max_frame = Frame {
             size: [MAX_EXPORT_EDGE, MAX_EXPORT_EDGE],
             rgb,
+            stage: PreviewStage::Final,
         };
         let dest = dir.path().join("max-square.png");
         write_preview_png(&dest, &max_frame).unwrap();
@@ -734,7 +751,11 @@ mod tests {
                 let rgb: Vec<u8> = (0..(width * height * 3))
                     .map(|i| seed.wrapping_add((i * 31) as u8))
                     .collect();
-                let frame = Frame { size: [width, height], rgb: rgb.clone() };
+                let frame = Frame {
+                    size: [width, height],
+                    rgb: rgb.clone(),
+                    stage: PreviewStage::Final,
+                };
                 let dir = tempfile::tempdir().unwrap();
                 let dest = dir.path().join("out.png");
                 write_preview_png(&dest, &frame).unwrap();
@@ -759,14 +780,14 @@ mod tests {
                 let dir = tempfile::tempdir().unwrap();
                 let dest = dir.path().join("bad.png");
                 for frame in [
-                    Frame { size: [0, good], rgb: Vec::new() },
-                    Frame { size: [good, 0], rgb: Vec::new() },
+                    Frame { size: [0, good], rgb: Vec::new(), stage: PreviewStage::Final },
+                    Frame { size: [good, 0], rgb: Vec::new(), stage: PreviewStage::Final },
                     // Oversized width and height carry exact expected RGB lengths so
                     // the edge bound itself must reject them (not the length check).
-                    Frame { size: [oversized, 1], rgb: vec![0; oversized * 3] },
-                    Frame { size: [1, oversized], rgb: vec![0; oversized * 3] },
-                    Frame { size: [good, good], rgb: vec![0; good * good * 3 - 1] },
-                    Frame { size: [good, good], rgb: vec![0; good * good * 3 + delta] },
+                    Frame { size: [oversized, 1], rgb: vec![0; oversized * 3], stage: PreviewStage::Final },
+                    Frame { size: [1, oversized], rgb: vec![0; oversized * 3], stage: PreviewStage::Final },
+                    Frame { size: [good, good], rgb: vec![0; good * good * 3 - 1], stage: PreviewStage::Final },
+                    Frame { size: [good, good], rgb: vec![0; good * good * 3 + delta], stage: PreviewStage::Final },
                 ] {
                     prop_assert_eq!(
                         write_preview_png(&dest, &frame).unwrap_err().kind(),

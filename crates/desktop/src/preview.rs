@@ -57,6 +57,14 @@ impl Mode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PreviewStage {
+    /// Fast, low-quality interactive pass used while dragging and as stage 1 of progressive refinement.
+    Draft,
+    /// Full bounded preview pass (320px/q=12 ordinary or 160x120 solid); required for preview PNG export.
+    Final,
+}
+
 pub(crate) struct Snapshot {
     xml: String,
     #[cfg(any(target_os = "linux", test))]
@@ -64,6 +72,7 @@ pub(crate) struct Snapshot {
     mode: Mode,
     cpu_no_denoising: bool,
     threads: usize,
+    stage: PreviewStage,
 }
 
 impl Snapshot {
@@ -75,6 +84,7 @@ impl Snapshot {
             path: _path.to_owned(),
             cpu_no_denoising: false,
             threads: default_render_threads(),
+            stage: PreviewStage::Final,
         }
     }
 
@@ -100,17 +110,40 @@ impl Snapshot {
     pub(crate) fn threads(&self) -> usize {
         self.threads
     }
+
+    /// Selects whether this job renders the fast interactive draft or the final preview.
+    pub(crate) fn with_stage(mut self, stage: PreviewStage) -> Self {
+        self.stage = stage;
+        self
+    }
+
+    pub(crate) fn stage(&self) -> PreviewStage {
+        self.stage
+    }
 }
 
 pub(crate) struct Frame {
     pub(crate) size: [usize; 2],
     pub(crate) rgb: Vec<u8>,
+    pub(crate) stage: PreviewStage,
 }
 
-// The desktop preview is deliberately bounded: one request at 320 pixels on
-// the longest source side and quality 12. Both platforms use this layout.
+// Two-stage progressive preview bounds: fast interactive draft while dragging,
+// automatically refining to the full 320px/q=12 (ordinary) or 160x120 (solid) preview.
+const DRAFT_LONGEST_SIDE: usize = 160;
+const DRAFT_QUALITY: usize = 3;
 const PREVIEW_LONGEST_SIDE: usize = 320;
 const PREVIEW_QUALITY: usize = 12;
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
+const SOLID_DRAFT_SIZE: [usize; 2] = [96, 72];
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
+const SOLID_DRAFT_QUALITY: usize = 4;
 
 pub(crate) const UNAVAILABLE_ORDINARY_REASON: &str = "CPU preview is unavailable on this platform.";
 pub(crate) const SOLID_UNAVAILABLE_REASON: &str =
@@ -196,13 +229,21 @@ fn render_ordinary(
     cancelled: &(impl Fn() -> bool + Sync),
 ) -> Result<Frame, String> {
     let scene = parse_ordinary_scene(snapshot)?;
+    let (longest_side, quality) = match snapshot.stage() {
+        PreviewStage::Draft => (DRAFT_LONGEST_SIDE, DRAFT_QUALITY),
+        PreviewStage::Final => (PREVIEW_LONGEST_SIDE, PREVIEW_QUALITY),
+    };
     let longest = scene.width.max(scene.height);
-    let scale = |side: usize| (PREVIEW_LONGEST_SIDE * side / longest).max(1);
+    let scale = |side: usize| (longest_side * side / longest).max(1);
     let size = [scale(scene.width), scale(scene.height)];
-    let rgb = RenderRequest::from_scene(&scene, size[0], size[1], PREVIEW_QUALITY, PREVIEW_SEED)
+    let rgb = RenderRequest::from_scene(&scene, size[0], size[1], quality, PREVIEW_SEED)
         .resolve(&scene)?
         .render_cancellable_threads(snapshot.threads(), cancelled)?;
-    Ok(Frame { size, rgb })
+    Ok(Frame {
+        size,
+        rgb,
+        stage: snapshot.stage(),
+    })
 }
 
 fn render_ordinary_sized(
@@ -219,6 +260,7 @@ fn render_ordinary_sized(
     Ok(Frame {
         size: [width, height],
         rgb,
+        stage: PreviewStage::Final,
     })
 }
 
@@ -230,6 +272,25 @@ fn render_solid(
     snapshot: &Snapshot,
     cancelled: &(impl Fn() -> bool + Sync),
 ) -> Result<Frame, String> {
+    if snapshot.stage() == PreviewStage::Draft {
+        let explicit_no_denoising = cfg!(target_os = "windows") || snapshot.cpu_no_denoising();
+        let pixels = rwildfire_cpu::render_solid_still_threads(
+            &snapshot.xml,
+            SOLID_DRAFT_SIZE[0],
+            SOLID_DRAFT_SIZE[1],
+            SOLID_DRAFT_QUALITY,
+            PREVIEW_SEED,
+            snapshot.threads(),
+            snapshot.cpu_no_denoising(),
+            explicit_no_denoising,
+            cancelled,
+        )?;
+        return Ok(Frame {
+            size: SOLID_DRAFT_SIZE,
+            rgb: pixels.into_iter().flatten().collect(),
+            stage: PreviewStage::Draft,
+        });
+    }
     #[cfg(target_os = "linux")]
     let pixels = if snapshot.cpu_no_denoising() {
         rwildfire_cpu::render_solid_preview_no_denoising_threads(
@@ -251,6 +312,7 @@ fn render_solid(
     Ok(Frame {
         size: SOLID_PREVIEW_SIZE,
         rgb: pixels.into_iter().flatten().collect(),
+        stage: PreviewStage::Final,
     })
 }
 
@@ -292,6 +354,7 @@ fn render_solid_sized(
     Ok(Frame {
         size: [width, height],
         rgb: pixels.into_iter().flatten().collect(),
+        stage: PreviewStage::Final,
     })
 }
 
@@ -440,6 +503,7 @@ mod tests {
                 Ok(Frame {
                     size: [1, 1],
                     rgb: vec![kind, u8::from(saw_cancel), 0],
+                    stage: snapshot.stage(),
                 })
             },
             move || wake_tx.send(()).unwrap(),

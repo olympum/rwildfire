@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::document::{Drag, OpenDocument};
 use crate::export::{self, ExportWorker, HiresRequest, ReadyPreview};
-use crate::preview::{self, Mode, Snapshot, Worker};
-use eframe::egui::{self, pos2, vec2, Color32, Context, Key, Modifiers, Rect, Stroke, Ui};
+use crate::preview::{self, Mode, PreviewStage, Snapshot, Worker};
+use eframe::egui::{self, pos2, vec2, Color32, Context, Key, Modifiers, Pos2, Rect, Stroke, Ui};
 use rwildfire_cpu::default_render_threads;
-use rwildfire_flame_document::{Diagnostic, Layout, TransformId};
+use rwildfire_flame_document::{AffineVertex, Diagnostic, Layout, TransformId};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const ACCENT: Color32 = Color32::from_rgb(112, 225, 222);
+const X_AXIS_COLOR: Color32 = Color32::from_rgb(245, 118, 108);
+const Y_AXIS_COLOR: Color32 = Color32::from_rgb(122, 228, 152);
 const PALE: Color32 = Color32::from_rgb(216, 225, 237);
 const WARN: Color32 = Color32::from_rgb(255, 195, 115);
-const HANDLE_HIT_RADIUS: f32 = 14.0;
-const DRAFT_DELAY: Duration = Duration::from_millis(100);
+const HANDLE_HIT_RADIUS: f32 = 13.0;
+const DRAFT_DELAY: Duration = Duration::from_millis(35);
+const KEY_NUDGE_STEP: f64 = 0.05;
+const KEY_NUDGE_LARGE: f64 = 0.2;
+const KEY_ROTATE_RAD: f64 = 5.0 * std::f64::consts::PI / 180.0;
 #[cfg(target_os = "linux")]
 const PLATFORM: &str = "Linux X11";
 #[cfg(target_os = "windows")]
@@ -44,12 +49,148 @@ pub(crate) fn run(document: Option<OpenDocument>) -> eframe::Result {
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CanvasHit {
+    Vertex {
+        id: TransformId,
+        vertex: AffineVertex,
+    },
+    Translate {
+        id: TransformId,
+    },
+    Select {
+        id: TransformId,
+    },
+}
+
+pub(crate) fn point_in_triangle(p: [f32; 2], a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> bool {
+    let cross = |u: [f32; 2], v: [f32; 2], w: [f32; 2]| {
+        (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0])
+    };
+    let area2 = cross(a, b, c);
+    if !area2.is_finite() || area2.abs() <= 1.0e-4 {
+        return false;
+    }
+    let d1 = cross(p, a, b);
+    let d2 = cross(p, b, c);
+    let d3 = cross(p, c, a);
+    let has_neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+    let has_pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+    !(has_neg && has_pos)
+}
+
+/// Hit-tests the affine triangle overlay against a pointer in screen coordinates.
+/// Priority:
+/// 1. Nearest explicit handle of the selected transform (`Centroid`, `X`, `Y`, or `O`) within `hit_radius`.
+/// 2. Non-degenerate interior of the selected transform's triangle -> `Translate`.
+/// 3. Any unselected transform's O/centroid handle or non-degenerate triangle interior -> `Select`.
+pub(crate) fn hit_test_triangles(
+    pointer: [f32; 2],
+    selected: Option<TransformId>,
+    triangles: &[(TransformId, [[f32; 2]; 3])],
+    hit_radius: f32,
+) -> Option<CanvasHit> {
+    let dist = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    if let Some(sel_id) = selected {
+        if let Some(&(_, [o, x, y])) = triangles.iter().find(|&&(id, _)| id == sel_id) {
+            let centroid = [
+                o[0] / 3.0 + x[0] / 3.0 + y[0] / 3.0,
+                o[1] / 3.0 + x[1] / 3.0 + y[1] / 3.0,
+            ];
+            let handles = [
+                (CanvasHit::Translate { id: sel_id }, centroid),
+                (
+                    CanvasHit::Vertex {
+                        id: sel_id,
+                        vertex: AffineVertex::XAxis,
+                    },
+                    x,
+                ),
+                (
+                    CanvasHit::Vertex {
+                        id: sel_id,
+                        vertex: AffineVertex::YAxis,
+                    },
+                    y,
+                ),
+                (
+                    CanvasHit::Vertex {
+                        id: sel_id,
+                        vertex: AffineVertex::Origin,
+                    },
+                    o,
+                ),
+            ];
+            if let Some((hit, _)) = handles
+                .into_iter()
+                .map(|(hit, pos)| (hit, dist(pointer, pos)))
+                .filter(|&(_, d)| d.is_finite() && d <= hit_radius)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+            {
+                return Some(hit);
+            }
+            if point_in_triangle(pointer, o, x, y) {
+                return Some(CanvasHit::Translate { id: sel_id });
+            }
+        }
+    }
+    // Check unselected transforms: O/centroid handle proximity first, then non-degenerate triangle interior.
+    let nearest_handle = triangles
+        .iter()
+        .filter(|&&(id, _)| Some(id) != selected)
+        .filter_map(|&(id, [o, x, y])| {
+            let centroid = [
+                o[0] / 3.0 + x[0] / 3.0 + y[0] / 3.0,
+                o[1] / 3.0 + x[1] / 3.0 + y[1] / 3.0,
+            ];
+            let d = dist(pointer, o).min(dist(pointer, centroid));
+            (d.is_finite() && d <= hit_radius).then_some((id, d))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    if let Some((id, _)) = nearest_handle {
+        return Some(CanvasHit::Select { id });
+    }
+    triangles
+        .iter()
+        .filter(|&&(id, _)| Some(id) != selected)
+        .find(|&&(_, [o, x, y])| point_in_triangle(pointer, o, x, y))
+        .map(|&(id, _)| CanvasHit::Select { id })
+}
+
+pub(crate) fn initial_preview_stage(
+    dragging: bool,
+    single_thread_parity: bool,
+    matching_draft_displayed: bool,
+) -> PreviewStage {
+    if dragging {
+        PreviewStage::Draft
+    } else if single_thread_parity || matching_draft_displayed {
+        PreviewStage::Final
+    } else {
+        PreviewStage::Draft
+    }
+}
+
+pub(crate) fn should_refine_after_frame(stage: PreviewStage, dragging: bool) -> bool {
+    stage == PreviewStage::Draft && !dragging
+}
+
+pub(crate) fn quick_rotate_radians(ccw_positive: bool) -> f64 {
+    if ccw_positive {
+        15.0_f64.to_radians()
+    } else {
+        -15.0_f64.to_radians()
+    }
+}
+
 #[derive(Default)]
 enum PreviewStatus {
     #[default]
     Idle,
     Queued,
     Working,
+    DraftLive,
+    Refining,
     Ready,
     Cancelled,
     Unsupported(&'static str),
@@ -58,7 +199,7 @@ enum PreviewStatus {
 
 impl PreviewStatus {
     fn active(&self) -> bool {
-        matches!(self, Self::Queued | Self::Working)
+        matches!(self, Self::Queued | Self::Working | Self::Refining)
     }
 }
 
@@ -88,6 +229,8 @@ struct Editor {
     selected: Option<TransformId>,
     drag: Option<Drag>,
     draft_due: Option<Instant>,
+    pending_draft_xml: Option<String>,
+    displayed_draft_xml: Option<String>,
     show_guides: bool,
     axis_extent: f64,
     dialog: Option<Dialog>,
@@ -115,6 +258,8 @@ impl Editor {
             selected: None,
             drag: None,
             draft_due: None,
+            pending_draft_xml: None,
+            displayed_draft_xml: None,
             show_guides: true,
             axis_extent: 1.5,
             dialog: None,
@@ -151,14 +296,18 @@ impl Editor {
             .document
             .transforms()
             .iter()
-            .filter_map(|transform| transform.translation())
+            .filter_map(|transform| transform.triangle())
+            .flatten()
             .flatten()
             .map(f64::abs)
-            .fold(1.0, f64::max);
+            .fold(1.5, f64::max)
+            .min(16.0);
         self.file = Some(file);
         self.texture = None;
         self.ready = None;
         self.drag = None;
+        self.pending_draft_xml = None;
+        self.displayed_draft_xml = None;
         self.notice = None;
         self.request_preview();
     }
@@ -184,9 +333,7 @@ impl Editor {
             .and_then(|ready| ready.frame_if_current(self.revision))
     }
 
-    fn request_preview(&mut self) {
-        self.draft_due = None;
-        self.invalidate_ready();
+    fn submit_preview(&mut self, stage: PreviewStage) {
         let Some(file) = &self.file else { return };
         let mode = Mode::for_document(&file.document);
         if !mode.supported() {
@@ -194,26 +341,67 @@ impl Editor {
             return;
         }
         let threads = self.render_threads();
-        let snapshot = match &self.drag {
-            None => Snapshot::new(&file.document, &file.path)
-                .with_cpu_no_denoising(self.cpu_no_denoising)
-                .with_threads(threads),
-            Some(drag) => match drag.preview(&file.document) {
-                Ok(draft) => Snapshot::new(&draft, &file.path)
+        let (snapshot, submitted_xml) = match &self.drag {
+            None => (
+                Snapshot::new(&file.document, &file.path)
                     .with_cpu_no_denoising(self.cpu_no_denoising)
-                    .with_threads(threads),
+                    .with_threads(threads)
+                    .with_stage(stage),
+                file.document.xml().to_owned(),
+            ),
+            Some(drag) => match drag.preview(&file.document) {
+                Ok(draft) => {
+                    let xml = draft.xml().to_owned();
+                    (
+                        Snapshot::new(&draft, &file.path)
+                            .with_cpu_no_denoising(self.cpu_no_denoising)
+                            .with_threads(threads)
+                            .with_stage(PreviewStage::Draft),
+                        xml,
+                    )
+                }
                 Err(error) => {
                     self.status = PreviewStatus::Failed(error.to_string());
                     return;
                 }
             },
         };
+        let submitted_stage = snapshot.stage();
+        self.pending_draft_xml = (submitted_stage == PreviewStage::Draft).then_some(submitted_xml);
         self.worker.submit(snapshot);
-        self.status = PreviewStatus::Working;
+        self.status = if submitted_stage == PreviewStage::Final && self.texture.is_some() {
+            PreviewStatus::Refining
+        } else {
+            PreviewStatus::Working
+        };
+    }
+
+    fn request_preview(&mut self) {
+        self.draft_due = None;
+        self.invalidate_ready();
+        let matching_draft = self.drag.is_none()
+            && self
+                .file
+                .as_ref()
+                .is_some_and(|f| self.displayed_draft_xml.as_deref() == Some(f.document.xml()));
+        let initial_stage = initial_preview_stage(
+            self.drag.is_some(),
+            self.single_thread_parity,
+            matching_draft,
+        );
+        self.submit_preview(initial_stage);
+    }
+
+    fn request_final_preview(&mut self) {
+        self.draft_due = None;
+        self.displayed_draft_xml = None;
+        self.invalidate_ready();
+        self.submit_preview(PreviewStage::Final);
     }
 
     fn cancel_preview(&mut self) {
         self.draft_due = None;
+        self.pending_draft_xml = None;
         self.invalidate_ready();
         self.worker.cancel();
         self.status = PreviewStatus::Cancelled;
@@ -223,7 +411,7 @@ impl Editor {
         let Some(drag) = self.drag.take() else { return };
         let Some(file) = &mut self.file else { return };
         if let Err(error) = drag.apply(&mut file.document) {
-            self.notice = Some((format!("Translation not applied: {error}"), true));
+            self.notice = Some((format!("Affine edit not applied: {error}"), true));
         }
         self.request_preview();
     }
@@ -238,6 +426,37 @@ impl Editor {
         if self.drag.is_none() && self.file.as_mut().is_some_and(|file| file.document.undo()) {
             self.notice = None;
             self.request_preview();
+        }
+    }
+
+    fn redo(&mut self) {
+        if self.drag.is_none() && self.file.as_mut().is_some_and(|file| file.document.redo()) {
+            self.notice = None;
+            self.request_preview();
+        }
+    }
+
+    fn apply_selected_affine(
+        &mut self,
+        op: impl FnOnce(
+            &mut rwildfire_flame_document::FlameDocument,
+            TransformId,
+        ) -> Result<bool, rwildfire_flame_document::DocumentError>,
+    ) {
+        if self.drag.is_some() {
+            return;
+        }
+        let Some(id) = self.selected else { return };
+        let Some(file) = &mut self.file else { return };
+        match op(&mut file.document, id) {
+            Ok(true) => {
+                self.notice = None;
+                self.request_preview();
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.notice = Some((format!("Affine edit not applied: {error}"), true));
+            }
         }
     }
 
@@ -626,6 +845,7 @@ This is not a full-resolution production render.",
             self.abort_drag();
             self.notice = None;
             self.dialog = Some(Dialog::Close);
+            return;
         }
         if self.dialog.is_some() {
             return;
@@ -644,28 +864,91 @@ This is not a full-resolution production render.",
                 return;
             }
             self.open_path(path);
+            return;
         }
-        let [open, save, undo, escape] = ctx.input_mut(|input| {
+        let [open, save, redo_shift, redo_y, undo, escape] = ctx.input_mut(|input| {
             [
                 input.consume_key(Modifiers::COMMAND, Key::O),
                 input.consume_key(Modifiers::COMMAND, Key::S),
+                input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z),
+                input.consume_key(Modifiers::COMMAND, Key::Y),
                 input.consume_key(Modifiers::COMMAND, Key::Z),
                 input.consume_key(Modifiers::NONE, Key::Escape),
             ]
         });
         if open {
             self.open_dialog();
+            return;
         }
         if save {
             self.save_dialog();
+            return;
         }
-        if undo {
+        if redo_shift || redo_y {
+            self.redo();
+        } else if undo {
             self.undo();
         }
-        if !ctx.input(|input| input.focused) || escape && self.drag.is_some() {
+        let focused = ctx.input(|input| input.focused);
+        if !focused || (escape && self.drag.is_some()) {
             self.abort_drag();
         } else if escape && self.status.active() {
             self.cancel_preview();
+        }
+        // Keyboard affine nudges: require window focus, no active dialog/drag, no text input focus,
+        // and exact supported modifier sets (rejecting Ctrl/Command+Arrow or stray modifier combos).
+        if focused
+            && self.dialog.is_none()
+            && self.drag.is_none()
+            && self.selected.is_some()
+            && !ctx.egui_wants_keyboard_input()
+        {
+            let mods = ctx.input(|input| input.modifiers);
+            let exact_none = mods.is_none();
+            let exact_shift = mods == Modifiers::SHIFT;
+            let exact_alt = mods == Modifiers::ALT;
+            if exact_alt {
+                let [left, right] = ctx.input_mut(|input| {
+                    [
+                        input.consume_key(Modifiers::ALT, Key::ArrowLeft),
+                        input.consume_key(Modifiers::ALT, Key::ArrowRight),
+                    ]
+                });
+                if left {
+                    self.apply_selected_affine(|doc, id| doc.rotate_affine(id, KEY_ROTATE_RAD));
+                } else if right {
+                    self.apply_selected_affine(|doc, id| doc.rotate_affine(id, -KEY_ROTATE_RAD));
+                }
+            } else if exact_none || exact_shift {
+                let step = if exact_shift {
+                    KEY_NUDGE_LARGE
+                } else {
+                    KEY_NUDGE_STEP
+                };
+                let [left, right, up, down, shrink, grow] = ctx.input_mut(|input| {
+                    [
+                        input.consume_key(mods, Key::ArrowLeft),
+                        input.consume_key(mods, Key::ArrowRight),
+                        input.consume_key(mods, Key::ArrowUp),
+                        input.consume_key(mods, Key::ArrowDown),
+                        exact_none && input.consume_key(Modifiers::NONE, Key::OpenBracket),
+                        exact_none && input.consume_key(Modifiers::NONE, Key::CloseBracket),
+                    ]
+                });
+                if left {
+                    self.apply_selected_affine(|doc, id| doc.translate(id, -step, 0.0));
+                } else if right {
+                    self.apply_selected_affine(|doc, id| doc.translate(id, step, 0.0));
+                } else if up {
+                    self.apply_selected_affine(|doc, id| doc.translate(id, 0.0, step));
+                } else if down {
+                    self.apply_selected_affine(|doc, id| doc.translate(id, 0.0, -step));
+                } else if shrink {
+                    self.apply_selected_affine(|doc, id| doc.scale_affine(id, 0.95, 0.95));
+                } else if grow {
+                    self.apply_selected_affine(|doc, id| doc.scale_affine(id, 1.05, 1.05));
+                }
+            }
         }
     }
 
@@ -705,6 +988,18 @@ This is not a full-resolution production render.",
             {
                 self.undo();
             }
+            let can_redo = self.drag.is_none()
+                && self
+                    .file
+                    .as_ref()
+                    .is_some_and(|file| file.document.can_redo());
+            if ui
+                .add_enabled(can_redo, egui::Button::new("Redo"))
+                .on_hover_text("Ctrl+Y / Ctrl+Shift+Z")
+                .clicked()
+            {
+                self.redo();
+            }
             if ui
                 .add_enabled(self.status.active(), egui::Button::new("Cancel preview"))
                 .clicked()
@@ -718,7 +1013,7 @@ This is not a full-resolution production render.",
                 )
                 .clicked()
             {
-                self.request_preview();
+                self.request_final_preview();
             }
             let no_denoising = ui
                 .add_enabled(
@@ -782,14 +1077,17 @@ This is not a full-resolution production render.",
         ui.add_space(14.0);
         ui.separator();
         ui.heading("Transforms");
-        ui.small("Select a transform, then drag its crosshair on the canvas.");
+        ui.small(
+            "Drag triangle center to move, X/Y/O handles to reshape (Shift=rotate, Alt=scale).",
+        );
         ui.add_space(5.0);
         let transforms = file.document.transforms();
         if transforms.is_empty() {
             ui.label("No ordinary transforms");
         }
+        let mut quick_action: Option<u8> = None;
         egui::ScrollArea::vertical()
-            .max_height(280.0)
+            .max_height(260.0)
             .show(ui, |ui| {
                 for transform in transforms {
                     let id = transform.id();
@@ -810,21 +1108,72 @@ This is not a full-resolution production render.",
                         self.show_guides = true;
                     }
                     if selected {
-                        let xy = self
-                            .drag
-                            .as_ref()
-                            .filter(|drag| drag.id == id)
-                            .map(|drag| drag.target)
-                            .or_else(|| transform.translation());
-                        if let Some([x, y]) = xy {
-                            ui.monospace(format!("X {x:.4}   Y {y:.4}"));
+                        if let Some(base_coefs) = transform.coefs() {
+                            let [a, b, c, d, e, f] = self
+                                .drag
+                                .as_ref()
+                                .filter(|drag| drag.id == id)
+                                .map_or(base_coefs, |drag| drag.effective_coefs(base_coefs));
+                            ui.monospace(format!("O ({e:.3}, {f:.3})"));
+                            ui.monospace(format!("X ({a:.3}, {b:.3})"));
+                            ui.monospace(format!("Y ({c:.3}, {d:.3})"));
                         }
                     }
                 }
             });
+        if self.selected.is_some() {
+            let enabled = self.drag.is_none();
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(enabled, egui::Button::new("-15°")).clicked() {
+                    quick_action = Some(1);
+                }
+                if ui.add_enabled(enabled, egui::Button::new("+15°")).clicked() {
+                    quick_action = Some(2);
+                }
+                if ui.add_enabled(enabled, egui::Button::new("0.9×")).clicked() {
+                    quick_action = Some(3);
+                }
+                if ui.add_enabled(enabled, egui::Button::new("1.1×")).clicked() {
+                    quick_action = Some(4);
+                }
+                if ui
+                    .add_enabled(enabled, egui::Button::new("Flip H"))
+                    .clicked()
+                {
+                    quick_action = Some(5);
+                }
+                if ui
+                    .add_enabled(enabled, egui::Button::new("Flip V"))
+                    .clicked()
+                {
+                    quick_action = Some(6);
+                }
+                if ui
+                    .add_enabled(enabled, egui::Button::new("Reset"))
+                    .clicked()
+                {
+                    quick_action = Some(7);
+                }
+            });
+        }
+        match quick_action {
+            Some(1) => self.apply_selected_affine(|doc, id| {
+                doc.rotate_affine(id, quick_rotate_radians(false))
+            }),
+            Some(2) => self
+                .apply_selected_affine(|doc, id| doc.rotate_affine(id, quick_rotate_radians(true))),
+            Some(3) => self.apply_selected_affine(|doc, id| doc.scale_affine(id, 0.9, 0.9)),
+            Some(4) => self.apply_selected_affine(|doc, id| doc.scale_affine(id, 1.1, 1.1)),
+            Some(5) => self.apply_selected_affine(|doc, id| doc.scale_affine(id, -1.0, 1.0)),
+            Some(6) => self.apply_selected_affine(|doc, id| doc.scale_affine(id, 1.0, -1.0)),
+            Some(7) => self
+                .apply_selected_affine(|doc, id| doc.set_coefs(id, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])),
+            _ => {}
+        }
         ui.add_space(8.0);
         if ui
-            .checkbox(&mut self.show_guides, "Show affine guides")
+            .checkbox(&mut self.show_guides, "Show affine triangle canvas")
             .changed()
             && !self.show_guides
         {
@@ -913,8 +1262,38 @@ This is not a full-resolution production render.",
         let center = inner.center();
         let scale = f64::from(inner.width().min(inner.height()).max(1.0)) / 2.0 / self.axis_extent;
         let map = |p: [f64; 2]| center + vec2((p[0] * scale) as f32, (-p[1] * scale) as f32);
+        let screen_triangles: Vec<(TransformId, [f64; 6], [[f32; 2]; 3])> = self
+            .file
+            .as_ref()
+            .map(|file| {
+                file.document
+                    .transforms()
+                    .iter()
+                    .filter_map(|transform| {
+                        let base = transform.coefs()?;
+                        let coefs = self
+                            .drag
+                            .as_ref()
+                            .filter(|drag| drag.id == transform.id())
+                            .map_or(base, |drag| drag.effective_coefs(base));
+                        let [a, b, c, d, e, f] = coefs;
+                        let o = map([e, f]);
+                        let x = map([e + a, f + b]);
+                        let y = map([e + c, f + d]);
+                        let verts = [[o.x, o.y], [x.x, x.y], [y.x, y.y]];
+                        verts.iter().flatten().all(|v| v.is_finite()).then_some((
+                            transform.id(),
+                            coefs,
+                            verts,
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
         if self.show_guides && self.dialog.is_none() {
             let press = ui.input(|input| input.pointer.press_origin());
+            let mods = ui.input(|input| input.modifiers);
             let click = response
                 .clicked_by(egui::PointerButton::Primary)
                 .then(|| response.interact_pointer_pos())
@@ -924,29 +1303,92 @@ This is not a full-resolution production render.",
                 .then_some(press)
                 .flatten();
             if let Some(pointer) = start.or(click) {
-                let closest = self.file.as_ref().and_then(|file| {
-                    file.document
-                        .transforms()
-                        .iter()
-                        .filter_map(|transform| {
-                            let xy = transform.translation()?;
-                            let distance = pointer.distance(map(xy));
-                            (distance <= HANDLE_HIT_RADIUS).then_some((
-                                transform.id(),
-                                xy,
-                                distance,
-                            ))
-                        })
-                        .min_by(|a, b| {
-                            a.2.total_cmp(&b.2).then_with(|| {
-                                (self.selected == Some(b.0)).cmp(&(self.selected == Some(a.0)))
-                            })
-                        })
-                });
-                if let Some((id, xy, _)) = closest {
-                    self.selected = Some(id);
-                    if start.is_some() {
-                        self.drag = Some(Drag::new(id, xy, [pointer.x, pointer.y], scale.recip()));
+                let hit_input: Vec<(TransformId, [[f32; 2]; 3])> = screen_triangles
+                    .iter()
+                    .map(|&(id, _, verts)| (id, verts))
+                    .collect();
+                if let Some(hit) = hit_test_triangles(
+                    [pointer.x, pointer.y],
+                    self.selected,
+                    &hit_input,
+                    HANDLE_HIT_RADIUS,
+                ) {
+                    match hit {
+                        CanvasHit::Select { id } => {
+                            self.selected = Some(id);
+                            if start.is_some() {
+                                if let Some(&(_, coefs, _)) =
+                                    screen_triangles.iter().find(|&&(tid, _, _)| tid == id)
+                                {
+                                    self.drag = Some(Drag::new(
+                                        id,
+                                        [coefs[4], coefs[5]],
+                                        [pointer.x, pointer.y],
+                                        scale.recip(),
+                                    ));
+                                }
+                            }
+                        }
+                        CanvasHit::Translate { id } => {
+                            self.selected = Some(id);
+                            if start.is_some() {
+                                if let Some(&(_, coefs, _)) =
+                                    screen_triangles.iter().find(|&&(tid, _, _)| tid == id)
+                                {
+                                    self.drag = Some(Drag::new(
+                                        id,
+                                        [coefs[4], coefs[5]],
+                                        [pointer.x, pointer.y],
+                                        scale.recip(),
+                                    ));
+                                }
+                            }
+                        }
+                        CanvasHit::Vertex { id, vertex } => {
+                            self.selected = Some(id);
+                            if start.is_some() {
+                                if let Some(&(_, coefs, verts)) =
+                                    screen_triangles.iter().find(|&&(tid, _, _)| tid == id)
+                                {
+                                    let drag =
+                                        if mods.shift && vertex != AffineVertex::Origin {
+                                            Drag::new_rotate(
+                                                id,
+                                                coefs,
+                                                verts[0],
+                                                [pointer.x, pointer.y],
+                                                scale.recip(),
+                                            )
+                                        } else if mods.alt && vertex != AffineVertex::Origin {
+                                            Drag::new_scale(
+                                                id,
+                                                coefs,
+                                                verts[0],
+                                                [pointer.x, pointer.y],
+                                                scale.recip(),
+                                            )
+                                            .unwrap_or_else(|| {
+                                                Drag::new_vertex(
+                                                    id,
+                                                    coefs,
+                                                    vertex,
+                                                    [pointer.x, pointer.y],
+                                                    scale.recip(),
+                                                )
+                                            })
+                                        } else {
+                                            Drag::new_vertex(
+                                                id,
+                                                coefs,
+                                                vertex,
+                                                [pointer.x, pointer.y],
+                                                scale.recip(),
+                                            )
+                                        };
+                                    self.drag = Some(drag);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -955,40 +1397,58 @@ This is not a full-resolution production render.",
                 .as_ref()
                 .is_some_and(|file| Mode::for_document(&file.document).supported());
             if let Some(drag) = &mut self.drag {
-                let stopped = response.drag_stopped_by(egui::PointerButton::Primary);
+                let (primary_released, primary_down, release_pos, latest_pos) = ui.input(|input| {
+                    let release_pos = input.raw.events.iter().rev().find_map(|event| match event {
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            ..
+                        } => Some(*pos),
+                        _ => None,
+                    });
+                    (
+                        input.pointer.button_released(egui::PointerButton::Primary)
+                            || release_pos.is_some(),
+                        input.pointer.button_down(egui::PointerButton::Primary),
+                        release_pos,
+                        input.pointer.interact_pos(),
+                    )
+                });
+                let stopped =
+                    response.drag_stopped_by(egui::PointerButton::Primary) || primary_released;
+                let lost_capture = !stopped && !primary_down;
                 let point = if stopped {
-                    // A later move in the same frame must not change the release position.
-                    ui.input(|input| {
-                        input.raw.events.iter().rev().find_map(|event| match event {
-                            egui::Event::PointerButton {
-                                pos,
-                                button: egui::PointerButton::Primary,
-                                pressed: false,
-                                ..
-                            } => Some(*pos),
-                            _ => None,
-                        })
-                    })
+                    release_pos.or(latest_pos)
                 } else {
-                    response.interact_pointer_pos()
+                    response.interact_pointer_pos().or(latest_pos)
                 };
                 if let Some(point) = point {
-                    if drag.move_to([point.x, point.y]) && !stopped && can_preview {
-                        self.worker.cancel();
+                    if drag.move_to([point.x, point.y]) && !stopped && !lost_capture && can_preview
+                    {
                         self.invalidate_ready();
-                        self.draft_due = Some(Instant::now() + DRAFT_DELAY);
-                        self.status = PreviewStatus::Queued;
+                        // Throttle draft submissions at a fixed cadence instead of resetting the
+                        // timer on every pointer update, so continuous dragging never starves drafts.
+                        if self.draft_due.is_none() {
+                            self.draft_due = Some(Instant::now() + DRAFT_DELAY);
+                        }
+                        if !self.status.active() {
+                            self.status = PreviewStatus::Queued;
+                        }
                     }
                 }
                 if stopped {
                     self.finish_drag();
+                } else if lost_capture {
+                    self.abort_drag();
                 }
             }
         }
         if let Some(due) = self.draft_due {
             let wait = due.saturating_duration_since(Instant::now());
             if wait.is_zero() {
-                self.request_preview();
+                self.draft_due = None;
+                self.submit_preview(PreviewStage::Draft);
             } else {
                 ui.ctx().request_repaint_after(wait);
             }
@@ -1000,16 +1460,30 @@ This is not a full-resolution production render.",
         if let Some(result) = self.worker.take() {
             match result {
                 Ok(frame) => {
+                    let stage = frame.stage;
                     let image = egui::ColorImage::from_rgb(frame.size, &frame.rgb);
                     self.texture = Some(ui.ctx().load_texture(
                         "flame preview",
                         image,
                         egui::TextureOptions::LINEAR,
                     ));
-                    self.ready = Some(ReadyPreview::new(self.revision, frame));
-                    self.status = PreviewStatus::Ready;
+                    if stage == PreviewStage::Draft {
+                        self.displayed_draft_xml = self.pending_draft_xml.take();
+                        self.ready = None;
+                        if should_refine_after_frame(stage, self.drag.is_some()) {
+                            // Stage 1 draft finished on idle document: refine to crisp Final preview.
+                            self.submit_preview(PreviewStage::Final);
+                        } else {
+                            self.status = PreviewStatus::DraftLive;
+                        }
+                    } else {
+                        self.displayed_draft_xml = None;
+                        self.ready = Some(ReadyPreview::new(self.revision, frame));
+                        self.status = PreviewStatus::Ready;
+                    }
                 }
                 Err(error) => {
+                    self.pending_draft_xml = None;
                     self.ready = None;
                     self.status = PreviewStatus::Failed(error);
                 }
@@ -1021,7 +1495,10 @@ This is not a full-resolution production render.",
             let native = texture.resolution_vec2();
             let available = inner.size();
             let size = native * (available.x / native.x).min(available.y / native.y);
-            let tint = if matches!(self.status, PreviewStatus::Ready) {
+            let tint = if matches!(
+                self.status,
+                PreviewStatus::Ready | PreviewStatus::Refining | PreviewStatus::DraftLive
+            ) {
                 Color32::WHITE
             } else {
                 Color32::from_gray(125)
@@ -1041,56 +1518,56 @@ This is not a full-resolution production render.",
                 PALE,
             );
         }
-        if self.show_guides {
-            if let Some(file) = &self.file {
-                let guides = painter.with_clip_rect(inner);
-                let axis = Stroke::new(1.0, Color32::from_rgba_unmultiplied(161, 206, 232, 64));
-                guides.hline(inner.x_range(), center.y, axis);
-                guides.vline(center.x, inner.y_range(), axis);
-                for active in [false, true] {
-                    for transform in file
-                        .document
-                        .transforms()
-                        .iter()
-                        .filter(|t| (self.selected == Some(t.id())) == active)
-                    {
-                        let Some([a, b, c, d, x, y]) = transform.coefs() else {
-                            continue;
-                        };
-                        let [x, y] = self
-                            .drag
-                            .as_ref()
-                            .filter(|drag| drag.id == transform.id())
-                            .map_or([x, y], |drag| drag.target);
-                        let point = map([x, y]);
-                        if !inner.contains(point) {
-                            continue;
+        if self.show_guides && !screen_triangles.is_empty() {
+            let guides = painter.with_clip_rect(inner);
+            let axis = Stroke::new(1.0, Color32::from_rgba_unmultiplied(161, 206, 232, 64));
+            guides.hline(inner.x_range(), center.y, axis);
+            guides.vline(center.x, inner.y_range(), axis);
+            for active in [false, true] {
+                for &(_id, _, [o_xy, x_xy, y_xy]) in screen_triangles
+                    .iter()
+                    .filter(|&&(id, _, _)| (self.selected == Some(id)) == active)
+                {
+                    let o = Pos2::new(o_xy[0], o_xy[1]);
+                    let x = Pos2::new(x_xy[0], x_xy[1]);
+                    let y = Pos2::new(y_xy[0], y_xy[1]);
+                    let centroid = Pos2::new((o.x + x.x + y.x) / 3.0, (o.y + x.y + y.y) / 3.0);
+                    if active {
+                        guides.add(egui::Shape::convex_polygon(
+                            vec![o, x, y],
+                            Color32::from_rgba_unmultiplied(112, 225, 222, 28),
+                            Stroke::NONE,
+                        ));
+                        guides.line_segment([x, y], Stroke::new(1.25, PALE));
+                        guides.line_segment([o, x], Stroke::new(2.0, X_AXIS_COLOR));
+                        guides.line_segment([o, y], Stroke::new(2.0, Y_AXIS_COLOR));
+                        // Centroid translate diamond
+                        guides.circle_filled(centroid, 4.5, Color32::from_rgb(18, 30, 40));
+                        guides.circle_stroke(centroid, 4.5, Stroke::new(1.5, ACCENT));
+                        // Vertex handles O, X, Y
+                        for (pt, color, label) in [
+                            (o, ACCENT, "O"),
+                            (x, X_AXIS_COLOR, "X"),
+                            (y, Y_AXIS_COLOR, "Y"),
+                        ] {
+                            guides.circle_filled(pt, 7.5, Color32::from_rgb(18, 30, 40));
+                            guides.circle_stroke(pt, 7.5, Stroke::new(1.75, color));
+                            guides.text(
+                                pt + vec2(9.0, -9.0),
+                                egui::Align2::LEFT_BOTTOM,
+                                label,
+                                egui::FontId::monospace(10.5),
+                                color,
+                            );
                         }
-                        let color = if active { ACCENT } else { PALE };
-                        if active {
-                            let p1 = map([x + a * 0.65, y + b * 0.65]);
-                            let p2 = map([x + c * 0.65, y + d * 0.65]);
-                            let p3 = p1 + (p2 - point);
-                            if [p1, p2, p3]
-                                .iter()
-                                .all(|p| p.x.is_finite() && p.y.is_finite())
-                            {
-                                guides.add(egui::Shape::closed_line(
-                                    vec![point, p1, p3, p2],
-                                    Stroke::new(1.5, color),
-                                ));
-                            }
-                        }
-                        guides.circle_filled(point, 9.0, Color32::from_rgb(18, 30, 40));
-                        guides.circle_stroke(point, 9.0, Stroke::new(1.5, color));
-                        guides.line_segment(
-                            [point - vec2(5.0, 0.0), point + vec2(5.0, 0.0)],
-                            Stroke::new(1.5, color),
-                        );
-                        guides.line_segment(
-                            [point - vec2(0.0, 5.0), point + vec2(0.0, 5.0)],
-                            Stroke::new(1.5, color),
-                        );
+                    } else {
+                        let muted = Color32::from_rgba_unmultiplied(216, 225, 237, 105);
+                        guides.add(egui::Shape::closed_line(
+                            vec![o, x, y],
+                            Stroke::new(1.0, muted),
+                        ));
+                        guides.circle_filled(o, 4.5, Color32::from_rgb(18, 30, 40));
+                        guides.circle_stroke(o, 4.5, Stroke::new(1.0, muted));
                     }
                 }
             }
@@ -1106,6 +1583,13 @@ This is not a full-resolution production render.",
                 PreviewStatus::Queued | PreviewStatus::Working => {
                     ui.spinner();
                     ui.label("Rendering preview…");
+                }
+                PreviewStatus::DraftLive => {
+                    ui.colored_label(ACCENT, "Interactive draft · release to refine");
+                }
+                PreviewStatus::Refining => {
+                    ui.spinner();
+                    ui.colored_label(ACCENT, "Draft ready · refining preview…");
                 }
                 PreviewStatus::Ready => {
                     ui.colored_label(ACCENT, "Preview ready");
