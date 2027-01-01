@@ -24,8 +24,9 @@ mod saturation;
 pub mod scene;
 mod weighting_field;
 pub use render::{
-    render, render_quality_500_with_raster, render_with_raster, Antialias, Bin, RenderRequest,
-    ResolvedStill, Sample, Sampler, StillSettings, PREVIEW_SEED,
+    default_render_threads, render, render_quality_500_with_raster, render_with_raster, Antialias,
+    Bin, RenderRequest, ResolvedStill, Sample, Sampler, StillSettings, MAX_RENDER_THREADS,
+    PREVIEW_SEED,
 };
 mod java_half_power;
 mod pixel_xml;
@@ -45,7 +46,9 @@ pub use solid_still::{
     render_solid_no_denoising_oracle, render_solid_oracle, solid_oracle_batches,
 };
 pub use solid_still::{
-    render_solid_preview, render_solid_preview_no_denoising, SOLID_PREVIEW_SIZE,
+    render_solid_preview, render_solid_preview_no_denoising,
+    render_solid_preview_no_denoising_threads, render_solid_preview_threads,
+    render_solid_still_threads, SOLID_PREVIEW_SIZE,
 };
 #[cfg(test)]
 mod proptest_specs;

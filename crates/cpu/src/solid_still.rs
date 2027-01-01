@@ -295,6 +295,18 @@ pub(crate) struct Prepared {
 }
 
 pub(crate) fn prepare(xml: &str, contract: scene::StillContract) -> Result<Prepared, Error> {
+    let [width, height] = SOLID_PREVIEW_SIZE;
+    prepare_sized(xml, contract, width, height, 20, render::PREVIEW_SEED)
+}
+
+fn prepare_sized(
+    xml: &str,
+    contract: scene::StillContract,
+    width: usize,
+    height: usize,
+    quality: usize,
+    seed: i64,
+) -> Result<Prepared, Error> {
     if !cfg!(all(
         any(target_os = "linux", target_os = "windows"),
         target_arch = "x86_64"
@@ -410,8 +422,7 @@ pub(crate) fn prepare(xml: &str, contract: scene::StillContract) -> Result<Prepa
             }
         }
     }
-    let [width, height] = SOLID_PREVIEW_SIZE;
-    let settings = render::RenderRequest::new(width, height, 20, 741103597)
+    let settings = render::RenderRequest::new(width, height, quality, seed)
         .resolve(&scene)?
         .settings();
     let config = raster_settings(
@@ -487,18 +498,124 @@ pub fn render_solid_preview_no_denoising(
     render_solid(xml, contract, cancelled, |_, _| Ok(())).map_err(|error| error.to_string())
 }
 
-fn render_solid(
+/// Multi-threaded fixed-size solid preview under the Linux corpus contract.
+/// `threads == 1` is bit-identical to `render_solid_preview`.
+pub fn render_solid_preview_threads(
+    xml: &str,
+    threads: usize,
+    cancelled: &(impl Fn() -> bool + Sync),
+) -> Result<Vec<[u8; 3]>, String> {
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return Err("solid still verification requires Linux x86-64".into());
+    }
+    let threads = render::validate_threads(threads)?;
+    if threads == 1 {
+        return render_solid_preview(xml, cancelled);
+    }
+    let [width, height] = SOLID_PREVIEW_SIZE;
+    render_solid_sized_threads(
+        xml,
+        scene::StillContract::LINUX_CORPUS,
+        width,
+        height,
+        20,
+        render::PREVIEW_SEED,
+        threads,
+        cancelled,
+    )
+    .map_err(|error| error.to_string())
+}
+
+/// Multi-threaded fixed-size solid preview under the explicit no-denoising contract
+/// (or per-job CPU no-denoising when `accept_optix_metadata` is true).
+/// `threads == 1` is bit-identical to `render_solid_preview_no_denoising`.
+pub fn render_solid_preview_no_denoising_threads(
+    xml: &str,
+    accept_optix_metadata: bool,
+    threads: usize,
+    cancelled: &(impl Fn() -> bool + Sync),
+) -> Result<Vec<[u8; 3]>, String> {
+    let threads = render::validate_threads(threads)?;
+    if threads == 1 {
+        return render_solid_preview_no_denoising(xml, accept_optix_metadata, cancelled);
+    }
+    let contract = if accept_optix_metadata {
+        scene::StillContract::CPU_NO_DENOISING
+    } else {
+        scene::StillContract::EXPLICIT_NO_DENOISING
+    };
+    let [width, height] = SOLID_PREVIEW_SIZE;
+    render_solid_sized_threads(
+        xml,
+        contract,
+        width,
+        height,
+        20,
+        render::PREVIEW_SEED,
+        threads,
+        cancelled,
+    )
+    .map_err(|error| error.to_string())
+}
+
+/// Multi-threaded solid still render at custom `(width, height, quality, seed)`.
+/// `threads == 1` runs the exact single-thread oracle sampling loop.
+#[allow(clippy::too_many_arguments)]
+pub fn render_solid_still_threads(
+    xml: &str,
+    width: usize,
+    height: usize,
+    quality: usize,
+    seed: i64,
+    threads: usize,
+    accept_optix_metadata: bool,
+    explicit_no_denoising: bool,
+    cancelled: &(impl Fn() -> bool + Sync),
+) -> Result<Vec<[u8; 3]>, String> {
+    let threads = render::validate_threads(threads)?;
+    let contract = if explicit_no_denoising {
+        if accept_optix_metadata {
+            scene::StillContract::CPU_NO_DENOISING
+        } else {
+            scene::StillContract::EXPLICIT_NO_DENOISING
+        }
+    } else {
+        if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            return Err("solid still verification requires Linux x86-64".into());
+        }
+        scene::StillContract::LINUX_CORPUS
+    };
+    render_solid_sized_threads(
+        xml, contract, width, height, quality, seed, threads, cancelled,
+    )
+    .map_err(|error| error.to_string())
+}
+
+struct SolidPipeline {
+    scene: scene::Scene,
+    settings: render::StillSettings,
+    config: RasterSettings,
+    dims: [usize; 2],
+    lights: Vec<Option<solid_shadow::LightProjection>>,
+    raster_lights: Vec<Option<(solid_shadow::LightProjection, solid_shadow::FastShadowMap)>>,
+    pixels: pixel_xml::PixelSettings,
+    bokeh: Option<crate::solid_post_dof::Bokeh>,
+    filter: filter::Kernel,
+}
+
+fn prepare_pipeline(
     xml: &str,
     contract: scene::StillContract,
-    cancelled: impl Fn() -> bool,
-    capture: impl FnOnce([usize; 2], &solid_raster::ResolvedRaster) -> std::io::Result<()>,
-) -> Result<Vec<[u8; 3]>, Error> {
-    render::check_cancelled(&cancelled)?;
+    width: usize,
+    height: usize,
+    quality: usize,
+    seed: i64,
+) -> Result<SolidPipeline, Error> {
     let Prepared {
         scene,
         settings,
         config,
-    } = prepare(xml, contract)?;
+    } = prepare_sized(xml, contract, width, height, quality, seed)?;
     let dims = [settings.raster_width, settings.raster_height];
     let mut lights = Vec::with_capacity(config.lights.len());
     let mut raster_lights = Vec::with_capacity(config.lights.len());
@@ -553,9 +670,132 @@ fn render_solid(
     {
         return Err("inconsistent raster and pixel filter".into());
     }
+    Ok(SolidPipeline {
+        scene,
+        settings,
+        config,
+        dims,
+        lights,
+        raster_lights,
+        pixels,
+        bokeh,
+        filter,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_solid_sized_threads(
+    xml: &str,
+    contract: scene::StillContract,
+    width: usize,
+    height: usize,
+    quality: usize,
+    seed: i64,
+    threads: usize,
+    cancelled: &(impl Fn() -> bool + Sync),
+) -> Result<Vec<[u8; 3]>, Error> {
+    render::check_cancelled(cancelled)?;
+    let SolidPipeline {
+        scene,
+        settings,
+        config,
+        dims,
+        lights,
+        raster_lights,
+        pixels,
+        bokeh,
+        filter,
+    } = prepare_pipeline(xml, contract, width, height, quality, seed)?;
+    let raster = if threads == 1 {
+        let cell = std::cell::RefCell::new(solid_raster::SolidRaster::new(dims, raster_lights));
+        render::sample_solid_with_settings(
+            &scene,
+            settings,
+            &lights,
+            #[cfg(all(
+                any(target_os = "linux", target_os = "windows"),
+                target_arch = "x86_64"
+            ))]
+            config.focus,
+            |hits| {
+                let mut r = cell.borrow_mut();
+                for &hit in hits {
+                    r.camera(hit);
+                }
+            },
+            |light_idx, samples| {
+                let mut r = cell.borrow_mut();
+                for &sample in samples {
+                    r.light(light_idx, sample);
+                }
+            },
+            cancelled,
+        )?;
+        cell.into_inner()
+    } else {
+        let estimated = solid_raster::SolidRaster::estimated_bytes_for(dims, &raster_lights);
+        if estimated > render::MAX_TOTAL_RASTER_BYTES {
+            return Err("solid raster exceeds multi-threaded memory budget".into());
+        }
+        let base = solid_raster::SolidRaster::new(dims, raster_lights);
+        render::sample_solid_multi(
+            &scene,
+            settings,
+            &lights,
+            #[cfg(all(
+                any(target_os = "linux", target_os = "windows"),
+                target_arch = "x86_64"
+            ))]
+            config.focus,
+            base,
+            threads,
+            cancelled,
+        )?
+    };
+    render::check_cancelled(cancelled)?;
+    let raster = raster.finish_cancellable_with_shadows(
+        config.ao_enabled.then_some(&config.ao),
+        config.dof,
+        settings.oversample,
+        (config.shadow_mode == ShadowMode::Smooth).then_some(config.smooth_radius),
+        cancelled,
+    )?;
+    render::check_cancelled(cancelled)?;
+    let rgb = render_resolved(
+        &raster,
+        [width, height],
+        dims[0],
+        &filter,
+        &pixels,
+        bokeh.as_ref(),
+    );
+    render::check_cancelled(cancelled)?;
+    Ok(rgb)
+}
+
+fn render_solid(
+    xml: &str,
+    contract: scene::StillContract,
+    cancelled: impl Fn() -> bool,
+    capture: impl FnOnce([usize; 2], &solid_raster::ResolvedRaster) -> std::io::Result<()>,
+) -> Result<Vec<[u8; 3]>, Error> {
+    render::check_cancelled(&cancelled)?;
+    let [width, height] = SOLID_PREVIEW_SIZE;
+    let SolidPipeline {
+        scene,
+        settings,
+        config,
+        dims,
+        lights,
+        raster_lights,
+        pixels,
+        bokeh,
+        filter,
+    } = prepare_pipeline(xml, contract, width, height, 20, render::PREVIEW_SEED)?;
     let raster = std::cell::RefCell::new(solid_raster::SolidRaster::new(dims, raster_lights));
-    render::sample_solid(
+    render::sample_solid_with_settings(
         &scene,
+        settings,
         &lights,
         #[cfg(all(
             any(target_os = "linux", target_os = "windows"),
@@ -960,5 +1200,173 @@ mod tests {
                 .and_then(|_| pixel_xml::resolve(&bad, true).map(|_| ()));
             assert!(res.is_err(), "expected fail-closed rejection for: {bad}");
         }
+    }
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "windows"),
+        target_arch = "x86_64"
+    ))]
+    #[test]
+    fn multithreaded_solid_off_fast_smooth_determinism_bounds_and_cancellation() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let base_fast = include_str!("../../../fixtures/solid-waves22.flame");
+        let base_off = base_fast.replace(
+            r#"sld_render_shadow_type="FAST""#,
+            r#"sld_render_shadow_type="OFF""#,
+        );
+        let base_smooth = base_fast.replace(
+            r#"sld_render_shadow_type="FAST""#,
+            r#"sld_render_shadow_type="SMOOTH" sld_render_shadow_smooth_radius="1.25""#,
+        );
+
+        for (label, xml) in [
+            ("OFF", base_off.as_str()),
+            ("FAST", base_fast),
+            ("SMOOTH", base_smooth.as_str()),
+        ] {
+            // 1. threads == 1 is bit-identical to single-thread preview and still path.
+            let single = render_solid_preview_no_denoising(xml, true, || false)
+                .unwrap_or_else(|e| panic!("{label} single-thread failed: {e}"));
+            let t1_preview = render_solid_preview_no_denoising_threads(xml, true, 1, &|| false)
+                .unwrap_or_else(|e| panic!("{label} threads=1 preview failed: {e}"));
+            let t1_still = render_solid_still_threads(
+                xml,
+                SOLID_PREVIEW_SIZE[0],
+                SOLID_PREVIEW_SIZE[1],
+                20,
+                render::PREVIEW_SEED,
+                1,
+                true,
+                true,
+                &|| false,
+            )
+            .unwrap_or_else(|e| panic!("{label} threads=1 still failed: {e}"));
+            assert_eq!(
+                single, t1_preview,
+                "{label}: threads=1 preview must match single-thread"
+            );
+            assert_eq!(
+                single, t1_still,
+                "{label}: threads=1 still must match single-thread"
+            );
+
+            // 2. threads == 4 repeats byte-for-byte identically and produces non-empty output.
+            let mt_a = render_solid_preview_no_denoising_threads(xml, true, 4, &|| false)
+                .unwrap_or_else(|e| panic!("{label} threads=4 run A failed: {e}"));
+            let mt_b = render_solid_preview_no_denoising_threads(xml, true, 4, &|| false)
+                .unwrap_or_else(|e| panic!("{label} threads=4 run B failed: {e}"));
+            assert_eq!(mt_a, mt_b, "{label}: threads=4 must repeat identically");
+            assert!(
+                mt_a.iter().any(|&px| px != [0, 0, 0]),
+                "{label}: threads=4 must render non-empty solid output"
+            );
+
+            // 3. Low-quality warmup fallback (quality=1) completes cleanly and repeats identically.
+            let low_a = render_solid_still_threads(
+                xml,
+                64,
+                48,
+                1,
+                render::PREVIEW_SEED,
+                4,
+                true,
+                true,
+                &|| false,
+            )
+            .unwrap_or_else(|e| panic!("{label} low-quality run A failed: {e}"));
+            let low_b = render_solid_still_threads(
+                xml,
+                64,
+                48,
+                1,
+                render::PREVIEW_SEED,
+                4,
+                true,
+                true,
+                &|| false,
+            )
+            .unwrap_or_else(|e| panic!("{label} low-quality run B failed: {e}"));
+            assert_eq!(
+                low_a, low_b,
+                "{label}: low-quality fallback must repeat identically"
+            );
+        }
+
+        // 4. Fail-closed thread bounds.
+        for bad in [0, render::MAX_RENDER_THREADS + 1, usize::MAX] {
+            assert!(
+                render_solid_preview_no_denoising_threads(&base_off, true, bad, &|| false).is_err()
+            );
+            assert!(render_solid_still_threads(
+                &base_off,
+                64,
+                48,
+                5,
+                render::PREVIEW_SEED,
+                bad,
+                true,
+                true,
+                &|| false
+            )
+            .is_err());
+        }
+
+        // 5. Cooperative cancellation: immediate and mid-flight.
+        let cancelled = AtomicBool::new(true);
+        assert_eq!(
+            render_solid_preview_no_denoising_threads(&base_off, true, 4, &|| {
+                cancelled.load(Ordering::Relaxed)
+            })
+            .unwrap_err(),
+            "render cancelled"
+        );
+        let polls = AtomicUsize::new(0);
+        assert_eq!(
+            render_solid_still_threads(
+                &base_off,
+                160,
+                120,
+                80,
+                render::PREVIEW_SEED,
+                4,
+                true,
+                true,
+                &|| polls.fetch_add(1, Ordering::Relaxed) >= 5
+            )
+            .unwrap_err(),
+            "render cancelled"
+        );
+        // 6. Extreme-coordinate finalxform producing NaN shadow-map scale during warmup
+        //    must not panic during multi-threaded shadow merge (debug or release).
+        let nan_scale_fast = base_fast.replace(
+            "  <palette",
+            "  <finalxform weight=\"1\" linear3D=\"1\" coefs=\"1 0 0 1 1e100 1e100\" />\n  <palette",
+        );
+        let nan_a = render_solid_still_threads(
+            &nan_scale_fast,
+            64,
+            48,
+            20,
+            render::PREVIEW_SEED,
+            4,
+            true,
+            true,
+            &|| false,
+        )
+        .expect("extreme-coordinate FAST multi-thread must not panic");
+        let nan_b = render_solid_still_threads(
+            &nan_scale_fast,
+            64,
+            48,
+            20,
+            render::PREVIEW_SEED,
+            4,
+            true,
+            true,
+            &|| false,
+        )
+        .expect("extreme-coordinate FAST multi-thread repeat");
+        assert_eq!(nan_a, nan_b);
     }
 }
