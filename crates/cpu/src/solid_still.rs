@@ -610,14 +610,27 @@ pub fn validate_solid_still(
     };
     let pipeline = prepare_pipeline(xml, contract, width, height, quality, seed)
         .map_err(|error| error.to_string())?;
+    check_solid_memory_budget(&pipeline, threads)?;
+    Ok([pipeline.scene.width, pipeline.scene.height])
+}
+
+fn check_solid_memory_budget(pipeline: &SolidPipeline, threads: usize) -> Result<(), String> {
+    let peak = solid_raster::SolidRaster::estimated_peak_bytes_for(
+        pipeline.dims,
+        &pipeline.raster_lights,
+        pipeline.config.shadow_mode == ShadowMode::Smooth,
+    );
+    if peak > render::MAX_TOTAL_RASTER_BYTES {
+        return Err("solid raster exceeds memory budget".into());
+    }
     if threads > 1 {
-        let estimated =
+        let per_worker =
             solid_raster::SolidRaster::estimated_bytes_for(pipeline.dims, &pipeline.raster_lights);
-        if estimated > render::MAX_TOTAL_RASTER_BYTES {
+        if per_worker > render::MAX_TOTAL_RASTER_BYTES {
             return Err("solid raster exceeds multi-threaded memory budget".into());
         }
     }
-    Ok([pipeline.scene.width, pipeline.scene.height])
+    Ok(())
 }
 
 /// Multi-threaded solid still render at custom `(width, height, quality, seed)`.
@@ -757,6 +770,8 @@ fn render_solid_sized_threads(
     cancelled: &(impl Fn() -> bool + Sync),
 ) -> Result<Vec<[u8; 3]>, Error> {
     render::check_cancelled(cancelled)?;
+    let pipeline = prepare_pipeline(xml, contract, width, height, quality, seed)?;
+    check_solid_memory_budget(&pipeline, threads)?;
     let SolidPipeline {
         scene,
         settings,
@@ -767,7 +782,7 @@ fn render_solid_sized_threads(
         pixels,
         bokeh,
         filter,
-    } = prepare_pipeline(xml, contract, width, height, quality, seed)?;
+    } = pipeline;
     let raster = if threads == 1 {
         let cell = std::cell::RefCell::new(solid_raster::SolidRaster::new(dims, raster_lights));
         render::sample_solid_with_settings(
@@ -795,10 +810,6 @@ fn render_solid_sized_threads(
         )?;
         cell.into_inner()
     } else {
-        let estimated = solid_raster::SolidRaster::estimated_bytes_for(dims, &raster_lights);
-        if estimated > render::MAX_TOTAL_RASTER_BYTES {
-            return Err("solid raster exceeds multi-threaded memory budget".into());
-        }
         let base = solid_raster::SolidRaster::new(dims, raster_lights);
         render::sample_solid_multi(
             &scene,

@@ -451,9 +451,16 @@ pub(crate) struct SubFlamePlan {
     pub(crate) final_transforms: Vec<Transform>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ColorType {
+    None,
+    Diffusion,
+    Distance,
+}
+
 pub struct Transform {
     pub(crate) draw_mode: DrawMode,
-    pub(crate) diffuse_color: bool,
+    pub(crate) color_type: ColorType,
     pub weight: f64,
     pub(crate) chaos: Option<Vec<f64>>,
     pub color: f64,
@@ -472,6 +479,136 @@ pub struct Transform {
 pub struct Variation {
     pub amount: f64,
     pub kind: VariationKind,
+}
+
+#[derive(Clone, Copy)]
+pub struct XTrb {
+    pub power: i32,
+    pub abs_n: i32,
+    pub c_n: f64,
+    pub radius: f64,
+    pub width: f64,
+    pub width1: f64,
+    pub width2: f64,
+    pub width3: f64,
+    pub sin_c: f64,
+    pub cos_c: f64,
+    pub ab: f64,
+    pub ac: f64,
+    pub ba: f64,
+    pub bc: f64,
+    pub ca: f64,
+    pub cb: f64,
+    pub ha: f64,
+    pub hb: f64,
+    pub hc: f64,
+    pub s2a: f64,
+    pub s2b: f64,
+    pub s2c: f64,
+    pub s2bc: f64,
+    pub s2ab: f64,
+    pub s2ac: f64,
+}
+
+impl XTrb {
+    pub fn new(power: i32, radius: f64, width: f64, dist: f64, a_param: f64, b_param: f64) -> Self {
+        let angle_br = 0.047 + a_param;
+        let angle_cr = 0.047 + b_param;
+        let angle_ar = std::f64::consts::PI - angle_br - angle_cr;
+        let sin_a2 = crate::fast_sin::sin(0.5 * angle_ar);
+        let cos_a2 = crate::fast_sin::cos(0.5 * angle_ar);
+        let sin_b2 = crate::fast_sin::sin(0.5 * angle_br);
+        let cos_b2 = crate::fast_sin::cos(0.5 * angle_br);
+        let sin_c2 = crate::fast_sin::sin(0.5 * angle_cr);
+        let cos_c2 = crate::fast_sin::cos(0.5 * angle_cr);
+        let sin_c = crate::fast_sin::sin(angle_cr);
+        let cos_c = crate::fast_sin::cos(angle_cr);
+
+        let a = radius * (sin_c2 / cos_c2 + sin_b2 / cos_b2);
+        let b = radius * (sin_c2 / cos_c2 + sin_a2 / cos_a2);
+        let c = radius * (sin_b2 / cos_b2 + sin_a2 / cos_a2);
+
+        let width1 = 1.0 - width;
+        let width2 = 2.0 * width;
+        let width3 = 1.0 - width * width;
+
+        let s2 = radius * (a + b + c);
+        let ha = s2 / a / 6.0;
+        let hb = s2 / b / 6.0;
+        let hc = s2 / c / 6.0;
+
+        Self {
+            power,
+            abs_n: f64::from(power).abs() as i32,
+            c_n: dist / f64::from(power) / 2.0,
+            radius,
+            width,
+            width1,
+            width2,
+            width3,
+            sin_c,
+            cos_c,
+            ab: a / b,
+            ac: a / c,
+            ba: b / a,
+            bc: b / c,
+            ca: c / a,
+            cb: c / b,
+            ha,
+            hb,
+            hc,
+            s2a: 6.0 * ha,
+            s2b: 6.0 * hb,
+            s2c: 6.0 * hc,
+            s2bc: s2 / (b + c) / 6.0,
+            s2ab: s2 / (a + b) / 6.0,
+            s2ac: s2 / (a + c) / 6.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct DcDModulus {
+    pub x: f64,
+    pub y: f64,
+    pub angle: f64,
+    pub coscos: f64,
+    pub sinsin: f64,
+    pub sincos: f64,
+    pub shiftx: f64,
+    pub shifty: f64,
+    pub color1: f64,
+    pub speed1: f64,
+    pub color2: f64,
+    pub speed2: f64,
+    pub square: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct Intersection {
+    pub xwidth: f64,
+    pub xtilesize: f64,
+    pub xmod1: f64,
+    pub xmod2: f64,
+    pub xheight: f64,
+    pub yheight: f64,
+    pub ytilesize: f64,
+    pub ymod1: f64,
+    pub ymod2: f64,
+    pub ywidth: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct PostHeat {
+    pub theta_period: f64,
+    pub theta_phase: f64,
+    pub theta_amp: f64,
+    pub phi_period: f64,
+    pub phi_phase: f64,
+    pub phi_amp: f64,
+    pub r_period: f64,
+    pub r_phase: f64,
+    pub r_amp: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -968,6 +1105,12 @@ pub enum VariationKind {
         scale: [f64; 2],
         color_shift: [f64; 3],
     },
+    PreMirror {
+        axis: [bool; 3],
+        shift: [f64; 3],
+        scale: [f64; 2],
+        color_shift: [f64; 3],
+    },
     PostSpherical,
     PostInflateZ,
     PostCurl3D {
@@ -1338,6 +1481,90 @@ pub enum VariationKind {
     Elliptic {
         mirror: bool,
     },
+    JacCn {
+        k: f64,
+    },
+    XTrb(XTrb),
+    Squarize,
+    DcDModulus(DcDModulus),
+    Intersection(Intersection),
+    LinearT3D {
+        pow: [f64; 3],
+    },
+    StarBlur {
+        power: i32,
+        range: f64,
+    },
+    Circlize2 {
+        hole: f64,
+    },
+    Murl {
+        c: f64,
+        power: i32,
+    },
+    Boarders2 {
+        c: f64,
+        left: f64,
+        right: f64,
+    },
+    PreBoarders2 {
+        c: f64,
+        left: f64,
+        right: f64,
+    },
+    CropNormal {
+        bounds: [f64; 4],
+        scatter: f64,
+        zero: bool,
+    },
+    Handkerchief,
+    Rays2,
+    Ortho {
+        in_p: f64,
+        out_p: f64,
+    },
+    CylinderApo,
+    Hyperbolic,
+    TanhVar,
+    ESwirl {
+        in_p: f64,
+        out_p: f64,
+    },
+    Butterfly3D,
+    SphereNja {
+        shift: [f64; 3],
+        stretch: f64,
+    },
+    PostHeat(PostHeat),
+    Target {
+        even: f64,
+        odd: f64,
+        size: f64,
+    },
+    Asteria {
+        alpha: f64,
+    },
+    GlynnSim3 {
+        radius: f64,
+        thickness: f64,
+        contrast: f64,
+        pow: f64,
+    },
+    JuliaQ {
+        power: i32,
+        divisor: i32,
+    },
+    Escher {
+        beta: f64,
+    },
+    DcCylinder {
+        offset: f64,
+        angle: f64,
+        scale: f64,
+        x: f64,
+        y: f64,
+        blur: f64,
+    },
 }
 
 impl VariationKind {
@@ -1359,6 +1586,8 @@ impl VariationKind {
                 | Self::PreRecip(_)
                 | Self::PreBWraps2 { .. }
                 | Self::PreFalloff3(_)
+                | Self::PreBoarders2 { .. }
+                | Self::PreMirror { .. }
                 | Self::PostFalloff2(_)
                 | Self::PostFalloff3(_)
                 | Self::PostGrid3DWf(_)
@@ -1376,6 +1605,7 @@ impl VariationKind {
                 | Self::PostPointCrop { .. }
                 | Self::PostCircleCrop { .. }
                 | Self::PostMirror { .. }
+                | Self::PostHeat(_)
                 | Self::PostInflateZ
                 | Self::PostCurl3D { .. }
                 | Self::NativePostCurl3D { .. }
@@ -1490,8 +1720,37 @@ impl VariationKind {
             | Self::Rippled
             | Self::Ripple(_)
             | Self::TwoFace
-            | Self::Murl2 { .. } => true,
+            | Self::Murl2 { .. }
+            | Self::JacCn { .. }
+            | Self::XTrb(_)
+            | Self::Squarize
+            | Self::DcDModulus(_)
+            | Self::Intersection(_)
+            | Self::StarBlur { .. }
+            | Self::Circlize2 { .. }
+            | Self::Murl { .. }
+            | Self::Boarders2 { .. }
+            | Self::Handkerchief
+            | Self::Rays2
+            | Self::Ortho { .. }
+            | Self::Hyperbolic
+            | Self::ESwirl { .. }
+            | Self::Target { .. }
+            | Self::Asteria { .. }
+            | Self::GlynnSim3 { .. }
+            | Self::JuliaQ { .. }
+            | Self::Escher { .. } => true,
             Self::Linear3D
+            | Self::LinearT3D { .. }
+            | Self::CylinderApo
+            | Self::Butterfly3D
+            | Self::SphereNja { .. }
+            | Self::PostHeat(_)
+            | Self::DcCylinder { .. }
+            | Self::PreBoarders2 { .. }
+            | Self::PreMirror { .. }
+            | Self::CropNormal { .. }
+            | Self::TanhVar
             | Self::Affine3D(_)
             | Self::StrangeAttractor
             | Self::ZeroDcPerlin
@@ -1744,7 +2003,7 @@ impl VariationKind {
             Self::PostSmartCrop(_) => "post_smartcrop",
             Self::PostPointCrop { .. } => "post_point_crop",
             Self::PostCircleCrop { .. } => "post_circlecrop",
-            Self::PostMirror { .. } => "post_mirror_wf",
+            Self::PostMirror { .. } | Self::PreMirror { .. } => "post_mirror_wf",
             Self::PostSpherical => "post_spherical",
             Self::PostInflateZ => "inflateZ_1",
             Self::PostCurl3D { .. } => "curl3D",
@@ -1804,6 +2063,34 @@ impl VariationKind {
             Self::CSin { .. } => "csin",
             Self::Eclipse { .. } => "eclipse",
             Self::Elliptic { .. } => "elliptic",
+            Self::JacCn { .. } => "jac_cn",
+            Self::XTrb(_) => "xtrb",
+            Self::Squarize => "squarize",
+            Self::DcDModulus(_) => "dc_dmodulus",
+            Self::Intersection(_) => "intersection",
+            Self::LinearT3D { .. } => "linearT3D",
+            Self::StarBlur { .. } => "starblur",
+            Self::Circlize2 { .. } => "circlize2",
+            Self::Murl { .. } => "murl",
+            Self::Boarders2 { .. } => "boarders2",
+            Self::PreBoarders2 { .. } => "pre_boarders2",
+            Self::CropNormal { .. } => "crop",
+            Self::Handkerchief => "handkerchief",
+            Self::Rays2 => "rays2",
+            Self::Ortho { .. } => "ortho",
+            Self::CylinderApo => "cylinder_apo",
+            Self::Hyperbolic => "hyperbolic",
+            Self::TanhVar => "tanh",
+            Self::ESwirl { .. } => "eSwirl",
+            Self::Butterfly3D => "butterfly3D",
+            Self::SphereNja { .. } => "sphere_nja",
+            Self::PostHeat(_) => "post_heat",
+            Self::Target { .. } => "target",
+            Self::Asteria { .. } => "asteria",
+            Self::GlynnSim3 { .. } => "glynnSim3",
+            Self::JuliaQ { .. } => "juliaq",
+            Self::Escher { .. } => "escher",
+            Self::DcCylinder { .. } => "dc_cylinder",
         }
     }
 }

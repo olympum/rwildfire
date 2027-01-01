@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{
     display_attr_name, finite, ftoi, number, parse_subflame_xml, quat_div1, quat_mul, quat_sub,
-    read_affine3d, read_waves22, required, strip_index, AttrLookup, BWRands, DcCarpet3D, Element,
-    EscapeFract, EscapeFractKind, Falloff2, Falloff3, Grid3DWf, Inversion, Mobiq,
-    Mobius3DWithInverse, MobiusN, PlaneWf, PostSmartCrop, PostTrig, PreRecip, Ripple,
-    SubFlameBudget, SubFlamePlan, Synth, SynthWave, Truchet, TruchetAE, VarScope, Variation,
-    VariationKind, Waves2B, Waves3Wf, ZERO_PERLIN_SETTINGS,
+    read_affine3d, read_waves22, required, strip_index, AttrLookup, BWRands, DcCarpet3D,
+    DcDModulus, Element, EscapeFract, EscapeFractKind, Falloff2, Falloff3, Grid3DWf, Intersection,
+    Inversion, Mobiq, Mobius3DWithInverse, MobiusN, PlaneWf, PostHeat, PostSmartCrop, PostTrig,
+    PreRecip, Ripple, SubFlameBudget, SubFlamePlan, Synth, SynthWave, Truchet, TruchetAE, VarScope,
+    Variation, VariationKind, Waves2B, Waves3Wf, XTrb, ZERO_PERLIN_SETTINGS,
 };
 
 pub(super) struct ParsedVariations {
@@ -1864,7 +1864,7 @@ pub(super) fn parse_xform_variations(
                             0.0
                         },
                     )
-                    .map(|v| v >= 0.5)
+                    .map(|v| ftoi(v) > 0)
                 };
                 VariationKind::PostMirror {
                     axis: [
@@ -2527,6 +2527,218 @@ pub(super) fn parse_xform_variations(
                 x: number(c, "rectangles_x", 0.3)?,
                 y: number(c, "rectangles_y", 0.2)?,
             },
+            "jac_cn" => VariationKind::JacCn {
+                k: number(c, "jac_cn_k", 0.5)?.clamp(-1.0, 1.0),
+            },
+            "xtrb" => {
+                let power = ftoi(number(c, "xtrb_power", 2.0)?);
+                if power == 0 {
+                    return Err("xtrb_power must round to a nonzero integer".into());
+                }
+                let radius = number(c, "xtrb_radius", 1.0)?;
+                if radius == 0.0 {
+                    return Err("xtrb_radius must be nonzero".into());
+                }
+                VariationKind::XTrb(XTrb::new(
+                    power,
+                    radius,
+                    number(c, "xtrb_width", 0.5)?,
+                    number(c, "xtrb_dist", 1.0)?,
+                    number(c, "xtrb_a", 1.0)?,
+                    number(c, "xtrb_b", 1.0)?,
+                ))
+            }
+            "squarize" => VariationKind::Squarize,
+            "dc_dmodulus" => {
+                // JWildfire copies the flame before rendering and in SubFlameWFFunc.init(),
+                // replaying setParameter("angle", 45.0) even when omitted in XML.
+                let angle = number(c, "dc_dmodulus_angle", 45.0)?;
+                let rangle = std::f64::consts::PI * angle / 180.0;
+                let s = crate::fast_sin::sin(rangle);
+                let ca = crate::fast_sin::cos(rangle);
+                let (coscos, sinsin, sincos) = (ca * ca, s * s, s * ca);
+                let square = ftoi(number(c, "dc_dmodulus_square", 1.0)?).clamp(0, 1) != 0;
+                VariationKind::DcDModulus(DcDModulus {
+                    x: number(c, "dc_dmodulus_x", 2.0)?,
+                    y: number(c, "dc_dmodulus_y", 2.0)?,
+                    angle,
+                    coscos,
+                    sinsin,
+                    sincos,
+                    shiftx: number(c, "dc_dmodulus_shiftx", 0.0)?,
+                    shifty: number(c, "dc_dmodulus_shifty", 0.0)?,
+                    color1: number(c, "dc_dmodulus_color1", 0.0)?,
+                    speed1: number(c, "dc_dmodulus_speed1", 0.0)?,
+                    color2: number(c, "dc_dmodulus_color2", 1.0)?,
+                    speed2: number(c, "dc_dmodulus_speed2", 0.0)?,
+                    square,
+                })
+            }
+            "intersection" => VariationKind::Intersection(Intersection {
+                xwidth: number(c, "intersection_xwidth", 5.0)?,
+                xtilesize: number(c, "intersection_xtilesize", 0.50)?,
+                xmod1: number(c, "intersection_xmod1", 0.30)?,
+                xmod2: number(c, "intersection_xmod2", 1.0)?,
+                xheight: number(c, "intersection_xheight", 0.50)?,
+                yheight: number(c, "intersection_yheight", 5.0)?,
+                ytilesize: number(c, "intersection_ytilesize", 0.50)?,
+                ymod1: number(c, "intersection_ymod1", 0.30)?,
+                ymod2: number(c, "intersection_ymod2", 1.0)?,
+                ywidth: number(c, "intersection_ywidth", 0.50)?,
+            }),
+            "linearT3D" => {
+                let param = |key: &str, alt: &str, default: f64| -> Result<f64, String> {
+                    if let Some(raw) = c.attribute(key) {
+                        finite(raw, key)
+                    } else if let Some(raw) = elem.attribute(alt) {
+                        finite(raw, alt)
+                    } else {
+                        Ok(default)
+                    }
+                };
+                VariationKind::LinearT3D {
+                    pow: [
+                        param("linearT3D_powX", "lT_powX", 1.35)?,
+                        param("linearT3D_powY", "lT_powY", 0.85)?,
+                        param("linearT3D_powZ", "lT_powZ", 1.15)?,
+                    ],
+                }
+            }
+            "starblur" => {
+                let power = ftoi(number(c, "starblur_power", 5.0)?);
+                if power == 0 {
+                    return Err("starblur_power must round to a nonzero integer".into());
+                }
+                VariationKind::StarBlur {
+                    power,
+                    range: number(c, "starblur_range", 0.40162283177245456)?,
+                }
+            }
+            "circlize2" => VariationKind::Circlize2 {
+                hole: number(c, "circlize2_hole", 0.0)?,
+            },
+            "murl" => VariationKind::Murl {
+                c: number(c, "murl_c", 0.1)?,
+                power: number(c, "murl_power", 1.0)? as i32,
+            },
+            "boarders2" => VariationKind::Boarders2 {
+                c: number(c, "boarders2_c", 0.4)?,
+                left: number(c, "boarders2_left", 0.65)?,
+                right: number(c, "boarders2_right", 0.35)?,
+            },
+            "pre_boarders2" => VariationKind::PreBoarders2 {
+                c: number(c, "pre_boarders2_c", 0.4)?,
+                left: number(c, "pre_boarders2_left", 0.65)?,
+                right: number(c, "pre_boarders2_right", 0.35)?,
+            },
+            "crop" => {
+                let zero = ftoi(number(c, "crop_zero", 0.0)?).clamp(0, 1) != 0;
+                VariationKind::CropNormal {
+                    bounds: [
+                        number(c, "crop_left", -1.0)?,
+                        number(c, "crop_right", 1.0)?,
+                        number(c, "crop_top", -1.0)?,
+                        number(c, "crop_bottom", 1.0)?,
+                    ],
+                    scatter: number(c, "crop_scatter_area", 0.0)?.clamp(-1.0, 1.0),
+                    zero,
+                }
+            }
+            "handkerchief" => VariationKind::Handkerchief,
+            "rays2" => VariationKind::Rays2,
+            "ortho" => VariationKind::Ortho {
+                in_p: number(c, "ortho_in", 0.0)?,
+                out_p: number(c, "ortho_out", 0.0)?,
+            },
+            "cylinder_apo" => VariationKind::CylinderApo,
+            "hyperbolic" => VariationKind::Hyperbolic,
+            "tanh" => VariationKind::TanhVar,
+            "eSwirl" => VariationKind::ESwirl {
+                in_p: number(c, "eSwirl_in", 1.2)?,
+                out_p: number(c, "eSwirl_out", 0.2)?,
+            },
+            "butterfly3D" => VariationKind::Butterfly3D,
+            "sphere_nja" => {
+                number(c, "sphere_nja_circle_a", 1.0)?;
+                number(c, "sphere_nja_circle_b", 1.0)?;
+                let stretch = number(c, "sphere_nja_stretch", 1.0)?;
+                if stretch == 0.0 {
+                    return Err("sphere_nja_stretch must be nonzero".into());
+                }
+                VariationKind::SphereNja {
+                    shift: [
+                        number(c, "sphere_nja_shift_x", 0.0)?,
+                        number(c, "sphere_nja_shift_y", 0.0)?,
+                        number(c, "sphere_nja_shift_z", 0.0)?,
+                    ],
+                    stretch,
+                }
+            }
+            "post_heat" => VariationKind::PostHeat(PostHeat {
+                theta_period: number(c, "post_heat_theta_period", 0.0)?,
+                theta_phase: number(c, "post_heat_theta_phase", 0.0)?,
+                theta_amp: number(c, "post_heat_theta_amp", 0.0)?,
+                phi_period: number(c, "post_heat_phi_period", 0.0)?,
+                phi_phase: number(c, "post_heat_phi_phase", 0.0)?,
+                phi_amp: number(c, "post_heat_phi_amp", 0.0)?,
+                r_period: number(c, "post_heat_r_period", 0.0)?,
+                r_phase: number(c, "post_heat_r_phase", 0.0)?,
+                r_amp: number(c, "post_heat_r_amp", 0.0)?,
+            }),
+            "target" => VariationKind::Target {
+                even: finite(&required(c, "target_even")?, "target_even")?,
+                odd: finite(&required(c, "target_odd")?, "target_odd")?,
+                size: finite(&required(c, "target_size")?, "target_size")?,
+            },
+            "asteria" => VariationKind::Asteria {
+                alpha: number(c, "asteria_alpha", 0.0)?,
+            },
+            "glynnSim3" => {
+                number(c, "glynnSim3_thickness2", 0.0)?;
+                VariationKind::GlynnSim3 {
+                    radius: number(c, "glynnSim3_radius", 1.0)?,
+                    thickness: number(c, "glynnSim3_thickness", 0.1)?,
+                    contrast: number(c, "glynnSim3_contrast", 0.5)?.clamp(0.0, 1.0),
+                    pow: number(c, "glynnSim3_pow", 1.5)?,
+                }
+            }
+            "juliaq" => {
+                let power = ftoi(finite(&required(c, "juliaq_power")?, "juliaq_power")?);
+                if power == 0 {
+                    return Err("juliaq_power must round to a nonzero integer".into());
+                }
+                VariationKind::JuliaQ {
+                    power,
+                    divisor: ftoi(number(c, "juliaq_divisor", 2.0)?),
+                }
+            }
+            "escher" => VariationKind::Escher {
+                beta: number(c, "escher_beta", 0.30)?,
+            },
+            "dc_cylinder" => {
+                if let Some(raw) = c.attribute("dc_cylinder_description") {
+                    if !raw.len().is_multiple_of(2) || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return Err("invalid dc_cylinder_description hex".into());
+                    }
+                }
+                let param = |key: &str, alt: &str, default: f64| -> Result<f64, String> {
+                    if let Some(raw) = c.attribute(key) {
+                        finite(raw, key)
+                    } else if let Some(raw) = elem.attribute(alt) {
+                        finite(raw, alt)
+                    } else {
+                        Ok(default)
+                    }
+                };
+                VariationKind::DcCylinder {
+                    offset: param("dc_cylinder_offset", "dc_cyl_offset", 0.0)?,
+                    angle: param("dc_cylinder_angle", "dc_cyl_angle", 0.0)?,
+                    scale: param("dc_cylinder_scale", "dc_cyl_scale", 0.5)?,
+                    x: param("dc_cylinder_x", "cyl_x", 0.125)?,
+                    y: param("dc_cylinder_y", "cyl_y", 0.125)?,
+                    blur: param("dc_cylinder_blur", "cyl_blur", 1.0)?,
+                }
+            }
             _ => continue,
         };
         if let Some((inst_prefix, _)) = inst {
@@ -2549,6 +2761,7 @@ pub(super) fn parse_xform_variations(
                 | VariationKind::PreRecip(_)
                 | VariationKind::PreBWraps2 { .. }
                 | VariationKind::PreFalloff3(_)
+                | VariationKind::PreBoarders2 { .. }
                 | VariationKind::Crop { post: false, .. } => -1,
                 VariationKind::Crop { post: true, .. }
                 | VariationKind::Flatten
@@ -2565,6 +2778,7 @@ pub(super) fn parse_xform_variations(
                 | VariationKind::PostPointCrop { .. }
                 | VariationKind::PostCircleCrop { .. }
                 | VariationKind::PostMirror { .. }
+                | VariationKind::PostHeat(_)
                 | VariationKind::PostInflateZ
                 | VariationKind::NativePostCurl3D { .. }
                 | VariationKind::PostSpherical
@@ -2645,6 +2859,27 @@ pub(super) fn parse_xform_variations(
                 }
                 (VariationKind::Grid3DWf(g), Some(1)) => {
                     kind = VariationKind::PostGrid3DWf(g);
+                }
+                (
+                    VariationKind::PostMirror {
+                        axis,
+                        shift,
+                        scale,
+                        color_shift,
+                    },
+                    Some(-1),
+                ) => {
+                    if !is_canonical_tag() {
+                        return Err(
+                            "pre post_mirror_wf requires canonical double-quoted attributes".into(),
+                        );
+                    }
+                    kind = VariationKind::PreMirror {
+                        axis,
+                        shift,
+                        scale,
+                        color_shift,
+                    };
                 }
                 (
                     VariationKind::Curl3D { .. }

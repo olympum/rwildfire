@@ -40,7 +40,7 @@ fn extrude_pins_strict_root_face_boundary_signed_zero_and_preserve_z() {
     let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
     let make_xform = |amount, root_face| Transform {
         draw_mode: DrawMode::Normal,
-        diffuse_color: false,
+        color_type: ColorType::None,
         weight: 1.0,
         chaos: None,
         color: 0.0,
@@ -81,6 +81,7 @@ fn extrude_pins_strict_root_face_boundary_signed_zero_and_preserve_z() {
         z: 1.25,
         color: 0.5,
         palette_color: None,
+        direct_palette_index: None,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -99,6 +100,7 @@ fn extrude_pins_strict_root_face_boundary_signed_zero_and_preserve_z() {
         z: 1.25,
         color: 0.5,
         palette_color: None,
+        direct_palette_index: None,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -121,6 +123,7 @@ fn extrude_pins_strict_root_face_boundary_signed_zero_and_preserve_z() {
             z: 1.25,
             color: 0.5,
             palette_color: None,
+        direct_palette_index: None,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -135,7 +138,7 @@ fn flower_db_pins_fold_radius_stem_clamp_and_preserve_z() {
     let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
     let make_xform = |variations| Transform {
         draw_mode: DrawMode::Normal,
-        diffuse_color: false,
+        color_type: ColorType::None,
         weight: 1.0,
         chaos: None,
         color: 0.0,
@@ -160,6 +163,7 @@ fn flower_db_pins_fold_radius_stem_clamp_and_preserve_z() {
             z: input[2],
             color: 0.5,
             palette_color: None,
+        direct_palette_index: None,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -351,7 +355,7 @@ fn glynn_sim2_pins_radius_threshold_rng_draws_and_preserve_z() {
     };
     let make_xform = |amount, kind| Transform {
         draw_mode: DrawMode::Normal,
-        diffuse_color: false,
+        color_type: ColorType::None,
         weight: 1.0,
         chaos: None,
         color: 0.0,
@@ -376,6 +380,7 @@ fn glynn_sim2_pins_radius_threshold_rng_draws_and_preserve_z() {
             z: input[2],
             color: 0.5,
             palette_color: None,
+        direct_palette_index: None,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -481,7 +486,7 @@ fn lazy_jess_pins_n2_polygon_corner_flip_and_preserve_z() {
     let run = |amount, kind, input: [f64; 3], preserve_z| {
         let xform = Transform {
             draw_mode: DrawMode::Normal,
-            diffuse_color: false,
+            color_type: ColorType::None,
             weight: 1.0,
             chaos: None,
             color: 0.0,
@@ -504,6 +509,7 @@ fn lazy_jess_pins_n2_polygon_corner_flip_and_preserve_z() {
             z: input[2],
             color: 0.5,
             palette_color: None,
+        direct_palette_index: None,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -607,7 +613,7 @@ fn fract_julia_pins_iterate_clip_z_fill_direct_color_and_powers() {
     let run = |seed, amount, fj, input: [f64; 3], start_color, preserve_z| {
         let xform = Transform {
             draw_mode: DrawMode::Normal,
-            diffuse_color: false,
+            color_type: ColorType::None,
             weight: 1.0,
             chaos: None,
             color: 0.0,
@@ -633,6 +639,7 @@ fn fract_julia_pins_iterate_clip_z_fill_direct_color_and_powers() {
             z: input[2],
             color: start_color,
             palette_color: None,
+        direct_palette_index: None,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -761,7 +768,7 @@ fn fract_dragon_pins_iterate_z_logscale_clip_and_direct_color() {
     let run = |seed, amount, fd, input: [f64; 3], preserve_z| {
         let xform = Transform {
             draw_mode: DrawMode::Normal,
-            diffuse_color: false,
+            color_type: ColorType::None,
             weight: 1.0,
             chaos: None,
             color: 0.0,
@@ -787,6 +794,7 @@ fn fract_dragon_pins_iterate_z_logscale_clip_and_direct_color() {
             z: input[2],
             color: 0.0,
             palette_color: None,
+        direct_palette_index: None,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -847,7 +855,7 @@ fn fract_pearls_and_post_curl3d_pin_iterate_singular_origin_and_additive_post() 
     let run = |variations, input: [f64; 3], preserve_z| {
         let xform = Transform {
             draw_mode: DrawMode::Normal,
-            diffuse_color: false,
+            color_type: ColorType::None,
             weight: 1.0,
             chaos: None,
             color: 0.0,
@@ -870,6 +878,7 @@ fn fract_pearls_and_post_curl3d_pin_iterate_singular_origin_and_additive_post() 
             z: input[2],
             color: 0.0,
             palette_color: None,
+        direct_palette_index: None,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -984,7 +993,7 @@ fn hypertile3d2_poincare3d_ovoid3d_taurus_pin_formulas_rng_and_preserve_z() {
     let run = |seed, amount, kind, input: [f64; 3], preserve_z| {
         let xform = Transform {
             draw_mode: DrawMode::Normal,
-            diffuse_color: false,
+            color_type: ColorType::None,
             weight: 1.0,
             chaos: None,
             color: 0.0,
@@ -1007,6 +1016,7 @@ fn hypertile3d2_poincare3d_ovoid3d_taurus_pin_formulas_rng_and_preserve_z() {
             z: input[2],
             color: 0.5,
             palette_color: None,
+        direct_palette_index: None,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -1142,7 +1152,7 @@ fn bubble_t3d_pins_stripes_holes_blur_exponent_and_preserve_z() {
     let run = |amount, kind, input: [f64; 3], preserve_z| {
         let xform = Transform {
             draw_mode: DrawMode::Normal,
-            diffuse_color: false,
+            color_type: ColorType::None,
             weight: 1.0,
             chaos: None,
             color: 0.0,
@@ -1162,6 +1172,7 @@ fn bubble_t3d_pins_stripes_holes_blur_exponent_and_preserve_z() {
         let mut point = Point {
             hidden: false,
             palette_color: None,
+        direct_palette_index: None,
             x: input[0],
             y: input[1],
             z: input[2],
@@ -1294,7 +1305,7 @@ fn brownian_js_pins_canvas_cycling_line_dot_rng_and_preserve_z() {
     let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
     let make_xform = |kind, amount| Transform {
         draw_mode: DrawMode::Normal,
-        diffuse_color: false,
+        color_type: ColorType::None,
         weight: 1.0,
         chaos: None,
         color: 0.0,
@@ -1339,6 +1350,7 @@ fn brownian_js_pins_canvas_cycling_line_dot_rng_and_preserve_z() {
         z: 1.5,
         color: 0.5,
         palette_color: None,
+        direct_palette_index: None,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -1353,6 +1365,7 @@ fn brownian_js_pins_canvas_cycling_line_dot_rng_and_preserve_z() {
         z: 1.5,
         color: 0.5,
         palette_color: None,
+        direct_palette_index: None,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -1389,6 +1402,7 @@ fn brownian_js_pins_canvas_cycling_line_dot_rng_and_preserve_z() {
         z: 0.0,
         color: 0.5,
         palette_color: None,
+        direct_palette_index: None,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -1427,6 +1441,7 @@ fn brownian_js_pins_canvas_cycling_line_dot_rng_and_preserve_z() {
         z: 0.0,
         color: 0.5,
         palette_color: None,
+        direct_palette_index: None,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -1463,6 +1478,7 @@ fn brownian_js_pins_canvas_cycling_line_dot_rng_and_preserve_z() {
         z: 0.0,
         color: 0.5,
         palette_color: None,
+        direct_palette_index: None,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -1480,7 +1496,7 @@ fn obj_mesh_wf_default_cube_pins_scale_offset_rng_and_ignores_preserve_z() {
     let run = |amount, scale, offset, input: [f64; 3], preserve_z| {
         let xform = Transform {
             draw_mode: DrawMode::Normal,
-            diffuse_color: false,
+            color_type: ColorType::None,
             weight: 1.0,
             chaos: None,
             color: 0.0,
@@ -1506,6 +1522,7 @@ fn obj_mesh_wf_default_cube_pins_scale_offset_rng_and_ignores_preserve_z() {
             z: input[2],
             color: 0.5,
             palette_color: None,
+        direct_palette_index: None,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -1547,7 +1564,7 @@ fn obj_mesh_primitive_wf_propagates_errors_cancellation_and_selector_bounds() {
     let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
     let make_xform = |primitive, subdiv_level, subdiv_smooth_passes| Transform {
         draw_mode: DrawMode::Normal,
-        diffuse_color: false,
+        color_type: ColorType::None,
         weight: 1.0,
         chaos: None,
         color: 0.0,
@@ -1657,7 +1674,7 @@ fn parplot2d_wf_pins_solid_modes_color_modes_preserve_z_and_error_bounds() {
     ];
     let make_xform = |solid, direct_color, color_mode, bad_idx| Transform {
         draw_mode: DrawMode::Normal,
-        diffuse_color: false,
+        color_type: ColorType::None,
         weight: 1.0,
         chaos: None,
         color: 0.0,
@@ -1701,6 +1718,7 @@ fn parplot2d_wf_pins_solid_modes_color_modes_preserve_z_and_error_bounds() {
             z: 3.0,
             color: 0.25,
             palette_color: None,
+        direct_palette_index: None,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -1760,6 +1778,7 @@ fn parplot2d_wf_pins_solid_modes_color_modes_preserve_z_and_error_bounds() {
         z: 0.0,
         color: 0.25,
         palette_color: None,
+        direct_palette_index: None,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -1793,7 +1812,7 @@ fn polarplot3d_and_yplot3d_pin_empty_formula_modes_and_bounds() {
     let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
     let make_xform = |kind, formulas| Transform {
         draw_mode: DrawMode::Normal,
-        diffuse_color: false,
+        color_type: ColorType::None,
         weight: 1.0,
         chaos: None,
         color: 0.0,
@@ -1889,6 +1908,7 @@ fn polarplot3d_and_yplot3d_pin_empty_formula_modes_and_bounds() {
             z: 1.2,
             color: 0.25,
             palette_color: None,
+        direct_palette_index: None,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -1926,6 +1946,7 @@ fn polarplot3d_and_yplot3d_pin_empty_formula_modes_and_bounds() {
         z: 3.0,
         color: 0.3,
         palette_color: None,
+        direct_palette_index: None,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -1959,6 +1980,7 @@ fn polarplot3d_and_yplot3d_pin_empty_formula_modes_and_bounds() {
             z: 0.0,
             color: 0.3,
             palette_color: None,
+        direct_palette_index: None,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -2017,7 +2039,7 @@ fn waves2b_pins_normal_post_safediv_sgn_and_preserve_z() {
     let run = |variations, input: [f64; 3], preserve_z| {
         let xform = Transform {
             draw_mode: DrawMode::Normal,
-            diffuse_color: false,
+            color_type: ColorType::None,
             weight: 1.0,
             chaos: None,
             color: 0.0,
@@ -2040,6 +2062,7 @@ fn waves2b_pins_normal_post_safediv_sgn_and_preserve_z() {
             z: input[2],
             color: 0.5,
             palette_color: None,
+        direct_palette_index: None,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -2127,7 +2150,7 @@ fn small_solid_batch_pins_java_reference_bits() {
     let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
     let make_xform = |variations| Transform {
         draw_mode: DrawMode::Normal,
-        diffuse_color: false,
+        color_type: ColorType::None,
         weight: 1.0,
         chaos: None,
         color: 0.0,
@@ -2152,6 +2175,7 @@ fn small_solid_batch_pins_java_reference_bits() {
             z: input[2],
             color: 0.5,
             palette_color: None,
+        direct_palette_index: None,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -2285,6 +2309,7 @@ fn small_solid_batch_pins_java_reference_bits() {
         z: 0.75,
         color: 0.5,
         palette_color: None,
+        direct_palette_index: None,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -2449,6 +2474,7 @@ fn subflame_wf_pins_java_bits_nested_color_modes_refuse_and_guards() {
             z: 0.0,
             color: 0.25,
             palette_color: None,
+        direct_palette_index: None,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -2493,6 +2519,7 @@ fn subflame_wf_pins_java_bits_nested_color_modes_refuse_and_guards() {
         z: 0.0,
         color: 0.25,
         palette_color: None,
+        direct_palette_index: None,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: true,
@@ -2546,6 +2573,7 @@ fn subflame_wf_pins_java_bits_nested_color_modes_refuse_and_guards() {
             z: 0.0,
             color: 0.5,
             palette_color: None,
+        direct_palette_index: None,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -2592,6 +2620,7 @@ fn subflame_wf_pins_java_bits_nested_color_modes_refuse_and_guards() {
         z: 0.0,
         color: 0.25,
         palette_color: None,
+        direct_palette_index: None,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -2617,6 +2646,7 @@ fn subflame_wf_pins_java_bits_nested_color_modes_refuse_and_guards() {
         z: 0.0,
         color: 0.5,
         palette_color: None,
+        direct_palette_index: None,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -2826,7 +2856,7 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
         let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         let xf = Transform {
             draw_mode: crate::scene::DrawMode::Normal,
-            diffuse_color: false,
+            color_type: ColorType::None,
             weight: 1.0,
             chaos: None,
             color: 0.0,
@@ -2858,6 +2888,7 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
             z: 0.8,
             color: 0.25,
             palette_color: None,
+        direct_palette_index: None,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -2947,7 +2978,7 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
         let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         let xf = Transform {
             draw_mode: crate::scene::DrawMode::Normal,
-            diffuse_color: false,
+            color_type: ColorType::None,
             weight: 1.0,
             chaos: None,
             color: 0.0,
@@ -2979,6 +3010,7 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
             z: 0.8,
             color: 0.25,
             palette_color: None,
+        direct_palette_index: None,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -3305,7 +3337,7 @@ fn nblur_full_and_indexed_multi_instance_pin_java_bits_and_guards() {
         }
         let xf = Transform {
             draw_mode: DrawMode::Normal,
-            diffuse_color: false,
+            color_type: ColorType::None,
             weight: 1.0,
             chaos: None,
             color: 0.0,
@@ -3343,6 +3375,7 @@ fn nblur_full_and_indexed_multi_instance_pin_java_bits_and_guards() {
                 z: 1.25,
                 color: 0.5,
                 palette_color: None,
+        direct_palette_index: None,
                 material: 0.0,
                 color_mods: [0.0; 4],
                 hidden: false,
@@ -3577,7 +3610,7 @@ fn off_dof_crackle_and_linear_pin_java_bits_and_guards() {
         let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         let xf = Transform {
             draw_mode: crate::scene::DrawMode::Normal,
-            diffuse_color: false,
+            color_type: ColorType::None,
             weight: 1.0,
             chaos: None,
             color: 0.0,
@@ -3600,6 +3633,7 @@ fn off_dof_crackle_and_linear_pin_java_bits_and_guards() {
             z: 0.8,
             color: 0.25,
             palette_color: None,
+        direct_palette_index: None,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -3796,7 +3830,7 @@ fn ordinary_dof_and_ecollide_wedge_epispiral_pin_java_bits_and_guards() {
     let run_var = |kind: VariationKind, amount: f64, preserve_z: bool| -> ([[u64; 3]; 4], u64) {
         let xf = Transform {
             draw_mode: DrawMode::Normal,
-            diffuse_color: false,
+            color_type: ColorType::None,
             weight: 1.0,
             chaos: None,
             color: 0.0,
@@ -3827,6 +3861,7 @@ fn ordinary_dof_and_ecollide_wedge_epispiral_pin_java_bits_and_guards() {
                 z: pz,
                 color: 0.5,
                 palette_color: None,
+        direct_palette_index: None,
                 material: 0.0,
                 color_mods: [0.0; 4],
                 hidden: false,
@@ -4172,6 +4207,7 @@ fn pr3_legacy_attrs_post_smartcrop_and_ztrio_pin_java_bits_and_guards() {
         z,
         color,
         palette_color: None,
+        direct_palette_index: None,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -4399,6 +4435,7 @@ fn pr4_compact_deterministic_vars_pin_java_bits_and_guards() {
             z: input[2],
             color: 0.0,
             palette_color: None,
+        direct_palette_index: None,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -4768,6 +4805,7 @@ fn pr5_post_pre_julia_complex_pin_java_bits_and_guards() {
                 z: input[2],
                 color: 0.0,
                 palette_color: None,
+        direct_palette_index: None,
                 material: 0.0,
                 color_mods: [0.0; 4],
                 hidden: false,
@@ -5159,6 +5197,7 @@ fn longtail_solid_batch_pins_java_bits_and_guards() {
             z: input[2],
             color: 0.25,
             palette_color: None,
+        direct_palette_index: None,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -5530,6 +5569,7 @@ fn shadowed_3d_cluster_pins_java_bits_and_guards() {
             let mut pt = Point {
                 hidden: false,
                 palette_color: None,
+        direct_palette_index: None,
                 x: 0.3,
                 y: -0.4,
                 z: 0.5,
@@ -5677,6 +5717,7 @@ fn shadowed_3d_cluster_pins_java_bits_and_guards() {
         let mut pt = Point {
             hidden: false,
             palette_color: None,
+        direct_palette_index: None,
             x: 0.0,
             y: 0.0,
             z: 0.0,
@@ -5886,6 +5927,7 @@ fn pr2_quick_wins_pin_java_bits_and_guards() {
             material: 0.0,
             color_mods: [0.0; 4],
             palette_color: None,
+        direct_palette_index: None,
             hidden: false,
         };
         pt.apply(xf, &mut rng, &mut vs, true);
@@ -5975,6 +6017,7 @@ fn pr3_cluster_a_pins_java_bits_and_guards() {
             material: 0.0,
             color_mods: [0.0; 4],
             palette_color: None,
+        direct_palette_index: None,
             hidden: false,
         };
         pt.apply(xf, &mut rng, &mut vs, true);
@@ -6120,6 +6163,7 @@ fn pr4_cluster_b_pins_java_bits_and_guards() {
             z: p_in[2],
             color: c_in,
             palette_color: None,
+        direct_palette_index: None,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -6735,6 +6779,7 @@ fn o4_pr1_falloff2_and_falloff3_pin_java_bits_and_guards() {
         z: 0.2,
         color: 0.4,
         palette_color: None,
+        direct_palette_index: None,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -6759,6 +6804,7 @@ fn o4_pr1_falloff2_and_falloff3_pin_java_bits_and_guards() {
         z: 0.2,
         color: 0.4,
         palette_color: None,
+        direct_palette_index: None,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -6847,6 +6893,7 @@ fn o4_pr2_procedural_3d_and_wave_cluster_pins_java_bits_and_guards() {
             z: p_in[2],
             color: c_in,
             palette_color: None,
+        direct_palette_index: None,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -7616,6 +7663,7 @@ fn o4_pr3_weighting_fields_pin_java_bits_and_guards() {
         let mut pt = Point {
             hidden: false,
             palette_color: None,
+        direct_palette_index: None,
             x: 0.37,
             y: -1.25,
             z: 0.81,
@@ -7661,6 +7709,7 @@ fn o4_pr3_weighting_fields_pin_java_bits_and_guards() {
     let mut pt = Point {
         hidden: false,
         palette_color: None,
+        direct_palette_index: None,
         x: 0.37,
         y: -1.25,
         z: 0.81,
@@ -7843,4 +7892,732 @@ fn multithreaded_ordinary_determinism_bit_identity_bounds_and_cancellation() {
         .render_cancellable_threads(4, &|| polls.fetch_add(1, Ordering::Relaxed) >= 5)
         .unwrap_err();
     assert_eq!(err, "render cancelled");
+}
+
+#[test]
+fn o3_pr3_variations_and_modes_match_pinned_java_bits() {
+    use crate::scene::{DcDModulus, Intersection, PostHeat, XTrb};
+
+    // 1. Pinned Temurin 8u512-b09 JWildfire 9.20 64-bit reference values (vp init = (0.1, -0.2, 0.3)).
+    let check_add2 = |label: &str, [dx, dy]: [f64; 2], exp_x: u64, exp_y: u64| {
+        assert_eq!((0.1 + dx).to_bits(), exp_x, "{label} x");
+        assert_eq!((-0.2 + dy).to_bits(), exp_y, "{label} y");
+    };
+    let check_add3 = |label: &str, [dx, dy, dz]: [f64; 3], exp_x: u64, exp_y: u64, exp_z: u64| {
+        assert_eq!((0.1 + dx).to_bits(), exp_x, "{label} x");
+        assert_eq!((-0.2 + dy).to_bits(), exp_y, "{label} y");
+        assert_eq!((0.3 + dz).to_bits(), exp_z, "{label} z");
+    };
+
+    check_add2(
+        "jac_cn",
+        cluster_o3_p3::jac_cn([0.45, -0.65], 0.37, 0.8),
+        0x3feeef79c2468b0c_u64,
+        0x3fb06d71559b57ec_u64,
+    );
+    check_add2(
+        "jac_cn_neg",
+        cluster_o3_p3::jac_cn([0.45, -0.65], -0.4, 0.8),
+        0x3ff1132b21c46926_u64,
+        0x3fc0230d47bc4508_u64,
+    );
+    check_add2(
+        "jac_cn_zero",
+        cluster_o3_p3::jac_cn([0.45, -0.65], 0.0, 0.8),
+        0x3ff02d7a3f6ebaec_u64,
+        0x3fb79b91fa215ac8_u64,
+    );
+    {
+        let mut rng = Marsaglia::seeded(12345);
+        check_add2(
+            "xtrb",
+            cluster_o3_p3::xtrb(
+                [0.45, -0.65],
+                XTrb::new(3, 1.2, 0.4, 0.9, 0.8, 1.1),
+                0.75,
+                &mut rng,
+            ),
+            0x3f9c98b71714dc64_u64,
+            0x3fd2bc658347036b_u64,
+        );
+    }
+    check_add2(
+        "squarize",
+        cluster_o3_p3::squarize([0.45, -0.65], 0.8),
+        0x3fe2cdd3b9ec8160_u64,
+        0xbfeaa379c8aeaf76_u64,
+    );
+    {
+        let mut rng = Marsaglia::seeded(12345);
+        let rangle = std::f64::consts::PI * 32.0 / 180.0;
+        let s = crate::fast_sin::sin(rangle);
+        let c = crate::fast_sin::cos(rangle);
+        let mut old_color = 0.5;
+        let (delta, col) = cluster_o3_p3::dc_dmodulus(
+            [0.45, -0.65],
+            DcDModulus {
+                x: 1.5,
+                y: 1.2,
+                angle: 32.0,
+                coscos: c * c,
+                sinsin: s * s,
+                sincos: s * c,
+                shiftx: 0.1,
+                shifty: -0.15,
+                color1: 0.2,
+                speed1: 0.3,
+                color2: 0.8,
+                speed2: -0.2,
+                square: true,
+            },
+            0.8,
+            &mut old_color,
+            &mut rng,
+        );
+        check_add2(
+            "dc_dmodulus",
+            delta,
+            0xbfefd53c1f94acf7_u64,
+            0x3fbaaf829e1a6074_u64,
+        );
+        assert_eq!(col.to_bits(), 0x3fd947ae147ae148_u64, "dc_dmodulus col");
+    }
+    {
+        // Omitted dc_dmodulus_angle matches explicit angle="45" (JWildfire Flame.makeCopy replays setParameter).
+        let base = include_str!("../../../../fixtures/translation-only.flame");
+        let omitted = crate::scene::parse(&base.replace(r#"linear3D="0.75""#, r#"dc_dmodulus="0.8""#))
+            .expect("omitted dc_dmodulus_angle parses");
+        let explicit = crate::scene::parse(
+            &base.replace(r#"linear3D="0.75""#, r#"dc_dmodulus="0.8" dc_dmodulus_angle="45""#),
+        )
+        .expect("explicit dc_dmodulus_angle=45 parses");
+        let (VariationKind::DcDModulus(a), VariationKind::DcDModulus(b)) = (
+            omitted.layers[0].transforms[0].variations[0].kind,
+            explicit.layers[0].transforms[0].variations[0].kind,
+        ) else {
+            panic!("expected DcDModulus");
+        };
+        assert_eq!(a.coscos.to_bits(), b.coscos.to_bits());
+        assert_eq!(a.sinsin.to_bits(), b.sinsin.to_bits());
+        assert_eq!(a.sincos.to_bits(), b.sincos.to_bits());
+        assert_ne!(a.coscos, 0.0, "default angle=45 must produce nonzero coscos");
+    }
+    {
+        let mut rng = Marsaglia::seeded(12345);
+        check_add2(
+            "intersection",
+            cluster_o3_p3::intersection(
+                [0.45, -0.65],
+                Intersection {
+                    xwidth: 3.5,
+                    xtilesize: 0.6,
+                    xmod1: 0.4,
+                    xmod2: 1.2,
+                    xheight: 0.7,
+                    yheight: 5.0,
+                    ytilesize: 0.5,
+                    ymod1: 0.3,
+                    ymod2: 1.0,
+                    ywidth: 0.5,
+                },
+                &mut rng,
+            ),
+            0xbff6e147ae147ae0_u64,
+            0x3f916872b020c488_u64,
+        );
+    }
+    check_add3(
+        "linearT3D",
+        cluster_o3_p3::linear_t3d([-0.45, 0.0, 0.25], [1.4, 2.0, 0.75], 0.8),
+        0xbfc4ae513de1b2a9_u64,
+        0xbfc999999999999a_u64,
+        0x3fe2a6a5c2994b1f_u64,
+    );
+    {
+        let mut rng = Marsaglia::seeded(12345);
+        check_add2(
+            "starblur",
+            cluster_o3_p3::starblur(7, 0.55, 0.8, &mut rng),
+            0x3fd35b1b2d570022_u64,
+            0xbfbfb6d3897bda91_u64,
+        );
+    }
+    check_add2(
+        "circlize2",
+        cluster_o3_p3::circlize2([0.45, -0.65], 0.25, 0.8),
+        0x3fde3d2a491e2dfc_u64,
+        0xbfea1e00da55f44c_u64,
+    );
+    check_add2(
+        "murl",
+        cluster_o3_p3::murl([0.45, -0.65], 0.35, 3, 0.8),
+        0x3fe2751529760b9a_u64,
+        0xbfeb643667beb47a_u64,
+    );
+    {
+        let mut rng = Marsaglia::seeded(12345);
+        let b = cluster_o3_p3::boarders2_point([0.45, -0.65], 0.45, 0.6, 0.3, 0.8, &mut rng);
+        check_add2(
+            "boarders2",
+            b,
+            0x3fde978d4fdf3b66_u64,
+            0xbfe6978d4fdf3b66_u64,
+        );
+        assert_eq!(b[0].to_bits(), 0x3fd83126e978d4ff_u64, "pre_boarders2 ax");
+        assert_eq!(b[1].to_bits(), 0xbfe03126e978d4ff_u64, "pre_boarders2 ay");
+    }
+    check_add2(
+        "handkerchief",
+        cluster_o3_p3::handkerchief([0.45, -0.65], 0.8),
+        0xbf90bef168bce634_u64,
+        0xbfd3d5b147426f72_u64,
+    );
+    {
+        let [rx, ry] = cluster_o3_p3::rays2([0.45, -0.65], 0.8);
+        assert_eq!(rx.to_bits(), 0xbfc12ed99dc43fc9_u64, "rays2 x");
+        assert_eq!(ry.to_bits(), 0x3fb7cab729371d3e_u64, "rays2 y");
+    }
+    check_add2(
+        "ortho_in",
+        cluster_o3_p3::ortho([0.45, -0.35], 0.7, -0.4, 0.8),
+        0x3fdb7b86ee9e22f6_u64,
+        0xbfa196333e37f8ec_u64,
+    );
+    check_add2(
+        "ortho_out",
+        cluster_o3_p3::ortho([-1.25, 0.85], 0.7, -0.4, 0.8),
+        0xbff8dd53161079a6_u64,
+        0x3fbe677f163eb060_u64,
+    );
+    check_add3(
+        "cylinder_apo",
+        cluster_o3_p3::cylinder_apo([0.45, -0.65], 0.8),
+        0x3fdcab948b2dd1b8_u64,
+        0xbfe70a3d70a3d70a_u64,
+        0x3ff05362939e7fac_u64,
+    );
+    check_add2(
+        "hyperbolic",
+        cluster_o3_p3::hyperbolic([0.45, -0.65], 0.8),
+        0x3fe5a1cac0831270_u64,
+        0xbfe70a3d70a3d70c_u64,
+    );
+    check_add2(
+        "tanh",
+        cluster_o3_p3::tanh_var([0.45, -0.65], 0.8).expect("nonzero denom"),
+        0x3fe2a71edd112908_u64,
+        0xbfe4e7b1f910719d_u64,
+    );
+    check_add2(
+        "eSwirl",
+        cluster_o3_p3::e_swirl([0.45, -0.65], 0.34, -0.06, 0.7),
+        0x3fe7ea008b6a6a17_u64,
+        0xbfe09ebf08691125_u64,
+    );
+    check_add3(
+        "butterfly3D",
+        cluster_o3_p3::butterfly_3d([0.45, -0.65], 0.8),
+        0x3fd233afa70ff504_u64,
+        0xbfe7727ae03edf10_u64,
+        0x3fd9f0410b65b6f6_u64,
+    );
+    {
+        let mut v = [0.1, -0.2, 0.3];
+        cluster_o3_p3::sphere_nja([0.45, -0.65, 0.25], [0.1, -0.2, 0.3], 1.3, 0.8, &mut v);
+        assert_eq!(v[0].to_bits(), 0x3fd97acc2f88b084_u64, "sphere_nja x");
+        assert_eq!(v[1].to_bits(), 0xbfe4f383432103c4_u64, "sphere_nja y");
+        assert_eq!(v[2].to_bits(), 0xbfb155d121a22d7c_u64, "sphere_nja z");
+    }
+    {
+        let [px, py, pz] = cluster_o3_p3::post_heat(
+            [0.1, -0.2, 0.3],
+            PostHeat {
+                theta_period: 1.2,
+                theta_phase: 0.3,
+                theta_amp: 0.5,
+                phi_period: 0.9,
+                phi_phase: 0.0,
+                phi_amp: 0.4,
+                r_period: 1.5,
+                r_phase: 0.0,
+                r_amp: 0.25,
+            },
+            0.8,
+        );
+        assert_eq!(px.to_bits(), 0x3fc4e99f8216dd63_u64, "post_heat x");
+        assert_eq!(py.to_bits(), 0xbfd78cc6ec91b2fa_u64, "post_heat y");
+        assert_eq!(pz.to_bits(), 0x3fda32e1ed383a95_u64, "post_heat z");
+    }
+    check_add2(
+        "target",
+        cluster_o3_p3::target([0.45, -0.65], 0.7, -0.5, 0.85),
+        0x3fc775e6a77659d4_u64,
+        0xbfef8eb4b7e5f2c8_u64,
+    );
+    {
+        let mut rng = Marsaglia::seeded(12345);
+        check_add2(
+            "asteria",
+            cluster_o3_p3::asteria([0.45, -0.65], 0.35, 0.8, &mut rng),
+            0x3fd6251af8cca909_u64,
+            0xbfdfc33ca514cca9_u64,
+        );
+    }
+    {
+        let mut rng = Marsaglia::seeded(12345);
+        check_add2(
+            "glynnSim3_in",
+            cluster_o3_p3::glynn_sim3([0.45, -0.65], 1.0, 0.2, 0.6, 2.0, 0.8, &mut rng),
+            0xbfd2d4562ac110e8_u64,
+            0x3fe59c48b647ffa4_u64,
+        );
+    }
+    {
+        let mut rng = Marsaglia::seeded(12345);
+        check_add2(
+            "glynnSim3_out",
+            cluster_o3_p3::glynn_sim3([1.45, -0.65], 1.0, 0.2, 0.6, 2.0, 0.8, &mut rng),
+            0x3ff428f5c28f5c29_u64,
+            0xbfe70a3d70a3d70a_u64,
+        );
+    }
+    {
+        let mut rng = Marsaglia::seeded(12345);
+        check_add2(
+            "juliaq",
+            cluster_o3_p3::juliaq([0.45, -0.65], 5, 2, 0.8, &mut rng),
+            0x3fa8664fd7379a10_u64,
+            0xbfeda497fb91d128_u64,
+        );
+    }
+    check_add2(
+        "escher",
+        cluster_o3_p3::escher([0.45, -0.65], 0.45, 0.8),
+        0x3fe183b3c665329e_u64,
+        0xbfeb365b2f83c52c_u64,
+    );
+
+    // 2. End-to-end Point::apply verification for CropNormal (clamp & zero/hide), DcCylinder (4-draw init + ring buffer),
+    //    ColorType::Distance, and PreMirror (post_mirror_wf_fx_priority="-1").
+    let make_transform = |color_type: ColorType, variations: Vec<crate::scene::Variation>| Transform {
+        draw_mode: DrawMode::Normal,
+        color_type,
+        weight: 1.0,
+        chaos: None,
+        color: 0.2,
+        symmetry: 0.5,
+        affine: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        affine_yz_zx: [[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]; 2],
+        post: [[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]; 3],
+        variations,
+        weighting_field: None,
+        attractor: None,
+        plot_formulas: Vec::new(),
+        color_mods: [[0.5, 0.0]; 4],
+        subflames: Vec::new(),
+    };
+    {
+        let t_clamp = make_transform(
+            ColorType::Distance,
+            vec![crate::scene::Variation {
+                amount: 0.8,
+                kind: VariationKind::CropNormal {
+                    bounds: [-0.5, 0.5, -0.4, 0.4],
+                    scatter: 0.25,
+                    zero: false,
+                },
+            }],
+        );
+        let mut rng = Marsaglia::seeded(12345);
+        let mut st = VariationState::new(&t_clamp, &mut rng);
+        let mut p = Point {
+            hidden: false,
+            palette_color: None,
+            direct_palette_index: None,
+            x: 0.85,
+            y: -0.65,
+            z: 0.25,
+            color: 0.35,
+            material: 0.0,
+            color_mods: [0.0; 4],
+        };
+        p.apply(&t_clamp, &mut rng, &mut st, true);
+        assert!(!p.hidden);
+        assert_eq!(p.x.to_bits(), 0x3fd791a8cfa25685_u64, "crop_clamp x");
+        assert_eq!(p.y.to_bits(), 0xbfd3deef0c27bddf_u64, "crop_clamp y");
+        assert_eq!(p.z.to_bits(), (0.8 * 0.25_f64).to_bits(), "crop_clamp z");
+        assert!(p.palette_color.is_none());
+        let expected_dist = crate::fast_sqrt::sqrt(
+            (0.85 - p.x).powi(2) + (-0.65 - p.y).powi(2) + (0.25 - p.z).powi(2),
+        );
+        let expected_idx = (((0.2 + expected_dist * 1.5) * 254.0 + 0.5) as i32 % 256) as usize;
+        assert_eq!(p.direct_palette_index, Some(expected_idx), "exact DISTANCE palette index");
+
+        // NONE preserves direct_palette_index; DIFFUSION replaces it with palette_color.
+        let t_none = make_transform(
+            ColorType::None,
+            vec![crate::scene::Variation {
+                amount: 1.0,
+                kind: VariationKind::Linear3D,
+            }],
+        );
+        let mut st_none = VariationState::new(&t_none, &mut rng);
+        p.apply(&t_none, &mut rng, &mut st_none, true);
+        assert_eq!(p.direct_palette_index, Some(expected_idx), "NONE preserves DISTANCE index");
+        assert!(p.palette_color.is_none());
+
+        let t_diff = make_transform(
+            ColorType::Diffusion,
+            vec![crate::scene::Variation {
+                amount: 1.0,
+                kind: VariationKind::Linear3D,
+            }],
+        );
+        let mut st_diff = VariationState::new(&t_diff, &mut rng);
+        p.apply(&t_diff, &mut rng, &mut st_diff, true);
+        assert!(p.direct_palette_index.is_none(), "DIFFUSION clears direct DISTANCE index");
+        assert_eq!(p.palette_color, Some(p.color));
+
+        // Mutated public Transform with negative DISTANCE index must return Err, never panic.
+        let base_xml = include_str!("../../../../fixtures/translation-only.flame");
+        let mut mutated = crate::scene::parse(&base_xml.replace(
+            r#"linear3D="0.75""#,
+            r#"color_type="DISTANCE" linear3D="0.75""#,
+        ))
+        .expect("valid DISTANCE scene");
+        mutated.layers[0].transforms[0].color = -0.1;
+        mutated.layers[0].transforms[0].symmetry = -1.0;
+        let still = RenderRequest::from_scene(&mutated, 16, 12, 1, PREVIEW_SEED)
+            .resolve(&mutated)
+            .expect("resolve mutated scene");
+        let err = still.render().unwrap_err();
+        assert!(
+            err.contains("distance color index out of range"),
+            "expected out-of-range error, got `{err}`"
+        );
+
+        let t_zero = make_transform(
+            ColorType::None,
+            vec![crate::scene::Variation {
+                amount: 0.8,
+                kind: VariationKind::CropNormal {
+                    bounds: [-0.5, 0.5, -0.4, 0.4],
+                    scatter: 0.0,
+                    zero: true,
+                },
+            }],
+        );
+        let mut rng = Marsaglia::seeded(12345);
+        let mut st = VariationState::new(&t_zero, &mut rng);
+        let mut p = Point {
+            hidden: false,
+            palette_color: None,
+            direct_palette_index: None,
+            x: 0.85,
+            y: -0.65,
+            z: 0.25,
+            color: 0.35,
+            material: 0.0,
+            color_mods: [0.0; 4],
+        };
+        p.apply(&t_zero, &mut rng, &mut st, true);
+        assert!(p.hidden);
+        assert_eq!(p.x, 0.0);
+        assert_eq!(p.y, 0.0);
+        assert_eq!(p.z, 0.0, "crop zero early return skips preserve_z");
+    }
+    {
+        let t_cyl = make_transform(
+            ColorType::Diffusion,
+            vec![crate::scene::Variation {
+                amount: 0.8,
+                kind: VariationKind::DcCylinder {
+                    offset: 0.2,
+                    angle: 0.4,
+                    scale: 0.6,
+                    x: 0.25,
+                    y: 0.35,
+                    blur: 0.8,
+                },
+            }],
+        );
+        // Run DcCylinder through Point::apply for 5 steps to exercise full ring wrap (index 0..3 -> 0) and exact RNG advancement.
+        let mut rng = Marsaglia::seeded(12345);
+        let mut st = VariationState::new(&t_cyl, &mut rng);
+        let mut p = Point {
+            hidden: false,
+            palette_color: None,
+            direct_palette_index: None,
+            x: 0.45,
+            y: -0.65,
+            z: 0.25,
+            color: 0.35,
+            material: 0.0,
+            color_mods: [0.0; 4],
+        };
+        let mut expected_rng = Marsaglia::seeded(12345);
+        let mut expected_draws = [
+            expected_rng.next(),
+            expected_rng.next(),
+            expected_rng.next(),
+            expected_rng.next(),
+        ];
+        let ldcs = 1.0 / 0.6;
+        for step in 0..5 {
+            let (ax, ay) = (p.x, p.y);
+            p.apply(&t_cyl, &mut rng, &mut st, true);
+            let a = expected_rng.next() * std::f64::consts::TAU;
+            let sr = crate::fast_sin::sin(a);
+            let cr = crate::fast_sin::cos(a);
+            let rr = 0.8 * (expected_draws.iter().sum::<f64>() - 2.0);
+            expected_draws[step & 3] = expected_rng.next();
+            let ex = 0.8 * crate::fast_sin::sin(ax + rr * sr) * 0.25;
+            let ey = rr + ay * 0.35;
+            let ez = 0.8 * crate::fast_sin::cos(ax + rr * cr);
+            let ecol = (0.5
+                * (ldcs
+                    * (crate::fast_sin::cos(0.4) * ex + crate::fast_sin::sin(0.4) * ey + 0.2)
+                    + 1.0))
+                .abs()
+                % 1.0;
+            assert_eq!(p.x.to_bits(), ex.to_bits(), "dc_cylinder step {step} x");
+            assert_eq!(p.y.to_bits(), ey.to_bits(), "dc_cylinder step {step} y");
+            assert_eq!(p.z.to_bits(), ez.to_bits(), "dc_cylinder step {step} z");
+            assert_eq!(p.color.to_bits(), ecol.to_bits(), "dc_cylinder step {step} col");
+        }
+        assert_eq!(rng.next().to_bits(), expected_rng.next().to_bits(), "dc_cylinder post-wrap RNG alignment");
+    }
+    {
+        // PreMirror (post_mirror_wf_fx_priority="-1") with nonzero color_shift + staged neighbor + FTOI axis threshold.
+        let t_pm = make_transform(
+            ColorType::Diffusion,
+            vec![
+                crate::scene::Variation {
+                    amount: 1.0,
+                    kind: VariationKind::PreMirror {
+                        axis: [true, true, true],
+                        shift: [0.2, -0.1, 0.3],
+                        scale: [1.5, 0.8],
+                        color_shift: [0.15, 0.25, 0.35],
+                    },
+                },
+                crate::scene::Variation {
+                    amount: 1.0,
+                    kind: VariationKind::Linear3D,
+                },
+            ],
+        );
+        let mut rng = Marsaglia::seeded(7);
+        let mut st = VariationState::new(&t_pm, &mut rng);
+        let mut p = Point {
+            hidden: false,
+            palette_color: None,
+            direct_palette_index: None,
+            x: 0.4,
+            y: -0.3,
+            z: 0.5,
+            color: 0.2,
+            material: 0.0,
+            color_mods: [0.0; 4],
+        };
+        let mut expected_rng = Marsaglia::seeded(7);
+        let (mut ax, mut ay, mut az) = (0.4_f64, -0.3_f64, 0.5_f64);
+        let mut col: f64 = 0.2 * 0.75 + 0.2 * 0.25;
+        if expected_rng.next() < 0.5 {
+            ax = 1.5 * (-ax - 0.2);
+            ay *= 0.8;
+            col = (col + 0.15) % 1.0;
+        }
+        if expected_rng.next() < 0.5 {
+            ax *= 1.5;
+            ay = 0.8 * (-ay - -0.1);
+            col = (col + 0.25) % 1.0;
+        }
+        if expected_rng.next() < 0.5 {
+            az = -az - 0.3;
+            col = (col + 0.35) % 1.0;
+        }
+        p.apply(&t_pm, &mut rng, &mut st, true);
+        assert_eq!(p.x.to_bits(), ax.to_bits());
+        assert_eq!(p.y.to_bits(), ay.to_bits());
+        assert_eq!(p.z.to_bits(), az.to_bits());
+        assert_eq!(p.color.to_bits(), col.to_bits());
+    }
+    // 4096x4096 solid must be rejected at threads=1 by peak memory budget before allocation.
+    {
+        let solid_base = include_str!("../../../../fixtures/solid-waves22.flame")
+            .replace(
+                r#"sld_render_shadow_type="FAST""#,
+                r#"sld_render_shadow_type="OFF""#,
+            )
+            .replace(r#"size="160 120""#, r#"size="4096 4096""#);
+        let err =
+            crate::validate_solid_still(&solid_base, 4096, 4096, 1, PREVIEW_SEED, 1, true, true)
+                .unwrap_err();
+        assert!(
+            err.contains("solid raster exceeds memory budget"),
+            "expected solid memory budget error, got `{err}`"
+        );
+    }
+
+    // 3. Fail-closed parser guards for PR 3 modes & variations.
+    let base = include_str!("../../../../fixtures/translation-only.flame");
+    for (label, xml, expected) in [
+        (
+            "xtrb_power_zero",
+            base.replace(r#"linear3D="0.75""#, r#"xtrb="0.5" xtrb_power="0""#),
+            "xtrb_power must round to a nonzero integer",
+        ),
+        (
+            "xtrb_radius_zero",
+            base.replace(r#"linear3D="0.75""#, r#"xtrb="0.5" xtrb_radius="0""#),
+            "xtrb_radius must be nonzero",
+        ),
+        (
+            "starblur_power_zero",
+            base.replace(r#"linear3D="0.75""#, r#"starblur="0.5" starblur_power="0.1""#),
+            "starblur_power must round to a nonzero integer",
+        ),
+        (
+            "juliaq_power_zero",
+            base.replace(r#"linear3D="0.75""#, r#"juliaq="0.5" juliaq_power="0.1""#),
+            "juliaq_power must round to a nonzero integer",
+        ),
+        (
+            "sphere_nja_stretch_zero",
+            base.replace(r#"linear3D="0.75""#, r#"sphere_nja="0.5" sphere_nja_stretch="0""#),
+            "sphere_nja_stretch must be nonzero",
+        ),
+        (
+            "dc_cylinder_bad_desc_hex",
+            base.replace(
+                r#"linear3D="0.75""#,
+                r#"dc_cylinder#1#="0.5" dc_cylinder#1#_description="G""#,
+            ),
+            "invalid dc_cylinder_description hex",
+        ),
+        (
+            "premirror_single_quote",
+            base.replace(
+                r#"linear3D="0.75""#,
+                r#"linear3D="0.75" post_mirror_wf="1" post_mirror_wf_fx_priority='-1'"#,
+            ),
+            "pre post_mirror_wf requires canonical double-quoted attributes",
+        ),
+        (
+            "premirror_newline_tag",
+            base.replace(
+                "<xform ",
+                "<xform\n  ",
+            )
+            .replace(
+                r#"linear3D="0.75""#,
+                r#"linear3D="0.75" post_mirror_wf="1" post_mirror_wf_fx_priority="-1""#,
+            ),
+            "pre post_mirror_wf requires canonical double-quoted attributes",
+        ),
+        (
+            "target_missing_params",
+            base.replace(r#"linear3D="0.75""#, r#"target="0.5" target_even="0.1""#),
+            "missing target_odd",
+        ),
+        (
+            "juliaq_missing_power",
+            base.replace(r#"linear3D="0.75""#, r#"juliaq="0.5" juliaq_divisor="2""#),
+            "missing juliaq_power",
+        ),
+        (
+            "is_looped_invalid",
+            base.replace(r#"scale="50""#, r#"scale="50" is_looped="2""#),
+            "is_looped must be 0 or 1",
+        ),
+        (
+            "size_too_large",
+            base.replace(r#"size="160 120""#, r#"size="20000 120""#),
+            "invalid size, camera or tone settings",
+        ),
+        (
+            "brightness_negative",
+            base.replace(r#"brightness="4.0""#, r#"brightness="-0.5""#),
+            "invalid size, camera or tone settings",
+        ),
+        (
+            "dup_prepost_circlize",
+            base.replace(
+                r#"linear3D="0.75""#,
+                r#"linear3D="0.75" prepost_circlize="0.5" prepost_circlize#1#="0.3""#,
+            ),
+            "multiple prepost_circlize variations on one transform are unsupported",
+        ),
+        (
+            "dla_wf_nondet",
+            base.replace(r#"linear3D="0.75""#, r#"dla_wf="0.5""#),
+            "unsupported xform attribute: dla_wf",
+        ),
+        (
+            "post_brush_stroke_ext",
+            base.replace(r#"linear3D="0.75""#, r#"linear3D="0.75" post_brush_stroke_wf="0.5""#),
+            "unsupported xform attribute: post_brush_stroke_wf",
+        ),
+        (
+            "orphan_lt_pow",
+            base.replace(r#"linear3D="0.75""#, r#"linear3D="0.75" lT_powX="1.2""#),
+            "linearT3D parameters require a linearT3D variation",
+        ),
+        (
+            "orphan_dc_cyl",
+            base.replace(r#"linear3D="0.75""#, r#"linear3D="0.75" cyl_x="0.2""#),
+            "dc_cylinder parameters require a dc_cylinder variation",
+        ),
+    ] {
+        assert_ne!(xml, base, "{label}: fixture replacement anchor did not match");
+        let err = crate::scene::parse(&xml).err().unwrap_or_default();
+        assert!(
+            err.contains(expected),
+            "{label}: expected `{expected}`, got `{err}`"
+        );
+    }
+    // Positive parser checks for raised XML size, brightness=0, negative low_density_brightness, is_looped, DISTANCE, PreMirror.
+    for (label, xml) in [
+        (
+            "4k_size_neg_ldb_looped",
+            base.replace(r#"size="160 120""#, r#"size="3600 2400" is_looped="0" low_density_brightness="-4.64""#),
+        ),
+        (
+            "brightness_zero",
+            base.replace(r#"brightness="4.0""#, r#"brightness="0.0""#),
+        ),
+        (
+            "distance_and_premirror",
+            base.replace(
+                r#"linear3D="0.75""#,
+                r#"color_type="DISTANCE" linear3D="0.75" post_mirror_wf="1" post_mirror_wf_fx_priority="-1" post_mirror_wf_xaxis="0.49999999999999994""#,
+            ),
+        ),
+        (
+            "xtrb_i32_min_power",
+            base.replace(r#"linear3D="0.75""#, r#"xtrb="0.5" xtrb_power="-2147483648""#),
+        ),
+        (
+            "indexed_alt_params",
+            base.replace(
+                r#"linear3D="0.75""#,
+                r#"linearT3D#1#="0.5" lT_powX="1.25" dc_cylinder#1#="0.3" cyl_x="0.2" dc_cylinder#1#_description="6162""#,
+            ),
+        ),
+        (
+            "final_only_circlize",
+            base.replace(
+                "</flame>",
+                "  <finalxform color=\"0\" symmetry=\"1\" prepost_circlize=\"0.4\" coefs=\"1 0 0 1 0 0\" />\n</flame>",
+            ),
+        ),
+    ] {
+        assert_ne!(xml, base, "{label}: fixture replacement anchor did not match");
+        assert!(
+            crate::scene::parse(&xml).is_ok(),
+            "{label}: expected Ok, got {:?}",
+            crate::scene::parse(&xml).err()
+        );
+    }
 }

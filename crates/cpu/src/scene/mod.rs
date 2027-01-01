@@ -29,6 +29,14 @@ struct VarScope<'a, 'i> {
     inst: Option<(&'a str, &'a str)>,
 }
 
+impl VarScope<'_, '_> {
+    pub(super) fn has_any_variation(&self, base_name: &str) -> bool {
+        self.elem
+            .attributes()
+            .any(|attr| strip_index(attr.name()).0 == base_name)
+    }
+}
+
 impl<'a, 'i> AttrLookup<'a> for VarScope<'a, 'i> {
     fn attribute(&self, key: &str) -> Option<&'a str> {
         if key.starts_with("wfield_") {
@@ -776,6 +784,7 @@ pub(crate) fn parse_still_root(
             "de_filter_amount",
             "de_filter_curve",
             "de_filter_adjust",
+            "is_looped",
             "meta_info_uuid",
             "meta_info_author",
             "meta_info_creation_time",
@@ -852,6 +861,14 @@ pub(crate) fn parse_still_root(
             return Err(format!("{key} requires canonical double-quoted attributes"));
         }
         number(n, key, 0.0)?;
+    }
+    if let Some(raw) = n.attribute("is_looped") {
+        if !canonical_opening_tag(n) {
+            return Err("is_looped requires canonical double-quoted attributes".into());
+        }
+        if !matches!(raw, "0" | "1") {
+            return Err("is_looped must be 0 or 1".into());
+        }
     }
     if number(n, "de_radius", 0.0)? != 0.0 && !contract.density_radius_zero {
         return Err("active density estimation is unsupported".into());
@@ -1214,15 +1231,14 @@ pub(crate) fn parse_still_root(
     {
         return Err("unsupported radius for filter kernel".into());
     }
-    if !(1..=2048).contains(&width)
-        || !(1..=2048).contains(&height)
+    if !(1..=16384).contains(&width)
+        || !(1..=16384).contains(&height)
         || center.iter().any(|v| !v.is_finite())
         || ppu <= 0.
         || zoom <= 0.
-        || brightness <= 0.
+        || brightness < 0.
         || white_level <= 0.
         || contrast <= 0.
-        || low_density_brightness < 0.
         || gamma < 0.
         || threshold < 0.
         || !(ppu * zoom).is_finite()
@@ -2190,7 +2206,7 @@ fn read_layer_inner(
             weight,
             color,
             symmetry,
-            diffuse_color,
+            color_type,
             affine,
             affine_yz_zx,
             post,
@@ -2227,11 +2243,12 @@ fn read_layer_inner(
         }
         if variations
             .iter()
-            .any(|v| matches!(v.kind, VariationKind::PrePostCirclize { .. }))
-            && (is_final || variations.iter().filter(|v| !v.kind.is_ordinary()).count() != 1)
+            .filter(|v| matches!(v.kind, VariationKind::PrePostCirclize { .. }))
+            .count()
+            > 1
         {
             return Err(
-                "prepost_circlize requires an ordinary xform and no other staged variations".into(),
+                "multiple prepost_circlize variations on one transform are unsupported".into(),
             );
         }
         let canonical_zero_weight = || {
@@ -2251,10 +2268,15 @@ fn read_layer_inner(
             && variations.len() == 1
             && matches!(variations[0].kind, VariationKind::Blur3D)
             && canonical_zero_weight();
+        let final_only_circlize = is_final
+            && variations.iter().any(|v| {
+                matches!(v.kind, VariationKind::PrePostCirclize { .. }) && v.amount != 0.0
+            });
         if weight < 0.
             || !(0.0..=1.0).contains(&color)
             || !(-1.0..=1.0).contains(&symmetry)
             || (!zero_weight_blur3d
+                && !final_only_circlize
                 && variations
                     .iter()
                     .all(|v| v.amount == 0.0 || !v.kind.is_ordinary()))
@@ -2277,7 +2299,7 @@ fn read_layer_inner(
         let weighting_field = parse_weighting_field(c, &variations)?;
         target.push(Transform {
             draw_mode,
-            diffuse_color,
+            color_type,
             weight,
             chaos,
             color,
@@ -2716,7 +2738,9 @@ fn read_layer_inner(
         }
         if !final_transforms.is_empty()
             || !background_transforms.is_empty()
-            || transforms.iter().any(|t| !t.diffuse_color)
+            || transforms
+                .iter()
+                .any(|t| !matches!(t.color_type, ColorType::Diffusion | ColorType::Distance))
         {
             return Err("unsupported transform layout for fallback gradient map".into());
         }

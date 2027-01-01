@@ -2110,6 +2110,195 @@ def check_o4_pr2_procedural_3d_cluster(probe_pool, work, capture_bin):
     }
 
 
+def check_o3_pr3_parity_1800(probe_pool, work, capture_bin):
+    """Verify Option 3 PR 3: DISTANCE color_type, generalized prepost_circlize, PreMirror, inert is_looped, raised size/tone bounds, and 27 deterministic variations."""
+    args = [str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--corpus"]
+    solid_args = [str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--solid"]
+    base_tr = (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8")
+    base_solid = (oracle.ROOT / "fixtures/solid-waves22.flame").read_text(encoding="utf-8")
+
+    def run_ord(tag, xml):
+        src = work / f"o3p3-{tag}.flame"
+        src.write_text(xml, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"o3p3-{tag}-{rep}"
+            probe_pool.run([str(src), str(pref), *args], slot=rep)
+            j_caps.append(tuple(pref.with_suffix(ext).read_bytes() for ext in (".raster", ".rgb")))
+        if j_caps[0] != j_caps[1]:
+            raise oracle.OracleError(f"o3p3-{tag}: Java repeat differed")
+        rust = work / f"o3p3-{tag}-rust"
+        _run_cmd([str(capture_bin), str(src), str(rust), *args], cwd=oracle.ROOT, check=True, timeout=180)
+        cand = tuple(rust.with_suffix(ext).read_bytes() for ext in (".raster", ".rgb"))
+        if cand != j_caps[0]:
+            raise oracle.OracleError(f"o3p3-{tag}: Rust differed from Java")
+        return j_caps[0], rust
+
+    def run_solid(tag, xml):
+        src = work / f"o3p3-solid-{tag}.flame"
+        src.write_text(xml, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"o3p3-solid-{tag}-{rep}"
+            probe_pool.run([str(src), str(pref), *solid_args], slot=rep)
+            j_caps.append(tuple(pref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")))
+        if j_caps[0] != j_caps[1]:
+            raise oracle.OracleError(f"o3p3-solid-{tag}: Java repeat differed")
+        rust = work / f"o3p3-solid-{tag}-rust"
+        _run_cmd([str(capture_bin), str(src), str(rust), *args], cwd=oracle.ROOT, check=True, timeout=180)
+        cand = tuple(rust.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb"))
+        if cand != j_caps[0]:
+            raise oracle.OracleError(f"o3p3-solid-{tag}: Rust differed from Java")
+        return j_caps[0], rust
+
+    tr_base, _ = run_ord("base", base_tr)
+
+    # 1. Inert is_looped="0"/"1" must produce byte-identical raster + RGB vs omitted.
+    loop0_xml = base_tr.replace('scale="50"', 'scale="50" is_looped="0"', 1)
+    loop1_xml = base_tr.replace('scale="50"', 'scale="50" is_looped="1"', 1)
+    if loop0_xml == base_tr or loop1_xml == base_tr:
+        raise oracle.OracleError("o3p3: missing is_looped fixture anchor")
+    loop0, _ = run_ord("is-looped-0", loop0_xml)
+    loop1, _ = run_ord("is-looped-1", loop1_xml)
+    if loop0 != tr_base or loop1 != tr_base:
+        raise oracle.OracleError("o3p3: inert is_looped must be byte-identical to omitted")
+
+    # 2. Pack A (ordinary): 4K XML size + negative low_density_brightness + color_type="DISTANCE" + PreMirror (-1, with color_shift) +
+    #    generalized prepost_circlize with pre_blur + jac_cn, xtrb (xform & finalxform-only circlize), squarize, dc_dmodulus (explicit + omitted angle),
+    #    intersection, indexed linearT3D#1# with lT_powX alt param, starblur.
+    pack_a_xml = (
+        base_tr
+        .replace('size="160 120"', 'size="2560 1440" low_density_brightness="-3.25" is_looped="0"', 1)
+        .replace('scale="50"', 'scale="750"', 1)
+        .replace(
+            'linear3D="0.75"',
+            'color_type="DISTANCE" pre_blur="0.15" post_mirror_wf="1.0" post_mirror_wf_fx_priority="-1" '
+            'post_mirror_wf_xcolorshift="0.25" '
+            'prepost_circlize="0.35" prepost_circlize_n="5" prepost_circlize_rotation="20" '
+            'jac_cn="0.25" jac_cn_k="0.4" squarize="0.2" dc_dmodulus="0.2" dc_dmodulus_angle="35" '
+            'intersection="0.2" linearT3D#1#="0.2" lT_powX="1.25" starblur="0.15" starblur_power="6"',
+            1,
+        )
+        .replace(
+            'linear3D="1"',
+            'xtrb="0.45" xtrb_power="3" xtrb_radius="1.1" xtrb_width="0.45" circlize2="0.2" circlize2_hole="0.1" '
+            'murl="0.25" murl_c="0.25" murl_power="2.8" pre_boarders2="0.85" boarders2="0.2"',
+            1,
+        )
+        .replace(
+            '</flame>',
+            '  <finalxform color="0" symmetry="1" prepost_circlize="0.3" coefs="1 0 0 1 0 0"/>\n</flame>',
+            1,
+        )
+    )
+    if 'xtrb="0.45"' not in pack_a_xml or 'jac_cn="0.25"' not in pack_a_xml:
+        raise oracle.OracleError("o3p3: missing pack-a fixture anchor")
+    pack_a, pack_a_pref = run_ord("pack-a", pack_a_xml)
+    if pack_a[0] == tr_base[0] or pack_a[1] == tr_base[1]:
+        raise oracle.OracleError("o3p3: pack-a must change raster and RGB")
+
+    # 2b. Omitted dc_dmodulus_angle must match explicit dc_dmodulus_angle="45" in 2x Java and Rust.
+    dmod_omitted, _ = run_ord("dmod-omitted", base_tr.replace('linear3D="0.75"', 'dc_dmodulus="0.6"', 1))
+    dmod_45, _ = run_ord("dmod-45", base_tr.replace('linear3D="0.75"', 'dc_dmodulus="0.6" dc_dmodulus_angle="45"', 1))
+    if dmod_omitted != dmod_45:
+        raise oracle.OracleError("o3p3: omitted dc_dmodulus_angle must match explicit 45")
+
+    # 2c. DISTANCE color_type on fallback-gradient-map layer must match 2x Java.
+    fb_base = (oracle.ROOT / "fixtures/fallback-gradient-map.flame").read_text(encoding="utf-8")
+    fb_dist_xml = fb_base.replace('<xform ', '<xform color_type="DISTANCE" ', 1)
+    if fb_dist_xml == fb_base:
+        raise oracle.OracleError("o3p3: missing fallback-gradient-map xform anchor")
+    run_ord("fallback-distance", fb_dist_xml)
+
+    # 3. Pack B (ordinary): crop, handkerchief, rays2, ortho, cylinder_apo, hyperbolic, tanh, eSwirl, butterfly3D,
+    #    sphere_nja, post_heat, target, asteria, glynnSim3, juliaq, escher, dc_cylinder (with alt param).
+    pack_b_xml = (
+        base_tr
+        .replace(
+            'linear3D="0.75"',
+            'rays2="0.15" handkerchief="0.2" ortho="0.2" ortho_in="0.5" ortho_out="-0.3" '
+            'cylinder_apo="0.2" hyperbolic="0.15" tanh="0.2" eSwirl="0.35" eSwirl_in="0.34" eSwirl_out="-0.06" '
+            'butterfly3D="0.2" sphere_nja="0.2" sphere_nja_stretch="1.2" '
+            'post_heat="0.25" post_heat_theta_period="1.2" post_heat_theta_amp="0.3"',
+            1,
+        )
+        .replace(
+            'linear3D="1"',
+            'crop="0.6" crop_left="-1.2" crop_right="1.2" crop_top="-1.2" crop_bottom="1.2" crop_scatter_area="0.2" '
+            'target="0.25" target_even="0.4" target_odd="-0.3" target_size="0.9" '
+            'asteria="0.2" asteria_alpha="0.3" glynnSim3="0.25" glynnSim3_thickness2="0.5" '
+            'juliaq="0.25" juliaq_power="4" juliaq_divisor="2" escher="0.2" escher_beta="0.35" '
+            'dc_cylinder="0.25" cyl_x="0.2" dc_cylinder_blur="0.6"',
+            1,
+        )
+    )
+    if 'crop="0.6"' not in pack_b_xml or 'eSwirl="0.35"' not in pack_b_xml:
+        raise oracle.OracleError("o3p3: missing pack-b fixture anchor")
+    pack_b, pack_b_pref = run_ord("pack-b", pack_b_xml)
+    if pack_b[0] == tr_base[0] or pack_b[1] == tr_base[1]:
+        raise oracle.OracleError("o3p3: pack-b must change raster and RGB")
+
+    # 4. Solid control: DISTANCE color_type + generalized prepost_circlize + jac_cn + post_heat + linearT3D + sphere_nja.
+    solid_off = base_solid.replace('sld_render_shadow_type="FAST"', 'sld_render_shadow_type="OFF"', 1)
+    solid_base, _ = run_solid("base", solid_off)
+    solid_xml = solid_off.replace(
+        'linear3D="1"',
+        'color_type="DISTANCE" prepost_circlize="0.3" linearT3D="0.55" jac_cn="0.3" sphere_nja="0.35" '
+        'post_heat="0.25" post_heat_r_period="1.4" post_heat_r_amp="0.2"',
+        1,
+    )
+    solid_cap, solid_pref = run_solid("solid", solid_xml)
+    if any(a == b for a, b in zip(solid_cap, solid_base)):
+        raise oracle.OracleError("o3p3: solid pack must change raster and RGB")
+
+    # 5. Fail-closed negative controls.
+    for tag, bad_xml, diag in (
+        ("xtrb-zero-power", base_tr.replace('linear3D="0.75"', 'xtrb="0.5" xtrb_power="0"', 1),
+         b"xtrb_power must round to a nonzero integer"),
+        ("xtrb-zero-radius", base_tr.replace('linear3D="0.75"', 'xtrb="0.5" xtrb_radius="0"', 1),
+         b"xtrb_radius must be nonzero"),
+        ("starblur-zero-power", base_tr.replace('linear3D="0.75"', 'starblur="0.5" starblur_power="0.1"', 1),
+         b"starblur_power must round to a nonzero integer"),
+        ("target-missing-param", base_tr.replace('linear3D="0.75"', 'target="0.5" target_even="0.1"', 1),
+         b"missing target_odd"),
+        ("juliaq-missing-power", base_tr.replace('linear3D="0.75"', 'juliaq="0.5"', 1),
+         b"missing juliaq_power"),
+        ("juliaq-zero-power", base_tr.replace('linear3D="0.75"', 'juliaq="0.5" juliaq_power="0.1"', 1),
+         b"juliaq_power must round to a nonzero integer"),
+        ("sphere-nja-zero-stretch", base_tr.replace('linear3D="0.75"', 'sphere_nja="0.5" sphere_nja_stretch="0"', 1),
+         b"sphere_nja_stretch must be nonzero"),
+        ("dc-cyl-bad-desc", base_tr.replace('linear3D="0.75"', 'dc_cylinder#1#="0.5" dc_cylinder#1#_description="G"', 1),
+         b"invalid dc_cylinder_description hex"),
+        ("premirror-noncanon", base_tr.replace('<xform ', '<xform\n  ', 1).replace('linear3D="0.75"', 'linear3D="0.75" post_mirror_wf="1" post_mirror_wf_fx_priority="-1"', 1),
+         b"pre post_mirror_wf requires canonical double-quoted attributes"),
+        ("dup-prepost-circlize", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" prepost_circlize="0.4" prepost_circlize#1#="0.2"', 1),
+         b"multiple prepost_circlize variations on one transform are unsupported"),
+        ("is-looped-bad", base_tr.replace('scale="50"', 'scale="50" is_looped="2"', 1),
+         b"is_looped must be 0 or 1"),
+        ("size-over-cap", base_tr.replace('size="160 120"', 'size="20000 120"', 1),
+         b"invalid size, camera or tone settings"),
+        ("post-brush-ext", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" post_brush_stroke_wf="0.5"', 1),
+         b"unsupported xform attribute: post_brush_stroke_wf"),
+        ("orphan-lt-pow", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" lT_powX="1.2"', 1),
+         b"linearT3D parameters require a linearT3D variation"),
+    ):
+        src = work / f"o3p3-bad-{tag}.flame"
+        src.write_text(bad_xml, encoding="utf-8")
+        rej = work / f"o3p3-bad-{tag}-rust"
+        res = _run_cmd([str(capture_bin), str(src), str(rej), *args],
+                       cwd=oracle.ROOT, capture_output=True, timeout=120)
+        if res.returncode != 21 or diag not in res.stderr or list(work.glob(rej.name + ".*")):
+            raise oracle.OracleError(f"o3p3: must reject {tag} before writing output (rc={res.returncode}, stderr={res.stderr!r})")
+
+    print("O3 PR3 (DISTANCE, prepost_circlize, PreMirror, is_looped, size/tone, 27 deterministic vars): "
+          "Rust matches 2x Java across 8 positive controls; 14 invalid controls rejected", flush=True)
+    return {
+        "pack_a_rgb_sha256": oracle.sha256_file(pack_a_pref.with_suffix(".rgb")),
+        "pack_b_rgb_sha256": oracle.sha256_file(pack_b_pref.with_suffix(".rgb")),
+        "solid_rgb_sha256": oracle.sha256_file(solid_pref.with_suffix(".rgb")),
+    }
+
+
 def check_o4_pr3_weighting_fields(probe_pool, work, capture_bin):
     """O4 PR3: unified procedural wfield_* weighting fields across ordinary, solid, finalxform, and staged variations."""
     args = [str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--corpus"]
@@ -7118,6 +7307,7 @@ def _check_scenes_and_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool
             ("o4_pr1_falloff_family", lambda: check_o4_pr1_falloff_family(probe_pool, work, capture_bin)),
             ("o4_pr2_procedural_3d_cluster", lambda: check_o4_pr2_procedural_3d_cluster(probe_pool, work, capture_bin)),
             ("o4_pr3_weighting_fields", lambda: check_o4_pr3_weighting_fields(probe_pool, work, capture_bin)),
+            ("o3_pr3_parity_1800", lambda: check_o3_pr3_parity_1800(probe_pool, work, capture_bin)),
         ]
         _aux_results = _run_pool(_aux_tasks, workers, on_abort=probe_pool.close)
         for _k, _ in _aux_tasks:
