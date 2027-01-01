@@ -2,7 +2,7 @@
 use super::{
     display_attr_name, finite, ftoi, number, parse_subflame_xml, quat_div1, quat_mul, quat_sub,
     read_affine3d, read_waves22, required, strip_index, AttrLookup, BWRands, DcCarpet3D, Element,
-    EscapeFract, EscapeFractKind, Mobiq, Mobius3DWithInverse, MobiusN, PostSmartCrop,
+    EscapeFract, EscapeFractKind, Mobiq, Mobius3DWithInverse, MobiusN, PostSmartCrop, PostTrig,
     SubFlameBudget, SubFlamePlan, TruchetAE, VarScope, Variation, VariationKind, Waves2B, Waves3Wf,
     ZERO_PERLIN_SETTINGS,
 };
@@ -327,6 +327,34 @@ pub(super) fn parse_xform_variations(
             "flux" => VariationKind::Flux {
                 spread: number(c, "flux_spread", 0.30)?,
             },
+            "post_trig" => VariationKind::PostTrig(PostTrig {
+                reciprocalpow: number(c, "post_trig_reciprocalpow", 1.0)?,
+                log_dividepow: number(c, "post_trig_log_dividepow", 0.0)?,
+                sqrtpow: number(c, "post_trig_sqrtpow", 0.0)?,
+                exppow: number(c, "post_trig_exppow", 0.0)?,
+                logpow: number(c, "post_trig_logpow", 0.0)?,
+                asinhpow: number(c, "post_trig_asinhpow", 0.0)?,
+                acoshpow: number(c, "post_trig_acoshpow", 0.0)?,
+                atanhpow: number(c, "post_trig_atanhpow", 0.0)?,
+                asinpow: number(c, "post_trig_asinpow", 0.0)?,
+                acospow: number(c, "post_trig_acospow", 0.0)?,
+                atanpow: number(c, "post_trig_atanpow", 0.0)?,
+                sinpow: number(c, "post_trig_sinpow", 0.0)?,
+                cospow: number(c, "post_trig_cospow", 0.0)?,
+                tanpow: number(c, "post_trig_tanpow", 0.0)?,
+                sinhpow: number(c, "post_trig_sinhpow", 0.0)?,
+                coshpow: number(c, "post_trig_coshpow", 0.0)?,
+                tanhpow: number(c, "post_trig_tanhpow", 0.0)?,
+            }),
+            "lazyTravis" => VariationKind::LazyTravis {
+                spin_in: 4.0 * number(c, "lazyTravis_spin_in", 1.0)?,
+                spin_out: 4.0 * number(c, "lazyTravis_spin_out", 0.5)?,
+                space: number(c, "lazyTravis_space", std::f64::consts::FRAC_PI_2)?,
+            },
+            "polar" => VariationKind::Polar,
+            "post_ztranslate_wf" => VariationKind::PostZTranslateWf,
+            "acosech" => VariationKind::Acosech,
+            "arch" => VariationKind::Arch,
             "w" => {
                 if c.attribute("w_angle").is_none() || c.attribute("w_hypergon").is_none() {
                     return Err(
@@ -2167,6 +2195,8 @@ pub(super) fn parse_xform_variations(
                 | VariationKind::PostRBlur { .. }
                 | VariationKind::PostCurl { .. }
                 | VariationKind::PostLogTile2 { .. }
+                | VariationKind::PostTrig(_)
+                | VariationKind::PostZTranslateWf
                 | VariationKind::PostPointCrop { .. }
                 | VariationKind::PostCircleCrop { .. }
                 | VariationKind::PostMirror { .. }

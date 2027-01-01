@@ -1595,6 +1595,132 @@ def check_pr2_quick_wins(probe_pool, work, capture_bin):
     }
 
 
+def check_pr3_cluster_a(probe_pool, work, capture_bin):
+    """Verify post_trig, lazyTravis, polar, post_ztranslate_wf, acosech, arch across ordinary and solid."""
+    base_tr = (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8")
+    base_solid = (oracle.ROOT / "fixtures/solid-waves22.flame").read_text(encoding="utf-8")
+    args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS))) + ["--corpus"]
+    solid_args = list(map(str, (WIDTH, HEIGHT, QUALITY, SEED, AA_AMOUNT, AA_RADIUS))) + ["--solid"]
+
+    def run_ord(tag, xml_text):
+        src = work / f"pr3a-{tag}.flame"
+        src.write_text(xml_text, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"pr3a-{tag}-{rep}"
+            probe_pool.run([str(src), str(pref), *args], slot=rep)
+            j_caps.append(read_capture(pref, QUALITY, oversample=3, radius=0))
+        compare(j_caps[0], j_caps[1], f"pr3a {tag} Java repeatability")
+        rpref = work / f"pr3a-{tag}-rust"
+        _run_cmd([str(capture_bin), str(src), str(rpref), *args], cwd=oracle.ROOT, check=True, timeout=120)
+        rcap = read_capture(rpref, QUALITY, oversample=3, radius=0)
+        compare(j_caps[0], rcap, f"pr3a {tag} Rust vs Java")
+        return j_caps[0], rpref
+
+    def run_solid(tag, xml_text):
+        src = work / f"pr3a-solid-{tag}.flame"
+        src.write_text(xml_text, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"pr3a-solid-{tag}-{rep}"
+            probe_pool.run([str(src), str(pref), *solid_args], slot=rep)
+            j_caps.append(tuple(pref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")))
+        if j_caps[0] != j_caps[1]:
+            raise oracle.OracleError(f"pr3a solid {tag}: independent Java runs differ")
+        rpref = work / f"pr3a-solid-{tag}-rust"
+        _run_cmd([str(capture_bin), str(src), str(rpref), *args], cwd=oracle.ROOT, check=True, timeout=120)
+        rcap = tuple(rpref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb"))
+        if rcap != j_caps[0]:
+            raise oracle.OracleError(f"pr3a solid {tag}: Rust solid raster or RGB differs from pinned Java")
+        return j_caps[0], rpref
+
+    tr_base, _ = run_ord("base", base_tr)
+
+    # 1. Ordinary pack A: post_trig (combined pre + trig/hyperbolic) + lazyTravis + polar + post_ztranslate_wf.
+    ord_a_xml = base_tr.replace(
+        'linear3D="0.75" bubble="0.25"',
+        'lazyTravis="0.45" lazyTravis_spin_in="1.1" lazyTravis_spin_out="-0.6" lazyTravis_space="0.7" '
+        'polar="0.35" polar#1#="0.1" '
+        'post_trig="0.8" post_trig_fx_priority="1" post_trig_reciprocalpow="0.6" post_trig_log_dividepow="0.2" '
+        'post_trig_asinhpow="0.15" post_trig_acoshpow="0.2" post_trig_atanhpow="0.1" post_trig_sinpow="0.25" '
+        'post_trig_cospow="0.2" post_trig_tanpow="0.08" post_trig_sinhpow="0.1" post_trig_coshpow="0.1" post_trig_tanhpow="0.15" '
+        'post_ztranslate_wf="0.12"',
+        1,
+    )
+    ord_a, ord_a_pref = run_ord("ord-a", ord_a_xml)
+    if ord_a[0] == tr_base[0] or ord_a[1] == tr_base[1]:
+        raise oracle.OracleError("pr3a: ordinary pack A must change raster and RGB")
+
+    # 2. Ordinary pack B: post_trig pre-only chain + acosech + arch + finalxform post_trig/polar.
+    ord_b_xml = base_tr.replace(
+        'linear3D="0.75" bubble="0.25"',
+        'acosech="0.45" arch="0.35" '
+        'post_trig="0.85" post_trig_reciprocalpow="0.9" post_trig_sqrtpow="0.5" post_trig_exppow="0.3" post_trig_logpow="0.4" '
+        'post_trig#1#="0.6" post_trig#1#_fx_priority="1" post_trig#1#_asinpow="0.2" post_trig#1#_acospow="0.15" post_trig#1#_atanpow="0.25"',
+        1,
+    ).replace(
+        '</flame>',
+        '  <finalxform color="0" symmetry="1" polar="0.4" post_trig="0.8" post_trig_exppow="0.5" post_ztranslate_wf="0.05" coefs="1 0 0 1 0 0"/>\n</flame>',
+        1,
+    )
+    ord_b, ord_b_pref = run_ord("ord-b", ord_b_xml)
+    if ord_b[0] == tr_base[0] or ord_b[1] == tr_base[1]:
+        raise oracle.OracleError("pr3a: ordinary pack B must change raster and RGB")
+
+    # 3. Solid (OFF shadow + preserve_z=1) exercising all 6 cluster A variations.
+    solid_off = base_solid.replace('sld_render_shadow_type="FAST"', 'sld_render_shadow_type="OFF"', 1)
+    solid_base, _ = run_solid("base", solid_off)
+    solid_pr3a_xml = solid_off.replace(
+        'linear3D="1"',
+        'linear3D="0.8" lazyTravis="0.25" polar="0.15" acosech="0.15" arch="0.1" '
+        'post_trig="0.85" post_trig_reciprocalpow="0.5" post_trig_sinpow="0.4" post_trig_cospow="0.4" '
+        'post_ztranslate_wf="-0.15"',
+        1,
+    )
+    solid_pr3a, solid_pr3a_pref = run_solid("all6", solid_pr3a_xml)
+    if any(a == b for a, b in zip(solid_pr3a, solid_base)):
+        raise oracle.OracleError("pr3a: solid 6-variation pack must change raster and RGB")
+
+    # 4. Fail-closed negative controls.
+    for tag, bad_xml, diag in (
+        ("post-trig-bad-prio", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" post_trig="0.5" post_trig_fx_priority="0"', 1),
+         b"unsupported post_trig priority override"),
+        ("post-trig-orphan", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" post_trig_sinpow="0.5"', 1),
+         b"post_trig parameters require a post_trig variation"),
+        ("post-trig-indexed-orphan", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" post_trig="0.5" post_trig#1#_sinpow="0.5"', 1),
+         b"indexed attribute post_trig#1#_sinpow requires matching post_trig#1# variation"),
+        ("lazytravis-bad-prio", base_tr.replace('linear3D="0.75"', 'lazyTravis="0.5" lazyTravis_fx_priority="1"', 1),
+         b"unsupported lazyTravis priority override"),
+        ("lazytravis-orphan", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" lazyTravis_space="0.5"', 1),
+         b"lazyTravis parameters require a lazyTravis variation"),
+        ("polar-bad-prio", base_tr.replace('linear3D="0.75"', 'polar="0.5" polar_fx_priority="1"', 1),
+         b"unsupported polar priority override"),
+        ("polar-indexed-bad-prio", base_tr.replace('linear3D="0.75"', 'polar#1#="0.5" polar#1#_fx_priority="1"', 1),
+         b"unsupported polar#1# priority override"),
+        ("post-zt-bad-prio", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" post_ztranslate_wf="0.5" post_ztranslate_wf_fx_priority="0"', 1),
+         b"unsupported post_ztranslate_wf priority override"),
+        ("acosech-weighted", base_tr.replace('linear3D="0.75"', 'wfield_type="VALUE_NOISE" acosech="0.5"', 1),
+         b"acosech does not support weighting fields"),
+        ("arch-single-quote", base_tr.replace('linear3D="0.75"', "arch='0.5' linear3D=\"0.75\"", 1),
+         b"arch requires canonical double-quoted attributes"),
+    ):
+        src = work / f"pr3a-bad-{tag}.flame"
+        src.write_text(bad_xml, encoding="utf-8")
+        rej = work / f"pr3a-bad-{tag}-rust"
+        res = _run_cmd([str(capture_bin), str(src), str(rej), *args],
+                       cwd=oracle.ROOT, capture_output=True, timeout=120)
+        if res.returncode != 21 or diag not in res.stderr or list(work.glob(rej.name + ".*")):
+            raise oracle.OracleError(f"pr3a: must reject {tag} before writing output (rc={res.returncode}, stderr={res.stderr!r})")
+
+    print("PR3 cluster A (post_trig, lazyTravis, polar, post_ztranslate_wf, acosech, arch): "
+          "Rust matches 2x Java across 3 positive controls; 10 invalid controls rejected", flush=True)
+    return {
+        "ord_a_rgb_sha256": oracle.sha256_file(ord_a_pref.with_suffix(".rgb")),
+        "ord_b_rgb_sha256": oracle.sha256_file(ord_b_pref.with_suffix(".rgb")),
+        "solid_pr3a_rgb_sha256": oracle.sha256_file(solid_pr3a_pref.with_suffix(".rgb")),
+    }
+
+
 def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
     java = jdk["java"]
     capture_bin = rust_bins["capture_whole_render"]
@@ -6439,6 +6565,7 @@ def _check_scenes_and_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool
             ("pr4_compact_vars", lambda: check_pr4_compact_vars(probe_pool, work, capture_bin)),
             ("pr5_post_pre_julia_complex", lambda: check_pr5_post_pre_julia_complex(probe_pool, work, capture_bin)),
             ("pr2_quick_wins", lambda: check_pr2_quick_wins(probe_pool, work, capture_bin)),
+            ("pr3_cluster_a", lambda: check_pr3_cluster_a(probe_pool, work, capture_bin)),
         ]
         _aux_results = _run_pool(_aux_tasks, workers, on_abort=probe_pool.close)
         for _k, _ in _aux_tasks:

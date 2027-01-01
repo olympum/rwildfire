@@ -298,6 +298,8 @@ impl Point {
                 | VariationKind::PostRBlur { .. }
                 | VariationKind::PostCurl { .. }
                 | VariationKind::PostLogTile2 { .. }
+                | VariationKind::PostTrig(_)
+                | VariationKind::PostZTranslateWf
                 | VariationKind::PostPointCrop { .. }
                 | VariationKind::PostCircleCrop { .. }
                 | VariationKind::PostMirror { .. }
@@ -426,6 +428,117 @@ impl Point {
                     let dx = ax + weight * (scale * t * 0.5 + ax.abs() * t);
                     x += amount * (ax + sym * (dx - ax));
                     y += amount * dy;
+                }
+                VariationKind::LazyTravis {
+                    spin_in,
+                    spin_out,
+                    space,
+                } => {
+                    let ax_abs = ax.abs();
+                    let ay_abs = ay.abs();
+                    if ax_abs > amount || ay_abs > amount {
+                        let (s, p_raw) = if ax_abs > ay_abs {
+                            let s = ax_abs;
+                            let p = if ax > 0.0 {
+                                s + ay + s * spin_out
+                            } else {
+                                5.0 * s - ay + s * spin_out
+                            };
+                            (s, p)
+                        } else {
+                            let s = ay_abs;
+                            let p = if ay > 0.0 {
+                                3.0 * s - ax + s * spin_out
+                            } else {
+                                7.0 * s + ax + s * spin_out
+                            };
+                            (s, p)
+                        };
+                        let p = p_raw % (s * 8.0);
+                        let (x2, y2) = if p <= 2.0 * s {
+                            let mut y2 = -(1.0 * s - p);
+                            y2 += y2 / s * space;
+                            (s + space, y2)
+                        } else if p <= 4.0 * s {
+                            let mut x2 = 3.0 * s - p;
+                            x2 += x2 / s * space;
+                            (x2, s + space)
+                        } else if p <= 6.0 * s {
+                            let mut y2 = 5.0 * s - p;
+                            y2 += y2 / s * space;
+                            (-(s + space), y2)
+                        } else {
+                            let mut x2 = -(7.0 * s - p);
+                            x2 += x2 / s * space;
+                            (x2, -(s + space))
+                        };
+                        x += amount * x2;
+                        y += amount * y2;
+                    } else {
+                        let (s, p_raw) = if ax_abs > ay_abs {
+                            let s = ax_abs;
+                            let p = if ax > 0.0 {
+                                s + ay + s * spin_in
+                            } else {
+                                5.0 * s - ay + s * spin_in
+                            };
+                            (s, p)
+                        } else {
+                            let s = ay_abs;
+                            let p = if ay > 0.0 {
+                                3.0 * s - ax + s * spin_in
+                            } else {
+                                7.0 * s + ax + s * spin_in
+                            };
+                            (s, p)
+                        };
+                        let p = p_raw % (s * 8.0);
+                        if p <= 2.0 * s {
+                            x += amount * s;
+                            y -= amount * (s - p);
+                        } else if p <= 4.0 * s {
+                            x += amount * (3.0 * s - p);
+                            y += amount * s;
+                        } else if p <= 6.0 * s {
+                            x -= amount * s;
+                            y += amount * (5.0 * s - p);
+                        } else {
+                            x -= amount * (7.0 * s - p);
+                            y -= amount * s;
+                        }
+                    }
+                }
+                VariationKind::Polar => {
+                    #[allow(clippy::approx_constant)]
+                    const R_PI: f64 = 0.31830989;
+                    let ny = crate::fast_sqrt::sqrt(ax * ax + ay * ay) - 1.0;
+                    x += amount * (crate::fast_atan::atan2(ax, ay) * R_PI);
+                    y += amount * ny;
+                }
+                VariationKind::Acosech => {
+                    let mut zc = JavaComplex::new(ax, ay);
+                    zc.acosech();
+                    zc.flip();
+                    zc.scale(amount * (2.0 / std::f64::consts::PI));
+                    if rng.next() < 0.5 {
+                        y += zc.im;
+                        x += zc.re;
+                    } else {
+                        y += -zc.im;
+                        x += -zc.re;
+                    }
+                }
+                VariationKind::Arch => {
+                    let ang = rng.next() * amount * std::f64::consts::PI;
+                    let sinr = crate::fast_sin::sin(ang);
+                    let cosr = crate::fast_sin::cos(ang);
+                    if cosr != 0.0 {
+                        x += amount * sinr;
+                        y += amount * (sinr * sinr) / cosr;
+                        if preserve_z {
+                            z += amount * az;
+                        }
+                    }
                 }
                 VariationKind::Linear => {
                     x += amount * ax;
@@ -3062,6 +3175,178 @@ impl Point {
                         if preserve_z {
                             z += v.amount * az;
                         }
+                    }
+                }
+                VariationKind::PostZTranslateWf => {
+                    z += v.amount;
+                }
+                VariationKind::PostTrig(pt) => {
+                    let m_2_pi = 2.0 / std::f64::consts::PI;
+                    let mut xx = 0.0;
+                    let mut yy = 0.0;
+                    let mut xr = x;
+                    let mut yr = y;
+                    if pt.reciprocalpow != 0.0 {
+                        let mut zc = JavaComplex::new(xr, yr);
+                        zc.recip();
+                        zc.scale(v.amount);
+                        xr = pt.reciprocalpow * zc.re;
+                        yr = pt.reciprocalpow * zc.im;
+                    }
+                    if pt.log_dividepow != 0.0 {
+                        let mut zc = JavaComplex::new(xr, yr);
+                        let mut z2 = JavaComplex::new(xr, yr);
+                        z2.dec();
+                        zc.inc();
+                        zc.div(z2);
+                        zc.log();
+                        zc.scale(v.amount * m_2_pi);
+                        xr = pt.log_dividepow * zc.re;
+                        yr = pt.log_dividepow * zc.im;
+                    }
+                    if pt.sqrtpow != 0.0 {
+                        let mut zc = JavaComplex::new(xr, yr);
+                        zc.sqrt();
+                        zc.scale(v.amount);
+                        if rng.next() < 0.5 {
+                            xr = pt.sqrtpow * zc.re;
+                            yr = pt.sqrtpow * zc.im;
+                        } else {
+                            xr = pt.sqrtpow * -zc.re;
+                            yr = pt.sqrtpow * -zc.im;
+                        }
+                    }
+                    if pt.exppow != 0.0 {
+                        let mut zc = JavaComplex::new(xr, yr);
+                        zc.exp();
+                        zc.scale(v.amount);
+                        xr = pt.exppow * zc.re;
+                        yr = pt.exppow * zc.im;
+                    }
+                    if pt.logpow != 0.0 {
+                        let mut zc = JavaComplex::new(xr, yr);
+                        zc.log();
+                        zc.scale(v.amount);
+                        xr = pt.logpow * zc.re;
+                        yr = pt.logpow * zc.im;
+                    }
+                    if pt.asinhpow != 0.0 {
+                        let mut zc = JavaComplex::new(xr, yr);
+                        zc.asinh();
+                        zc.scale(v.amount * m_2_pi);
+                        xx += pt.asinhpow * zc.re;
+                        yy += pt.asinhpow * zc.im;
+                    }
+                    if pt.acoshpow != 0.0 {
+                        let mut zc = JavaComplex::new(xr, yr);
+                        zc.acosh();
+                        zc.scale(v.amount * m_2_pi);
+                        if rng.next() < 0.5 {
+                            xx += pt.acoshpow * zc.re;
+                            yy += pt.acoshpow * zc.im;
+                        } else {
+                            xx += pt.acoshpow * -zc.re;
+                            yy += pt.acoshpow * -zc.im;
+                        }
+                    }
+                    if pt.atanhpow != 0.0 {
+                        let mut zc = JavaComplex::new(xr, yr);
+                        zc.atanh();
+                        zc.scale(v.amount * m_2_pi);
+                        xx += pt.atanhpow * zc.re;
+                        yy += pt.atanhpow * zc.im;
+                    }
+                    if pt.asinpow != 0.0 {
+                        let mut zc = JavaComplex::new(xr, yr);
+                        zc.asin();
+                        zc.scale(v.amount * m_2_pi);
+                        xx += pt.asinpow * zc.re;
+                        yy += pt.asinpow * zc.im;
+                    }
+                    if pt.acospow != 0.0 {
+                        let mut zc = JavaComplex::new(xr, yr);
+                        zc.acos();
+                        zc.scale(v.amount * m_2_pi);
+                        xx += pt.acospow * zc.re;
+                        yy += pt.acospow * zc.im;
+                    }
+                    if pt.atanpow != 0.0 {
+                        let mut zc = JavaComplex::new(xr, yr);
+                        zc.atan();
+                        zc.scale(v.amount * m_2_pi);
+                        xx += pt.atanpow * zc.re;
+                        yy += pt.atanpow * zc.im;
+                    }
+                    if pt.sinpow != 0.0 {
+                        let mut zc = JavaComplex::new(xr, yr);
+                        zc.sin();
+                        zc.scale(v.amount);
+                        xx += pt.sinpow * zc.re;
+                        yy += pt.sinpow * zc.im;
+                    }
+                    if pt.cospow != 0.0 {
+                        let mut zc = JavaComplex::new(xr, yr);
+                        zc.cos();
+                        zc.scale(v.amount);
+                        xx += pt.cospow * zc.re;
+                        yy += pt.cospow * zc.im;
+                    }
+                    if pt.tanpow != 0.0 {
+                        let mut zc = JavaComplex::new(xr, yr);
+                        let mut z2 = JavaComplex::new(xr, yr);
+                        zc.sin();
+                        z2.cos();
+                        zc.div(z2);
+                        zc.scale(v.amount);
+                        xx += pt.tanpow * zc.re;
+                        yy += pt.tanpow * zc.im;
+                    }
+                    if pt.sinhpow != 0.0 {
+                        let mut zc = JavaComplex::new(xr, yr);
+                        zc.sinh();
+                        zc.scale(v.amount);
+                        xx += pt.sinhpow * zc.re;
+                        yy += pt.sinhpow * zc.im;
+                    }
+                    if pt.coshpow != 0.0 {
+                        let mut zc = JavaComplex::new(xr, yr);
+                        zc.cosh();
+                        zc.scale(v.amount);
+                        xx += pt.coshpow * zc.re;
+                        yy += pt.coshpow * zc.im;
+                    }
+                    if pt.tanhpow != 0.0 {
+                        let mut zc = JavaComplex::new(xr, yr);
+                        let mut z2 = JavaComplex::new(xr, yr);
+                        zc.sinh();
+                        z2.cosh();
+                        zc.div(z2);
+                        zc.scale(v.amount);
+                        xx += pt.tanhpow * zc.re;
+                        yy += pt.tanhpow * zc.im;
+                    }
+                    if pt.asinhpow
+                        + pt.acoshpow
+                        + pt.atanhpow
+                        + pt.sinpow
+                        + pt.cospow
+                        + pt.tanpow
+                        + pt.sinhpow
+                        + pt.coshpow
+                        + pt.tanhpow
+                        + pt.asinpow
+                        + pt.acospow
+                        + pt.atanpow
+                        == 0.0
+                    {
+                        x = xr;
+                        y = yr;
+                    } else {
+                        x = xx;
+                        y = yy;
+                    }
+                    if preserve_z {
+                        z += v.amount * az;
                     }
                 }
                 VariationKind::PostAuger {

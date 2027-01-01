@@ -2110,6 +2110,129 @@ pub(super) fn validate_xform_variation_attrs(
             }
             if matches!(
                 key,
+                "post_trig"
+                    | "post_trig_fx_priority"
+                    | "post_trig_reciprocalpow"
+                    | "post_trig_log_dividepow"
+                    | "post_trig_sqrtpow"
+                    | "post_trig_exppow"
+                    | "post_trig_logpow"
+                    | "post_trig_asinhpow"
+                    | "post_trig_acoshpow"
+                    | "post_trig_atanhpow"
+                    | "post_trig_asinpow"
+                    | "post_trig_acospow"
+                    | "post_trig_atanpow"
+                    | "post_trig_sinpow"
+                    | "post_trig_cospow"
+                    | "post_trig_tanpow"
+                    | "post_trig_sinhpow"
+                    | "post_trig_coshpow"
+                    | "post_trig_tanhpow"
+            ) {
+                if c.attribute("post_trig").is_none() {
+                    return Err("post_trig parameters require a post_trig variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("post_trig requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("post_trig requires canonical double-quoted attributes".into());
+                }
+                if c.attribute("wfield_type").is_some() {
+                    return Err("post_trig does not support weighting fields".into());
+                }
+                return Ok(true);
+            }
+            if matches!(
+                key,
+                "lazyTravis"
+                    | "lazyTravis_fx_priority"
+                    | "lazyTravis_spin_in"
+                    | "lazyTravis_spin_out"
+                    | "lazyTravis_space"
+            ) {
+                if c.attribute("lazyTravis").is_none() {
+                    return Err("lazyTravis parameters require a lazyTravis variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("lazyTravis requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("lazyTravis requires canonical double-quoted attributes".into());
+                }
+                if c.attribute("wfield_type").is_some() {
+                    return Err("lazyTravis does not support weighting fields".into());
+                }
+                return Ok(true);
+            }
+            if matches!(key, "polar" | "polar_fx_priority") {
+                if c.attribute("polar").is_none() {
+                    return Err("polar parameters require a polar variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("polar requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("polar requires canonical double-quoted attributes".into());
+                }
+                if c.attribute("wfield_type").is_some() {
+                    return Err("polar does not support weighting fields".into());
+                }
+                return Ok(true);
+            }
+            if matches!(key, "post_ztranslate_wf" | "post_ztranslate_wf_fx_priority") {
+                if c.attribute("post_ztranslate_wf").is_none() {
+                    return Err(
+                        "post_ztranslate_wf parameters require a post_ztranslate_wf variation"
+                            .into(),
+                    );
+                }
+                if !shadow_free_solid {
+                    return Err("post_ztranslate_wf requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err(
+                        "post_ztranslate_wf requires canonical double-quoted attributes".into(),
+                    );
+                }
+                if c.attribute("wfield_type").is_some() {
+                    return Err("post_ztranslate_wf does not support weighting fields".into());
+                }
+                return Ok(true);
+            }
+            if matches!(key, "acosech" | "acosech_fx_priority") {
+                if c.attribute("acosech").is_none() {
+                    return Err("acosech parameters require an acosech variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("acosech requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("acosech requires canonical double-quoted attributes".into());
+                }
+                if c.attribute("wfield_type").is_some() {
+                    return Err("acosech does not support weighting fields".into());
+                }
+                return Ok(true);
+            }
+            if matches!(key, "arch" | "arch_fx_priority") {
+                if c.attribute("arch").is_none() {
+                    return Err("arch parameters require an arch variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("arch requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("arch requires canonical double-quoted attributes".into());
+                }
+                if c.attribute("wfield_type").is_some() {
+                    return Err("arch does not support weighting fields".into());
+                }
+                return Ok(true);
+            }
+            if matches!(
+                key,
                 "blob3D" | "blob3D_fx_priority" | "blob3D_low" | "blob3D_high" | "blob3D_waves"
             ) {
                 if c.attribute("blob3D").is_none() {

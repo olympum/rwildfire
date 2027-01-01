@@ -801,3 +801,159 @@ pub(super) fn crop(
     let y = crop_axis(y, ymin, ymax, scatter, rng);
     ([amount * x, amount * y], false)
 }
+
+/// Exact port of JWildfire `org.jwildfire.base.mathlib.Complex` (dark-beam).
+#[derive(Clone, Copy)]
+pub(super) struct JavaComplex {
+    pub(super) re: f64,
+    pub(super) im: f64,
+}
+
+impl JavaComplex {
+    pub(super) fn new(re: f64, im: f64) -> Self {
+        Self { re, im }
+    }
+
+    pub(super) fn flip(&mut self) {
+        std::mem::swap(&mut self.re, &mut self.im);
+    }
+
+    pub(super) fn inc(&mut self) {
+        self.re += 1.0;
+    }
+
+    pub(super) fn dec(&mut self) {
+        self.re -= 1.0;
+    }
+
+    pub(super) fn scale(&mut self, mul: f64) {
+        self.re *= mul;
+        self.im *= mul;
+    }
+
+    pub(super) fn sqr(&mut self) {
+        let r2 = self.re * self.re - self.im * self.im;
+        let i2 = 2.0 * self.re * self.im;
+        self.re = r2;
+        self.im = i2;
+    }
+
+    pub(super) fn add(&mut self, zz: Self) {
+        self.re += zz.re;
+        self.im += zz.im;
+    }
+
+    pub(super) fn recip(&mut self) {
+        let mi = complex_mag_inv(self.re, self.im);
+        self.re *= mi;
+        self.im = -self.im * mi;
+    }
+
+    pub(super) fn div(&mut self, zz: Self) {
+        let r2 = self.im * zz.im + self.re * zz.re;
+        let i2 = self.im * zz.re - self.re * zz.im;
+        let m2 = complex_mag_inv(zz.re, zz.im);
+        self.re = r2 * m2;
+        self.im = i2 * m2;
+    }
+
+    pub(super) fn sqrt(&mut self) {
+        let rad = complex_radius(self.re, self.im);
+        let sb = if self.im < 0.0 { -1.0 } else { 1.0 };
+        self.im = sb * (0.5 * (rad - self.re)).sqrt();
+        self.re = (0.5 * (rad + self.re)).sqrt();
+    }
+
+    pub(super) fn log(&mut self) {
+        let re = 0.5 * crate::java_log::log(self.re * self.re + self.im * self.im + 1e-20);
+        let im = 0.0 + java_complex_arg(self.im, self.re);
+        self.re = re;
+        self.im = im;
+    }
+
+    pub(super) fn exp(&mut self) {
+        let r = crate::java_log::exp(self.re);
+        let angle = self.im;
+        self.re = r * crate::java_log::cos(angle);
+        self.im = r * crate::java_log::sin(angle);
+    }
+
+    pub(super) fn sinh(&mut self) {
+        let e = crate::java_log::exp(self.re);
+        let er = 1.0 / e;
+        let rr = 0.5 * (e - er);
+        let ri = rr + er;
+        self.re = crate::java_log::cos(self.im) * rr;
+        self.im = crate::java_log::sin(self.im) * ri;
+    }
+
+    pub(super) fn cosh(&mut self) {
+        let e = crate::java_log::exp(self.re);
+        let er = 1.0 / e;
+        let rr = 0.5 * (e - er);
+        let ri = rr + er;
+        self.re = crate::java_log::cos(self.im) * ri;
+        self.im = crate::java_log::sin(self.im) * rr;
+    }
+
+    pub(super) fn sin(&mut self) {
+        self.flip();
+        self.sinh();
+        self.flip();
+    }
+
+    pub(super) fn cos(&mut self) {
+        self.flip();
+        self.cosh();
+        self.flip();
+    }
+
+    pub(super) fn atanh(&mut self) {
+        let [re, im] = complex_atanh(self.re, self.im);
+        self.re = re;
+        self.im = im;
+    }
+
+    pub(super) fn asinh(&mut self) {
+        let mut d = *self;
+        d.sqr();
+        d.inc();
+        d.sqrt();
+        self.add(d);
+        self.log();
+    }
+
+    pub(super) fn acosh(&mut self) {
+        let mut d = *self;
+        d.sqr();
+        d.dec();
+        d.sqrt();
+        self.add(d);
+        self.log();
+    }
+
+    pub(super) fn acosech(&mut self) {
+        self.recip();
+        self.acosh();
+    }
+
+    pub(super) fn atan(&mut self) {
+        self.flip();
+        self.atanh();
+        self.flip();
+    }
+
+    pub(super) fn asin(&mut self) {
+        self.flip();
+        self.asinh();
+        self.flip();
+    }
+
+    pub(super) fn acos(&mut self) {
+        self.flip();
+        self.asinh();
+        self.flip();
+        self.re = (std::f64::consts::PI / 2.0) - self.re;
+        self.im = -self.im;
+    }
+}

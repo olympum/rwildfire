@@ -6016,3 +6016,147 @@ fn pr2_quick_wins_pin_java_bits_and_guards() {
     let jwf_bad_quote = jwf_solid.replacen("<jwf-flame ", "<jwf-flame cam_dof='0' ", 1);
     assert!(parse_solid(&jwf_bad_quote).is_err());
 }
+
+#[test]
+fn pr3_cluster_a_pins_java_bits_and_guards() {
+    use crate::scene::{parse, StillContract};
+
+    let eval_one = |attrs: &str, seed: i64, init: [f64; 3]| -> [u64; 3] {
+        let xml = format!(
+            r#"<flame size="160 120" scale="25" center="0 0" preserve_z="1"><xform weight="1" color="0" symmetry="1" {attrs} coefs="1 0 0 1 0 0"/><palette count="256" format="RGB">{}</palette></flame>"#,
+            "FFFFFF".repeat(256)
+        );
+        let sc = parse(&xml).unwrap();
+        let xf = &sc.layers[0].transforms[0];
+        let mut rng = Marsaglia::seeded(seed);
+        let mut vs = VariationState::new(xf, &mut rng);
+        let mut pt = Point {
+            x: init[0],
+            y: init[1],
+            z: init[2],
+            color: 0.0,
+            material: 0.0,
+            color_mods: [0.0; 4],
+            palette_color: None,
+            hidden: false,
+        };
+        pt.apply(xf, &mut rng, &mut vs, true);
+        [pt.x.to_bits(), pt.y.to_bits(), pt.z.to_bits()]
+    };
+
+    assert_eq!(
+        eval_one(r#"polar="0.85""#, 42, [0.7, -1.2, 0.45]),
+        [0x3fe6a0bf21a1643a, 0x3fd52cc5f044ebbc, 0x3fd87ae147ae147b]
+    );
+    assert_eq!(
+        eval_one(r#"polar="0.85""#, 42, [0.0, 0.0, 0.5]),
+        [0x0000000000000000, 0xbfeb333333333333, 0x3fdb333333333333]
+    );
+    assert_eq!(
+        eval_one(
+            r#"linear3D="1" post_ztranslate_wf="-0.35""#,
+            42,
+            [0.7, -1.2, 0.45]
+        ),
+        [0x3fe6666666666666, 0xbff3333333333333, 0x3fb999999999999c]
+    );
+    assert_eq!(
+        eval_one(r#"acosech="0.75""#, 101, [0.7, -1.2, 0.45]),
+        [0x3fe348e3dc1bc33c, 0x3fd2be793c6fd43b, 0x3fd599999999999a]
+    );
+    assert_eq!(
+        eval_one(r#"arch="0.65""#, 102, [0.7, -1.2, 0.45]),
+        [0x3fe3c7eaeab61d99, 0xbffe6c404a4890ae, 0x3fd2b851eb851eb9]
+    );
+    assert_eq!(
+        eval_one(
+            r#"lazyTravis="0.6" lazyTravis_spin_in="1.2" lazyTravis_spin_out="-0.7" lazyTravis_space="0.8""#,
+            42,
+            [0.7, -1.2, 0.45]
+        ),
+        [0xbff3333333333333, 0x3fd0a3d70a3d70a0, 0x3fd147ae147ae148]
+    );
+    assert_eq!(
+        eval_one(
+            r#"lazyTravis="0.6" lazyTravis_spin_in="1.2" lazyTravis_spin_out="-0.7" lazyTravis_space="0.8""#,
+            42,
+            [-0.35, 0.25, 0.45]
+        ),
+        [0x3fcae147ae147ae1, 0x3f926e978d4fdf2d, 0x3fd147ae147ae148]
+    );
+    let pt_pre = eval_one(
+        r#"linear3D="1" post_trig="0.8" post_trig_reciprocalpow="1.1" post_trig_log_dividepow="0.4" post_trig_sqrtpow="0.7" post_trig_exppow="0.5" post_trig_logpow="0.6""#,
+        103,
+        [0.7, -1.2, 0.45],
+    );
+    let pt_all = eval_one(
+        r#"linear3D="1" post_trig="0.7" post_trig_reciprocalpow="0.8" post_trig_asinhpow="0.2" post_trig_acoshpow="0.25" post_trig_atanhpow="0.15" post_trig_asinpow="0.1" post_trig_acospow="0.12" post_trig_atanpow="0.18" post_trig_sinpow="0.22" post_trig_cospow="0.19" post_trig_tanpow="0.11" post_trig_sinhpow="0.13" post_trig_coshpow="0.14" post_trig_tanhpow="0.16""#,
+        104,
+        [0.7, -1.2, 0.45],
+    );
+    assert_eq!(
+        pt_pre,
+        [0xbfd3429aa8cd4c7a, 0xbfbc1a19e32eb20a, 0x3fe9eb851eb851ec]
+    );
+    assert_eq!(
+        pt_all,
+        [0x3fd3227ddefc5fa9, 0x3fc717243bc36f14, 0x3fe87ae147ae147b]
+    );
+    // Verify post_trig preserve_z adds amount * pAffineTP.z (az), NOT amount * pVarTP.z (z):
+    // with linear3D="2", accumulated z = 0.9 while az = 0.45 -> 0.9 + 0.8 * 0.45 = 1.26 (NOT 1.62).
+    let pt_diff_z = eval_one(
+        r#"linear3D="2" post_trig="0.8" post_trig_reciprocalpow="1""#,
+        103,
+        [0.7, -1.2, 0.45],
+    );
+    assert_eq!(pt_diff_z[2], (0.9_f64 + 0.8 * 0.45).to_bits());
+
+    // Fail-closed guards across ordinary & solid (bad priorities, orphans, #N# isolation, finalxform, canonical tags).
+    let base = include_str!("../../../../fixtures/solid-waves22.flame");
+    let parse_solid = |xml: &str| crate::solid_still::prepare(xml, StillContract::LINUX_CORPUS);
+    for ok in [
+        r#"linear3D="1" post_trig="0.5" post_trig_fx_priority="1" post_trig#1#="0.2" post_trig#1#_sinpow="0.4""#,
+        r#"lazyTravis="0.6" lazyTravis#1#="0.3" lazyTravis#1#_space="0.5""#,
+        r#"polar="0.5" acosech="0.3" arch="0.2" post_ztranslate_wf="0.1""#,
+    ] {
+        assert!(
+            parse_solid(&base.replacen(r#"linear3D="1""#, ok, 1)).is_ok(),
+            "{ok}"
+        );
+    }
+    let with_final = base.replacen(
+        "</flame>",
+        "  <finalxform color=\"0\" symmetry=\"1\" polar=\"0.5\" post_trig=\"0.7\" post_trig_sinpow=\"0.5\" post_ztranslate_wf=\"0.1\" coefs=\"1 0 0 1 0 0\"/>\n</flame>",
+        1,
+    );
+    assert!(parse_solid(&with_final).is_ok());
+    for bad in [
+        r#"linear3D="1" post_trig="0.5" post_trig_fx_priority="0""#,
+        r#"linear3D="1" post_trig_sinpow="0.5""#,
+        r#"linear3D="1" post_trig="0.5" post_trig#1#_sinpow="0.5""#,
+        r#"lazyTravis="0.5" lazyTravis_fx_priority="1""#,
+        r#"linear3D="1" lazyTravis_space="0.5""#,
+        r#"polar="0.5" polar_fx_priority="1""#,
+        r#"polar#1#="0.5" polar#1#_fx_priority="1""#,
+        r#"linear3D="1" post_ztranslate_wf="0.5" post_ztranslate_wf_fx_priority="0""#,
+        r#"acosech="0.5" acosech_fx_priority="1""#,
+        r#"arch="0.5" arch_fx_priority="-1""#,
+        r#"wfield_type="VALUE_NOISE" polar="0.5""#,
+        "arch='0.5'",
+    ] {
+        assert!(
+            parse_solid(&base.replacen(r#"linear3D="1""#, bad, 1)).is_err(),
+            "expected err for: {bad}"
+        );
+    }
+    // Canonical opening-tag checks: double space in coefs and newline after sibling <xform.
+    let ord = include_str!("../../../../fixtures/translation-only.flame");
+    let dbl_space = ord
+        .replacen(r#"coefs="0.55"#, r#"coefs="0.55 "#, 1)
+        .replacen(r#"linear3D="0.75""#, r#"polar="0.75""#, 1);
+    assert!(parse(&dbl_space).is_err());
+    let sib_nl = ord
+        .replacen(r#"linear3D="0.75""#, r#"polar="0.75""#, 1)
+        .replacen("\n  <xform ", "\n  <xform\n    ", 1);
+    assert!(parse(&sib_nl).is_err());
+}

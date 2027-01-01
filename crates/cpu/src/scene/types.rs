@@ -448,6 +448,27 @@ pub struct EscapeFract {
 }
 
 #[derive(Clone, Copy)]
+pub struct PostTrig {
+    pub(crate) reciprocalpow: f64,
+    pub(crate) log_dividepow: f64,
+    pub(crate) sqrtpow: f64,
+    pub(crate) exppow: f64,
+    pub(crate) logpow: f64,
+    pub(crate) asinhpow: f64,
+    pub(crate) acoshpow: f64,
+    pub(crate) atanhpow: f64,
+    pub(crate) asinpow: f64,
+    pub(crate) acospow: f64,
+    pub(crate) atanpow: f64,
+    pub(crate) sinpow: f64,
+    pub(crate) cospow: f64,
+    pub(crate) tanpow: f64,
+    pub(crate) sinhpow: f64,
+    pub(crate) coshpow: f64,
+    pub(crate) tanhpow: f64,
+}
+
+#[derive(Clone, Copy)]
 pub struct PostSmartCrop {
     pub(crate) mode: bool,
     pub(crate) radial: bool,
@@ -724,6 +745,16 @@ pub enum VariationKind {
     Flux {
         spread: f64,
     },
+    PostTrig(PostTrig),
+    LazyTravis {
+        spin_in: f64,
+        spin_out: f64,
+        space: f64,
+    },
+    Polar,
+    PostZTranslateWf,
+    Acosech,
+    Arch,
     Flatten,
     Inversion {
         shape_id: u8,
@@ -1146,6 +1177,8 @@ impl VariationKind {
                 | Self::PostRBlur { .. }
                 | Self::PostCurl { .. }
                 | Self::PostLogTile2 { .. }
+                | Self::PostTrig(_)
+                | Self::PostZTranslateWf
                 | Self::PostPointCrop { .. }
                 | Self::PostCircleCrop { .. }
                 | Self::PostMirror { .. }
@@ -1243,7 +1276,10 @@ impl VariationKind {
             | Self::GlynnSim2 { .. }
             | Self::LazyJess { .. }
             | Self::BrownianJs { .. }
-            | Self::Auger { .. } => true,
+            | Self::Auger { .. }
+            | Self::LazyTravis { .. }
+            | Self::Polar
+            | Self::Acosech => true,
             Self::Linear3D
             | Self::Affine3D(_)
             | Self::StrangeAttractor
@@ -1327,6 +1363,9 @@ impl VariationKind {
             | Self::PreCircleCrop { .. }
             | Self::JuliaN2 { .. }
             | Self::PostLogTile2 { .. }
+            | Self::PostTrig(_)
+            | Self::PostZTranslateWf
+            | Self::Arch
             | Self::PreAuger { .. }
             | Self::PostAuger { .. }
             | Self::Waves23D { .. }
@@ -1434,6 +1473,12 @@ impl VariationKind {
             Self::Log => "log",
             Self::Polar2 => "polar2",
             Self::Flux { .. } => "flux",
+            Self::PostTrig(_) => "post_trig",
+            Self::LazyTravis { .. } => "lazyTravis",
+            Self::Polar => "polar",
+            Self::PostZTranslateWf => "post_ztranslate_wf",
+            Self::Acosech => "acosech",
+            Self::Arch => "arch",
             Self::PlusRecip { .. } => "plusrecip",
             Self::PrePostCirclize { .. } => "prepost_circlize",
             Self::Modulus { .. } => "modulus",

@@ -31,10 +31,26 @@ pub(super) fn canonical_opening_tag(elem: Element<'_, '_>) -> bool {
         return false;
     }
     let is_xform = matches!(tag, "xform" | "finalxform");
-    if is_xform
-        && (!raw.ends_with("/>") || text.contains("</xform>") || text.contains("</finalxform>"))
-    {
-        return false;
+    if is_xform {
+        if !raw.ends_with("/>") || text.contains("</xform>") || text.contains("</finalxform>") {
+            return false;
+        }
+        // AbstractFlameReader scans sibling transforms with literal "<xform " / "<finalxform ".
+        if let Some(parent) = elem.parent_element() {
+            for sib in parent.children().filter(|c| c.is_element()) {
+                let stag = sib.tag_name().name();
+                if matches!(stag, "xform" | "finalxform") {
+                    let sraw = &text[sib.range()];
+                    if !sraw
+                        .strip_prefix('<')
+                        .and_then(|s| s.strip_prefix(stag))
+                        .is_some_and(|s| s.starts_with(' '))
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
     }
     let mut cursor = range.start + 1 + tag.len();
     for a in elem.attributes() {
@@ -62,6 +78,31 @@ pub(super) fn canonical_opening_tag(elem: Element<'_, '_>) -> bool {
             return false;
         }
         if k != "name" && !k.starts_with("meta_info_") && inner != a.value() {
+            return false;
+        }
+        if matches!(
+            k,
+            "chaos"
+                | "coefs"
+                | "post"
+                | "yzCoefs"
+                | "zxCoefs"
+                | "yzPost"
+                | "zxPost"
+                | "size"
+                | "center"
+                | "background"
+                | "bg_color_ul"
+                | "bg_color_ur"
+                | "bg_color_ll"
+                | "bg_color_lr"
+                | "bg_color_cc"
+        ) && (inner.is_empty()
+            || inner.starts_with(' ')
+            || inner.ends_with(' ')
+            || inner.contains("  ")
+            || !inner.bytes().all(|b| b.is_ascii_graphic() || b == b' '))
+        {
             return false;
         }
         cursor = arange.end;
