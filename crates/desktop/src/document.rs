@@ -11,7 +11,7 @@ const MAX_XML_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) struct OpenDocument {
     pub(crate) document: FlameDocument,
     pub(crate) path: PathBuf,
-    saved_xml: String,
+    saved_xml: Option<String>,
 }
 
 impl OpenDocument {
@@ -35,12 +35,25 @@ impl OpenDocument {
         Ok(Self {
             document,
             path,
-            saved_xml,
+            saved_xml: Some(saved_xml),
         })
     }
 
+    /// Creates an in-memory document from a built-in template or seeded random generator.
+    /// Marked unsaved (`dirty() == true`) until `save_copy` writes it to disk.
+    pub(crate) fn from_generated(
+        document: FlameDocument,
+        suggested_name: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            document,
+            path: suggested_name.into(),
+            saved_xml: None,
+        }
+    }
+
     pub(crate) fn dirty(&self) -> bool {
-        self.document.xml() != self.saved_xml
+        self.saved_xml.as_deref() != Some(self.document.xml())
     }
 
     pub(crate) fn save_copy(&mut self, destination: &Path) -> io::Result<()> {
@@ -54,7 +67,7 @@ impl OpenDocument {
         staged
             .persist_noclobber(destination)
             .map_err(|err| err.error)?;
-        self.saved_xml = self.document.xml().to_owned();
+        self.saved_xml = Some(self.document.xml().to_owned());
         Ok(())
     }
 }

@@ -41,9 +41,11 @@ use std::ops::Range;
 
 use roxmltree::{Document, Node};
 
+mod generate;
 mod root_edit;
 mod xform_edit;
 
+pub use generate::{generate_palette_rgb, generate_random_flame, FlameTemplate};
 pub use root_edit::{
     CameraSettings, SolidLightSettings, SolidLightingSettings, SolidShadowType, ToneSettings,
 };
