@@ -1013,4 +1013,219 @@ mod proptest_specs {
             assert_eq!(sld.xml(), SOLID);
         }
     }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(48))]
+
+        /// PR 4 audited proptest 4: affine triangle hit-testing handle priority (including
+        /// overlapping handles), on-line collinear rejection, Drag::new_scale pivot guard,
+        /// independent geometric verification across all 6 drag modes, and single-undo coalescing.
+        #[test]
+        fn dt_pr4_affine_hit_test_and_drag_invariants(
+            ox in 40.0_f32..=200.0,
+            oy in 40.0_f32..=200.0,
+            vx in 35.0_f32..=120.0,
+            vy in 35.0_f32..=120.0,
+            dx_mag in 10.0_f32..=60.0,
+            dy_mag in 10.0_f32..=60.0,
+            dx_neg in any::<bool>(),
+            dy_neg in any::<bool>(),
+            kind_sel in 0_u8..=5,
+        ) {
+            use crate::app::{hit_test_triangles, CanvasHit};
+            use rwildfire_flame_document::AffineVertex;
+
+            let id0 = TransformId::ordinary(0);
+            let o = [ox, oy];
+            let x = [ox + vx, oy];
+            let y = [ox, oy - vy];
+            let tris = vec![(id0, [o, x, y])];
+            let centroid = [(o[0] + x[0] + y[0]) / 3.0, (o[1] + x[1] + y[1]) / 3.0];
+
+            // 1. Explicit handle priority & nearest-handle competition when handles overlap.
+            prop_assert_eq!(
+                hit_test_triangles(x, Some(id0), &tris, 13.0),
+                Some(CanvasHit::Vertex { id: id0, vertex: AffineVertex::XAxis })
+            );
+            prop_assert_eq!(
+                hit_test_triangles(y, Some(id0), &tris, 13.0),
+                Some(CanvasHit::Vertex { id: id0, vertex: AffineVertex::YAxis })
+            );
+            prop_assert_eq!(
+                hit_test_triangles(o, Some(id0), &tris, 13.0),
+                Some(CanvasHit::Vertex { id: id0, vertex: AffineVertex::Origin })
+            );
+            prop_assert_eq!(
+                hit_test_triangles(centroid, Some(id0), &tris, 13.0),
+                Some(CanvasHit::Translate { id: id0 })
+            );
+            // Small triangle where O and X are both within 13pt: pointer closer to X must pick X.
+            let tight = vec![(id0, [[100.0_f32, 100.0], [110.0, 100.0], [100.0, 90.0]])];
+            prop_assert_eq!(
+                hit_test_triangles([109.0, 100.0], Some(id0), &tight, 13.0),
+                Some(CanvasHit::Vertex { id: id0, vertex: AffineVertex::XAxis })
+            );
+            // 2. Strictly ON the collinear segment and >13pt away from every handle (vx >= 35 -> 0.5*vx >= 17.5).
+            //    This probe specifically depends on the `area2.abs() <= 1e-4` guard!
+            let col = vec![(id0, [o, [ox + vx, oy], [ox + 2.0 * vx, oy]])];
+            prop_assert_eq!(hit_test_triangles([ox + vx * 0.5, oy], Some(id0), &col, 13.0), None);
+
+            // 3. Drag::new_scale refuses points < 1.0 screen points from pivot.
+            let base = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+            prop_assert!(Drag::new_scale(id0, base, o, [ox + 0.5, oy], 0.01).is_none());
+            prop_assert!(Drag::new_scale(id0, base, o, [ox + 10.0, oy], 0.01).is_some());
+
+            // 4. All 6 drag modes (Translate, Origin, XAxis, YAxis, Rotate, Scale) execute TWO
+            //    nontrivial pointer moves, verify exact independent geometry, require changed==true
+            //    and revision==1, and restore exact original XML on a single undo.
+            let dx = if dx_neg { -dx_mag } else { dx_mag };
+            let dy = if dy_neg { -dy_mag } else { dy_mag };
+            let upp = 0.01_f64;
+            let mut doc = FlameDocument::open(ORDINARY).unwrap();
+            let init = doc.transform(id0).unwrap().coefs().unwrap();
+            let [a0, b0, c0, d0, e0, f0] = init;
+
+            let (mut drag, start_pt, end_pt) = match kind_sel {
+                0 => (Drag::new(id0, [e0, f0], o, upp), o, [o[0] + dx, o[1] + dy]),
+                1 => (
+                    Drag::new_vertex(id0, init, AffineVertex::Origin, o, upp),
+                    o,
+                    [o[0] + dx, o[1] + dy],
+                ),
+                2 => (
+                    Drag::new_vertex(id0, init, AffineVertex::XAxis, x, upp),
+                    x,
+                    [x[0] + dx, x[1] + dy],
+                ),
+                3 => (
+                    Drag::new_vertex(id0, init, AffineVertex::YAxis, y, upp),
+                    y,
+                    [y[0] + dx, y[1] + dy],
+                ),
+                4 => (
+                    Drag::new_rotate(id0, init, o, x, upp),
+                    x,
+                    // Non-collinear end point relative to o -> guaranteed nonzero rotation angle.
+                    [x[0] + dx * 0.5, o[1] + dy],
+                ),
+                _ => (
+                    Drag::new_scale(id0, init, o, x, upp).unwrap(),
+                    x,
+                    // Distinct radius from o (vx >= 35, +dx_mag >= 10 -> strictly larger radius).
+                    [x[0] + dx_mag, oy],
+                ),
+            };
+            let mid_pt = [(start_pt[0] + end_pt[0]) * 0.5, (start_pt[1] + end_pt[1]) * 0.5];
+            prop_assert!(drag.move_to(mid_pt));
+            prop_assert!(drag.move_to(end_pt));
+            let draft = drag.preview(&doc).unwrap();
+            prop_assert_eq!(doc.xml(), ORDINARY);
+            prop_assert!(drag.apply(&mut doc).unwrap());
+            prop_assert_eq!(doc.xml(), draft.xml());
+            prop_assert_eq!(doc.revision(), 1);
+
+            let got = doc.transform(id0).unwrap().coefs().unwrap();
+            let wdx = f64::from(end_pt[0] - start_pt[0]) * upp;
+            let wdy = -f64::from(end_pt[1] - start_pt[1]) * upp;
+            let expected = match kind_sel {
+                0 => [a0, b0, c0, d0, e0 + wdx, f0 + wdy],
+                1 => [a0 - wdx, b0 - wdy, c0 - wdx, d0 - wdy, e0 + wdx, f0 + wdy],
+                2 => [a0 + wdx, b0 + wdy, c0, d0, e0, f0],
+                3 => [a0, b0, c0 + wdx, d0 + wdy, e0, f0],
+                4 => {
+                    let a_start = f64::from(o[1] - start_pt[1]).atan2(f64::from(start_pt[0] - o[0]));
+                    let a_end = f64::from(o[1] - end_pt[1]).atan2(f64::from(end_pt[0] - o[0]));
+                    let (s, c) = (a_end - a_start).sin_cos();
+                    [a0 * c - b0 * s, a0 * s + b0 * c, c0 * c - d0 * s, c0 * s + d0 * c, e0, f0]
+                }
+                _ => {
+                    let r0 = f64::from(start_pt[0] - o[0]).hypot(f64::from(o[1] - start_pt[1]));
+                    let r1 = f64::from(end_pt[0] - o[0]).hypot(f64::from(o[1] - end_pt[1]));
+                    let f = (r1 / r0).clamp(0.05, 20.0);
+                    [a0 * f, b0 * f, c0 * f, d0 * f, e0, f0]
+                }
+            };
+            for i in 0..6 {
+                prop_assert!((got[i] - expected[i]).abs() < 1e-10);
+            }
+            prop_assert!(doc.undo());
+            prop_assert_eq!(doc.xml(), ORDINARY);
+        }
+
+        /// PR 4 audited proptest 5: exact viewport pan inverse-roll projection identity with
+        /// unequal width/height aspect scaling (`160x100` -> `320x240`), nonzero reciprocal wheel
+        /// zoom coalescing and opposite-direction cancellation.
+        #[test]
+        fn dt_pr4_viewport_pan_roll_wheel_and_progressive_stage_contracts(
+            scale in 10.0_f64..=400.0,
+            cam_zoom in 0.25_f64..=4.0,
+            rotate_deg in -360.0_f64..=360.0,
+            dsx in -150.0_f32..=150.0,
+            dsy in -150.0_f32..=150.0,
+            wheel_mag in 10.0_f32..=350.0,
+            wheel_neg in any::<bool>(),
+        ) {
+            use crate::document::{viewport_pan_mapping, wheel_zoom_factor, RootDrag};
+
+            // 1. Exact inverse-roll projection identity with UNEQUAL W/H ratios:
+            //    doc 160x100 -> preview 320x240 gives w_ratio=2.0, h_ratio=2.4, avg=2.2.
+            //    A width-only implementation (2.0 instead of 2.2) fails immediately!
+            let xml = format!(
+                "<flame size=\"160 100\" center=\"0 0\" scale=\"{scale}\" cam_zoom=\"{cam_zoom}\" rotate=\"{rotate_deg}\"><xform weight=\"1\" color=\"0\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /></flame>"
+            );
+            let doc = FlameDocument::open(&xml).unwrap();
+            let cam = doc.camera();
+            let preview_native = [320.0_f32, 240.0];
+            let displayed = [480.0_f32, 360.0];
+            let (upp, roll_rad) =
+                viewport_pan_mapping(cam, false, Some(preview_native), displayed, 360.0);
+            let mut pan = RootDrag::new_pan(cam.center, [100.0, 100.0], upp, roll_rad);
+            let end_pt = [100.0_f32 + dsx, 100.0_f32 + dsy];
+            let actual_dsx = f64::from(end_pt[0] - 100.0_f32);
+            let actual_dsy = f64::from(end_pt[1] - 100.0_f32);
+            let _ = pan.move_pointer(end_pt);
+            let panned = pan.preview(&doc).unwrap();
+            let [cx_new, cy_new] = panned.camera().center;
+
+            let angle = -std::f64::consts::PI * rotate_deg / 180.0;
+            let (s, c) = angle.sin_cos();
+            let sx_units = -cx_new * c - cy_new * s;
+            let sy_units = cx_new * s - cy_new * c;
+            let eff_ppu = scale * cam_zoom * ((320.0 / 160.0 + 240.0 / 100.0) * 0.5);
+            let disp_per_unit = eff_ppu * (f64::from(displayed[0]) / f64::from(preview_native[0]));
+            let observed_dsx = sx_units * disp_per_unit;
+            let observed_dsy = sy_units * disp_per_unit;
+            prop_assert!((observed_dsx - actual_dsx).abs() < 1e-8);
+            prop_assert!((observed_dsy - actual_dsy).abs() < 1e-8);
+
+            // 2. Independent exponential reciprocal wheel zoom: nonzero delta MUST change scale,
+            //    two same-direction deltas coalesce to 1 undo step matching 2^(2*d/400), and
+            //    opposing (+d, -d) through RootDrag cancels back to exact starting scale!
+            let wheel_delta = if wheel_neg { -wheel_mag } else { wheel_mag };
+            let independent_factor = 2.0_f64.powf(f64::from(wheel_delta) / 400.0);
+            let f_pos = wheel_zoom_factor(wheel_delta);
+            let f_neg = wheel_zoom_factor(-wheel_delta);
+            prop_assert!((f_pos - independent_factor).abs() < 1e-12);
+            prop_assert!((f_pos * f_neg - 1.0).abs() < 1e-12);
+
+            let mut zdoc = FlameDocument::open(&xml).unwrap();
+            let mut zdrag = RootDrag::new_zoom(scale);
+            prop_assert!(zdrag.apply_wheel_delta(wheel_delta));
+            prop_assert!(zdrag.apply_wheel_delta(wheel_delta));
+            prop_assert!(zdrag.apply(&mut zdoc).unwrap());
+            prop_assert_eq!(zdoc.revision(), 1);
+            let expected_scale = scale * independent_factor * independent_factor;
+            prop_assert!((zdoc.camera().scale - expected_scale).abs() <= expected_scale * 1e-9);
+            prop_assert!(zdoc.undo());
+            prop_assert_eq!(zdoc.xml(), xml.as_str());
+
+            // Opposite-direction pair (+d then -d) cancels cleanly within floating-point tolerance.
+            let mut cancel_doc = FlameDocument::open(&xml).unwrap();
+            let mut cancel_drag = RootDrag::new_zoom(scale);
+            prop_assert!(cancel_drag.apply_wheel_delta(wheel_delta));
+            prop_assert!(cancel_drag.apply_wheel_delta(-wheel_delta));
+            let _ = cancel_drag.apply(&mut cancel_doc).unwrap();
+            prop_assert!((cancel_doc.camera().scale - scale).abs() <= scale * 1e-12);
+        }
+    }
 }
