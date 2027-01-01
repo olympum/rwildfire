@@ -101,6 +101,22 @@ impl fmt::Display for TransformId {
     }
 }
 
+/// One of the three defining vertices of a 2D affine transform triangle.
+///
+/// For `coefs="a b c d e f"`, the triangle vertices in world space are:
+/// - `Origin` (`O`) = `(e, f)`
+/// - `XAxis` (`X`) = `(e + a, f + b)`
+/// - `YAxis` (`Y`) = `(e + c, f + d)`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AffineVertex {
+    /// The origin vertex `O = (e, f)`.
+    Origin,
+    /// The X-axis tip `X = (e + a, f + b)`.
+    XAxis,
+    /// The Y-axis tip `Y = (e + c, f + d)`.
+    YAxis,
+}
+
 /// Description of one editable transform.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Transform {
@@ -129,7 +145,38 @@ impl Transform {
         self.coefs.map(|coefs| [coefs[4], coefs[5]])
     }
 
-    /// Whether this transform's translation can be edited.
+    /// The affine triangle vertices `[O, X, Y]` in world space, where
+    /// `O = (e, f)`, `X = (e + a, f + b)`, and `Y = (e + c, f + d)`.
+    /// Returns `None` if `coefs` is missing or any vertex overflows to non-finite.
+    #[must_use]
+    pub fn triangle(&self) -> Option<[[f64; 2]; 3]> {
+        let [a, b, c, d, e, f] = self.coefs?;
+        let verts = [[e, f], [e + a, f + b], [e + c, f + d]];
+        verts
+            .iter()
+            .flatten()
+            .all(|v| v.is_finite())
+            .then_some(verts)
+    }
+
+    /// The centroid of the affine triangle `(O + X + Y) / 3` using an overflow-safe mean.
+    #[must_use]
+    pub fn triangle_centroid(&self) -> Option<[f64; 2]> {
+        let [o, x, y] = self.triangle()?;
+        let mean3 = |u: f64, v: f64, w: f64| {
+            let s = u + v + w;
+            if s.is_finite() {
+                s / 3.0
+            } else {
+                // Exact exponent shift (* 0.25) avoids both overflow and rounding drift at f64::MAX.
+                (u * 0.25 + v * 0.25 + w * 0.25) / 0.75
+            }
+        };
+        let c = [mean3(o[0], x[0], y[0]), mean3(o[1], x[1], y[1])];
+        c.iter().all(|v| v.is_finite()).then_some(c)
+    }
+
+    /// Whether this transform's affine coefficients can be edited.
     #[must_use]
     pub const fn is_editable(&self) -> bool {
         self.coefs.is_some()
@@ -174,6 +221,8 @@ pub enum DocumentError {
     },
     /// A requested translation is not finite.
     NonFiniteTranslation,
+    /// One or more requested affine coefficients or transform parameters are not finite.
+    NonFiniteCoefs,
     /// roxmltree's attribute value span did not validate against the source.
     InvalidAttributeSpan {
         transform: TransformId,
@@ -196,6 +245,7 @@ impl fmt::Display for DocumentError {
                 write!(f, "transform {transform} has unreadable coefs: {reason}")
             }
             Self::NonFiniteTranslation => write!(f, "translation must be finite"),
+            Self::NonFiniteCoefs => write!(f, "affine coefficients must be finite"),
             Self::InvalidAttributeSpan {
                 transform,
                 attribute,
@@ -371,6 +421,148 @@ impl FlameDocument {
         self.edit_translation(id, |coefs| (coefs[4] + dx, coefs[5] + dy))
     }
 
+    /// Set all six affine coefficients `[a, b, c, d, e, f]` of an editable
+    /// transform, splicing only the numeric tokens whose values change.
+    ///
+    /// Returns `Ok(true)` when the source bytes changed, or `Ok(false)` when
+    /// all six coefficients already equal `coefs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error without changing the document if any coefficient is
+    /// non-finite, the transform is unknown or unreadable, or the span fails
+    /// validation.
+    pub fn set_coefs(&mut self, id: TransformId, coefs: [f64; 6]) -> Result<bool, DocumentError> {
+        if !coefs.iter().all(|v| v.is_finite()) {
+            return Err(DocumentError::NonFiniteCoefs);
+        }
+        self.edit_coefs(id, |_| coefs, DocumentError::NonFiniteCoefs)
+    }
+
+    /// Rotate an editable transform's affine basis vectors `(a, b)` and `(c, d)`
+    /// counter-clockwise by `radians` around its origin `(e, f)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DocumentError::NonFiniteCoefs` if `radians` or any rotated
+    /// coefficient is non-finite.
+    pub fn rotate_affine(&mut self, id: TransformId, radians: f64) -> Result<bool, DocumentError> {
+        if !radians.is_finite() {
+            return Err(DocumentError::NonFiniteCoefs);
+        }
+        let (sin_r, cos_r) = radians.sin_cos();
+        self.edit_coefs(
+            id,
+            |[a, b, c, d, e, f]| {
+                [
+                    a * cos_r - b * sin_r,
+                    a * sin_r + b * cos_r,
+                    c * cos_r - d * sin_r,
+                    c * sin_r + d * cos_r,
+                    e,
+                    f,
+                ]
+            },
+            DocumentError::NonFiniteCoefs,
+        )
+    }
+
+    /// Scale an editable transform's X basis `(a, b)` by `sx` and Y basis
+    /// `(c, d)` by `sy`, leaving its origin `(e, f)` unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DocumentError::NonFiniteCoefs` if `sx`, `sy`, or any scaled
+    /// coefficient is non-finite.
+    pub fn scale_affine(
+        &mut self,
+        id: TransformId,
+        sx: f64,
+        sy: f64,
+    ) -> Result<bool, DocumentError> {
+        if !sx.is_finite() || !sy.is_finite() {
+            return Err(DocumentError::NonFiniteCoefs);
+        }
+        self.edit_coefs(
+            id,
+            |[a, b, c, d, e, f]| [a * sx, b * sx, c * sy, d * sy, e, f],
+            DocumentError::NonFiniteCoefs,
+        )
+    }
+
+    /// Shear an editable transform's affine basis vectors by `(shx, shy)`,
+    /// mapping each basis vector `(u, v)` to `(u + shx * v, shy * u + v)` while
+    /// leaving its origin `(e, f)` unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DocumentError::NonFiniteCoefs` if `shx`, `shy`, or any sheared
+    /// coefficient is non-finite.
+    pub fn shear_affine(
+        &mut self,
+        id: TransformId,
+        shx: f64,
+        shy: f64,
+    ) -> Result<bool, DocumentError> {
+        if !shx.is_finite() || !shy.is_finite() {
+            return Err(DocumentError::NonFiniteCoefs);
+        }
+        self.edit_coefs(
+            id,
+            |[a, b, c, d, e, f]| [a + shx * b, shy * a + b, c + shx * d, shy * c + d, e, f],
+            DocumentError::NonFiniteCoefs,
+        )
+    }
+
+    /// Move a single vertex (`Origin`, `XAxis`, or `YAxis`) of an editable
+    /// transform's affine triangle to `world_xy`, keeping the other two
+    /// vertices fixed in world space.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DocumentError::NonFiniteCoefs` if `world_xy` or any resulting
+    /// coefficient is non-finite.
+    pub fn move_affine_vertex(
+        &mut self,
+        id: TransformId,
+        vertex: AffineVertex,
+        world_xy: [f64; 2],
+    ) -> Result<bool, DocumentError> {
+        if !world_xy.iter().all(|v| v.is_finite()) {
+            return Err(DocumentError::NonFiniteCoefs);
+        }
+        let [wx, wy] = world_xy;
+        self.edit_coefs(
+            id,
+            |[a, b, c, d, e, f]| match vertex {
+                AffineVertex::Origin => {
+                    if wx == e && wy == f {
+                        [a, b, c, d, e, f]
+                    } else {
+                        let dx = wx - e;
+                        let dy = wy - f;
+                        [a - dx, b - dy, c - dx, d - dy, wx, wy]
+                    }
+                }
+                AffineVertex::XAxis => {
+                    if wx == e + a && wy == f + b {
+                        [a, b, c, d, e, f]
+                    } else {
+                        [wx - e, wy - f, c, d, e, f]
+                    }
+                }
+                AffineVertex::YAxis => {
+                    if wx == e + c && wy == f + d {
+                        [a, b, c, d, e, f]
+                    } else {
+                        [a, b, wx - e, wy - f, e, f]
+                    }
+                }
+            },
+            DocumentError::NonFiniteCoefs,
+        )
+    }
+
     /// Undo the most recent edit.
     ///
     /// Returns false when there is nothing to undo.
@@ -420,6 +612,22 @@ impl FlameDocument {
         id: TransformId,
         change: impl FnOnce([f64; 6]) -> (f64, f64),
     ) -> Result<bool, DocumentError> {
+        self.edit_coefs(
+            id,
+            |coefs| {
+                let (x, y) = change(coefs);
+                [coefs[0], coefs[1], coefs[2], coefs[3], x, y]
+            },
+            DocumentError::NonFiniteTranslation,
+        )
+    }
+
+    fn edit_coefs(
+        &mut self,
+        id: TransformId,
+        change: impl FnOnce([f64; 6]) -> [f64; 6],
+        non_finite_error: DocumentError,
+    ) -> Result<bool, DocumentError> {
         if self.transform(id).is_none() {
             return Err(DocumentError::UnknownTransform(id));
         }
@@ -437,32 +645,29 @@ impl FlameDocument {
             transform: id,
             reason,
         })?;
-        let (x, y) = change(coefs);
-        if !x.is_finite() || !y.is_finite() {
-            return Err(DocumentError::NonFiniteTranslation);
+        let next = change(coefs);
+        if !next.iter().all(|v| v.is_finite()) {
+            return Err(non_finite_error);
         }
 
         let tokens = coef_token_ranges(value).map_err(|reason| DocumentError::MalformedCoefs {
             transform: id,
             reason,
         })?;
-        if coefs[4] == x && coefs[5] == y {
+        if coefs == next {
             return Ok(false);
         }
 
-        // Replace only the translation tokens whose numeric value changes.
-        // Replacing the higher token first keeps the lower token's byte span
-        // valid, and no other byte in the source is touched.
+        // Replace only the tokens whose numeric value changes, from highest index
+        // down to lowest so lower token byte spans remain valid and every
+        // unchanged token and whitespace separator stays byte-for-byte untouched.
         let mut candidate = self.source.clone();
-        if coefs[5] != y {
-            let start = value_range.start + tokens[5].start;
-            let end = value_range.start + tokens[5].end;
-            candidate.replace_range(start..end, &y.to_string());
-        }
-        if coefs[4] != x {
-            let start = value_range.start + tokens[4].start;
-            let end = value_range.start + tokens[4].end;
-            candidate.replace_range(start..end, &x.to_string());
+        for idx in (0..6).rev() {
+            if coefs[idx] != next[idx] {
+                let start = value_range.start + tokens[idx].start;
+                let end = value_range.start + tokens[idx].end;
+                candidate.replace_range(start..end, &next[idx].to_string());
+            }
         }
 
         // Validate the spliced document and the requested result before making
@@ -479,8 +684,7 @@ impl FlameDocument {
         })?;
         if analysis.layout != self.layout
             || analysis.transforms.len() != self.transforms.len()
-            || updated_coefs[4] != x
-            || updated_coefs[5] != y
+            || updated_coefs != next
         {
             return Err(DocumentError::EditNotApplied);
         }
