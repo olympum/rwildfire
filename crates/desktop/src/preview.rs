@@ -6,7 +6,7 @@ use rwildfire_cpu::BackdropImage;
     target_arch = "x86_64"
 ))]
 use rwildfire_cpu::SOLID_PREVIEW_SIZE;
-use rwildfire_cpu::{scene, RenderRequest, PREVIEW_SEED};
+use rwildfire_cpu::{default_render_threads, scene, RenderRequest, PREVIEW_SEED};
 use rwildfire_flame_document::FlameDocument;
 #[cfg(any(target_os = "linux", test))]
 use std::path::PathBuf;
@@ -63,6 +63,7 @@ pub(crate) struct Snapshot {
     path: PathBuf,
     mode: Mode,
     cpu_no_denoising: bool,
+    threads: usize,
 }
 
 impl Snapshot {
@@ -73,6 +74,7 @@ impl Snapshot {
             #[cfg(any(target_os = "linux", test))]
             path: _path.to_owned(),
             cpu_no_denoising: false,
+            threads: default_render_threads(),
         }
     }
 
@@ -86,6 +88,17 @@ impl Snapshot {
 
     pub(crate) fn cpu_no_denoising(&self) -> bool {
         self.cpu_no_denoising
+    }
+
+    /// Sets the worker thread count for this render job (`1` selects the exact
+    /// single-thread JWildfire 9.20 parity path).
+    pub(crate) fn with_threads(mut self, threads: usize) -> Self {
+        self.threads = threads;
+        self
+    }
+
+    pub(crate) fn threads(&self) -> usize {
+        self.threads
     }
 }
 
@@ -109,12 +122,31 @@ pub(crate) fn render(snapshot: Snapshot, cancelled: &AtomicBool) -> Result<Frame
         return Err("render cancelled".into());
     }
     match snapshot.mode {
-        Mode::Ordinary => render_ordinary(&snapshot, cancelled),
-        Mode::ExperimentalSolid => render_solid(&snapshot, cancelled),
+        Mode::Ordinary => render_ordinary(&snapshot, &cancelled),
+        Mode::ExperimentalSolid => render_solid(&snapshot, &cancelled),
     }
 }
 
-fn render_ordinary(snapshot: &Snapshot, cancelled: impl Fn() -> bool) -> Result<Frame, String> {
+/// Renders a custom `(width, height, quality)` still using the snapshot's
+/// thread count and platform contract. Honors cooperative cancellation.
+pub(crate) fn render_hires(
+    snapshot: &Snapshot,
+    width: usize,
+    height: usize,
+    quality: usize,
+    cancelled: &AtomicBool,
+) -> Result<Frame, String> {
+    let cancelled = || cancelled.load(Relaxed);
+    if cancelled() {
+        return Err("render cancelled".into());
+    }
+    match snapshot.mode {
+        Mode::Ordinary => render_ordinary_sized(snapshot, width, height, quality, &cancelled),
+        Mode::ExperimentalSolid => render_solid_sized(snapshot, width, height, quality, &cancelled),
+    }
+}
+
+fn parse_ordinary_scene(snapshot: &Snapshot) -> Result<scene::Scene, String> {
     // Linux keeps the pinned corpus contract, including its denoiser
     // fallback. Windows uses the explicit no-denoising contract: it rejects
     // active or legacy denoiser requests instead of silently resolving them.
@@ -133,6 +165,11 @@ fn render_ordinary(snapshot: &Snapshot, cancelled: impl Fn() -> bool) -> Result<
     } else {
         scene::parse_explicit_no_denoising_still(&snapshot.xml)?
     };
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = snapshot;
+        return Err(UNAVAILABLE_ORDINARY_REASON.into());
+    }
     #[cfg(target_os = "windows")]
     if scene.background_image_path().is_some() {
         return Err(
@@ -150,30 +187,65 @@ fn render_ordinary(snapshot: &Snapshot, cancelled: impl Fn() -> bool) -> Result<
             .map_err(|error| format!("background image {}: {error}", path.display()))?;
         scene.bind_background_image(image);
     }
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    Ok(scene)
+}
+
+fn render_ordinary(
+    snapshot: &Snapshot,
+    cancelled: &(impl Fn() -> bool + Sync),
+) -> Result<Frame, String> {
+    let scene = parse_ordinary_scene(snapshot)?;
     let longest = scene.width.max(scene.height);
     let scale = |side: usize| (PREVIEW_LONGEST_SIDE * side / longest).max(1);
     let size = [scale(scene.width), scale(scene.height)];
     let rgb = RenderRequest::from_scene(&scene, size[0], size[1], PREVIEW_QUALITY, PREVIEW_SEED)
         .resolve(&scene)?
-        .render_cancellable(cancelled)?;
+        .render_cancellable_threads(snapshot.threads(), cancelled)?;
     Ok(Frame { size, rgb })
+}
+
+fn render_ordinary_sized(
+    snapshot: &Snapshot,
+    width: usize,
+    height: usize,
+    quality: usize,
+    cancelled: &(impl Fn() -> bool + Sync),
+) -> Result<Frame, String> {
+    let scene = parse_ordinary_scene(snapshot)?;
+    let rgb = RenderRequest::from_scene(&scene, width, height, quality, PREVIEW_SEED)
+        .resolve(&scene)?
+        .render_cancellable_threads(snapshot.threads(), cancelled)?;
+    Ok(Frame {
+        size: [width, height],
+        rgb,
+    })
 }
 
 #[cfg(all(
     any(target_os = "linux", target_os = "windows"),
     target_arch = "x86_64"
 ))]
-fn render_solid(snapshot: &Snapshot, cancelled: impl Fn() -> bool) -> Result<Frame, String> {
+fn render_solid(
+    snapshot: &Snapshot,
+    cancelled: &(impl Fn() -> bool + Sync),
+) -> Result<Frame, String> {
     #[cfg(target_os = "linux")]
     let pixels = if snapshot.cpu_no_denoising() {
-        rwildfire_cpu::render_solid_preview_no_denoising(&snapshot.xml, true, cancelled)?
+        rwildfire_cpu::render_solid_preview_no_denoising_threads(
+            &snapshot.xml,
+            true,
+            snapshot.threads(),
+            cancelled,
+        )?
     } else {
-        rwildfire_cpu::render_solid_preview(&snapshot.xml, cancelled)?
+        rwildfire_cpu::render_solid_preview_threads(&snapshot.xml, snapshot.threads(), cancelled)?
     };
     #[cfg(target_os = "windows")]
-    let pixels = rwildfire_cpu::render_solid_preview_no_denoising(
+    let pixels = rwildfire_cpu::render_solid_preview_no_denoising_threads(
         &snapshot.xml,
         snapshot.cpu_no_denoising(),
+        snapshot.threads(),
         cancelled,
     )?;
     Ok(Frame {
@@ -186,7 +258,54 @@ fn render_solid(snapshot: &Snapshot, cancelled: impl Fn() -> bool) -> Result<Fra
     any(target_os = "linux", target_os = "windows"),
     target_arch = "x86_64"
 )))]
-fn render_solid(snapshot: &Snapshot, _cancelled: impl Fn() -> bool) -> Result<Frame, String> {
+fn render_solid(
+    snapshot: &Snapshot,
+    _cancelled: &(impl Fn() -> bool + Sync),
+) -> Result<Frame, String> {
+    let _ = snapshot;
+    Err(SOLID_UNAVAILABLE_REASON.into())
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
+fn render_solid_sized(
+    snapshot: &Snapshot,
+    width: usize,
+    height: usize,
+    quality: usize,
+    cancelled: &(impl Fn() -> bool + Sync),
+) -> Result<Frame, String> {
+    let explicit_no_denoising = cfg!(target_os = "windows") || snapshot.cpu_no_denoising();
+    let pixels = rwildfire_cpu::render_solid_still_threads(
+        &snapshot.xml,
+        width,
+        height,
+        quality,
+        PREVIEW_SEED,
+        snapshot.threads(),
+        snapshot.cpu_no_denoising(),
+        explicit_no_denoising,
+        cancelled,
+    )?;
+    Ok(Frame {
+        size: [width, height],
+        rgb: pixels.into_iter().flatten().collect(),
+    })
+}
+
+#[cfg(not(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+)))]
+fn render_solid_sized(
+    snapshot: &Snapshot,
+    _width: usize,
+    _height: usize,
+    _quality: usize,
+    _cancelled: &(impl Fn() -> bool + Sync),
+) -> Result<Frame, String> {
     let _ = snapshot;
     Err(SOLID_UNAVAILABLE_REASON.into())
 }
@@ -432,5 +551,67 @@ mod tests {
             done_rx.try_recv().is_ok(),
             "dropping Worker must join the background thread before returning"
         );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn snapshot_threads_default_parity_and_hires_cancellation() {
+        let ordinary_xml = include_str!("../../../fixtures/translation-only.flame");
+        let doc = FlameDocument::open(ordinary_xml).unwrap();
+        let snap = Snapshot::new(&doc, Path::new("demo.flame"));
+        assert_eq!(snap.threads(), default_render_threads());
+        assert!(snap.mode == Mode::Ordinary);
+
+        // Single-thread parity matches rwildfire_cpu single-thread directly.
+        let scene = parse_ordinary_scene(&snap).unwrap();
+        let expected_rgb =
+            RenderRequest::from_scene(&scene, 320, 240, PREVIEW_QUALITY, PREVIEW_SEED)
+                .resolve(&scene)
+                .unwrap()
+                .render()
+                .unwrap();
+        let single_frame = render(
+            Snapshot::new(&doc, Path::new("demo.flame")).with_threads(1),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(single_frame.size, [320, 240]);
+        assert_eq!(single_frame.rgb, expected_rgb);
+
+        // Multi-threaded hires render repeats identically and respects bounds/cancellation.
+        let mt_snap = Snapshot::new(&doc, Path::new("demo.flame")).with_threads(4);
+        let hires_a = render_hires(&mt_snap, 160, 120, 20, &AtomicBool::new(false)).unwrap();
+        let hires_b = render_hires(&mt_snap, 160, 120, 20, &AtomicBool::new(false)).unwrap();
+        assert_eq!(hires_a.size, [160, 120]);
+        assert_eq!(hires_a.rgb, hires_b.rgb);
+        assert!(hires_a.rgb.iter().any(|&v| v > 24));
+
+        assert_eq!(
+            render_hires(&mt_snap, 160, 120, 20, &AtomicBool::new(true))
+                .err()
+                .as_deref(),
+            Some("render cancelled")
+        );
+        assert!(render_hires(
+            &Snapshot::new(&doc, Path::new("demo.flame")).with_threads(0),
+            160,
+            120,
+            20,
+            &AtomicBool::new(false),
+        )
+        .is_err());
+
+        #[cfg(target_arch = "x86_64")]
+        {
+            let solid_xml = include_str!("../../../fixtures/solid-waves22.flame");
+            let solid_doc = FlameDocument::open(solid_xml).unwrap();
+            let solid_snap = Snapshot::new(&solid_doc, Path::new("solid.flame")).with_threads(4);
+            assert!(solid_snap.mode == Mode::ExperimentalSolid);
+            let sa = render_hires(&solid_snap, 96, 72, 10, &AtomicBool::new(false)).unwrap();
+            let sb = render_hires(&solid_snap, 96, 72, 10, &AtomicBool::new(false)).unwrap();
+            assert_eq!(sa.size, [96, 72]);
+            assert_eq!(sa.rgb, sb.rgb);
+            assert!(sa.rgb.iter().any(|&v| v > 0));
+        }
     }
 }

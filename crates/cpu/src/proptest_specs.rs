@@ -3031,6 +3031,615 @@ proptest! {
     }
 }
 
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 64,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    /// PR 1 (`falloff2`/`falloff3`) algebraic, distance-norm, invert, origin, and guard invariants.
+    #[test]
+    fn o4_pr1_falloff2_and_falloff3_algebraic_and_guard_invariants(
+        ax in prop_oneof![-2.5_f64..-0.3_f64, 0.3_f64..=2.5_f64],
+        ay in prop_oneof![-2.5_f64..-0.3_f64, 0.3_f64..=2.5_f64],
+        az in prop_oneof![-2.0_f64..-0.2_f64, 0.2_f64..=2.0_f64],
+        amount in 0.25_f64..=1.75_f64,
+        scatter in 0.5_f64..=2.5_f64,
+    ) {
+        let pal = "808080".repeat(256);
+        let mk_3d = |attrs: &str, x: f64, y: f64, z: f64| {
+            format!(
+                "<flame name=\"f\" version=\"JWildfire 9.20\" size=\"64 64\" center=\"0 0\" scale=\"10\" preserve_z=\"1\">\n  \
+                 <xform weight=\"1\" color=\"0.5\" symmetry=\"0\" {attrs} coefs=\"0 0 0 0 {x} {y}\" yzCoefs=\"1 0 0 0 0 {z}\"/>\n  \
+                 <palette count=\"256\" format=\"RGB\">{pal}</palette>\n</flame>"
+            )
+        };
+        let r_in = (ax * ax + ay * ay + az * az).sqrt();
+
+        // 1. falloff2 (type=0 and type=2): inside mindist (d <= mindist, invert=0),
+        //    perturbation is identically zero -> output equals exact amount * (ax, ay).
+        let big_mindist = r_in + 0.5;
+        for kind in [0, 2] {
+            let sc = scene::parse(&mk_3d(
+                &format!(
+                    "falloff2=\"{amount}\" falloff2_scatter=\"{scatter}\" falloff2_mindist=\"{big_mindist}\" \
+                     falloff2_mul_x=\"1\" falloff2_mul_y=\"1\" falloff2_mul_z=\"1\" falloff2_invert=\"0\" falloff2_type=\"{kind}\""
+                ),
+                ax,
+                ay,
+                az,
+            ))
+            .unwrap();
+            let pt = Sampler::new(&sc, 64, 64).step().point;
+            prop_assert!((pt[0] - amount * ax).abs() <= 1.0e-11 * (1.0 + (amount * ax).abs()));
+            prop_assert!((pt[1] - amount * ay).abs() <= 1.0e-11 * (1.0 + (amount * ay).abs()));
+        }
+
+        // 2. falloff2 (type=0): outside mindist with mul_x=1, mul_y=0, mul_z=0:
+        //    y stays exact amount * ay while x shifts strictly in [amount*ax, amount*(ax + d)].
+        let sc_out = scene::parse(&mk_3d(
+            &format!(
+                "falloff2=\"{amount}\" falloff2_scatter=\"{scatter}\" falloff2_mindist=\"0.05\" \
+                 falloff2_mul_x=\"1\" falloff2_mul_y=\"0\" falloff2_mul_z=\"0\" falloff2_invert=\"0\" falloff2_type=\"0\""
+            ),
+            ax,
+            ay,
+            az,
+        ))
+        .unwrap();
+        let d_rmax = (r_in - 0.05) * (0.04 * scatter);
+        let mut sampler_out = Sampler::new(&sc_out, 64, 64);
+        let mut saw_x_shift = false;
+        for _ in 0..4 {
+            let pt = sampler_out.step().point;
+            prop_assert!((pt[1] - amount * ay).abs() <= 1.0e-11 * (1.0 + (amount * ay).abs()));
+            let lo = amount * ax - 1.0e-9;
+            let hi = amount * (ax + d_rmax) + 1.0e-9;
+            prop_assert!(pt[0] >= lo && pt[0] <= hi, "falloff2 x out of bounds: got={} range=[{lo},{hi}]", pt[0]);
+            if (pt[0] - amount * ax).abs() > 1.0e-7 {
+                saw_x_shift = true;
+            }
+        }
+        prop_assert!(saw_x_shift, "falloff2 outside mindist never perturbed X");
+
+        // 2b. falloff2 type=2 (spherical radial blur) differs from type=0 (positive-octant linear)
+        //     outside mindist and stays within spherical radius amount * d_rmax of amount * (ax, ay).
+        let sc_t0 = scene::parse(&mk_3d(
+            &format!(
+                "falloff2=\"{amount}\" falloff2_scatter=\"{scatter}\" falloff2_mindist=\"0.05\" \
+                 falloff2_mul_x=\"1\" falloff2_mul_y=\"1\" falloff2_mul_z=\"1\" falloff2_invert=\"0\" falloff2_type=\"0\""
+            ),
+            ax,
+            ay,
+            az,
+        ))
+        .unwrap();
+        let sc_t2 = scene::parse(&mk_3d(
+            &format!(
+                "falloff2=\"{amount}\" falloff2_scatter=\"{scatter}\" falloff2_mindist=\"0.05\" \
+                 falloff2_mul_x=\"1\" falloff2_mul_y=\"1\" falloff2_mul_z=\"1\" falloff2_invert=\"0\" falloff2_type=\"2\""
+            ),
+            ax,
+            ay,
+            az,
+        ))
+        .unwrap();
+        let mut s_t0 = Sampler::new(&sc_t0, 64, 64);
+        let mut s_t2 = Sampler::new(&sc_t2, 64, 64);
+        let mut t2_differs = false;
+        for _ in 0..4 {
+            let p0 = s_t0.step().point;
+            let p2 = s_t2.step().point;
+            let dist2 = (p2[0] - amount * ax).hypot(p2[1] - amount * ay);
+            prop_assert!(
+                dist2 <= amount * d_rmax + 1.0e-8,
+                "falloff2 type=2 exceeded radial bound: dist={dist2} bound={}",
+                amount * d_rmax
+            );
+            if (p2[0] - p0[0]).abs() > 1.0e-9 || (p2[1] - p0[1]).abs() > 1.0e-9 {
+                t2_differs = true;
+            }
+        }
+        prop_assert!(t2_differs, "falloff2 type=2 collapsed to type=0");
+
+        // 3. falloff2 invert="1": far point (r = 2.0 > 1.0) clamps 1 - r -> 0 -> exact linear scaling.
+        let sc_inv = scene::parse(&mk_3d(
+            &format!(
+                "falloff2=\"{amount}\" falloff2_scatter=\"{scatter}\" falloff2_mindist=\"0\" \
+                 falloff2_mul_x=\"1\" falloff2_mul_y=\"1\" falloff2_invert=\"1\" falloff2_type=\"0\""
+            ),
+            2.0,
+            0.5,
+            0.0,
+        ))
+        .unwrap();
+        let inv_pt = Sampler::new(&sc_inv, 64, 64).step().point;
+        prop_assert!((inv_pt[0] - amount * 2.0).abs() <= 1.0e-11);
+        prop_assert!((inv_pt[1] - amount * 0.5).abs() <= 1.0e-11);
+
+        // 4. falloff3 blur_shape=1 (L_inf cube norm) vs blur_shape=0 (L2 sphere norm):
+        //    at (0.8, 0.8, 0), L_inf = 0.8 < 0.95 < L2 = 1.1314; cube is unperturbed while sphere perturbs.
+        let sc_cube = scene::parse(&mk_3d(
+            &format!(
+                "falloff3=\"{amount}\" falloff3_blur_type=\"0\" falloff3_blur_shape=\"1\" \
+                 falloff3_min_distance=\"0.95\" falloff3_mul_x=\"1\" falloff3_mul_y=\"1\" falloff3_blur_strength=\"{scatter}\""
+            ),
+            0.8,
+            0.8,
+            0.0,
+        ))
+        .unwrap();
+        let cube_pt = Sampler::new(&sc_cube, 64, 64).step().point;
+        prop_assert!((cube_pt[0] - amount * 0.8).abs() <= 1.0e-11);
+        prop_assert!((cube_pt[1] - amount * 0.8).abs() <= 1.0e-11);
+
+        let sc_sphere = scene::parse(&mk_3d(
+            &format!(
+                "falloff3=\"{amount}\" falloff3_blur_type=\"0\" falloff3_blur_shape=\"0\" \
+                 falloff3_min_distance=\"0.95\" falloff3_mul_x=\"1\" falloff3_mul_y=\"1\" falloff3_blur_strength=\"{scatter}\""
+            ),
+            0.8,
+            0.8,
+            0.0,
+        ))
+        .unwrap();
+        let mut s_sphere = Sampler::new(&sc_sphere, 64, 64);
+        let mut sphere_perturbed = false;
+        for _ in 0..4 {
+            let p = s_sphere.step().point;
+            if (p[0] - amount * 0.8).abs() > 1.0e-6 || (p[1] - amount * 0.8).abs() > 1.0e-6 {
+                sphere_perturbed = true;
+            }
+        }
+        prop_assert!(sphere_perturbed, "falloff3 sphere norm must perturb (0.8, 0.8, 0) outside mindist=0.95");
+
+        // 5. falloff3 radial (blur_type=1) at exact origin (0, 0, 0) stays finite [0, 0] (no 0/0 NaN).
+        let sc_orig = scene::parse(&mk_3d(
+            "falloff3=\"1\" falloff3_blur_type=\"1\" falloff3_min_distance=\"0\" falloff3_blur_strength=\"1\"",
+            0.0,
+            0.0,
+            0.0,
+        ))
+        .unwrap();
+        let orig_pt = Sampler::new(&sc_orig, 64, 64).step().point;
+        prop_assert_eq!(orig_pt, [0.0, 0.0]);
+
+        // 6. Fail-closed guards for unsupported falloff2/falloff3 priority and non-canonical solid quoting.
+        let solid_ok = format!(
+            "<flame name=\"s\" version=\"JWildfire 9.20\" sld_render_enabled=\"1\" sld_render_shadow_type=\"OFF\" size=\"64 64\" center=\"0 0\" scale=\"10\">\n  \
+             <xform weight=\"1\" color=\"0.5\" symmetry=\"0\" falloff2=\"1\" falloff2_scatter=\"1\" coefs=\"1 0 0 1 0 0\"/>\n  \
+             <palette count=\"256\" format=\"RGB\">{pal}</palette>\n</flame>"
+        );
+        prop_assert!(solid_still::prepare(&solid_ok, StillContract::LINUX_CORPUS).is_ok());
+        prop_assert!(solid_still::prepare(
+            &solid_ok.replace("falloff2_scatter=\"1\"", "falloff2_scatter='1'"),
+            StillContract::LINUX_CORPUS,
+        )
+        .is_err());
+        prop_assert!(scene::parse(&mk_3d("falloff2=\"1\" falloff2_fx_priority=\"2\"", ax, ay, az)).is_err());
+    }
+
+    /// PR 2 (`plane_wf`, `grid3d_wf`, `synth`, `twoface`, `loonie2`) analytical, geometry, and guard invariants.
+    #[test]
+    fn o4_pr2_procedural_3d_and_wave_cluster_invariants(
+        ax in prop_oneof![-2.5_f64..-0.25_f64, 0.25_f64..=2.5_f64],
+        ay in prop_oneof![-2.5_f64..-0.25_f64, 0.25_f64..=2.5_f64],
+        az in prop_oneof![-2.0_f64..-0.25_f64, 0.25_f64..=2.0_f64],
+        amount in 0.3_f64..=1.8_f64,
+        pos in -2.0_f64..=2.0_f64,
+        plane_size in 0.5_f64..=4.0_f64,
+        synth_a in 0.25_f64..=2.0_f64,
+    ) {
+        let pal = "808080".repeat(256);
+        let mk_3d = |attrs: &str| {
+            format!(
+                "<flame name=\"p2\" version=\"JWildfire 9.20\" size=\"64 64\" center=\"0 0\" scale=\"10\" preserve_z=\"1\">\n  \
+                 <xform weight=\"1\" color=\"0.5\" symmetry=\"0\" {attrs} coefs=\"0 0 0 0 {ax} {ay}\" yzCoefs=\"1 0 0 0 0 {az}\"/>\n  \
+                 <palette count=\"256\" format=\"RGB\">{pal}</palette>\n</flame>"
+            )
+        };
+
+        // 1. plane_wf: axis=1 fixes X == amount*position with |Y| <= 0.5*amount*size;
+        //    axis=2 fixes Y == amount*position with |X| <= 0.5*amount*size;
+        //    axis=0 fixes Z == amount*position (verified via post_rotate_x="1" mapping Z -> Y).
+        let half = 0.5 * amount * plane_size + 1.0e-9;
+        let p_ax1 = Sampler::new(
+            &scene::parse(&mk_3d(&format!(
+                "plane_wf=\"{amount}\" plane_wf_axis=\"1\" plane_wf_position=\"{pos}\" plane_wf_size=\"{plane_size}\""
+            )))
+            .unwrap(),
+            64,
+            64,
+        )
+        .step()
+        .point;
+        prop_assert!((p_ax1[0] - amount * pos).abs() <= 1.0e-11 * (1.0 + (amount * pos).abs()));
+        prop_assert!(p_ax1[1].abs() <= half);
+
+        let p_ax2 = Sampler::new(
+            &scene::parse(&mk_3d(&format!(
+                "plane_wf=\"{amount}\" plane_wf_axis=\"2\" plane_wf_position=\"{pos}\" plane_wf_size=\"{plane_size}\""
+            )))
+            .unwrap(),
+            64,
+            64,
+        )
+        .step()
+        .point;
+        prop_assert!(p_ax2[0].abs() <= half);
+        prop_assert!((p_ax2[1] - amount * pos).abs() <= 1.0e-11 * (1.0 + (amount * pos).abs()));
+
+        let p_ax0 = Sampler::new(
+            &scene::parse(&mk_3d(&format!(
+                "plane_wf=\"{amount}\" plane_wf_axis=\"0\" plane_wf_position=\"{pos}\" plane_wf_size=\"{plane_size}\" post_rotate_x=\"1\""
+            )))
+            .unwrap(),
+            64,
+            64,
+        )
+        .step()
+        .point;
+        prop_assert!(p_ax0[0].abs() <= half);
+        prop_assert!((p_ax0[1] - amount * pos).abs() <= 1.0e-11 * (1.0 + (amount * pos).abs()));
+
+        // 2. grid3d_wf (do_rotate=0, spacing=1, size=0.5, spreads=0): output stays inside cube cell
+        //    [cxn*size - 0.25, cxn*size + 0.25] along X and Y (scaled by amount=1).
+        let gsize = 0.5_f64;
+        let sc_grid = scene::parse(&mk_3d(
+            "grid3d_wf=\"1\" grid3d_wf_size=\"0.5\" grid3d_wf_spacing=\"1\" grid3d_wf_alpha=\"0\" grid3d_wf_beta=\"0\" grid3d_wf_gamma=\"0\" \
+             grid3d_wf_size_spread=\"0\" grid3d_wf_alpha_spread=\"0\" grid3d_wf_beta_spread=\"0\" grid3d_wf_gamma_spread=\"0\"",
+        ))
+        .unwrap();
+        let gp = Sampler::new(&sc_grid, 64, 64).step().point;
+        let cx = f64::from((ax / gsize) as i32) * gsize;
+        let cy = f64::from((ay / gsize) as i32) * gsize;
+        prop_assert!((gp[0] - cx).abs() <= 0.25 + 1.0e-9, "grid3d_wf x outside cell: got={} cx={cx}", gp[0]);
+        prop_assert!((gp[1] - cy).abs() <= 0.25 + 1.0e-9, "grid3d_wf y outside cell: got={} cy={cy}", gp[1]);
+
+        // 3. synth (mode=5 radial, smooth=0, mix=1, zero waves): reduces strictly to amount * synth_a * (ax, ay).
+        let sc_synth = scene::parse(&mk_3d(&format!(
+            "synth=\"{amount}\" synth_mode=\"5\" synth_smooth=\"0\" synth_mix=\"1\" synth_a=\"{synth_a}\" \
+             synth_b=\"0\" synth_c=\"0\" synth_d=\"0\" synth_e=\"0\" synth_f=\"0\""
+        )))
+        .unwrap();
+        let sp = Sampler::new(&sc_synth, 64, 64).step().point;
+        let exp_sx = amount * synth_a * ax;
+        let exp_sy = amount * synth_a * ay;
+        prop_assert!((sp[0] - exp_sx).abs() <= 1.0e-8 * (1.0 + exp_sx.abs()));
+        prop_assert!((sp[1] - exp_sy).abs() <= 1.0e-8 * (1.0 + exp_sy.abs()));
+
+        // 4. twoface: exact branch split on ax > 0 (circle inversion ax/r^2, ay/r^2) vs ax <= 0 (linear).
+        let tf_pt = Sampler::new(
+            &scene::parse(&mk_3d(&format!("twoface=\"{amount}\""))).unwrap(),
+            64,
+            64,
+        )
+        .step()
+        .point;
+        if ax > 0.0 {
+            let r2 = ax * ax + ay * ay;
+            let ex = amount * ax / r2;
+            let ey = amount * ay / r2;
+            prop_assert!((tf_pt[0] - ex).abs() <= 1.0e-10 * (1.0 + ex.abs()));
+            prop_assert!((tf_pt[1] - ey).abs() <= 1.0e-10 * (1.0 + ey.abs()));
+        } else {
+            prop_assert!((tf_pt[0] - amount * ax).abs() <= 1.0e-11 * (1.0 + (amount * ax).abs()));
+            prop_assert!((tf_pt[1] - amount * ay).abs() <= 1.0e-11 * (1.0 + (amount * ay).abs()));
+        }
+
+        // 5. loonie2 (sides=4, star=0, circle=1 -> pure circular metric r2 = x^2 + y^2):
+        //    when r^2 < amount^2, scales by amount * sqrt(amount^2 / r^2 - 1); at r^2 >= amount^2
+        //    (including exact threshold (amount, 0)), scales by amount.
+        let l2_pt = Sampler::new(
+            &scene::parse(&mk_3d(&format!(
+                "loonie2=\"{amount}\" loonie2_sides=\"4\" loonie2_star=\"0\" loonie2_circle=\"1\""
+            )))
+            .unwrap(),
+            64,
+            64,
+        )
+        .step()
+        .point;
+        let r2 = ax * ax + ay * ay;
+        let sqr = amount * amount;
+        if (r2 - sqr).abs() > 1.0e-6 {
+            let expected_scale = if r2 < sqr {
+                amount * (sqr / r2 - 1.0).sqrt()
+            } else {
+                amount
+            };
+            prop_assert!(
+                (l2_pt[0] - expected_scale * ax).abs() <= 1.0e-8 * (1.0 + (expected_scale * ax).abs())
+                    && (l2_pt[1] - expected_scale * ay).abs() <= 1.0e-8 * (1.0 + (expected_scale * ay).abs()),
+                "loonie2 circle mismatch: got={l2_pt:?} scale={expected_scale} in=({ax},{ay})"
+            );
+        }
+        // Exact boundary r^2 == amount^2 at (amount, 0) with pure square metric (sides=4, star=0, circle=0,
+        // so cosc=1, sinc=0 and r2 == amount^2 with zero transcendental rounding): strict `<` stays linear
+        // (`amount^2`), whereas mutating `<` to `<=` collapses it to 0.
+        let l2_edge_xml = format!(
+            "<flame name=\"e\" version=\"JWildfire 9.20\" size=\"64 64\" center=\"0 0\" scale=\"10\">\n  \
+             <xform weight=\"1\" color=\"0.5\" symmetry=\"0\" loonie2=\"{amount}\" loonie2_sides=\"4\" loonie2_star=\"0\" loonie2_circle=\"0\" coefs=\"0 0 0 0 {amount} 0\"/>\n  \
+             <palette count=\"256\" format=\"RGB\">{pal}</palette>\n</flame>"
+        );
+        let l2_edge = Sampler::new(&scene::parse(&l2_edge_xml).unwrap(), 64, 64)
+            .step()
+            .point;
+        prop_assert!(
+            (l2_edge[0] - sqr).abs() <= 1.0e-9 && l2_edge[1].abs() <= 1.0e-9,
+            "loonie2 exact boundary r^2 == sqr must stay linear: got={l2_edge:?} exp=({sqr}, 0)"
+        );
+
+        // 6. Fail-closed guards for unsupported plane_wf external resources, non-finite synth, and bad priority.
+        prop_assert!(scene::parse(&mk_3d("plane_wf=\"1\" plane_wf_colormap_filename=\"6162\"")).is_err());
+        prop_assert!(scene::parse(&mk_3d("plane_wf=\"1\" plane_wf_displ_map_filename=\"zz\"")).is_err());
+        prop_assert!(scene::parse(&mk_3d("synth=\"1\" synth_mode=\"NaN\"")).is_err());
+        prop_assert!(scene::parse(&mk_3d("synth=\"1\" synth_fx_priority=\"2\"")).is_err());
+    }
+
+    /// PR 3 (`wfield_*`) determinism, zero-intensity identity, exact var-amount modulation, and fail-closed guards.
+    #[test]
+    fn o4_pr3_weighting_fields_and_guards_invariants(
+        ax in -3.0_f64..=3.0_f64,
+        ay in -3.0_f64..=3.0_f64,
+        az in -3.0_f64..=3.0_f64,
+        seed in -10_000_i32..=10_000_i32,
+        freq in 0.1_f32..=4.0_f32,
+        intensity in -5.0_f64..=5.0_f64,
+    ) {
+        use crate::weighting_field::{
+            sample_noise, CellularDistance, CellularReturn, FractalKind, FractalParams, NoiseKind,
+        };
+
+        // 1. All procedural NoiseKind variants are finite and bit-identical across repeated calls.
+        let fp = FractalParams::new(FractalKind::Fbm, 3, 0.5, 2.0);
+        let kinds = [
+            NoiseKind::Value,
+            NoiseKind::ValueFractal(fp),
+            NoiseKind::Perlin,
+            NoiseKind::PerlinFractal(fp),
+            NoiseKind::Simplex,
+            NoiseKind::SimplexFractal(fp),
+            NoiseKind::Cubic,
+            NoiseKind::CubicFractal(fp),
+            NoiseKind::Cellular {
+                distance: CellularDistance::Euclidian,
+                ret: CellularReturn::Distance,
+            },
+            NoiseKind::Cellular {
+                distance: CellularDistance::Manhattan,
+                ret: CellularReturn::Distance2,
+            },
+            NoiseKind::Cellular {
+                distance: CellularDistance::Natural,
+                ret: CellularReturn::CellValue,
+            },
+        ];
+        let inv_f = 1.0 / f64::from(freq);
+        let probe_pts = [
+            [0.37 * inv_f, 0.71 * inv_f, 1.13 * inv_f],
+            [4.73 * inv_f, -3.41 * inv_f, 2.97 * inv_f],
+            [-5.29 * inv_f, 6.31 * inv_f, -4.83 * inv_f],
+        ];
+        for kind in kinds {
+            let a = sample_noise(kind, [ax, ay, az], seed, freq);
+            let b = sample_noise(kind, [ax, ay, az], seed, freq);
+            prop_assert!(a.is_finite(), "non-finite noise sample for {:?}", kind);
+            prop_assert_eq!(a.to_bits(), b.to_bits(), "non-deterministic noise for {:?}", kind);
+            // Kill constant-zero or constant-value noise implementations.
+            let probes: Vec<f64> = probe_pts
+                .iter()
+                .map(|&pt| sample_noise(kind, pt, seed, freq))
+                .collect();
+            prop_assert!(
+                probes.iter().any(|v| v.abs() > 1.0e-6),
+                "noise collapsed to zero across probe points for {:?}",
+                kind
+            );
+            prop_assert!(
+                probes.windows(2).any(|w| (w[0] - w[1]).abs() > 1.0e-6),
+                "noise collapsed to constant across probe points for {:?}",
+                kind
+            );
+        }
+
+        // 2. Through XML + Sampler: zero intensities leave linear3D bit-identical to no wfield;
+        //    non-zero wfield_var_amount_intensity scales linear3D by exact (1 + wf_val * 0.1 * intensity).
+        let pal = "808080".repeat(256);
+        let mk_wf = |wf_attrs: &str| {
+            format!(
+                "<flame name=\"wf\" version=\"JWildfire 9.20\" size=\"64 64\" center=\"0 0\" scale=\"10\" preserve_z=\"1\">\n  \
+                 <xform weight=\"1\" color=\"0.5\" symmetry=\"0\" {wf_attrs} linear3D=\"1\" coefs=\"0 0 0 0 {ax} {ay}\" yzCoefs=\"1 0 0 0 0 {az}\"/>\n  \
+                 <palette count=\"256\" format=\"RGB\">{pal}</palette>\n</flame>"
+            )
+        };
+        let plain = Sampler::new(&scene::parse(&mk_wf("")).unwrap(), 64, 64).step().point;
+        let zero_wf = Sampler::new(
+            &scene::parse(&mk_wf(&format!(
+                "wfield_type=\"PERLIN_NOISE\" wfield_input=\"AFFINE\" wfield_noise_seed=\"{seed}\" \
+                 wfield_noise_frequency=\"{freq}\" wfield_var_amount_intensity=\"0\" \
+                 wfield_color_intensity=\"0\" wfield_jitter_intensity=\"0\""
+            )))
+            .unwrap(),
+            64,
+            64,
+        )
+        .step()
+        .point;
+        prop_assert_eq!(plain[0].to_bits(), zero_wf[0].to_bits());
+        prop_assert_eq!(plain[1].to_bits(), zero_wf[1].to_bits());
+
+        let active_wf = Sampler::new(
+            &scene::parse(&mk_wf(&format!(
+                "wfield_type=\"PERLIN_NOISE\" wfield_input=\"AFFINE\" wfield_noise_seed=\"{seed}\" \
+                 wfield_noise_frequency=\"{freq}\" wfield_var_amount_intensity=\"{intensity}\""
+            )))
+            .unwrap(),
+            64,
+            64,
+        )
+        .step()
+        .point;
+        let wf_val = sample_noise(NoiseKind::Perlin, [ax, ay, az], seed, freq);
+        let factor = if wf_val.abs() > 1.0e-8 && intensity.abs() > 1.0e-8 {
+            1.0 + wf_val * intensity
+        } else {
+            1.0
+        };
+        prop_assert!(
+            (active_wf[0] - factor * ax).abs() <= 1.0e-12 * (1.0 + (factor * ax).abs())
+                && (active_wf[1] - factor * ay).abs() <= 1.0e-12 * (1.0 + (factor * ay).abs()),
+            "wfield var-amount modulation mismatch: got={active_wf:?} exp=({},{})",
+            factor * ax,
+            factor * ay
+        );
+
+        // 3. Fail-closed guards: non-portable IMAGE_MAP/COLOR_MAP, invalid octaves, NaN freq,
+        //    and non-canonical solid quoting must all fail closed.
+        for bad in [
+            "wfield_type=\"IMAGE_MAP\"",
+            "wfield_type=\"COLOR_MAP\"",
+            "wfield_type=\"UNKNOWN_NOISE\"",
+            "wfield_type=\"PERLIN_FRACTAL_NOISE\" wfield_fractal_noise_octaves=\"0\"",
+            "wfield_type=\"PERLIN_FRACTAL_NOISE\" wfield_fractal_noise_octaves=\"17\"",
+            "wfield_type=\"VALUE_NOISE\" wfield_noise_frequency=\"NaN\"",
+        ] {
+            prop_assert!(scene::parse(&mk_wf(bad)).is_err(), "expected rejection for {bad}");
+        }
+        let solid_bad = format!(
+            "<flame name=\"sw\" version=\"JWildfire 9.20\" sld_render_enabled=\"1\" sld_render_shadow_type=\"OFF\" size=\"64 64\" center=\"0 0\" scale=\"10\">\n  \
+             <xform weight=\"1\" color=\"0.5\" symmetry=\"0\" wfield_type='VALUE_NOISE' linear3D=\"1\" coefs=\"1 0 0 1 0 0\"/>\n  \
+             <palette count=\"256\" format=\"RGB\">{pal}</palette>\n</flame>"
+        );
+        prop_assert!(solid_still::prepare(&solid_bad, StillContract::LINUX_CORPUS).is_err());
+    }
+
+    /// PR 4 multi-threaded invariants: `worker_seed` 16-bit non-zero bijection, associative
+    /// solid geometry/shadow merges (including ties and NaN scales), and render repeatability/bounds.
+    #[test]
+    fn o4_pr4_multithreaded_seed_merge_and_determinism_invariants(
+        base_seed in any::<i64>(),
+        threads in 2usize..=6usize,
+        d_a in prop_oneof![Just(-f32::MAX), -10.0_f32..=10.0_f32],
+        d_b in prop_oneof![Just(-f32::MAX), -10.0_f32..=10.0_f32],
+        d_c in prop_oneof![Just(-f32::MAX), -10.0_f32..=10.0_f32],
+    ) {
+        use crate::render::{validate_threads, worker_seed, MAX_RENDER_THREADS};
+        use crate::solid_geometry::SolidGeometry;
+        use std::collections::HashSet;
+
+        // 1. worker_seed maps 0..=MAX_RENDER_THREADS bijectively onto non-zero 1..=65535 low-16-bit Marsaglia seeds.
+        let mut seen = HashSet::with_capacity(MAX_RENDER_THREADS + 1);
+        for idx in 0..=MAX_RENDER_THREADS {
+            let s = worker_seed(base_seed, idx);
+            let low16 = s & 0xffff;
+            prop_assert!((1..=65_535).contains(&low16));
+            prop_assert!(seen.insert(low16), "worker_seed collision at idx={idx} for base_seed={base_seed}");
+        }
+
+        // 2. validate_threads accepts 1..=MAX_RENDER_THREADS and rejects 0 and > MAX_RENDER_THREADS.
+        prop_assert_eq!(validate_threads(threads).unwrap(), threads);
+        prop_assert!(validate_threads(0).is_err());
+        prop_assert!(validate_threads(MAX_RENDER_THREADS + 1).is_err());
+
+        // 3. SolidGeometry::merge_pixel is strictly associative ((A (+) B) (+) C == A (+) (B (+) C)),
+        //    actually picks the maximum depth winner (killing always-false merge), and keeps first winner on exact ties.
+        let mk_geom = |d: f32, tag: f64| {
+            let mut g = SolidGeometry::new(1, 1);
+            if d > -f32::MAX {
+                g.plot(0, 0, f64::from(d), [tag, tag + 1.0, tag + 2.0]);
+            }
+            g
+        };
+        let (gb, gc) = (mk_geom(d_b, 2.0), mk_geom(d_c, 3.0));
+        let mut lhs = mk_geom(d_a, 1.0);
+        lhs.merge_pixel(0, gb.depths()[0], gb.origins()[0]);
+        lhs.merge_pixel(0, gc.depths()[0], gc.origins()[0]);
+        let mut bc = mk_geom(d_b, 2.0);
+        bc.merge_pixel(0, gc.depths()[0], gc.origins()[0]);
+        let mut rhs = mk_geom(d_a, 1.0);
+        rhs.merge_pixel(0, bc.depths()[0], bc.origins()[0]);
+        prop_assert_eq!(lhs.depths()[0].to_bits(), rhs.depths()[0].to_bits());
+        for k in 0..3 {
+            prop_assert_eq!(lhs.origins()[0][k].to_bits(), rhs.origins()[0][k].to_bits());
+        }
+        let mut exp_depth = -f32::MAX;
+        let mut exp_tag: Option<f32> = None;
+        for (d, tag) in [(d_a, 1.0_f32), (d_b, 2.0_f32), (d_c, 3.0_f32)] {
+            if d > exp_depth {
+                exp_depth = d;
+                exp_tag = Some(tag);
+            }
+        }
+        prop_assert_eq!(lhs.depths()[0].to_bits(), exp_depth.to_bits());
+        if let Some(tag) = exp_tag {
+            prop_assert_eq!(lhs.origins()[0][0].to_bits(), tag.to_bits());
+        }
+        // Verify explicit first-winner tie-break on exact equal depth: A (tag 1.0) must beat B (tag 2.0).
+        let tie_d = if d_a > -f32::MAX { d_a } else { 0.5_f32 };
+        let mut tie_a = mk_geom(tie_d, 1.0);
+        let tie_b = mk_geom(tie_d, 2.0);
+        prop_assert!(!tie_a.merge_pixel(0, tie_b.depths()[0], tie_b.origins()[0]));
+        prop_assert_eq!(tie_a.origins()[0][0].to_bits(), 1.0_f32.to_bits());
+
+        // 3b. FastShadowMap::merge_ready_from merges ready shadow maps associatively for both
+        //     finite-scale and extreme-coordinate (NaN-scale) maps without panicking.
+        let proj = LightProjection::new(0.0, 0.0);
+        let test_origin = [0.1_f32, 0.2_f32, 1.0_f32];
+        let p_test = proj.project(test_origin.map(f64::from));
+        let mut sm_base = FastShadowMap::new(64, 1.0, 0.01, 0.8);
+        let mut sm_nan = FastShadowMap::new(64, 1.0, 0.01, 0.8);
+        for i in 0..=40_960usize {
+            let t = (i as f64) * 1.0e-4;
+            sm_base.plot([p_test[0] + t - 2.0, p_test[1] + 2.0 - t, p_test[2]]);
+            sm_nan.plot([1.0e100, 1.0e100, 1.0e100]);
+        }
+        prop_assert!(sm_base.is_ready() && sm_nan.is_ready());
+        let mut m1 = sm_base.clone_empty_ready().unwrap();
+        let mut m2 = sm_base.clone_empty_ready().unwrap();
+        m1.plot([p_test[0], p_test[1], p_test[2] - 0.5]);
+        m2.plot([p_test[0], p_test[1], p_test[2] + 0.5]);
+        prop_assert_eq!(m1.visibility(&proj, test_origin).to_bits(), 1.0_f64.to_bits());
+        let mut m12 = m1.clone_empty_ready().unwrap();
+        m12.merge_ready_from(&m1);
+        m12.merge_ready_from(&m2);
+        let mut m21 = m1.clone_empty_ready().unwrap();
+        m21.merge_ready_from(&m2);
+        m21.merge_ready_from(&m1);
+        prop_assert_eq!(
+            m12.visibility(&proj, test_origin).to_bits(),
+            m21.visibility(&proj, test_origin).to_bits()
+        );
+        // Closer occluder (z = p_test[2] + 0.5 from m2) must shadow test_origin (kills no-op shadow merge).
+        prop_assert!(m12.visibility(&proj, test_origin) < 1.0);
+        let mut nan_dst = sm_nan.clone_empty_ready().unwrap();
+        nan_dst.merge_ready_from(&sm_nan);
+
+        // 4. Ordinary render_threads(threads) repeats byte-for-byte identically for arbitrary seed & threads,
+        //    and threads == 1 matches single-thread render() bit-for-bit.
+        let xml = include_str!("../../../fixtures/translation-only.flame");
+        let sc = scene::parse(xml).unwrap();
+        let still = RenderRequest::from_scene(&sc, 16, 12, 5, base_seed)
+            .resolve(&sc)
+            .unwrap();
+        let r_a = still.render_threads(threads).unwrap();
+        let r_b = still.render_threads(threads).unwrap();
+        prop_assert_eq!(r_a, r_b);
+        let r_single = still.render().unwrap();
+        let r_t1 = still.render_threads(1).unwrap();
+        prop_assert_eq!(r_single, r_t1);
+        prop_assert_eq!(
+            still.render_cancellable_threads(threads, &|| true).unwrap_err(),
+            "render cancelled"
+        );
+    }
+}
+
 #[test]
 fn backdrop_read_png_rejects_invalid_dimensions_and_formats() {
     for bad in [
