@@ -75,7 +75,7 @@ fn jacobi_elliptic(uu: f64, emmc: f64) -> [f64; 3] {
     [sn, cn, dn]
 }
 
-pub(super) fn jac_cn([ax, ay]: [f64; 2], k: f64, amount: f64) -> [f64; 2] {
+pub(crate) fn jac_cn([ax, ay]: [f64; 2], k: f64, amount: f64) -> [f64; 2] {
     let [sn_x, cn_x, dn_x] = jacobi_elliptic(ax, k);
     let [sn_y, cn_y, dn_y] = jacobi_elliptic(ay, 1.0 - k);
     let num_x = cn_x * cn_y;
@@ -170,7 +170,7 @@ pub(super) fn xtrb([ax, ay]: [f64; 2], p: XTrb, amount: f64, rng: &mut Marsaglia
     [amount * (r * cosa), amount * (r * sina)]
 }
 
-pub(super) fn squarize([ax, ay]: [f64; 2], amount: f64) -> [f64; 2] {
+pub(crate) fn squarize([ax, ay]: [f64; 2], amount: f64) -> [f64; 2] {
     let s = crate::fast_sqrt::sqrt(ax * ax + ay * ay);
     let mut a = crate::fast_atan::atan2(ay, ax);
     if a < 0.0 {
@@ -308,7 +308,7 @@ pub(super) fn intersection([ax, ay]: [f64; 2], p: Intersection, rng: &mut Marsag
     }
 }
 
-pub(super) fn linear_t3d([ax, ay, az]: [f64; 3], [px, py, pz]: [f64; 3], amount: f64) -> [f64; 3] {
+pub(crate) fn linear_t3d([ax, ay, az]: [f64; 3], [px, py, pz]: [f64; 3], amount: f64) -> [f64; 3] {
     let sgn = |v: f64| if v > 0.0 { 1.0 } else { -1.0 };
     [
         sgn(ax) * crate::formula::fast_math_pow(ax.abs(), px) * amount,
@@ -341,7 +341,7 @@ pub(super) fn starblur(power: i32, range: f64, amount: f64, rng: &mut Marsaglia)
     [amount * z * c, amount * z * s]
 }
 
-pub(super) fn circlize2([ax, ay]: [f64; 2], hole: f64, amount: f64) -> [f64; 2] {
+pub(crate) fn circlize2([ax, ay]: [f64; 2], hole: f64, amount: f64) -> [f64; 2] {
     let absx = ax.abs();
     let absy = ay.abs();
     let (side, perimeter) = if absx >= absy {
@@ -366,7 +366,7 @@ pub(super) fn circlize2([ax, ay]: [f64; 2], hole: f64, amount: f64) -> [f64; 2] 
     [r * cosa, r * sina]
 }
 
-pub(super) fn murl([ax, ay]: [f64; 2], c: f64, power: i32, amount: f64) -> [f64; 2] {
+pub(crate) fn murl([ax, ay]: [f64; 2], c: f64, power: i32, amount: f64) -> [f64; 2] {
     let mut c_eff = c;
     if power != 1 {
         c_eff /= f64::from(power) - 1.0;
@@ -440,7 +440,7 @@ pub(super) fn boarders2_point(
     }
 }
 
-pub(super) fn handkerchief([ax, ay]: [f64; 2], amount: f64) -> [f64; 2] {
+pub(crate) fn handkerchief([ax, ay]: [f64; 2], amount: f64) -> [f64; 2] {
     let angle = crate::fast_atan::atan2(ax, ay);
     let r = crate::fast_sqrt::sqrt(ax * ax + ay * ay);
     [
@@ -456,7 +456,7 @@ pub(super) fn rays2([ax, ay]: [f64; 2], amount: f64) -> [f64; 2] {
     [(amount / 10.0) * u * t / ax, (amount / 10.0) * u * t / ay]
 }
 
-pub(super) fn ortho([ax, ay]: [f64; 2], in_p: f64, out_p: f64, amount: f64) -> [f64; 2] {
+pub(crate) fn ortho([ax, ay]: [f64; 2], in_p: f64, out_p: f64, amount: f64) -> [f64; 2] {
     let r = ax * ax + ay * ay;
     if r < 1.0 {
         if ax >= 0.0 {
@@ -519,7 +519,7 @@ pub(super) fn ortho([ax, ay]: [f64; 2], in_p: f64, out_p: f64, amount: f64) -> [
     }
 }
 
-pub(super) fn cylinder_apo([ax, ay]: [f64; 2], amount: f64) -> [f64; 3] {
+pub(crate) fn cylinder_apo([ax, ay]: [f64; 2], amount: f64) -> [f64; 3] {
     [
         amount * crate::fast_sin::sin(ax),
         amount * ay,
@@ -527,14 +527,14 @@ pub(super) fn cylinder_apo([ax, ay]: [f64; 2], amount: f64) -> [f64; 3] {
     ]
 }
 
-pub(super) fn hyperbolic([ax, ay]: [f64; 2], amount: f64) -> [f64; 2] {
+pub(crate) fn hyperbolic([ax, ay]: [f64; 2], amount: f64) -> [f64; 2] {
     let r = crate::fast_sqrt::sqrt(ax * ax + ay * ay) + SMALL_EPSILON;
     let sin_a = ax / r;
     let cos_a = ay / r;
     [amount * sin_a / r, amount * cos_a * r]
 }
 
-pub(super) fn tanh_var([ax, ay]: [f64; 2], amount: f64) -> Option<[f64; 2]> {
+pub(crate) fn tanh_var([ax, ay]: [f64; 2], amount: f64) -> Option<[f64; 2]> {
     let tanhsin = crate::fast_sin::sin(2.0 * ay);
     let tanhcos = crate::fast_sin::cos(2.0 * ay);
     let tanhsinh = crate::fast_ejulia::sinh(2.0 * ax);
@@ -547,7 +547,7 @@ pub(super) fn tanh_var([ax, ay]: [f64; 2], amount: f64) -> Option<[f64; 2]> {
     Some([amount * tanhden * tanhsinh, amount * tanhden * tanhsin])
 }
 
-pub(super) fn e_swirl([ax, ay]: [f64; 2], in_p: f64, out_p: f64, amount: f64) -> [f64; 2] {
+pub(crate) fn e_swirl([ax, ay]: [f64; 2], in_p: f64, out_p: f64, amount: f64) -> [f64; 2] {
     let sqrt_safe = |x: f64| {
         if x <= 0.0 {
             0.0
@@ -577,7 +577,7 @@ pub(super) fn e_swirl([ax, ay]: [f64; 2], in_p: f64, out_p: f64, amount: f64) ->
     [amount * coshmu * cosnu, amount * sinhmu * sinnu]
 }
 
-pub(super) fn butterfly_3d([ax, ay]: [f64; 2], amount: f64) -> [f64; 3] {
+pub(crate) fn butterfly_3d([ax, ay]: [f64; 2], amount: f64) -> [f64; 3] {
     let wx = amount * 1.3029400317411198;
     let y2 = ay * 2.0;
     let r = wx * crate::fast_sqrt::sqrt((ay * ax).abs() / (SMALL_EPSILON + ax * ax + y2 * y2));
@@ -588,7 +588,7 @@ pub(super) fn butterfly_3d([ax, ay]: [f64; 2], amount: f64) -> [f64; 3] {
     ]
 }
 
-pub(super) fn sphere_nja(
+pub(crate) fn sphere_nja(
     [ax, ay, az]: [f64; 3],
     [sx, sy, sz]: [f64; 3],
     stretch: f64,
@@ -613,7 +613,7 @@ pub(super) fn sphere_nja(
     var[2] += sz;
 }
 
-pub(super) fn post_heat([vx, vy, vz]: [f64; 3], p: PostHeat, amount: f64) -> [f64; 3] {
+pub(crate) fn post_heat([vx, vy, vz]: [f64; 3], p: PostHeat, amount: f64) -> [f64; 3] {
     let tx = if p.theta_period == 0.0 {
         0.0
     } else {
@@ -652,7 +652,7 @@ pub(super) fn post_heat([vx, vy, vz]: [f64; 3], p: PostHeat, amount: f64) -> [f6
     [r * cost * sinp, r * sint * sinp, r * cosp]
 }
 
-pub(super) fn target([ax, ay]: [f64; 2], even: f64, odd: f64, size: f64) -> [f64; 2] {
+pub(crate) fn target([ax, ay]: [f64; 2], even: f64, odd: f64, size: f64) -> [f64; 2] {
     let t_size_2 = 0.5 * size;
     let mut a = crate::fast_atan::atan2(ay, ax);
     let r = crate::fast_sqrt::sqrt(ax * ax + ay * ay);
@@ -671,7 +671,7 @@ pub(super) fn target([ax, ay]: [f64; 2], even: f64, odd: f64, size: f64) -> [f64
     [r * c, r * s]
 }
 
-pub(super) fn asteria(
+pub(crate) fn asteria(
     [ax, ay]: [f64; 2],
     alpha: f64,
     amount: f64,
@@ -747,7 +747,7 @@ pub(super) fn juliaq(
     [r * cosa, r * sina]
 }
 
-pub(super) fn escher([ax, ay]: [f64; 2], beta: f64, amount: f64) -> [f64; 2] {
+pub(crate) fn escher([ax, ay]: [f64; 2], beta: f64, amount: f64) -> [f64; 2] {
     let a = crate::fast_atan::atan2(ay, ax);
     let lnr = 0.5 * crate::java_log::log(ax * ax + ay * ay);
     let seb = crate::fast_sin::sin(beta);

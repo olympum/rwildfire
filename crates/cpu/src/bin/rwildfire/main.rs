@@ -768,16 +768,40 @@ mod tests {
         assert!(parse_args(["batch", "a.flame", "--out-dir", "a", "--out-dir", "b"]).is_err());
     }
 
+    use std::path::{Path, PathBuf};
+
+    struct TempDirGuard(PathBuf);
+
+    impl TempDirGuard {
+        fn new(prefix: &str) -> Self {
+            loop {
+                let id = SEQ.fetch_add(1, Ordering::Relaxed);
+                let dir =
+                    std::env::temp_dir().join(format!("{prefix}-{}-{id}", std::process::id()));
+                match fs::create_dir(&dir) {
+                    Ok(()) => return Self(dir),
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(err) => panic!("failed to create temp dir {}: {err}", dir.display()),
+                }
+            }
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn publish_staged_file_rejects_publish_time_collision_without_clobbering() {
-        let id = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "rwildfire-publish-unit-{}-{id}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        let staged = dir.join("staged.png");
-        let dest = dir.join("dest.png");
+        let dir = TempDirGuard::new("rwildfire-publish-unit");
+        let staged = dir.path().join("staged.png");
+        let dest = dir.path().join("dest.png");
         fs::write(&staged, b"new-png").unwrap();
         fs::write(&dest, b"existing-png").unwrap();
 
@@ -785,7 +809,227 @@ mod tests {
         assert!(err.contains("refusing to overwrite"), "{err}");
         assert_eq!(fs::read(&dest).unwrap(), b"existing-png");
         assert!(staged.is_file());
+    }
 
-        let _ = fs::remove_dir_all(&dir);
+    // Independent strict RFC-8259 JSON string decoder for verifying json::escape_str round-trips.
+    fn decode_u16_hex(chars: &mut std::str::Chars<'_>) -> Result<u16, String> {
+        let mut hex = String::with_capacity(4);
+        for _ in 0..4 {
+            let Some(c) = chars.next() else {
+                return Err("truncated \\u escape".into());
+            };
+            if !c.is_ascii_hexdigit() {
+                return Err(format!("non-hex digit {c:?} in \\u escape"));
+            }
+            hex.push(c);
+        }
+        u16::from_str_radix(&hex, 16).map_err(|_| format!("invalid hex escape {hex}"))
+    }
+
+    fn decode_json_string(raw: &str) -> Result<String, String> {
+        let mut chars = raw.chars();
+        if chars.next() != Some('"') {
+            return Err("missing opening quote".into());
+        }
+        let mut out = String::new();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '"' => {
+                    if chars.next().is_some() {
+                        return Err("trailing characters after closing quote".into());
+                    }
+                    return Ok(out);
+                }
+                '\\' => match chars.next() {
+                    Some('"') => out.push('"'),
+                    Some('\\') => out.push('\\'),
+                    Some('/') => out.push('/'),
+                    Some('b') => out.push('\u{08}'),
+                    Some('f') => out.push('\u{0c}'),
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some('u') => {
+                        let code = decode_u16_hex(&mut chars)?;
+                        if (0xD800..=0xDBFF).contains(&code) {
+                            if chars.next() != Some('\\') || chars.next() != Some('u') {
+                                return Err("unpaired high surrogate in \\u escape".into());
+                            }
+                            let low = decode_u16_hex(&mut chars)?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return Err("invalid low surrogate in \\u escape".into());
+                            }
+                            let scalar = 0x10000
+                                + (((u32::from(code) - 0xD800) << 10) | (u32::from(low) - 0xDC00));
+                            let c = char::from_u32(scalar).ok_or("invalid surrogate scalar")?;
+                            out.push(c);
+                        } else if (0xDC00..=0xDFFF).contains(&code) {
+                            return Err("unpaired low surrogate in \\u escape".into());
+                        } else {
+                            let c = char::from_u32(u32::from(code))
+                                .ok_or("invalid scalar in \\u escape")?;
+                            out.push(c);
+                        }
+                    }
+                    other => return Err(format!("invalid escape: {other:?}")),
+                },
+                c if (c as u32) < 0x20 => return Err(format!("unescaped control char: {c:?}")),
+                c => out.push(c),
+            }
+        }
+        Err("unterminated JSON string".into())
+    }
+
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 64,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn cli_parser_json_and_noclobber_properties(
+            width in 1usize..=4096usize,
+            height in 1usize..=4096usize,
+            quality in 1usize..=100_000usize,
+            seed in any::<i64>(),
+            threads in 1usize..=64usize,
+            rgba in any::<bool>(),
+            overwrite in any::<bool>(),
+            dry_run in any::<bool>(),
+            json_mode in any::<bool>(),
+            bad_threads in prop_oneof![
+                Just(0usize),
+                65usize..=500usize
+            ],
+            bad_dim in prop_oneof![
+                Just(0usize),
+                4097usize..=20_000usize
+            ],
+            bad_quality in prop_oneof![
+                Just(0usize),
+                100_001usize..=250_000usize
+            ],
+            raw_text in "([ -~\\x00-\\x1f\"\\\\\\n\\r\\t\u{00e9}\u{4e2d}\u{1f525}\u{10437}]{0,48})",
+        ) {
+            // 1. Valid render flags + native OsString paths (spaces, Unicode, dash-leading after `--`)
+            //    round-trip exactly through parse_args.
+            let in_path = std::ffi::OsString::from("--scene é 日本.flame");
+            let out_path = std::ffi::OsString::from("dir with spaces/out 🔥.png");
+            let mut argv: Vec<std::ffi::OsString> = vec![
+                "render".into(),
+                "-o".into(),
+                out_path.clone(),
+                "--width".into(),
+                width.to_string().into(),
+                "--height".into(),
+                height.to_string().into(),
+                "--quality".into(),
+                quality.to_string().into(),
+                "--seed".into(),
+                seed.to_string().into(),
+                "--threads".into(),
+                threads.to_string().into(),
+            ];
+            if rgba { argv.push("--rgba".into()); }
+            if overwrite { argv.push("--overwrite".into()); }
+            if dry_run { argv.push("--dry-run".into()); }
+            if json_mode { argv.push("--json".into()); }
+            argv.push("--".into());
+            argv.push(in_path.clone());
+            let parsed = parse_args(&argv).expect("valid render args");
+            match parsed {
+                Command::Render(r) => {
+                    proptest::prop_assert_eq!(r.input, PathBuf::from(&in_path));
+                    proptest::prop_assert_eq!(r.output, PathBuf::from(&out_path));
+                    proptest::prop_assert_eq!(r.opts.width, Some(width));
+                    proptest::prop_assert_eq!(r.opts.height, Some(height));
+                    proptest::prop_assert_eq!(r.opts.quality, Some(quality));
+                    proptest::prop_assert_eq!(r.opts.seed, seed);
+                    proptest::prop_assert_eq!(r.opts.threads, threads);
+                    proptest::prop_assert_eq!(r.opts.rgba, rgba);
+                    proptest::prop_assert_eq!(r.opts.overwrite, overwrite);
+                    proptest::prop_assert_eq!(r.opts.dry_run, dry_run);
+                    proptest::prop_assert_eq!(r.opts.json, json_mode);
+                }
+                other => proptest::prop_assert!(false, "expected Render, got {other:?}"),
+            }
+
+            // 2. Independent pinned limit boundaries (0 / max / max+1) are enforced.
+            for ok_argv in [
+                vec!["render", "a.flame", "-o", "b.png", "--threads", "1"],
+                vec!["render", "a.flame", "-o", "b.png", "--threads", "64"],
+                vec!["render", "a.flame", "-o", "b.png", "--width", "4096", "--height", "4096"],
+                vec!["render", "a.flame", "-o", "b.png", "--quality", "100000"],
+            ] {
+                proptest::prop_assert!(parse_args(ok_argv).is_ok());
+            }
+            for bad_argv in [
+                vec!["render", "a.flame", "-o", "b.png", "--threads", "0"],
+                vec!["render", "a.flame", "-o", "b.png", "--threads", "65"],
+                vec!["render", "a.flame", "-o", "b.png", "--width", "4097"],
+                vec!["render", "a.flame", "-o", "b.png", "--height", "4097"],
+                vec!["render", "a.flame", "-o", "b.png", "--quality", "0"],
+                vec!["render", "a.flame", "-o", "b.png", "--quality", "100001"],
+            ] {
+                proptest::prop_assert!(parse_args(bad_argv).is_err());
+            }
+            proptest::prop_assert!(parse_args([
+                "render", "a.flame", "-o", "b.png", "--threads", &bad_threads.to_string()
+            ]).is_err());
+            proptest::prop_assert!(parse_args([
+                "render", "a.flame", "-o", "b.png", "--width", &bad_dim.to_string()
+            ]).is_err());
+            proptest::prop_assert!(parse_args([
+                "render", "a.flame", "-o", "b.png", "--height", &bad_dim.to_string()
+            ]).is_err());
+            proptest::prop_assert!(parse_args([
+                "render", "a.flame", "-o", "b.png", "--quality", &bad_quality.to_string()
+            ]).is_err());
+
+            // 3. RFC-8259 JSON string escaping round-trips losslessly (including astral Unicode),
+            //    and the strict oracle rejects malformed escapes and decodes surrogate pairs.
+            let encoded = super::json::escape_str(&raw_text);
+            let decoded = decode_json_string(&encoded).expect("valid RFC-8259 JSON string");
+            proptest::prop_assert_eq!(decoded, raw_text);
+            proptest::prop_assert_eq!(
+                decode_json_string("\"\\uD83D\\uDD25\\uD801\\uDC37\"").unwrap(),
+                "\u{1f525}\u{10437}"
+            );
+            for bad_json in ["\"\\u+061\"", "\"\\uD800\"", "\"\\uDC00\"", "\"\\x41\""] {
+                proptest::prop_assert!(decode_json_string(bad_json).is_err(), "{bad_json}");
+            }
+        }
+
+        #[test]
+        fn cli_publish_staged_file_preserves_existing_without_overwrite_and_replaces_with_overwrite(
+            existing in proptest::collection::vec(any::<u8>(), 1..=64),
+            replacement in proptest::collection::vec(any::<u8>(), 1..=64),
+            overwrite in any::<bool>(),
+        ) {
+            let dir = TempDirGuard::new("rwildfire-proptest-pub");
+            let staged = dir.path().join("staged.tmp");
+            let dest = dir.path().join("dest.png");
+            fs::write(&staged, &replacement).unwrap();
+            fs::write(&dest, &existing).unwrap();
+
+            let preflight = super::io::preflight_output_path(&dest, overwrite);
+            let res = publish_staged_file(&staged, &dest, overwrite);
+            if overwrite {
+                proptest::prop_assert!(preflight.is_ok(), "preflight overwrite=true failed: {preflight:?}");
+                proptest::prop_assert!(res.is_ok(), "overwrite=true failed: {res:?}");
+                proptest::prop_assert_eq!(fs::read(&dest).unwrap(), replacement);
+                proptest::prop_assert!(!staged.exists());
+            } else {
+                let pf_err = preflight.unwrap_err();
+                proptest::prop_assert!(pf_err.contains("refusing to overwrite"), "preflight must refuse overwrite: {pf_err}");
+                let err = res.unwrap_err();
+                proptest::prop_assert!(err.contains("refusing to overwrite"), "publish must refuse overwrite: {err}");
+                proptest::prop_assert_eq!(fs::read(&dest).unwrap(), existing);
+                proptest::prop_assert!(staged.is_file());
+            }
+        }
     }
 }
