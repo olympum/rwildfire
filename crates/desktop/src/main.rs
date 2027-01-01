@@ -2,6 +2,8 @@
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod app;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
+mod catalog;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod document;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod export;

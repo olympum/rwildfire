@@ -271,3 +271,25 @@ impl Drag {
         }
     }
 }
+
+/// Staged numeric attribute drag from the right-hand transform/variation inspector.
+/// Mirrors `Drag`: live preview drafts never mutate the authoritative document, and
+/// releasing the control commits once as a single undo step.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AttrDrag {
+    pub(crate) id: TransformId,
+    pub(crate) attr: String,
+    pub(crate) value: f64,
+}
+
+impl AttrDrag {
+    pub(crate) fn preview(&self, document: &FlameDocument) -> Result<FlameDocument, DocumentError> {
+        let mut draft = FlameDocument::open(document.xml())?;
+        self.apply(&mut draft)?;
+        Ok(draft)
+    }
+
+    pub(crate) fn apply(&self, document: &mut FlameDocument) -> Result<bool, DocumentError> {
+        document.set_xform_numeric_attr(self.id, &self.attr, self.value)
+    }
+}

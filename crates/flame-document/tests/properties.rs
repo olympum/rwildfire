@@ -478,6 +478,219 @@ fn affine_edge_cases_preserve_spellings_shortcircuit_large_origin_and_handle_ove
     assert_eq!(odoc.revision(), 0);
 }
 
+proptest! {
+    #![proptest_config(config())]
+
+    #[test]
+    fn xform_scalar_variation_and_lifecycle_splicing_preserves_bytes_and_enforces_guards(
+        weight in 0.0_f64..=50.0_f64,
+        color in 0.0_f64..=1.0_f64,
+        symmetry in -1.0_f64..=1.0_f64,
+        opacity in 0.0_f64..=1.0_f64,
+        var_amt in -10.0_f64..=10.0_f64,
+        param_val in -10.0_f64..=10.0_f64,
+        layered in any::<bool>(),
+    ) {
+        let base_xml = if layered {
+            concat!(
+                "<!-- keep -->\n",
+                "<jwf-flame>\n",
+                "  <layer weight=\"1\">\n",
+                "    <xform weight=\"1\" color=\"0.2\" symmetry=\"0.1\" coefs=\"1 0 0 1 0 0\" waves=\"0.4\" waves2=\"0.6\" waves2_freqx=\"2\" nBlur=\"0.3\" nBlur_numEdges=\"4\" nBlur#1#=\"0.5\" nBlur#1#_numEdges=\"6\" />\n",
+                "  </layer>\n",
+                "</jwf-flame>\n",
+            )
+        } else {
+            concat!(
+                "<!-- keep -->\n",
+                "<flame name=\"v\" sld_render_enabled=\"1\">\n",
+                "  <xform weight=\"1\" color=\"0.2\" symmetry=\"0.1\" coefs=\"1 0 0 1 0 0\" waves=\"0.4\" waves2=\"0.6\" waves2_freqx=\"2\" nBlur=\"0.3\" nBlur_numEdges=\"4\" nBlur#1#=\"0.5\" nBlur#1#_numEdges=\"6\" />\n",
+                "</flame>\n",
+            )
+        };
+        let id0 = if layered {
+            TransformId::layered(0, 0)
+        } else {
+            TransformId::ordinary(0)
+        };
+        let mut doc = FlameDocument::open(base_xml).unwrap();
+
+        // 1. Scalar updates (existing & inserted opacity) preserve untouched XML and reject out-of-range.
+        let _ = doc.set_weight(id0, weight).unwrap();
+        let _ = doc.set_color(id0, color).unwrap();
+        let _ = doc.set_symmetry(id0, symmetry).unwrap();
+        let _ = doc.set_opacity(id0, opacity).unwrap();
+        let tf = doc.transform(id0).unwrap();
+        prop_assert_eq!(tf.weight(), Some(weight));
+        prop_assert_eq!(tf.color(), Some(color));
+        prop_assert_eq!(tf.symmetry(), Some(symmetry));
+        prop_assert_eq!(tf.opacity(), Some(opacity));
+        prop_assert!(doc.xml().contains("<!-- keep -->"));
+        prop_assert!(doc.xml().contains("nBlur#1#=\"0.5\" nBlur#1#_numEdges=\"6\""));
+
+        // Out-of-range / non-finite scalar values fail closed without changing XML or revision.
+        let snap_xml = doc.xml().to_owned();
+        let snap_rev = doc.revision();
+        prop_assert!(doc.set_weight(id0, -0.1).is_err());
+        prop_assert!(doc.set_color(id0, 1.01).is_err());
+        prop_assert!(doc.set_symmetry(id0, -1.5).is_err());
+        prop_assert!(doc.set_opacity(id0, -0.01).is_err());
+        prop_assert!(doc.set_xform_numeric_attr(id0, "coefs", 1.0).is_err());
+        prop_assert!(doc.set_xform_numeric_attr(id0, "bad attr", 1.0).is_err());
+        prop_assert!(doc.set_xform_numeric_attr(id0, "nBlur#99999#", 1.0).is_err());
+        prop_assert!(doc.set_xform_numeric_attr(id0, "swirl", f64::NAN).is_err());
+        prop_assert_eq!(doc.xml(), snap_xml.as_str());
+        prop_assert_eq!(doc.revision(), snap_rev);
+
+        // 2. Editing #N#-indexed variation & parameter preserves sibling `nBlur` and `waves2`.
+        let _ = doc.set_xform_numeric_attr(id0, "nBlur#1#", var_amt).unwrap();
+        let _ = doc.set_xform_numeric_attr(id0, "nBlur#1#_numEdges", param_val).unwrap();
+        let _ = doc.set_xform_numeric_attr(id0, "swirl", var_amt).unwrap();
+        let vars = doc.transform(id0).unwrap().variations();
+        let nb1 = vars.iter().find(|v| v.name == "nBlur#1#").unwrap();
+        prop_assert_eq!(nb1.amount, var_amt);
+        prop_assert!(nb1.params.iter().any(|(k, _, n)| k == "nBlur#1#_numEdges" && *n == Some(param_val)));
+        let nb0 = vars.iter().find(|v| v.name == "nBlur").unwrap();
+        prop_assert_eq!(nb0.amount, 0.3);
+
+        // 3. Removing `waves` does NOT remove `waves2` or `waves2_freqx`; removing `nBlur#1#` keeps `nBlur`.
+        prop_assert!(doc.remove_xform_variation(id0, "waves").unwrap());
+        prop_assert!(!doc.remove_xform_variation(id0, "waves").unwrap());
+        prop_assert!(doc.xml().contains("waves2=\"0.6\" waves2_freqx=\"2\""));
+        prop_assert!(doc.remove_xform_variation(id0, "nBlur#1#").unwrap());
+        prop_assert!(!doc.xml().contains("nBlur#1#"));
+        prop_assert!(doc.xml().contains("nBlur=\"0.3\" nBlur_numEdges=\"4\""));
+        // Protected reserved attributes cannot be removed as variations.
+        prop_assert!(doc.remove_xform_variation(id0, "coefs").is_err());
+        prop_assert!(doc.remove_xform_variation(id0, "weight").is_err());
+
+        // 4. Cannot delete the last remaining transform; duplicate + add + delete work and undo cleanly.
+        prop_assert_eq!(doc.delete_transform(id0), Err(DocumentError::CannotDeleteLastTransform));
+        let dup_id = doc.duplicate_transform(id0).unwrap();
+        prop_assert_eq!(doc.transforms().len(), 2);
+        prop_assert_eq!(doc.transform(dup_id).unwrap().weight(), Some(weight));
+        let added_id = doc.add_transform(if layered { Some(0) } else { None }).unwrap();
+        prop_assert_eq!(doc.transforms().len(), 3);
+        prop_assert_eq!(doc.transform(added_id).unwrap().weight(), Some(0.5));
+        doc.delete_transform(dup_id).unwrap();
+        prop_assert_eq!(doc.transforms().len(), 2);
+
+        // 5. Unwinding all undos restores the exact original XML byte-for-byte.
+        while doc.undo() {}
+        prop_assert_eq!(doc.xml(), base_xml);
+    }
+}
+
+#[test]
+fn add_transform_expands_self_closing_flame_cleanly() {
+    let mut doc = FlameDocument::open("<flame name=\"empty\" />").unwrap();
+    assert!(doc.transforms().is_empty());
+    let id = doc.add_transform(None).unwrap();
+    assert_eq!(id, TransformId::ordinary(0));
+    assert_eq!(doc.transforms().len(), 1);
+    assert_eq!(
+        doc.transform(id).unwrap().coefs(),
+        Some([1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+    );
+    assert!(doc.undo());
+    assert_eq!(doc.xml(), "<flame name=\"empty\" />");
+}
+
+#[test]
+fn variation_ownership_chaos_matrix_entities_and_xml_edge_cases() {
+    // 1. Underscore variations (`waves2_3D`, `waves2_radial`) are distinct from `waves2`,
+    //    `nb_*` aliases stay when another `nBlur` remains, and orphan `*_fx_priority` is not a variation.
+    let vxml = concat!(
+        "<flame>\r\n",
+        "  <xform weight='&#49;' color=\"0.5\" coefs=\"1 0 0 1 0 0\" ",
+        "waves2=\"0.5\" waves2_freqx=\"2\" waves2_3D=\"0.4\" waves2_radial=\"0.3\" ",
+        "nBlur=\"0.2\" nBlur#1#=\"0.6\" nb_numEdges=\"5\" orphan_fx_priority=\"1\" />\r\n",
+        "</flame>\r\n",
+    );
+    let mut vdoc = FlameDocument::open(vxml).unwrap();
+    let id0 = TransformId::ordinary(0);
+    assert_eq!(vdoc.transform(id0).unwrap().weight(), Some(1.0));
+    // No-op semantic entity check: setting weight=1.0 does not rewrite `&#49;`.
+    assert!(!vdoc.set_weight(id0, 1.0).unwrap());
+    assert!(vdoc.xml().contains("weight='&#49;'"));
+
+    let vnames: Vec<String> = vdoc
+        .transform(id0)
+        .unwrap()
+        .variations()
+        .into_iter()
+        .map(|v| v.name)
+        .collect();
+    assert_eq!(
+        vnames,
+        vec!["waves2", "waves2_3D", "waves2_radial", "nBlur", "nBlur#1#"]
+    );
+    // Removing `waves2` deletes ONLY `waves2` and `waves2_freqx`, keeping `waves2_3D` and `waves2_radial`.
+    assert!(vdoc.remove_xform_variation(id0, "waves2").unwrap());
+    assert!(!vdoc.xml().contains("waves2_freqx"));
+    assert!(vdoc
+        .xml()
+        .contains("waves2_3D=\"0.4\" waves2_radial=\"0.3\""));
+    // Removing `nBlur` preserves shared `nb_numEdges` while `nBlur#1#` remains.
+    assert!(vdoc.remove_xform_variation(id0, "nBlur").unwrap());
+    assert!(vdoc.xml().contains("nBlur#1#=\"0.6\" nb_numEdges=\"5\""));
+    // Structural 3D coefs and reserved fields are rejected by set_xform_numeric_attr.
+    for bad in ["yzCoefs", "zxCoefs", "yzPost", "zxPost", "wfield_type"] {
+        assert!(
+            vdoc.set_xform_numeric_attr(id0, bad, 1.0).is_err(),
+            "{bad} must be rejected"
+        );
+    }
+
+    // 2. Collision-free `#N#` sanitization when literal `nBlur-1-` already exists on the same tag.
+    let col_xml =
+        "<flame><xform coefs=\"1 0 0 1 0 0\" nBlur-1-=\"0.2\" nBlur#1#=\"0.5\" /></flame>";
+    let mut col_doc = FlameDocument::open(col_xml).unwrap();
+    assert!(col_doc
+        .set_xform_numeric_attr(id0, "nBlur#1#", 0.75)
+        .unwrap());
+    assert!(col_doc.xml().contains("nBlur-1-=\"0.2\" nBlur#1#=\"0.75\""));
+    assert!(col_doc.undo());
+    assert_eq!(col_doc.xml(), col_xml);
+
+    // 3. Atomic chaos matrix updates across add / duplicate / delete (including finalxform & multilayer).
+    let chaos_xml = concat!(
+        "<jwf-flame>\n",
+        "  <layer weight=\"1\">\n",
+        "    <xform weight=\"1\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" chaos=\"1 2\" />\n",
+        "    <xform weight=\"1\" coefs=\"1 0 0 1 1 0\" linear3D=\"1\" chaos=\"3 4\" />\n",
+        "    <finalxform coefs=\"1 0 0 1 0 0\" linear3D=\"1\" chaos=\"5 6\" />\n",
+        "  </layer>\n",
+        "  <layer weight=\"1\">\n",
+        "  </layer >\n",
+        "</jwf-flame>\n",
+    );
+    let mut cdoc = FlameDocument::open(chaos_xml).unwrap();
+    // Adding to empty layer with whitespace in `</layer >` succeeds cleanly without touching layer 0.
+    let l1_0 = cdoc.add_transform(Some(1)).unwrap();
+    assert_eq!(l1_0, TransformId::layered(1, 0));
+    assert!(cdoc.xml().contains("</layer >"));
+    // Duplicate layer 0 xform 0: chaos rows become 3-wide (`1 1 2`, `3 3 4`, final `5 5 6`).
+    let dup0 = cdoc
+        .duplicate_transform(TransformId::layered(0, 0))
+        .unwrap();
+    assert_eq!(dup0, TransformId::layered(0, 1));
+    assert!(cdoc.xml().contains("chaos=\"1 1 2\""));
+    assert!(cdoc.xml().contains("chaos=\"3 3 4\""));
+    assert!(cdoc.xml().contains("chaos=\"5 5 6\""));
+    // Add to layer 0: chaos rows become 4-wide (`... 1`).
+    let added = cdoc.add_transform(Some(0)).unwrap();
+    assert_eq!(added, TransformId::layered(0, 3));
+    assert!(cdoc.xml().contains("chaos=\"1 1 2 1\""));
+    assert!(cdoc.xml().contains("chaos=\"5 5 6 1\""));
+    // Delete middle xform (index 1): drops column 1 cleanly.
+    cdoc.delete_transform(TransformId::layered(0, 1)).unwrap();
+    assert!(cdoc.xml().contains("chaos=\"1 2 1\""));
+    assert!(cdoc.xml().contains("chaos=\"5 6 1\""));
+    while cdoc.undo() {}
+    assert_eq!(cdoc.xml(), chaos_xml);
+}
+
 #[test]
 fn nested_children_inside_transforms_and_error_display_are_reported() {
     let xml = concat!(

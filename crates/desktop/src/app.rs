@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use crate::document::{Drag, OpenDocument};
+use crate::catalog;
+use crate::document::{AttrDrag, Drag, OpenDocument};
 use crate::export::{self, ExportWorker, HiresRequest, ReadyPreview};
 use crate::preview::{self, Mode, PreviewStage, Snapshot, Worker};
 use eframe::egui::{self, pos2, vec2, Color32, Context, Key, Modifiers, Pos2, Rect, Stroke, Ui};
@@ -37,8 +38,8 @@ pub(crate) fn run(document: Option<OpenDocument>) -> eframe::Result {
         eframe::NativeOptions {
             renderer: eframe::Renderer::Glow,
             viewport: egui::ViewportBuilder::default()
-                .with_inner_size([1080.0, 720.0])
-                .with_min_inner_size([680.0, 490.0]),
+                .with_inner_size([1240.0, 760.0])
+                .with_min_inner_size([860.0, 520.0]),
             ..Default::default()
         },
         Box::new(move |creation| {
@@ -227,7 +228,10 @@ struct Editor {
     revision: u64,
     status: PreviewStatus,
     selected: Option<TransformId>,
+    selected_layer: usize,
     drag: Option<Drag>,
+    attr_drag: Option<(egui::Id, AttrDrag)>,
+    variation_search: String,
     draft_due: Option<Instant>,
     pending_draft_xml: Option<String>,
     displayed_draft_xml: Option<String>,
@@ -256,7 +260,10 @@ impl Editor {
             revision: 0,
             status: PreviewStatus::Idle,
             selected: None,
+            selected_layer: 0,
             drag: None,
+            attr_drag: None,
+            variation_search: String::new(),
             draft_due: None,
             pending_draft_xml: None,
             displayed_draft_xml: None,
@@ -292,6 +299,7 @@ impl Editor {
             .iter()
             .find(|t| t.is_editable())
             .map(|t| t.id());
+        self.selected_layer = self.selected.and_then(TransformId::layer).unwrap_or(0);
         self.axis_extent = file
             .document
             .transforms()
@@ -306,6 +314,8 @@ impl Editor {
         self.texture = None;
         self.ready = None;
         self.drag = None;
+        self.attr_drag = None;
+        self.variation_search.clear();
         self.pending_draft_xml = None;
         self.displayed_draft_xml = None;
         self.notice = None;
@@ -324,8 +334,12 @@ impl Editor {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    fn is_dragging(&self) -> bool {
+        self.drag.is_some() || self.attr_drag.is_some()
+    }
+
     fn current_frame(&self) -> Option<&preview::Frame> {
-        if self.drag.is_some() || !matches!(self.status, PreviewStatus::Ready) {
+        if self.is_dragging() || !matches!(self.status, PreviewStatus::Ready) {
             return None;
         }
         self.ready
@@ -341,15 +355,8 @@ impl Editor {
             return;
         }
         let threads = self.render_threads();
-        let (snapshot, submitted_xml) = match &self.drag {
-            None => (
-                Snapshot::new(&file.document, &file.path)
-                    .with_cpu_no_denoising(self.cpu_no_denoising)
-                    .with_threads(threads)
-                    .with_stage(stage),
-                file.document.xml().to_owned(),
-            ),
-            Some(drag) => match drag.preview(&file.document) {
+        let (snapshot, submitted_xml) = if let Some(drag) = &self.drag {
+            match drag.preview(&file.document) {
                 Ok(draft) => {
                     let xml = draft.xml().to_owned();
                     (
@@ -364,7 +371,32 @@ impl Editor {
                     self.status = PreviewStatus::Failed(error.to_string());
                     return;
                 }
-            },
+            }
+        } else if let Some((_, attr_drag)) = &self.attr_drag {
+            match attr_drag.preview(&file.document) {
+                Ok(draft) => {
+                    let xml = draft.xml().to_owned();
+                    (
+                        Snapshot::new(&draft, &file.path)
+                            .with_cpu_no_denoising(self.cpu_no_denoising)
+                            .with_threads(threads)
+                            .with_stage(PreviewStage::Draft),
+                        xml,
+                    )
+                }
+                Err(error) => {
+                    self.status = PreviewStatus::Failed(error.to_string());
+                    return;
+                }
+            }
+        } else {
+            (
+                Snapshot::new(&file.document, &file.path)
+                    .with_cpu_no_denoising(self.cpu_no_denoising)
+                    .with_threads(threads)
+                    .with_stage(stage),
+                file.document.xml().to_owned(),
+            )
         };
         let submitted_stage = snapshot.stage();
         self.pending_draft_xml = (submitted_stage == PreviewStage::Draft).then_some(submitted_xml);
@@ -379,16 +411,14 @@ impl Editor {
     fn request_preview(&mut self) {
         self.draft_due = None;
         self.invalidate_ready();
-        let matching_draft = self.drag.is_none()
+        let dragging = self.is_dragging();
+        let matching_draft = !dragging
             && self
                 .file
                 .as_ref()
                 .is_some_and(|f| self.displayed_draft_xml.as_deref() == Some(f.document.xml()));
-        let initial_stage = initial_preview_stage(
-            self.drag.is_some(),
-            self.single_thread_parity,
-            matching_draft,
-        );
+        let initial_stage =
+            initial_preview_stage(dragging, self.single_thread_parity, matching_draft);
         self.submit_preview(initial_stage);
     }
 
@@ -417,22 +447,331 @@ impl Editor {
     }
 
     fn abort_drag(&mut self) {
-        if self.drag.take().is_some() {
+        let had = self.drag.take().is_some() | self.attr_drag.take().is_some();
+        if had {
             self.request_preview();
         }
     }
 
+    fn ensure_valid_selection(&mut self) {
+        let Some(file) = &self.file else {
+            self.selected = None;
+            return;
+        };
+        if self
+            .selected
+            .is_some_and(|id| file.document.transform(id).is_some())
+        {
+            return;
+        }
+        self.selected = file
+            .document
+            .transforms()
+            .iter()
+            .find(|t| t.is_editable())
+            .or_else(|| file.document.transforms().first())
+            .map(|t| t.id());
+    }
+
     fn undo(&mut self) {
-        if self.drag.is_none() && self.file.as_mut().is_some_and(|file| file.document.undo()) {
+        if !self.is_dragging() && self.file.as_mut().is_some_and(|file| file.document.undo()) {
+            self.ensure_valid_selection();
             self.notice = None;
             self.request_preview();
         }
     }
 
     fn redo(&mut self) {
-        if self.drag.is_none() && self.file.as_mut().is_some_and(|file| file.document.redo()) {
+        if !self.is_dragging() && self.file.as_mut().is_some_and(|file| file.document.redo()) {
+            self.ensure_valid_selection();
             self.notice = None;
             self.request_preview();
+        }
+    }
+
+    fn add_transform_action(&mut self) {
+        if self.is_dragging() {
+            return;
+        }
+        let Some(file) = &mut self.file else { return };
+        let layer = match file.document.layout() {
+            Layout::Ordinary => None,
+            Layout::Layered => {
+                if file.document.layer_count() == 0 {
+                    return;
+                }
+                Some(self.selected_layer.min(file.document.layer_count() - 1))
+            }
+        };
+        match file.document.add_transform(layer) {
+            Ok(new_id) => {
+                self.selected = Some(new_id);
+                if let Some(l) = new_id.layer() {
+                    self.selected_layer = l;
+                }
+                self.notice = None;
+                self.request_preview();
+            }
+            Err(error) => {
+                self.notice = Some((format!("Could not add transform: {error}"), true));
+            }
+        }
+    }
+
+    fn duplicate_selected_transform(&mut self) {
+        if self.is_dragging() {
+            return;
+        }
+        let Some(id) = self.selected else { return };
+        let Some(file) = &mut self.file else { return };
+        match file.document.duplicate_transform(id) {
+            Ok(new_id) => {
+                self.selected = Some(new_id);
+                self.notice = None;
+                self.request_preview();
+            }
+            Err(error) => {
+                self.notice = Some((format!("Could not duplicate transform: {error}"), true));
+            }
+        }
+    }
+
+    fn delete_selected_transform(&mut self) {
+        if self.is_dragging() {
+            return;
+        }
+        let Some(id) = self.selected else { return };
+        let Some(file) = &mut self.file else { return };
+        match file.document.delete_transform(id) {
+            Ok(()) => {
+                let next_idx = id.index().saturating_sub(1);
+                let fallback = match id.layer() {
+                    Some(l) => TransformId::layered(l, next_idx),
+                    None => TransformId::ordinary(next_idx),
+                };
+                self.selected = if file.document.transform(fallback).is_some() {
+                    Some(fallback)
+                } else {
+                    file.document.transforms().first().map(|t| t.id())
+                };
+                self.notice = None;
+                self.request_preview();
+            }
+            Err(error) => {
+                self.notice = Some((format!("Could not delete transform: {error}"), true));
+            }
+        }
+    }
+
+    fn queue_throttled_draft(&mut self) {
+        let can_preview = self
+            .file
+            .as_ref()
+            .is_some_and(|file| Mode::for_document(&file.document).supported());
+        if !can_preview {
+            return;
+        }
+        self.invalidate_ready();
+        if self.draft_due.is_none() {
+            self.draft_due = Some(Instant::now() + DRAFT_DELAY);
+        }
+        if !self.status.active() {
+            self.status = PreviewStatus::Queued;
+        }
+    }
+
+    /// Checks whether an edit would turn an already-renderable flame into a CPU
+    /// renderer rejection. If the current document already failed validation
+    /// (e.g. an unsupported flame opened for lossless XML editing), edits remain allowed.
+    fn check_candidate_renderable(
+        &self,
+        candidate: &rwildfire_flame_document::FlameDocument,
+    ) -> Result<(), String> {
+        let Some(file) = &self.file else {
+            return Ok(());
+        };
+        if !Mode::for_document(&file.document).supported() {
+            return Ok(());
+        }
+        let threads = self.render_threads();
+        let current_snap = Snapshot::new(&file.document, &file.path)
+            .with_cpu_no_denoising(self.cpu_no_denoising)
+            .with_threads(threads);
+        if preview::validate_snapshot(&current_snap).is_err() {
+            return Ok(());
+        }
+        let cand_snap = Snapshot::new(candidate, &file.path)
+            .with_cpu_no_denoising(self.cpu_no_denoising)
+            .with_threads(threads);
+        preview::validate_snapshot(&cand_snap)
+    }
+
+    fn stage_attr_drag(&mut self, widget_id: egui::Id, id: TransformId, attr: &str, value: f64) {
+        if !value.is_finite() {
+            return;
+        }
+        let next = (
+            widget_id,
+            AttrDrag {
+                id,
+                attr: attr.to_owned(),
+                value,
+            },
+        );
+        if self.attr_drag.as_ref() != Some(&next) {
+            self.attr_drag = Some(next);
+            self.queue_throttled_draft();
+        }
+    }
+
+    fn commit_attr_drag(&mut self, expected_widget: egui::Id) {
+        let Some((widget_id, attr_drag)) = self.attr_drag.take() else {
+            return;
+        };
+        if widget_id != expected_widget {
+            self.request_preview();
+            return;
+        }
+        let Some(file) = &self.file else { return };
+        let preview_doc = match attr_drag.preview(&file.document) {
+            Ok(doc) => doc,
+            Err(error) => {
+                self.notice = Some((format!("Attribute edit not applied: {error}"), true));
+                self.request_preview();
+                return;
+            }
+        };
+        if let Err(reason) = self.check_candidate_renderable(&preview_doc) {
+            self.notice = Some((format!("Edit rejected by CPU renderer: {reason}"), true));
+            self.request_preview();
+            return;
+        }
+        let Some(file) = &mut self.file else { return };
+        if let Err(error) = attr_drag.apply(&mut file.document) {
+            self.notice = Some((format!("Attribute edit not applied: {error}"), true));
+        } else {
+            self.notice = None;
+        }
+        self.request_preview();
+    }
+
+    fn commit_numeric_attr(&mut self, id: TransformId, attr: &str, value: f64) {
+        if self.drag.is_some() {
+            return;
+        }
+        self.attr_drag = None;
+        let Some(file) = &self.file else { return };
+        let mut candidate = match rwildfire_flame_document::FlameDocument::open(file.document.xml())
+        {
+            Ok(doc) => doc,
+            Err(error) => {
+                self.notice = Some((format!("Attribute edit not applied: {error}"), true));
+                return;
+            }
+        };
+        match candidate.set_xform_numeric_attr(id, attr, value) {
+            Ok(false) => return,
+            Ok(true) => {}
+            Err(error) => {
+                self.notice = Some((format!("Attribute edit not applied: {error}"), true));
+                return;
+            }
+        }
+        if let Err(reason) = self.check_candidate_renderable(&candidate) {
+            self.notice = Some((format!("Edit rejected by CPU renderer: {reason}"), true));
+            return;
+        }
+        let Some(file) = &mut self.file else { return };
+        match file.document.set_xform_numeric_attr(id, attr, value) {
+            Ok(true) => {
+                self.notice = None;
+                self.request_preview();
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.notice = Some((format!("Attribute edit not applied: {error}"), true));
+            }
+        }
+    }
+
+    fn add_variation_spec(&mut self, id: TransformId, spec: catalog::VariationSpec) {
+        if self.is_dragging() {
+            return;
+        }
+        let Some(file) = &self.file else { return };
+        let mut candidate = match rwildfire_flame_document::FlameDocument::open(file.document.xml())
+        {
+            Ok(doc) => doc,
+            Err(error) => {
+                self.notice = Some((format!("Could not add variation: {error}"), true));
+                return;
+            }
+        };
+        match candidate.add_xform_variation(id, spec.name, spec.default_amount, spec.extra_params) {
+            Ok(false) => return,
+            Ok(true) => {}
+            Err(error) => {
+                self.notice = Some((format!("Could not add variation: {error}"), true));
+                return;
+            }
+        }
+        if let Err(reason) = self.check_candidate_renderable(&candidate) {
+            self.notice = Some((format!("Could not add {}: {reason}", spec.name), true));
+            return;
+        }
+        let Some(file) = &mut self.file else { return };
+        match file.document.add_xform_variation(
+            id,
+            spec.name,
+            spec.default_amount,
+            spec.extra_params,
+        ) {
+            Ok(true) => {
+                self.notice = None;
+                self.request_preview();
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.notice = Some((format!("Could not add variation: {error}"), true));
+            }
+        }
+    }
+
+    fn remove_variation_action(&mut self, id: TransformId, name: &str) {
+        if self.is_dragging() {
+            return;
+        }
+        let Some(file) = &self.file else { return };
+        let mut candidate = match rwildfire_flame_document::FlameDocument::open(file.document.xml())
+        {
+            Ok(doc) => doc,
+            Err(error) => {
+                self.notice = Some((format!("Could not remove variation: {error}"), true));
+                return;
+            }
+        };
+        match candidate.remove_xform_variation(id, name) {
+            Ok(false) => return,
+            Ok(true) => {}
+            Err(error) => {
+                self.notice = Some((format!("Could not remove variation: {error}"), true));
+                return;
+            }
+        }
+        if let Err(reason) = self.check_candidate_renderable(&candidate) {
+            self.notice = Some((format!("Cannot remove {name}: {reason}"), true));
+            return;
+        }
+        let Some(file) = &mut self.file else { return };
+        match file.document.remove_xform_variation(id, name) {
+            Ok(true) => {
+                self.notice = None;
+                self.request_preview();
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.notice = Some((format!("Could not remove variation: {error}"), true));
+            }
         }
     }
 
@@ -443,7 +782,7 @@ impl Editor {
             TransformId,
         ) -> Result<bool, rwildfire_flame_document::DocumentError>,
     ) {
-        if self.drag.is_some() {
+        if self.is_dragging() {
             return;
         }
         let Some(id) = self.selected else { return };
@@ -890,16 +1229,16 @@ This is not a full-resolution production render.",
             self.undo();
         }
         let focused = ctx.input(|input| input.focused);
-        if !focused || (escape && self.drag.is_some()) {
+        if !focused || (escape && self.is_dragging()) {
             self.abort_drag();
-        } else if escape && self.status.active() {
+        } else if escape && self.status.active() && !ctx.egui_wants_keyboard_input() {
             self.cancel_preview();
         }
         // Keyboard affine nudges: require window focus, no active dialog/drag, no text input focus,
         // and exact supported modifier sets (rejecting Ctrl/Command+Arrow or stray modifier combos).
         if focused
             && self.dialog.is_none()
-            && self.drag.is_none()
+            && !self.is_dragging()
             && self.selected.is_some()
             && !ctx.egui_wants_keyboard_input()
         {
@@ -976,23 +1315,23 @@ This is not a full-resolution production render.",
             {
                 self.save_dialog();
             }
-            let can_undo = self.drag.is_none()
-                && self
-                    .file
-                    .as_ref()
-                    .is_some_and(|file| file.document.can_undo());
-            if ui
-                .add_enabled(can_undo, egui::Button::new("Undo"))
-                .on_hover_text("Ctrl+Z")
-                .clicked()
-            {
-                self.undo();
-            }
-            let can_redo = self.drag.is_none()
-                && self
-                    .file
-                    .as_ref()
-                    .is_some_and(|file| file.document.can_redo());
+        let can_undo = !self.is_dragging()
+            && self
+                .file
+                .as_ref()
+                .is_some_and(|file| file.document.can_undo());
+        if ui
+            .add_enabled(can_undo, egui::Button::new("Undo"))
+            .on_hover_text("Ctrl+Z")
+            .clicked()
+        {
+            self.undo();
+        }
+        let can_redo = !self.is_dragging()
+            && self
+                .file
+                .as_ref()
+                .is_some_and(|file| file.document.can_redo());
             if ui
                 .add_enabled(can_redo, egui::Button::new("Redo"))
                 .on_hover_text("Ctrl+Y / Ctrl+Shift+Z")
@@ -1008,7 +1347,7 @@ This is not a full-resolution production render.",
             }
             if ui
                 .add_enabled(
-                    self.file.is_some() && self.drag.is_none(),
+                    self.file.is_some() && !self.is_dragging(),
                     egui::Button::new("Refresh"),
                 )
                 .clicked()
@@ -1017,7 +1356,7 @@ This is not a full-resolution production render.",
             }
             let no_denoising = ui
                 .add_enabled(
-                    cfg!(target_os = "windows") && self.file.is_some() && self.drag.is_none(),
+                    cfg!(target_os = "windows") && self.file.is_some() && !self.is_dragging(),
                     egui::Checkbox::new(&mut self.cpu_no_denoising, "CPU no-denoising · OPTIX"),
                 )
                 .on_hover_text(
@@ -1028,7 +1367,7 @@ This is not a full-resolution production render.",
             }
             let parity_toggle = ui
                 .add_enabled(
-                    self.file.is_some() && self.drag.is_none(),
+                    self.file.is_some() && !self.is_dragging(),
                     egui::Checkbox::new(&mut self.single_thread_parity, "1T parity"),
                 )
                 .on_hover_text(
@@ -1077,98 +1416,105 @@ This is not a full-resolution production render.",
         ui.add_space(14.0);
         ui.separator();
         ui.heading("Transforms");
-        ui.small(
-            "Drag triangle center to move, X/Y/O handles to reshape (Shift=rotate, Alt=scale).",
-        );
-        ui.add_space(5.0);
+        ui.small("Select a transform to edit its affine triangle, properties, and variations.");
+        ui.add_space(4.0);
+        let not_dragging = !self.is_dragging();
+        let can_add = not_dragging
+            && (file.document.layout() == Layout::Ordinary || file.document.layer_count() > 0);
+        if file.document.layout() == Layout::Layered && file.document.layer_count() > 0 {
+            let layer_count = file.document.layer_count();
+            self.selected_layer = self.selected_layer.min(layer_count - 1);
+            ui.horizontal(|ui| {
+                ui.small("Target layer:");
+                for l in 0..layer_count {
+                    if ui
+                        .add_enabled(
+                            not_dragging,
+                            egui::Button::selectable(self.selected_layer == l, format!("{l}")),
+                        )
+                        .clicked()
+                    {
+                        self.selected_layer = l;
+                    }
+                }
+            });
+        }
+        let can_delete = self.selected.is_some_and(|sel| {
+            file.document
+                .transforms()
+                .iter()
+                .filter(|t| t.id().layer() == sel.layer())
+                .count()
+                > 1
+        });
+        let mut xform_action: Option<u8> = None;
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(can_add, egui::Button::new("+ Add"))
+                .on_hover_text("Append a new linear3D transform")
+                .clicked()
+            {
+                xform_action = Some(1);
+            }
+            if ui
+                .add_enabled(
+                    not_dragging && self.selected.is_some(),
+                    egui::Button::new("Dup"),
+                )
+                .on_hover_text("Duplicate selected transform verbatim")
+                .clicked()
+            {
+                xform_action = Some(2);
+            }
+            if ui
+                .add_enabled(not_dragging && can_delete, egui::Button::new("Del"))
+                .on_hover_text(
+                    "Delete selected transform (cannot delete the last remaining transform)",
+                )
+                .clicked()
+            {
+                xform_action = Some(3);
+            }
+        });
+        ui.add_space(4.0);
         let transforms = file.document.transforms();
         if transforms.is_empty() {
             ui.label("No ordinary transforms");
         }
-        let mut quick_action: Option<u8> = None;
         egui::ScrollArea::vertical()
+            .id_salt("transform_list")
             .max_height(260.0)
             .show(ui, |ui| {
                 for transform in transforms {
                     let id = transform.id();
                     let selected = self.selected == Some(id);
+                    let w_txt = transform
+                        .weight()
+                        .map_or_else(String::new, |w| format!(" · w={w:.2}"));
                     let label = if transform.is_editable() {
-                        id.to_string()
+                        format!("{id}{w_txt}")
                     } else {
                         format!("{id} · read only")
                     };
                     if ui
                         .add_enabled(
-                            transform.is_editable(),
+                            transform.is_editable() && not_dragging,
                             egui::Button::selectable(selected, label),
                         )
                         .clicked()
                     {
                         self.selected = Some(id);
+                        if let Some(l) = id.layer() {
+                            self.selected_layer = l;
+                        }
                         self.show_guides = true;
                     }
-                    if selected {
-                        if let Some(base_coefs) = transform.coefs() {
-                            let [a, b, c, d, e, f] = self
-                                .drag
-                                .as_ref()
-                                .filter(|drag| drag.id == id)
-                                .map_or(base_coefs, |drag| drag.effective_coefs(base_coefs));
-                            ui.monospace(format!("O ({e:.3}, {f:.3})"));
-                            ui.monospace(format!("X ({a:.3}, {b:.3})"));
-                            ui.monospace(format!("Y ({c:.3}, {d:.3})"));
-                        }
-                    }
                 }
             });
-        if self.selected.is_some() {
-            let enabled = self.drag.is_none();
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(enabled, egui::Button::new("-15°")).clicked() {
-                    quick_action = Some(1);
-                }
-                if ui.add_enabled(enabled, egui::Button::new("+15°")).clicked() {
-                    quick_action = Some(2);
-                }
-                if ui.add_enabled(enabled, egui::Button::new("0.9×")).clicked() {
-                    quick_action = Some(3);
-                }
-                if ui.add_enabled(enabled, egui::Button::new("1.1×")).clicked() {
-                    quick_action = Some(4);
-                }
-                if ui
-                    .add_enabled(enabled, egui::Button::new("Flip H"))
-                    .clicked()
-                {
-                    quick_action = Some(5);
-                }
-                if ui
-                    .add_enabled(enabled, egui::Button::new("Flip V"))
-                    .clicked()
-                {
-                    quick_action = Some(6);
-                }
-                if ui
-                    .add_enabled(enabled, egui::Button::new("Reset"))
-                    .clicked()
-                {
-                    quick_action = Some(7);
-                }
-            });
-        }
-        match quick_action {
-            Some(1) => self.apply_selected_affine(|doc, id| {
-                doc.rotate_affine(id, quick_rotate_radians(false))
-            }),
-            Some(2) => self
-                .apply_selected_affine(|doc, id| doc.rotate_affine(id, quick_rotate_radians(true))),
-            Some(3) => self.apply_selected_affine(|doc, id| doc.scale_affine(id, 0.9, 0.9)),
-            Some(4) => self.apply_selected_affine(|doc, id| doc.scale_affine(id, 1.1, 1.1)),
-            Some(5) => self.apply_selected_affine(|doc, id| doc.scale_affine(id, -1.0, 1.0)),
-            Some(6) => self.apply_selected_affine(|doc, id| doc.scale_affine(id, 1.0, -1.0)),
-            Some(7) => self
-                .apply_selected_affine(|doc, id| doc.set_coefs(id, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])),
+        match xform_action {
+            Some(1) => self.add_transform_action(),
+            Some(2) => self.duplicate_selected_transform(),
+            Some(3) => self.delete_selected_transform(),
             _ => {}
         }
         ui.add_space(8.0);
@@ -1232,7 +1578,7 @@ This is not a full-resolution production render.",
                 {
                     self.export_dialog();
                 }
-                let can_hires = self.drag.is_none()
+                let can_hires = !self.is_dragging()
                     && !self.exporting_hires
                     && self
                         .file
@@ -1291,7 +1637,7 @@ This is not a full-resolution production render.",
             })
             .unwrap_or_default();
 
-        if self.show_guides && self.dialog.is_none() {
+        if self.show_guides && self.dialog.is_none() && self.attr_drag.is_none() {
             let press = ui.input(|input| input.pointer.press_origin());
             let mods = ui.input(|input| input.modifiers);
             let click = response
@@ -1470,7 +1816,7 @@ This is not a full-resolution production render.",
                     if stage == PreviewStage::Draft {
                         self.displayed_draft_xml = self.pending_draft_xml.take();
                         self.ready = None;
-                        if should_refine_after_frame(stage, self.drag.is_some()) {
+                        if should_refine_after_frame(stage, self.is_dragging()) {
                             // Stage 1 draft finished on idle document: refine to crisp Final preview.
                             self.submit_preview(PreviewStage::Final);
                         } else {
@@ -1574,6 +1920,366 @@ This is not a full-resolution production render.",
         }
     }
 
+    fn right_inspector(&mut self, ui: &mut Ui) {
+        ui.add_space(8.0);
+        ui.heading("Transform Inspector");
+        let Some(file) = &self.file else {
+            ui.label("Open a flame to inspect transforms.");
+            return;
+        };
+        let Some(id) = self.selected else {
+            ui.label("Select a transform.");
+            return;
+        };
+        let Some(tf) = file.document.transform(id) else {
+            ui.label("Selected transform unavailable.");
+            return;
+        };
+        let is_solid = file.document.is_solid();
+        let base_coefs = tf.coefs();
+        let cur_weight = tf.weight().unwrap_or(0.5);
+        let cur_color = tf.color().unwrap_or(0.0);
+        let cur_symmetry = tf.symmetry().unwrap_or(0.0);
+        let cur_opacity = tf.opacity().unwrap_or(1.0);
+        let variations = tf.variations();
+
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(id.to_string()).strong().color(ACCENT));
+            if is_solid {
+                ui.colored_label(WARN, "Solid 3D");
+            }
+        });
+        ui.separator();
+
+        enum InspectorAction {
+            StageDrag(egui::Id, String, f64),
+            CommitDrag(egui::Id),
+            CommitDirect(String, f64),
+            RemoveVar(String),
+            AddVar(catalog::VariationSpec),
+            AffineQuick(u8),
+        }
+        let mut actions: Vec<InspectorAction> = Vec::new();
+        let canvas_dragging = self.drag.is_some();
+        let escape_pressed = ui.input(|i| i.key_pressed(Key::Escape));
+        let primary_down = ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
+        let mut saw_active_attr_widget = false;
+        let doc_rev = file.document.revision();
+
+        let staged_val =
+            |widget_id: egui::Id, fallback: f64, drag: &Option<(egui::Id, AttrDrag)>| -> f64 {
+                drag.as_ref()
+                    .filter(|(wid, d)| *wid == widget_id && d.id == id)
+                    .map_or(fallback, |(_, d)| d.value)
+            };
+
+        let active_drag_id = self.attr_drag.as_ref().map(|(wid, _)| *wid);
+
+        egui::ScrollArea::vertical()
+            .id_salt("right_inspector_scroll")
+            .show(ui, |ui| {
+                // 1. Scalar transform properties
+                ui.label(egui::RichText::new("Properties").strong().color(PALE));
+                egui::Grid::new("xform_props_grid")
+                    .num_columns(2)
+                    .spacing([8.0, 4.0])
+                    .show(ui, |ui| {
+                        for (label, attr, cur, range, speed) in [
+                            ("Weight", "weight", cur_weight, 0.0_f64..=f64::MAX, 0.02),
+                            ("Color", "color", cur_color, 0.0_f64..=1.0, 0.005),
+                            (
+                                "Color speed",
+                                "symmetry",
+                                cur_symmetry,
+                                -1.0_f64..=1.0,
+                                0.01,
+                            ),
+                            ("Opacity", "opacity", cur_opacity, 0.0_f64..=1.0, 0.01),
+                        ] {
+                            ui.label(label);
+                            let wid = ui.make_persistent_id(("xform_prop", doc_rev, id, attr));
+                            let mut val = staged_val(wid, cur, &self.attr_drag);
+                            let resp = ui
+                                .push_id(("prop_widget", id, attr), |ui| {
+                                    ui.add_enabled(
+                                        !canvas_dragging,
+                                        egui::DragValue::new(&mut val)
+                                            .range(range)
+                                            .clamp_existing_to_range(false)
+                                            .update_while_editing(false)
+                                            .speed(speed)
+                                            .max_decimals(4),
+                                    )
+                                })
+                                .inner;
+                            if active_drag_id == Some(wid) {
+                                saw_active_attr_widget = true;
+                            }
+                            if resp.drag_stopped() {
+                                if !escape_pressed {
+                                    actions.push(InspectorAction::StageDrag(
+                                        wid,
+                                        attr.to_owned(),
+                                        val,
+                                    ));
+                                    actions.push(InspectorAction::CommitDrag(wid));
+                                }
+                            } else if resp.dragged() {
+                                actions.push(InspectorAction::StageDrag(wid, attr.to_owned(), val));
+                            } else if resp.changed() && val != cur {
+                                actions.push(InspectorAction::CommitDirect(attr.to_owned(), val));
+                            }
+                            ui.end_row();
+                        }
+                    });
+
+                // 2. Affine 2x3 readout + quick actions
+                ui.add_space(8.0);
+                ui.separator();
+                ui.label(egui::RichText::new("Affine").strong().color(PALE));
+                if let Some(base) = base_coefs {
+                    let [a, b, c, d, e, f] = self
+                        .drag
+                        .as_ref()
+                        .filter(|drag| drag.id == id)
+                        .map_or(base, |drag| drag.effective_coefs(base));
+                    ui.monospace(format!("O ({e:.3}, {f:.3})"));
+                    ui.monospace(format!("X ({a:.3}, {b:.3})   Y ({c:.3}, {d:.3})"));
+                    let enabled = !self.is_dragging();
+                    ui.horizontal_wrapped(|ui| {
+                        for (btn, code) in [
+                            ("-15°", 1u8),
+                            ("+15°", 2),
+                            ("0.9×", 3),
+                            ("1.1×", 4),
+                            ("Flip H", 5),
+                            ("Flip V", 6),
+                            ("Reset", 7),
+                        ] {
+                            if ui.add_enabled(enabled, egui::Button::new(btn)).clicked() {
+                                actions.push(InspectorAction::AffineQuick(code));
+                            }
+                        }
+                    });
+                } else {
+                    ui.small("Affine coefs read-only");
+                }
+
+                // 3. Active variations & numeric parameters (including #N# instances)
+                ui.add_space(8.0);
+                ui.separator();
+                ui.label(
+                    egui::RichText::new(format!("Variations ({})", variations.len()))
+                        .strong()
+                        .color(PALE),
+                );
+                if variations.is_empty() {
+                    ui.small("No active variations");
+                }
+                for entry in &variations {
+                    let wid = ui.make_persistent_id(("xform_var", doc_rev, id, &entry.name));
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(&entry.name).strong());
+                        let mut amt = staged_val(wid, entry.amount, &self.attr_drag);
+                        let resp = ui
+                            .push_id(("var_widget", id, &entry.name), |ui| {
+                                ui.add_enabled(
+                                    !canvas_dragging,
+                                    egui::DragValue::new(&mut amt)
+                                        .clamp_existing_to_range(false)
+                                        .update_while_editing(false)
+                                        .speed(0.01)
+                                        .max_decimals(4),
+                                )
+                            })
+                            .inner;
+                        if active_drag_id == Some(wid) {
+                            saw_active_attr_widget = true;
+                        }
+                        if resp.drag_stopped() {
+                            if !escape_pressed {
+                                actions.push(InspectorAction::StageDrag(
+                                    wid,
+                                    entry.name.clone(),
+                                    amt,
+                                ));
+                                actions.push(InspectorAction::CommitDrag(wid));
+                            }
+                        } else if resp.dragged() {
+                            actions.push(InspectorAction::StageDrag(wid, entry.name.clone(), amt));
+                        } else if resp.changed() && amt != entry.amount {
+                            actions.push(InspectorAction::CommitDirect(entry.name.clone(), amt));
+                        }
+                        if ui
+                            .add_enabled(!self.is_dragging(), egui::Button::new("×"))
+                            .on_hover_text(format!("Remove {} and its parameters", entry.name))
+                            .clicked()
+                        {
+                            actions.push(InspectorAction::RemoveVar(entry.name.clone()));
+                        }
+                    });
+                    if !entry.params.is_empty() {
+                        let prefix = format!("{}_", entry.name);
+                        ui.indent(format!("params_{}", entry.name), |ui| {
+                            for (full_name, raw, numeric) in &entry.params {
+                                let short = full_name.strip_prefix(&prefix).unwrap_or(full_name);
+                                ui.horizontal(|ui| {
+                                    ui.small(short);
+                                    if full_name.ends_with("_fx_priority") {
+                                        let cur_p = numeric.map_or(0, |v| v.round() as i32);
+                                        for (plabel, pval) in [("-1", -1), ("0", 0), ("1", 1)] {
+                                            if ui
+                                                .add_enabled(
+                                                    !self.is_dragging(),
+                                                    egui::Button::selectable(cur_p == pval, plabel),
+                                                )
+                                                .clicked()
+                                                && cur_p != pval
+                                            {
+                                                actions.push(InspectorAction::CommitDirect(
+                                                    full_name.clone(),
+                                                    f64::from(pval),
+                                                ));
+                                            }
+                                        }
+                                    } else if let Some(num) = *numeric {
+                                        let pwid = ui.make_persistent_id((
+                                            "xform_param",
+                                            doc_rev,
+                                            id,
+                                            full_name,
+                                        ));
+                                        let mut pval = staged_val(pwid, num, &self.attr_drag);
+                                        let presp = ui
+                                            .push_id(("param_widget", id, full_name), |ui| {
+                                                ui.add_enabled(
+                                                    !canvas_dragging,
+                                                    egui::DragValue::new(&mut pval)
+                                                        .clamp_existing_to_range(false)
+                                                        .update_while_editing(false)
+                                                        .speed(0.02)
+                                                        .max_decimals(4),
+                                                )
+                                            })
+                                            .inner;
+                                        if active_drag_id == Some(pwid) {
+                                            saw_active_attr_widget = true;
+                                        }
+                                        if presp.drag_stopped() {
+                                            if !escape_pressed {
+                                                actions.push(InspectorAction::StageDrag(
+                                                    pwid,
+                                                    full_name.clone(),
+                                                    pval,
+                                                ));
+                                                actions.push(InspectorAction::CommitDrag(pwid));
+                                            }
+                                        } else if presp.dragged() {
+                                            actions.push(InspectorAction::StageDrag(
+                                                pwid,
+                                                full_name.clone(),
+                                                pval,
+                                            ));
+                                        } else if presp.changed() && pval != num {
+                                            actions.push(InspectorAction::CommitDirect(
+                                                full_name.clone(),
+                                                pval,
+                                            ));
+                                        }
+                                    } else {
+                                        ui.small(raw);
+                                    }
+                                });
+                            }
+                        });
+                    }
+                }
+
+                // 4. Searchable supported variation picker (platform- & mode-filtered)
+                ui.add_space(8.0);
+                ui.separator();
+                let available_total = catalog::filter_variations("", is_solid).len();
+                ui.label(egui::RichText::new("Add variation").strong().color(PALE));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.variation_search)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(format!("Search {available_total} variations…")),
+                );
+                let matches = catalog::filter_variations(&self.variation_search, is_solid);
+                egui::ScrollArea::vertical()
+                    .id_salt("variation_picker")
+                    .max_height(150.0)
+                    .show(ui, |ui| {
+                        for spec in matches {
+                            let active = variations.iter().any(|v| v.name == spec.name);
+                            ui.horizontal(|ui| {
+                                let btn_label = if active {
+                                    format!("{} (active)", spec.name)
+                                } else {
+                                    format!("+ {}", spec.name)
+                                };
+                                if ui
+                                    .add_enabled(
+                                        !active && !self.is_dragging(),
+                                        egui::Button::new(btn_label),
+                                    )
+                                    .clicked()
+                                {
+                                    actions.push(InspectorAction::AddVar(spec));
+                                }
+                            });
+                        }
+                    });
+            });
+
+        let mut committed_or_staged = false;
+        for action in actions {
+            match action {
+                InspectorAction::StageDrag(wid, attr, val) => {
+                    committed_or_staged = true;
+                    self.stage_attr_drag(wid, id, &attr, val);
+                }
+                InspectorAction::CommitDrag(wid) => {
+                    committed_or_staged = true;
+                    self.commit_attr_drag(wid);
+                }
+                InspectorAction::CommitDirect(attr, val) => {
+                    self.commit_numeric_attr(id, &attr, val)
+                }
+                InspectorAction::RemoveVar(name) => self.remove_variation_action(id, &name),
+                InspectorAction::AddVar(spec) => self.add_variation_spec(id, spec),
+                InspectorAction::AffineQuick(1) => self.apply_selected_affine(|doc, tid| {
+                    doc.rotate_affine(tid, quick_rotate_radians(false))
+                }),
+                InspectorAction::AffineQuick(2) => self.apply_selected_affine(|doc, tid| {
+                    doc.rotate_affine(tid, quick_rotate_radians(true))
+                }),
+                InspectorAction::AffineQuick(3) => {
+                    self.apply_selected_affine(|doc, tid| doc.scale_affine(tid, 0.9, 0.9))
+                }
+                InspectorAction::AffineQuick(4) => {
+                    self.apply_selected_affine(|doc, tid| doc.scale_affine(tid, 1.1, 1.1))
+                }
+                InspectorAction::AffineQuick(5) => {
+                    self.apply_selected_affine(|doc, tid| doc.scale_affine(tid, -1.0, 1.0))
+                }
+                InspectorAction::AffineQuick(6) => {
+                    self.apply_selected_affine(|doc, tid| doc.scale_affine(tid, 1.0, -1.0))
+                }
+                InspectorAction::AffineQuick(7) => self.apply_selected_affine(|doc, tid| {
+                    doc.set_coefs(tid, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+                }),
+                InspectorAction::AffineQuick(_) => {}
+            }
+        }
+        if self.attr_drag.is_some()
+            && !committed_or_staged
+            && (!saw_active_attr_widget || !primary_down || escape_pressed)
+        {
+            self.abort_drag();
+        }
+    }
+
     fn footer(&self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             match &self.status {
@@ -1623,8 +2329,11 @@ impl eframe::App for Editor {
         egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.footer(ui));
         egui::Panel::left("document")
-            .exact_size(235.0)
+            .exact_size(225.0)
             .show(ui, |ui| self.inspector(ui));
+        egui::Panel::right("transform_inspector")
+            .exact_size(275.0)
+            .show(ui, |ui| self.right_inspector(ui));
         egui::CentralPanel::default().show(ui, |ui| self.canvas(ui));
         self.dialogs(ui.ctx());
     }

@@ -41,6 +41,8 @@ use std::ops::Range;
 
 use roxmltree::{Document, Node};
 
+mod xform_edit;
+
 /// The XML layout of an opened flame document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
@@ -117,11 +119,39 @@ pub enum AffineVertex {
     YAxis,
 }
 
+/// A single raw attribute parsed from an `<xform>` element (preserving exact
+/// raw XML names including JWildfire `#N#` indexed variation syntax).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TransformAttr {
+    /// Raw attribute name as it appears in the XML source.
+    pub name: String,
+    /// Raw attribute value as it appears in the XML source.
+    pub value: String,
+    /// Parsed finite `f64` value, if the raw attribute parses as a finite number.
+    pub numeric: Option<f64>,
+}
+
+/// An active variation and its owned parameters on an `<xform>` element.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VariationEntry {
+    /// Raw variation attribute name (e.g. `"waves2"` or `"nBlur#1#"`).
+    pub name: String,
+    /// Variation weight/amount.
+    pub amount: f64,
+    /// Parameters belonging to this variation (`(full_attr_name, raw_value, numeric)`).
+    pub params: Vec<(String, String, Option<f64>)>,
+}
+
 /// Description of one editable transform.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Transform {
     id: TransformId,
     coefs: Option<[f64; 6]>,
+    weight: Option<f64>,
+    color: Option<f64>,
+    symmetry: Option<f64>,
+    opacity: Option<f64>,
+    attributes: Vec<TransformAttr>,
 }
 
 impl Transform {
@@ -137,6 +167,44 @@ impl Transform {
     #[must_use]
     pub const fn coefs(&self) -> Option<[f64; 6]> {
         self.coefs
+    }
+
+    /// The transform's probability weight (`weight` attribute), if present and finite.
+    #[must_use]
+    pub const fn weight(&self) -> Option<f64> {
+        self.weight
+    }
+
+    /// The transform's palette color index (`color` attribute), if present and finite.
+    #[must_use]
+    pub const fn color(&self) -> Option<f64> {
+        self.color
+    }
+
+    /// The transform's color speed (`symmetry` attribute), if present and finite.
+    #[must_use]
+    pub const fn symmetry(&self) -> Option<f64> {
+        self.symmetry
+    }
+
+    /// The transform's draw opacity (`opacity` attribute), if present and finite.
+    #[must_use]
+    pub const fn opacity(&self) -> Option<f64> {
+        self.opacity
+    }
+
+    /// All raw attributes on this `<xform>` element in document order.
+    #[must_use]
+    pub fn attributes(&self) -> &[TransformAttr] {
+        &self.attributes
+    }
+
+    /// Groups non-reserved numeric attributes into active variations and their
+    /// owned parameters using the shared ownership resolver (recognizing exact
+    /// underscore variation names, `#N#` indexed instances, and `nb_*` aliases).
+    #[must_use]
+    pub fn variations(&self) -> Vec<VariationEntry> {
+        xform_edit::resolve_variations(&self.attributes)
     }
 
     /// The planar translation component (x, y) of the affine coefficients.
@@ -223,6 +291,21 @@ pub enum DocumentError {
     NonFiniteTranslation,
     /// One or more requested affine coefficients or transform parameters are not finite.
     NonFiniteCoefs,
+    /// A requested numeric attribute value is not finite.
+    NonFiniteNumber { attribute: String },
+    /// An attribute or variation name is syntactically invalid or protected.
+    InvalidAttributeName(String),
+    /// A transform scalar property is outside its valid domain.
+    InvalidTransformValue {
+        attribute: &'static str,
+        reason: String,
+    },
+    /// Refused deleting the last remaining `<xform>` in a container.
+    CannotDeleteLastTransform,
+    /// A `chaos` matrix row could not be safely updated to match the new transform count.
+    MalformedChaos { reason: String },
+    /// An element's byte span could not be validated against the XML source.
+    InvalidElementSpan(TransformId),
     /// roxmltree's attribute value span did not validate against the source.
     InvalidAttributeSpan {
         transform: TransformId,
@@ -246,6 +329,24 @@ impl fmt::Display for DocumentError {
             }
             Self::NonFiniteTranslation => write!(f, "translation must be finite"),
             Self::NonFiniteCoefs => write!(f, "affine coefficients must be finite"),
+            Self::NonFiniteNumber { attribute } => {
+                write!(f, "attribute {attribute:?} must be finite")
+            }
+            Self::InvalidAttributeName(name) => {
+                write!(f, "invalid or protected attribute name {name:?}")
+            }
+            Self::InvalidTransformValue { attribute, reason } => {
+                write!(f, "invalid {attribute}: {reason}")
+            }
+            Self::CannotDeleteLastTransform => {
+                write!(f, "cannot delete the last remaining transform")
+            }
+            Self::MalformedChaos { reason } => {
+                write!(f, "cannot update chaos matrix: {reason}")
+            }
+            Self::InvalidElementSpan(id) => {
+                write!(f, "could not validate XML element span for transform {id}")
+            }
             Self::InvalidAttributeSpan {
                 transform,
                 attribute,
@@ -563,6 +664,70 @@ impl FlameDocument {
         )
     }
 
+    /// Set the probability weight (`weight >= 0.0`) of an editable transform.
+    pub fn set_weight(&mut self, id: TransformId, weight: f64) -> Result<bool, DocumentError> {
+        if !weight.is_finite() {
+            return Err(DocumentError::NonFiniteNumber {
+                attribute: "weight".to_owned(),
+            });
+        }
+        if weight < 0.0 {
+            return Err(DocumentError::InvalidTransformValue {
+                attribute: "weight",
+                reason: "must be >= 0".to_owned(),
+            });
+        }
+        self.set_scalar_xform_attr(id, "weight", weight)
+    }
+
+    /// Set the palette color index (`0.0 <= color <= 1.0`) of an editable transform.
+    pub fn set_color(&mut self, id: TransformId, color: f64) -> Result<bool, DocumentError> {
+        if !color.is_finite() {
+            return Err(DocumentError::NonFiniteNumber {
+                attribute: "color".to_owned(),
+            });
+        }
+        if !(0.0..=1.0).contains(&color) {
+            return Err(DocumentError::InvalidTransformValue {
+                attribute: "color",
+                reason: "must be within 0..=1".to_owned(),
+            });
+        }
+        self.set_scalar_xform_attr(id, "color", color)
+    }
+
+    /// Set the color speed (`-1.0 <= symmetry <= 1.0`) of an editable transform.
+    pub fn set_symmetry(&mut self, id: TransformId, symmetry: f64) -> Result<bool, DocumentError> {
+        if !symmetry.is_finite() {
+            return Err(DocumentError::NonFiniteNumber {
+                attribute: "symmetry".to_owned(),
+            });
+        }
+        if !(-1.0..=1.0).contains(&symmetry) {
+            return Err(DocumentError::InvalidTransformValue {
+                attribute: "symmetry",
+                reason: "must be within -1..=1".to_owned(),
+            });
+        }
+        self.set_scalar_xform_attr(id, "symmetry", symmetry)
+    }
+
+    /// Set the draw opacity (`0.0 <= opacity <= 1.0`) of an editable transform.
+    pub fn set_opacity(&mut self, id: TransformId, opacity: f64) -> Result<bool, DocumentError> {
+        if !opacity.is_finite() {
+            return Err(DocumentError::NonFiniteNumber {
+                attribute: "opacity".to_owned(),
+            });
+        }
+        if !(0.0..=1.0).contains(&opacity) {
+            return Err(DocumentError::InvalidTransformValue {
+                attribute: "opacity",
+                reason: "must be within 0..=1".to_owned(),
+            });
+        }
+        self.set_scalar_xform_attr(id, "opacity", opacity)
+    }
+
     /// Undo the most recent edit.
     ///
     /// Returns false when there is nothing to undo.
@@ -804,8 +969,19 @@ fn sanitize_indexed_xform_attrs(xml: &str) -> std::borrow::Cow<'_, str> {
                         let valid_tail =
                             tail.is_empty() || (tail.starts_with('_') && valid_ident(&tail[1..]));
                         if valid_ident(base) && valid_digits && valid_tail {
-                            out[attr_start + first_hash] = b'-';
-                            out[attr_start + first_hash + 1 + second_rel] = b'-';
+                            // Avoid colliding with an already-existing literal `base-digits-tail`
+                            // attribute on the same opening tag by choosing `.` (valid XML 1.0 NameChar).
+                            let dash_name = format!("{base}-{digits}-{tail}");
+                            let tag_tail = &xml[name_start..];
+                            let tag_end_rel = tag_tail.find('>').unwrap_or(tag_tail.len());
+                            let tag_slice = &tag_tail[..tag_end_rel];
+                            let sep = if tag_slice.contains(&dash_name) {
+                                b'.'
+                            } else {
+                                b'-'
+                            };
+                            out[attr_start + first_hash] = sep;
+                            out[attr_start + first_hash + 1 + second_rel] = sep;
                             modified = true;
                         }
                     }
@@ -972,7 +1148,44 @@ fn read_transform(
             None
         }
     };
-    Transform { id, coefs }
+    let mut attributes = Vec::new();
+    let mut weight = None;
+    let mut color = None;
+    let mut symmetry = None;
+    let mut opacity = None;
+    for attr in node.attributes() {
+        let Some((name, _, raw_value, _)) = xform_edit::raw_attr_parts(source, &attr) else {
+            continue;
+        };
+        // Parse roxmltree's entity-decoded semantic value (so e.g. `weight="&#49;"` reads as 1.0).
+        let numeric = attr
+            .value()
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite());
+        match name {
+            "weight" => weight = numeric,
+            "color" => color = numeric,
+            "symmetry" => symmetry = numeric,
+            "opacity" => opacity = numeric,
+            _ => {}
+        }
+        attributes.push(TransformAttr {
+            name: name.to_owned(),
+            value: raw_value.to_owned(),
+            numeric,
+        });
+    }
+    Transform {
+        id,
+        coefs,
+        weight,
+        color,
+        symmetry,
+        opacity,
+        attributes,
+    }
 }
 
 /// Return the byte span of a transform's coefs value and validate that the

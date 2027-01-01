@@ -149,6 +149,56 @@ pub(crate) const UNAVAILABLE_ORDINARY_REASON: &str = "CPU preview is unavailable
 pub(crate) const SOLID_UNAVAILABLE_REASON: &str =
     "Experimental solid CPU preview requires Linux or Windows x86-64. Ordinary CPU previews remain available.";
 
+/// Validates whether `snapshot` is accepted by the active CPU renderer without
+/// running any sampling iterations. Used by the inspector to refuse edits that
+/// would break an already-renderable flame.
+pub(crate) fn validate_snapshot(snapshot: &Snapshot) -> Result<(), String> {
+    match snapshot.mode {
+        Mode::Ordinary => {
+            let scene = parse_ordinary_scene(snapshot)?;
+            let longest = scene.width.max(scene.height);
+            let scale = |side: usize| (PREVIEW_LONGEST_SIDE * side / longest).max(1);
+            RenderRequest::from_scene(
+                &scene,
+                scale(scene.width),
+                scale(scene.height),
+                PREVIEW_QUALITY,
+                PREVIEW_SEED,
+            )
+            .resolve(&scene)
+            .map(|_| ())
+        }
+        Mode::ExperimentalSolid => {
+            #[cfg(all(
+                any(target_os = "linux", target_os = "windows"),
+                target_arch = "x86_64"
+            ))]
+            {
+                let explicit_no_denoising =
+                    cfg!(target_os = "windows") || snapshot.cpu_no_denoising();
+                rwildfire_cpu::validate_solid_still(
+                    &snapshot.xml,
+                    SOLID_PREVIEW_SIZE[0],
+                    SOLID_PREVIEW_SIZE[1],
+                    12,
+                    PREVIEW_SEED,
+                    snapshot.threads(),
+                    snapshot.cpu_no_denoising(),
+                    explicit_no_denoising,
+                )
+                .map(|_| ())
+            }
+            #[cfg(not(all(
+                any(target_os = "linux", target_os = "windows"),
+                target_arch = "x86_64"
+            )))]
+            {
+                Err(SOLID_UNAVAILABLE_REASON.into())
+            }
+        }
+    }
+}
+
 pub(crate) fn render(snapshot: Snapshot, cancelled: &AtomicBool) -> Result<Frame, String> {
     let cancelled = || cancelled.load(Relaxed);
     if cancelled() {
