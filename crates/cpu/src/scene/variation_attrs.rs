@@ -385,9 +385,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !shadow_free_solid || is_final {
                     return Err("pre_zscale requires a supported solid xform".into());
                 }
-                if !matches!(c.attribute("wfield_type"), None | Some("NONE")) {
-                    return Err("pre_zscale does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(key, "inflateZ_1" | "inflateZ_1_fx_priority") {
@@ -396,9 +393,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if c.attribute("inflateZ_1_fx_priority") != Some("1") {
                     return Err("inflateZ_1 requires explicit post priority 1".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("inflateZ_1 does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -425,9 +419,6 @@ pub(super) fn validate_xform_variation_attrs(
                         "post_point_symmetry_wf requires canonical double-quoted attributes".into(),
                     );
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("post_point_symmetry_wf does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(key, "extrude" | "extrude_fx_priority" | "extrude_root_face") {
@@ -439,9 +430,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_solid() {
                     return Err("extrude requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("extrude does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -466,9 +454,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_solid() {
                     return Err("flower_db requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("flower_db does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -491,9 +476,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_solid() {
                     return Err("glynnSim2 requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("glynnSim2 does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -513,9 +495,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_solid() {
                     return Err("lazyjess requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("lazyjess does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -556,9 +535,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_solid() {
                     return Err("fract_julia_wf requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("fract_julia_wf does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -601,9 +577,6 @@ pub(super) fn validate_xform_variation_attrs(
                         "fract_dragon_wf requires canonical double-quoted attributes".into(),
                     );
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("fract_dragon_wf does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -645,9 +618,6 @@ pub(super) fn validate_xform_variation_attrs(
                         "fract_pearls_wf requires canonical double-quoted attributes".into(),
                     );
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("fract_pearls_wf does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -662,9 +632,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_solid() {
                     return Err("hypertile3D2 requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("hypertile3D2 does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -685,9 +652,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_solid() {
                     return Err("poincare3D requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("poincare3D does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -702,9 +666,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_solid() {
                     return Err("ovoid3d requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("ovoid3d does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -725,9 +686,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_solid() {
                     return Err("taurus requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("taurus does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -751,9 +709,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_solid() {
                     return Err("bubbleT3D requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("bubbleT3D does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -776,9 +731,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_solid() {
                     return Err("brownian_js requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("brownian_js does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -812,9 +764,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_solid() {
                     return Err("obj_mesh_wf requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("obj_mesh_wf does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -854,9 +803,6 @@ pub(super) fn validate_xform_variation_attrs(
                     return Err(
                         "obj_mesh_primitive_wf requires canonical double-quoted attributes".into(),
                     );
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("obj_mesh_primitive_wf does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -898,9 +844,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_solid() {
                     return Err("parplot2d_wf requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("parplot2d_wf does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -941,9 +884,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_solid() {
                     return Err("polarplot3d_wf requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("polarplot3d_wf does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -982,9 +922,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_solid() {
                     return Err("yplot3d_wf requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("yplot3d_wf does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -1011,9 +948,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_solid() {
                     return Err("waves2b requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("waves2b does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -1078,9 +1012,6 @@ pub(super) fn validate_xform_variation_attrs(
                             "{var_name} requires canonical double-quoted attributes"
                         ));
                     }
-                    if c.attribute("wfield_type").is_some() {
-                        return Err(format!("{var_name} does not support weighting fields"));
-                    }
                     return Ok(true);
                 }
             }
@@ -1112,9 +1043,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_solid() {
                     return Err("subflame_wf requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("subflame_wf does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(key, "linear" | "linear_fx_priority") {
@@ -1126,9 +1054,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_solid() {
                     return Err("linear requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("linear does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -1150,9 +1075,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_solid() {
                     return Err("crackle requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("crackle does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -1182,9 +1104,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_solid() {
                     return Err("bwrands requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("bwrands does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -1199,9 +1118,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_solid() {
                     return Err("juliascope requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("juliascope does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -1223,9 +1139,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_solid() {
                     return Err("voron requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("voron does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -1252,9 +1165,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_solid() {
                     return Err("dc_cube requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("dc_cube does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -1269,9 +1179,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_solid() {
                     return Err("split requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("split does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -1288,9 +1195,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_solid() {
                     return Err("hypertile3D1 requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("hypertile3D1 does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -1305,9 +1209,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_solid() {
                     return Err("bubble2 requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("bubble2 does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -1332,9 +1233,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_solid() {
                     return Err("pre_wave3D_wf requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("pre_wave3D_wf does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -1357,9 +1255,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_solid() {
                     return Err("curl_sp requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("curl_sp does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -1376,9 +1271,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_solid() {
                     return Err("post_zscale_wf requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("post_zscale_wf does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -1411,9 +1303,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_solid() {
                     return Err("dc_carpet3D requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("dc_carpet3D does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -1445,9 +1334,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_solid() {
                     return Err("mobiq requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("mobiq does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -1487,9 +1373,6 @@ pub(super) fn validate_xform_variation_attrs(
                         "mobius3D_with_inverse requires canonical double-quoted attributes".into(),
                     );
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("mobius3D_with_inverse does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -1516,9 +1399,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_solid() {
                     return Err("mobiusN requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("mobiusN does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(key, "square3D" | "square3D_fx_priority") {
@@ -1530,9 +1410,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_solid() {
                     return Err("square3D requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("square3D does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -1572,9 +1449,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_solid() {
                     return Err("truchet_ae requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("truchet_ae does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -1597,9 +1471,6 @@ pub(super) fn validate_xform_variation_attrs(
                     ],
                 ) {
                     return Err("eCollide requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("eCollide does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -1631,9 +1502,6 @@ pub(super) fn validate_xform_variation_attrs(
                 ) {
                     return Err("wedge requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("wedge does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -1662,9 +1530,6 @@ pub(super) fn validate_xform_variation_attrs(
                 ) {
                     return Err("epispiral requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("epispiral does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(key, "zcone" | "zcone_fx_priority") {
@@ -1677,9 +1542,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("zcone requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("zcone does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(key, "zscale" | "zscale_fx_priority") {
@@ -1691,9 +1553,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_tag() {
                     return Err("zscale requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("zscale does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -1708,9 +1567,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_tag() {
                     return Err("pre_ztranslate requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("pre_ztranslate does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -1732,9 +1588,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("bTransform requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("bTransform does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(key, "loonie" | "loonie_fx_priority") {
@@ -1746,9 +1599,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_tag() {
                     return Err("loonie requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("loonie does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -1762,9 +1612,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("eyefish requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("eyefish does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(key, "rays" | "rays_fx_priority") {
@@ -1776,9 +1623,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_tag() {
                     return Err("rays requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("rays does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -1795,9 +1639,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("bSwirl requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("bSwirl does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -1812,9 +1653,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_tag() {
                     return Err("sphericalN requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("sphericalN does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -1833,9 +1671,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("sphericalN requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("sphericalN does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -1850,9 +1685,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_tag() {
                     return Err("whorl requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("whorl does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -1874,9 +1706,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("shredlin requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("shredlin does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -1892,9 +1721,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("eMotion requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("eMotion does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(key, "butterfly" | "butterfly_fx_priority") {
@@ -1907,9 +1733,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("butterfly requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("butterfly does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(key, "julia3Dz" | "julia3Dz_fx_priority" | "julia3Dz_power") {
@@ -1921,9 +1744,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_tag() {
                     return Err("julia3Dz requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("julia3Dz does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -1945,9 +1765,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("post_rblur requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("post_rblur does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -1962,9 +1779,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_tag() {
                     return Err("post_curl requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("post_curl does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -1988,9 +1802,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_tag() {
                     return Err("pre_circlecrop requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("pre_circlecrop does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -2016,9 +1827,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("julian2 requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("julian2 does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -2040,9 +1848,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("post_log_tile2 requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("post_log_tile2 does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -2058,9 +1863,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("cpow requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("cpow does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(key, "log" | "log_fx_priority") {
@@ -2072,9 +1874,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_tag() {
                     return Err("log requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("log does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -2088,9 +1887,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("polar2 requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("polar2 does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(key, "flux" | "flux_fx_priority" | "flux_spread") {
@@ -2102,9 +1898,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_tag() {
                     return Err("flux requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("flux does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -2139,9 +1932,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("post_trig requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("post_trig does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -2161,9 +1951,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("lazyTravis requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("lazyTravis does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(key, "polar" | "polar_fx_priority") {
@@ -2175,9 +1962,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_tag() {
                     return Err("polar requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("polar does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -2196,9 +1980,6 @@ pub(super) fn validate_xform_variation_attrs(
                         "post_ztranslate_wf requires canonical double-quoted attributes".into(),
                     );
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("post_ztranslate_wf does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(key, "acosech" | "acosech_fx_priority") {
@@ -2211,9 +1992,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("acosech requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("acosech does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(key, "arch" | "arch_fx_priority") {
@@ -2225,9 +2003,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_tag() {
                     return Err("arch requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("arch does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -2260,9 +2035,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("pre_recip requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("pre_recip does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -2284,9 +2056,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("pre_bwraps2 requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("pre_bwraps2 does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(key, "cross2" | "cross2_fx_priority") {
@@ -2299,9 +2068,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("cross2 requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("cross2 does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(key, "circlize" | "circlize_fx_priority" | "circlize_hole") {
@@ -2313,9 +2079,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_tag() {
                     return Err("circlize requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("circlize does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -2340,9 +2103,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("truchet requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("truchet does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(
@@ -2364,9 +2124,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("kaleidoscope requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("kaleidoscope does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(key, "cos" | "cos_fx_priority") {
@@ -2378,9 +2135,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_tag() {
                     return Err("cos requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("cos does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -2394,9 +2148,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("post_rotate_x requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("post_rotate_x does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(key, "post_rotate_y" | "post_rotate_y_fx_priority") {
@@ -2408,9 +2159,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_tag() {
                     return Err("post_rotate_y requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("post_rotate_y does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -2424,9 +2172,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("squish requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("squish does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(key, "unpolar" | "unpolar_fx_priority") {
@@ -2438,9 +2183,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_tag() {
                     return Err("unpolar requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("unpolar does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -2454,9 +2196,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("julia requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("julia does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if matches!(key, "sineblur" | "sineblur_fx_priority" | "sineblur_power") {
@@ -2468,9 +2207,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_tag() {
                     return Err("sineblur requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("sineblur does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -2506,9 +2242,6 @@ pub(super) fn validate_xform_variation_attrs(
                         return Err(format!(
                             "{var_name} requires canonical double-quoted attributes"
                         ));
-                    }
-                    if c.attribute("wfield_type").is_some() {
-                        return Err(format!("{var_name} does not support weighting fields"));
                     }
                     return Ok(true);
                 }
@@ -2547,9 +2280,6 @@ pub(super) fn validate_xform_variation_attrs(
                         return Err(format!(
                             "{var_name} requires canonical double-quoted attributes"
                         ));
-                    }
-                    if c.attribute("wfield_type").is_some() {
-                        return Err(format!("{var_name} does not support weighting fields"));
                     }
                     return Ok(true);
                 }
@@ -2606,9 +2336,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("synth requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("synth does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if key == "grid3d_wf"
@@ -2643,9 +2370,6 @@ pub(super) fn validate_xform_variation_attrs(
                 if !is_canonical_tag() {
                     return Err("grid3d_wf requires canonical double-quoted attributes".into());
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("grid3d_wf does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if key == "plane_wf"
@@ -2676,9 +2400,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !is_canonical_tag() {
                     return Err("plane_wf requires canonical double-quoted attributes".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("plane_wf does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -2742,9 +2463,6 @@ pub(super) fn validate_xform_variation_attrs(
                             "{var_name} requires canonical double-quoted attributes"
                         ));
                     }
-                    if c.attribute("wfield_type").is_some() {
-                        return Err(format!("{var_name} does not support weighting fields"));
-                    }
                     return Ok(true);
                 }
             }
@@ -2757,9 +2475,6 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 if !shadow_free_solid || is_final {
                     return Err("blob3D requires a supported solid xform".into());
-                }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("blob3D does not support weighting fields".into());
                 }
                 return Ok(true);
             }
@@ -2783,9 +2498,6 @@ pub(super) fn validate_xform_variation_attrs(
                         return Err("unsupported auger priority override".into());
                     }
                 }
-                if c.attribute("wfield_type").is_some() {
-                    return Err("auger does not support weighting fields".into());
-                }
                 return Ok(true);
             }
             if key == "dc_perlin" || key.starts_with("dc_perlin_") {
@@ -2804,94 +2516,115 @@ pub(super) fn validate_xform_variation_attrs(
                         || ATTRACTOR_FIXED.iter().any(|&(known, _)| key == known)));
             }
             if key.starts_with("wfield_") {
-                if matches!(
-                    c.attribute("wfield_type"),
-                    Some("VALUE_NOISE" | "PERLIN_NOISE")
-                ) {
-                    return Ok(matches!(
-                        key,
-                        "wfield_type"
-                            | "wfield_input"
-                            | "wfield_noise_seed"
-                            | "wfield_noise_frequency"
-                            | "wfield_var_amount_intensity"
-                            | "wfield_color_intensity"
-                            | "wfield_jitter_intensity"
-                            | "wfield_var_param1_intensity"
-                            | "wfield_var_param1_var_name"
-                            | "wfield_var_param1_param_name"
-                            | "wfield_var_param2_intensity"
-                            | "wfield_var_param3_intensity"
-                    ));
+                if !is_canonical_solid() {
+                    return Err(
+                        "weighting fields require canonical double-quoted attributes".into(),
+                    );
                 }
-                if !is_final && c.attribute("wfield_type") == Some("SIMPLEX_FRACTAL_NOISE") {
-                    return match key {
-                        "wfield_type"
-                        | "wfield_var_amount_intensity"
-                        | "wfield_noise_seed"
-                        | "wfield_noise_frequency"
-                        | "wfield_fract_noise_gain"
-                        | "wfield_fract_noise_lacunarity"
-                        | "wfield_fract_noise_octaves" => Ok(true),
-                        "wfield_input" => Ok(value == "AFFINE"),
-                        "wfield_fract_noise_fract_type" => Ok(value == "FBM"),
-                        "wfield_color_intensity"
-                        | "wfield_jitter_intensity"
-                        | "wfield_var_param1_intensity"
-                        | "wfield_var_param2_intensity"
-                        | "wfield_var_param3_intensity" => Ok(finite(value, key)? == 0.0),
-                        _ => Ok(false),
-                    };
-                }
-                if c.attribute("wfield_type") == Some("CUBIC_FRACTAL_NOISE") {
-                    return match key {
-                        "wfield_type"
-                        | "wfield_color_intensity"
-                        | "wfield_noise_seed"
-                        | "wfield_noise_frequency"
-                        | "wfield_fract_noise_gain"
-                        | "wfield_fract_noise_lacunarity"
-                        | "wfield_fract_noise_octaves" => Ok(true),
-                        "wfield_input" => Ok(value == "POSITION"),
-                        "wfield_fract_noise_fract_type" => Ok(value == "FBM"),
-                        "wfield_var_amount_intensity"
-                        | "wfield_jitter_intensity"
-                        | "wfield_var_param1_intensity"
-                        | "wfield_var_param2_intensity"
-                        | "wfield_var_param3_intensity" => Ok(finite(value, key)? == 0.0),
-                        _ => Ok(false),
-                    };
-                }
-                if c.attribute("wfield_type") != Some("CELLULAR_NOISE") {
-                    return Ok(false);
+                if let Some(wt) = c.attribute("wfield_type") {
+                    if wt == "IMAGE_MAP" {
+                        return Err("unsupported weighting field type: IMAGE_MAP".into());
+                    }
+                    if !matches!(
+                        wt,
+                        "NONE"
+                            | "CELLULAR_NOISE"
+                            | "CUBIC_NOISE"
+                            | "CUBIC_FRACTAL_NOISE"
+                            | "PERLIN_NOISE"
+                            | "PERLIN_FRACTAL_NOISE"
+                            | "SIMPLEX_NOISE"
+                            | "SIMPLEX_FRACTAL_NOISE"
+                            | "VALUE_NOISE"
+                            | "VALUE_FRACTAL_NOISE"
+                            | "WHITE_NOISE"
+                    ) {
+                        return Err(format!("unsupported weighting field type: {wt}"));
+                    }
                 }
                 return match key {
                     "wfield_type" => Ok(true),
-                    "wfield_input" => Ok(value == "AFFINE"),
-                    "wfield_color_intensity" => {
-                        finite(value, key)?;
-                        Ok(true)
+                    "wfield_input" => {
+                        if matches!(value, "AFFINE" | "POSITION") {
+                            Ok(true)
+                        } else {
+                            Err(format!("unsupported weighting field input: {value}"))
+                        }
                     }
-                    "wfield_var_amount_intensity"
+                    "wfield_color_intensity"
+                    | "wfield_var_amount_intensity"
+                    | "wfield_jitter_intensity"
                     | "wfield_var_param1_intensity"
                     | "wfield_var_param2_intensity"
                     | "wfield_var_param3_intensity"
-                    | "wfield_jitter_intensity" => {
-                        if finite(value, key)? == 0.0 {
-                            Ok(true)
-                        } else {
-                            Err(format!("unsupported active weighting field: {key}"))
-                        }
-                    }
-                    "wfield_noise_seed" => Ok(value.parse::<i32>().is_ok()),
-                    "wfield_noise_frequency" => {
+                    | "wfield_cmap_xsize"
+                    | "wfield_cmap_ysize"
+                    | "wfield_cmap_xcentre"
+                    | "wfield_cmap_ycentre" => {
                         finite(value, key)?;
                         Ok(true)
                     }
-                    "wfield_cell_noise_return_type" => Ok(value == "DISTANCE2"),
-                    "wfield_cell_noise_dist_function" => {
-                        Ok(matches!(value, "EUCLIDIAN" | "MANHATTAN"))
+                    "wfield_noise_frequency"
+                    | "wfield_fract_noise_gain"
+                    | "wfield_fract_noise_lacunarity" => {
+                        let v = finite(value, key)?;
+                        if !(v as f32).is_finite() {
+                            return Err(format!("{key} must fit Java float"));
+                        }
+                        Ok(true)
                     }
+                    "wfield_noise_seed" => {
+                        value.parse::<i32>().map_err(|_| format!("invalid {key}"))?;
+                        Ok(true)
+                    }
+                    "wfield_fract_noise_octaves" => {
+                        let octaves = value.parse::<i32>().map_err(|_| format!("invalid {key}"))?;
+                        if !(1..=32).contains(&octaves) {
+                            return Err(format!("unsupported weighting field octaves: {octaves}"));
+                        }
+                        Ok(true)
+                    }
+                    "wfield_fract_noise_fract_type" => {
+                        if matches!(value, "FBM" | "BILLOW" | "RIGID_MULTI") {
+                            Ok(true)
+                        } else {
+                            Err(format!("unsupported weighting field fractal type: {value}"))
+                        }
+                    }
+                    "wfield_cell_noise_return_type" => {
+                        if matches!(
+                            value,
+                            "CELL_VALUE"
+                                | "DISTANCE"
+                                | "DISTANCE2"
+                                | "DISTANCE_ADD"
+                                | "DISTANCE_SUB"
+                                | "DISTANCE_MUL"
+                                | "DISTANCE_DIV"
+                        ) {
+                            Ok(true)
+                        } else {
+                            Err(format!(
+                                "unsupported weighting field cellular return type: {value}"
+                            ))
+                        }
+                    }
+                    "wfield_cell_noise_dist_function" => {
+                        if matches!(value, "EUCLIDIAN" | "MANHATTAN" | "NATURAL") {
+                            Ok(true)
+                        } else {
+                            Err(format!(
+                                "unsupported weighting field cellular distance function: {value}"
+                            ))
+                        }
+                    }
+                    "wfield_var_param1_var_name"
+                    | "wfield_var_param1_param_name"
+                    | "wfield_var_param2_var_name"
+                    | "wfield_var_param2_param_name"
+                    | "wfield_var_param3_var_name"
+                    | "wfield_var_param3_param_name"
+                    | "wfield_cmap_filename" => Ok(true),
                     _ => Ok(false),
                 };
             }

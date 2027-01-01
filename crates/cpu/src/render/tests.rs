@@ -52,10 +52,7 @@ fn extrude_pins_strict_root_face_boundary_signed_zero_and_preserve_z() {
             kind: VariationKind::Extrude { root_face },
             amount,
         }],
-        affine_weight: None,
-        simplex_amount: None,
-        cellular_color: None,
-        cubic_color: None,
+        weighting_field: None,
         attractor: None,
         plot_formulas: Vec::new(),
         color_mods: [[0.5, 0.0]; 4],
@@ -147,10 +144,7 @@ fn flower_db_pins_fold_radius_stem_clamp_and_preserve_z() {
         affine_yz_zx: [identity, identity],
         post: [identity, identity, identity],
         variations,
-        affine_weight: None,
-        simplex_amount: None,
-        cellular_color: None,
-        cubic_color: None,
+        weighting_field: None,
         attractor: None,
         plot_formulas: Vec::new(),
         color_mods: [[0.5, 0.0]; 4],
@@ -366,10 +360,7 @@ fn glynn_sim2_pins_radius_threshold_rng_draws_and_preserve_z() {
         affine_yz_zx: [identity, identity],
         post: [identity, identity, identity],
         variations: vec![crate::scene::Variation { kind, amount }],
-        affine_weight: None,
-        simplex_amount: None,
-        cellular_color: None,
-        cubic_color: None,
+        weighting_field: None,
         attractor: None,
         plot_formulas: Vec::new(),
         color_mods: [[0.5, 0.0]; 4],
@@ -499,10 +490,7 @@ fn lazy_jess_pins_n2_polygon_corner_flip_and_preserve_z() {
             affine_yz_zx: [identity, identity],
             post: [identity, identity, identity],
             variations: vec![crate::scene::Variation { kind, amount }],
-            affine_weight: None,
-            simplex_amount: None,
-            cellular_color: None,
-            cubic_color: None,
+            weighting_field: None,
             attractor: None,
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
@@ -631,10 +619,7 @@ fn fract_julia_pins_iterate_clip_z_fill_direct_color_and_powers() {
                 kind: VariationKind::EscapeFract(fj),
                 amount,
             }],
-            affine_weight: None,
-            simplex_amount: None,
-            cellular_color: None,
-            cubic_color: None,
+            weighting_field: None,
             attractor: None,
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
@@ -788,10 +773,7 @@ fn fract_dragon_pins_iterate_z_logscale_clip_and_direct_color() {
                 kind: VariationKind::EscapeFract(fd),
                 amount,
             }],
-            affine_weight: None,
-            simplex_amount: None,
-            cellular_color: None,
-            cubic_color: None,
+            weighting_field: None,
             attractor: None,
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
@@ -874,10 +856,7 @@ fn fract_pearls_and_post_curl3d_pin_iterate_singular_origin_and_additive_post() 
             affine_yz_zx: [identity, identity],
             post: [identity, identity, identity],
             variations,
-            affine_weight: None,
-            simplex_amount: None,
-            cellular_color: None,
-            cubic_color: None,
+            weighting_field: None,
             attractor: None,
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
@@ -1014,10 +993,7 @@ fn hypertile3d2_poincare3d_ovoid3d_taurus_pin_formulas_rng_and_preserve_z() {
             affine_yz_zx: [identity, identity],
             post: [identity, identity, identity],
             variations: vec![crate::scene::Variation { kind, amount }],
-            affine_weight: None,
-            simplex_amount: None,
-            cellular_color: None,
-            cubic_color: None,
+            weighting_field: None,
             attractor: None,
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
@@ -1175,10 +1151,7 @@ fn bubble_t3d_pins_stripes_holes_blur_exponent_and_preserve_z() {
             affine_yz_zx: [identity, identity],
             post: [identity, identity, identity],
             variations: vec![crate::scene::Variation { kind, amount }],
-            affine_weight: None,
-            simplex_amount: None,
-            cellular_color: None,
-            cubic_color: None,
+            weighting_field: None,
             attractor: None,
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
@@ -1330,10 +1303,7 @@ fn brownian_js_pins_canvas_cycling_line_dot_rng_and_preserve_z() {
         affine_yz_zx: [identity, identity],
         post: [identity, identity, identity],
         variations: vec![crate::scene::Variation { kind, amount }],
-        affine_weight: None,
-        simplex_amount: None,
-        cellular_color: None,
-        cubic_color: None,
+        weighting_field: None,
         attractor: None,
         plot_formulas: Vec::new(),
         color_mods: [[0.5, 0.0]; 4],
@@ -1522,10 +1492,7 @@ fn obj_mesh_wf_default_cube_pins_scale_offset_rng_and_ignores_preserve_z() {
                 kind: VariationKind::ObjMeshWf { scale, offset },
                 amount,
             }],
-            affine_weight: None,
-            simplex_amount: None,
-            cellular_color: None,
-            cubic_color: None,
+            weighting_field: None,
             attractor: None,
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
@@ -1600,10 +1567,7 @@ fn obj_mesh_primitive_wf_propagates_errors_cancellation_and_selector_bounds() {
                 subdiv_smooth_mu: -0.45,
             },
         }],
-        affine_weight: None,
-        simplex_amount: None,
-        cellular_color: None,
-        cubic_color: None,
+        weighting_field: None,
         attractor: None,
         plot_formulas: Vec::new(),
         color_mods: [[0.5, 0.0]; 4],
@@ -1717,10 +1681,7 @@ fn parplot2d_wf_pins_solid_modes_color_modes_preserve_z_and_error_bounds() {
                 solid,
             },
         }],
-        affine_weight: None,
-        simplex_amount: None,
-        cellular_color: None,
-        cubic_color: None,
+        weighting_field: None,
         attractor: None,
         plot_formulas: formulas.clone(),
         color_mods: [[0.5, 0.0]; 4],
@@ -1841,10 +1802,7 @@ fn polarplot3d_and_yplot3d_pin_empty_formula_modes_and_bounds() {
         affine_yz_zx: [identity, identity],
         post: [identity, identity, identity],
         variations: vec![crate::scene::Variation { amount: 0.8, kind }],
-        affine_weight: None,
-        simplex_amount: None,
-        cellular_color: None,
-        cubic_color: None,
+        weighting_field: None,
         attractor: None,
         plot_formulas: formulas,
         color_mods: [[0.5, 0.0]; 4],
@@ -2068,10 +2026,7 @@ fn waves2b_pins_normal_post_safediv_sgn_and_preserve_z() {
             affine_yz_zx: [identity, identity],
             post: [identity, identity, identity],
             variations,
-            affine_weight: None,
-            simplex_amount: None,
-            cellular_color: None,
-            cubic_color: None,
+            weighting_field: None,
             attractor: None,
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
@@ -2181,10 +2136,7 @@ fn small_solid_batch_pins_java_reference_bits() {
         affine_yz_zx: [identity, identity],
         post: [identity, identity, identity],
         variations,
-        affine_weight: None,
-        simplex_amount: None,
-        cellular_color: None,
-        cubic_color: None,
+        weighting_field: None,
         attractor: None,
         plot_formulas: Vec::new(),
         color_mods: [[0.5, 0.0]; 4],
@@ -2892,10 +2844,7 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
                     amount,
                 },
             ],
-            affine_weight: None,
-            simplex_amount: None,
-            cellular_color: None,
-            cubic_color: None,
+            weighting_field: None,
             attractor: None,
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
@@ -3016,10 +2965,7 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
                     amount: 0.8,
                 },
             ],
-            affine_weight: None,
-            simplex_amount: None,
-            cellular_color: None,
-            cubic_color: None,
+            weighting_field: None,
             attractor: None,
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
@@ -3136,7 +3082,7 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
         .is_err());
         assert!(parse_solid(&ok_xml.replace(
             "spherical3D=\"1\"",
-            "wfield_type=\"VALUE_NOISE\" spherical3D=\"1\""
+            "wfield_type=\"IMAGE_MAP\" spherical3D=\"1\""
         ))
         .is_err());
         assert!(parse_solid(&ok_xml.replace("_fx_priority=\"1\"", "_fx_priority='1'")).is_err());
@@ -3381,10 +3327,7 @@ fn nblur_full_and_indexed_multi_instance_pin_java_bits_and_guards() {
                     highlight,
                 },
             }],
-            affine_weight: None,
-            simplex_amount: None,
-            cellular_color: None,
-            cubic_color: None,
+            weighting_field: None,
             attractor: None,
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
@@ -3643,10 +3586,7 @@ fn off_dof_crackle_and_linear_pin_java_bits_and_guards() {
             affine_yz_zx: [identity, identity],
             post: [identity, identity, identity],
             variations: vec![crate::scene::Variation { kind, amount }],
-            affine_weight: None,
-            simplex_amount: None,
-            cellular_color: None,
-            cubic_color: None,
+            weighting_field: None,
             attractor: None,
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
@@ -3820,7 +3760,7 @@ fn off_dof_crackle_and_linear_pin_java_bits_and_guards() {
         ),
         crackle_xml.replace(
             "crackle=\"0.8\"",
-            "wfield_type=\"VALUE_NOISE\" crackle=\"0.8\"",
+            "wfield_type=\"IMAGE_MAP\" crackle=\"0.8\"",
         ),
         crackle_xml.replace("crackle=\"0.8\"", "crackle='0.8'"),
         crackle_xml.replace(
@@ -3865,10 +3805,7 @@ fn ordinary_dof_and_ecollide_wedge_epispiral_pin_java_bits_and_guards() {
             affine_yz_zx: [identity, identity],
             post: [identity, identity, identity],
             variations: vec![crate::scene::Variation { kind, amount }],
-            affine_weight: None,
-            simplex_amount: None,
-            cellular_color: None,
-            cubic_color: None,
+            weighting_field: None,
             attractor: None,
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
@@ -4197,7 +4134,7 @@ fn ordinary_dof_and_ecollide_wedge_epispiral_pin_java_bits_and_guards() {
         ),
         base_tr.replace(
             "linear3D=\"0.75\"",
-            "wfield_type=\"VALUE_NOISE\" eCollide=\"0.5\"",
+            "wfield_type=\"IMAGE_MAP\" eCollide=\"0.5\"",
         ),
         base_tr.replace("linear3D=\"0.75\"", "linear3D=\"0.75\" wedge_swirl=\"0.2\""),
         base_tr.replace("linear3D=\"0.75\"", "wedge='0.5'"),
@@ -4207,7 +4144,7 @@ fn ordinary_dof_and_ecollide_wedge_epispiral_pin_java_bits_and_guards() {
         ),
         base_tr.replace(
             "linear3D=\"0.75\"",
-            "wfield_type=\"VALUE_NOISE\" wedge=\"0.5\"",
+            "wfield_type=\"IMAGE_MAP\" wedge=\"0.5\"",
         ),
         base_tr.replace(
             "linear3D=\"0.75\"",
@@ -4220,7 +4157,7 @@ fn ordinary_dof_and_ecollide_wedge_epispiral_pin_java_bits_and_guards() {
         ),
         base_tr.replace(
             "linear3D=\"0.75\"",
-            "wfield_type=\"VALUE_NOISE\" epispiral=\"0.5\"",
+            "wfield_type=\"IMAGE_MAP\" epispiral=\"0.5\"",
         ),
     ] {
         assert!(crate::scene::parse(&bad).is_err(), "expected err: {bad}");
@@ -4424,7 +4361,7 @@ fn pr3_legacy_attrs_post_smartcrop_and_ztrio_pin_java_bits_and_guards() {
         ),
         base_tr.replace(
             "linear3D=\"0.75\"",
-            "wfield_type=\"VALUE_NOISE\" zcone=\"0.5\"",
+            "wfield_type=\"IMAGE_MAP\" zcone=\"0.5\"",
         ),
         base_tr.replace("linear3D=\"0.75\"", "zscale='0.5'"),
         base_tr.replace(
@@ -4786,7 +4723,7 @@ fn pr4_compact_deterministic_vars_pin_java_bits_and_guards() {
         base_tr.replace("linear3D=\"0.75\"", "linear3D='0.75' rays=\"0.5\""),
         base_tr.replace(
             "linear3D=\"0.75\"",
-            "wfield_type=\"VALUE_NOISE\" bSwirl=\"0.5\"",
+            "wfield_type=\"IMAGE_MAP\" bSwirl=\"0.5\"",
         ),
         base_tr.replace(
             "linear3D=\"0.75\"",
@@ -5141,7 +5078,7 @@ fn pr5_post_pre_julia_complex_pin_java_bits_and_guards() {
         ),
         base_tr.replace(
             "linear3D=\"0.75\"",
-            "wfield_type=\"VALUE_NOISE\" linear3D=\"0.75\" post_log_tile2#1#=\"1\"",
+            "wfield_type=\"IMAGE_MAP\" linear3D=\"0.75\" post_log_tile2#1#=\"1\"",
         ),
         base_tr.replace(
             "linear3D=\"0.75\"",
@@ -5157,7 +5094,7 @@ fn pr5_post_pre_julia_complex_pin_java_bits_and_guards() {
         ),
         base_tr.replace(
             "linear3D=\"0.75\"",
-            "wfield_type=\"VALUE_NOISE\" linear3D=\"0.75\" post_log_tile2=\"1\"",
+            "wfield_type=\"IMAGE_MAP\" linear3D=\"0.75\" post_log_tile2=\"1\"",
         ),
         base_tr.replace("linear3D=\"0.75\"", "cpow='0.5'"),
         base_tr.replace("linear3D=\"0.75\"", "linear3D='0.75' log=\"0.5\""),
@@ -5507,7 +5444,7 @@ fn longtail_solid_batch_pins_java_bits_and_guards() {
         .replacen("linear3D=\"1\"", "bwrands=\"0.5\"", 1),
         base.replacen(
             "linear3D=\"1\"",
-            "wfield_type=\"VALUE_NOISE\" voron=\"0.5\"",
+            "wfield_type=\"IMAGE_MAP\" voron=\"0.5\"",
             1,
         ),
         base.replacen("linear3D=\"1\"", "dc_cube='0.5'", 1),
@@ -5917,7 +5854,7 @@ fn shadowed_3d_cluster_pins_java_bits_and_guards() {
         r#"linear3D="1" mobius3D_with_inverse_a_re="1.0""#,
         r#"linear3D="1" mobiusN_power="2.0""#,
         r#"linear3D="1" truchet_ae_seed="1""#,
-        r#"wfield_type="VALUE_NOISE" mobiq="0.5""#,
+        r#"wfield_type="IMAGE_MAP" mobiq="0.5""#,
         "square3D='0.5'",
     ] {
         assert!(
@@ -6141,7 +6078,7 @@ fn pr3_cluster_a_pins_java_bits_and_guards() {
         r#"linear3D="1" post_ztranslate_wf="0.5" post_ztranslate_wf_fx_priority="0""#,
         r#"acosech="0.5" acosech_fx_priority="1""#,
         r#"arch="0.5" arch_fx_priority="-1""#,
-        r#"wfield_type="VALUE_NOISE" polar="0.5""#,
+        r#"wfield_type="IMAGE_MAP" polar="0.5""#,
         "arch='0.5'",
     ] {
         assert!(
@@ -6392,7 +6329,7 @@ fn pr4_cluster_b_pins_java_bits_and_guards() {
         r#"unpolar="0.5" unpolar_fx_priority="1""#,
         r#"julia="0.5" julia_fx_priority="1""#,
         r#"sineblur="0.5" sineblur_fx_priority="1""#,
-        r#"wfield_type="VALUE_NOISE" julia="0.5""#,
+        r#"wfield_type="IMAGE_MAP" julia="0.5""#,
         "julia='0.5'",
         "inversion='0.5' inversion_shape=\"0\"",
         r#"inversion="1" inversion_shape="4" inversion_a="2" inversion_pnorm_shape='3'"#,
@@ -6874,8 +6811,8 @@ fn o4_pr1_falloff2_and_falloff3_pin_java_bits_and_guards() {
         r#"linear3D="1" pre_falloff3_blur_type="1""#,
         r#"linear3D="1" post_falloff3="0.5" post_falloff3_fx_priority="0""#,
         r#"linear3D="1" post_falloff3_blur_shape="1""#,
-        r#"wfield_type="VALUE_NOISE" falloff2="0.5""#,
-        r#"wfield_type="VALUE_NOISE" post_falloff3="0.5""#,
+        r#"wfield_type="IMAGE_MAP" falloff2="0.5""#,
+        r#"wfield_type="IMAGE_MAP" post_falloff3="0.5""#,
         "falloff2='0.5'",
         r#"linear3D="1" smush rod="1.0""#,
         r#"linear3D="1" hourglass_pinch z="0.0""#,
@@ -7241,7 +7178,7 @@ fn o4_pr2_procedural_3d_and_wave_cluster_pins_java_bits_and_guards() {
         r#"linear3D="1" loonie2_sides="5""#,
         r#"circleRand="1" circleRand_fx_priority="1""#,
         r#"scrambly="1" scrambly_fx_priority="-1""#,
-        r#"wfield_type="VALUE_NOISE" synth="1""#,
+        r#"wfield_type="IMAGE_MAP" synth="1""#,
         "murl2='1'",
         r#"dla_wf="1""#,
     ] {
@@ -7291,4 +7228,451 @@ fn o4_pr2_procedural_3d_and_wave_cluster_pins_java_bits_and_guards() {
 </flame>"#
     );
     assert!(parse(&multi_layer_grid).is_err());
+}
+
+#[test]
+fn o4_pr3_weighting_fields_pin_java_bits_and_guards() {
+    use crate::weighting_field::{
+        sample_noise, CellularDistance, CellularReturn, FractalKind, FractalParams, NoiseKind,
+    };
+
+    let pts = [[0.37, -1.25, 0.81], [-2.14, 0.63, -0.49], [0.0, 0.0, 0.0]];
+    let seed = 2027_i32;
+    let freq = 1.375_f32;
+    let fp = |kind| FractalParams::new(kind, 4, 0.45_f32, 2.15_f32);
+
+    // Reference bits generated by pinned JWildfire 9.20 (Temurin 8u512-b09) WeightingFieldType.
+    let cases: &[(&str, NoiseKind, [u64; 3])] = &[
+        (
+            "VALUE_NOISE",
+            NoiseKind::Value,
+            [0xbfd524baa0000000, 0x3fbbe41c40000000, 0x3fe2dac6a0000000],
+        ),
+        (
+            "PERLIN_NOISE",
+            NoiseKind::Perlin,
+            [0x3fa3818960000000, 0x3fb4847740000000, 0x0000000000000000],
+        ),
+        (
+            "SIMPLEX_NOISE",
+            NoiseKind::Simplex,
+            [0xbfd3f114c0000000, 0xbfe1733220000000, 0x0000000000000000],
+        ),
+        (
+            "CUBIC_NOISE",
+            NoiseKind::Cubic,
+            [0xbfb8505160000000, 0x3fa5c1fde0000000, 0x3fc6589fa0000000],
+        ),
+        (
+            "WHITE_NOISE",
+            NoiseKind::WhiteNoise,
+            [0x3fe0ff7980000000, 0xbfe4edb2a0000000, 0x3fe2dac6a0000000],
+        ),
+        (
+            "VALUE_FRACTAL_FBM",
+            NoiseKind::ValueFractal(fp(FractalKind::Fbm)),
+            [0xbfd6dce8c0000000, 0xbfbf52e900000000, 0x3fd2769a20000000],
+        ),
+        (
+            "VALUE_FRACTAL_BILLOW",
+            NoiseKind::ValueFractal(fp(FractalKind::Billow)),
+            [0xbfd0f41a40000000, 0xbfe02bc820000000, 0xbfccd68940000000],
+        ),
+        (
+            "VALUE_FRACTAL_RIGID_MULTI",
+            NoiseKind::ValueFractal(fp(FractalKind::RigidMulti)),
+            [0x3fce4605c0000000, 0x3fde0ff160000000, 0xbfcf91f240000000],
+        ),
+        (
+            "PERLIN_FRACTAL_FBM",
+            NoiseKind::PerlinFractal(fp(FractalKind::Fbm)),
+            [0xbf9b02ac00000000, 0xbfa60dde40000000, 0x0000000000000000],
+        ),
+        (
+            "PERLIN_FRACTAL_BILLOW",
+            NoiseKind::PerlinFractal(fp(FractalKind::Billow)),
+            [0xbfeb83dce0000000, 0xbfe27b5b00000000, 0xbff0000000000000],
+        ),
+        (
+            "PERLIN_FRACTAL_RIGID_MULTI",
+            NoiseKind::PerlinFractal(fp(FractalKind::RigidMulti)),
+            [0x3fd359fc40000000, 0x3fddb84840000000, 0x3fd06872e0000000],
+        ),
+        (
+            "SIMPLEX_FRACTAL_FBM",
+            NoiseKind::SimplexFractal(fp(FractalKind::Fbm)),
+            [0xbfd7321040000000, 0xbfd1fc2e40000000, 0x0000000000000000],
+        ),
+        (
+            "SIMPLEX_FRACTAL_BILLOW",
+            NoiseKind::SimplexFractal(fp(FractalKind::Billow)),
+            [0xbfb7bee560000000, 0xbfb0713900000000, 0xbff0000000000000],
+        ),
+        (
+            "SIMPLEX_FRACTAL_RIGID_MULTI",
+            NoiseKind::SimplexFractal(fp(FractalKind::RigidMulti)),
+            [0x3fdb2525e0000000, 0xbf92df8f00000000, 0x3fd06872e0000000],
+        ),
+        (
+            "CUBIC_FRACTAL_FBM",
+            NoiseKind::CubicFractal(fp(FractalKind::Fbm)),
+            [0xbfbead1980000000, 0xbfaccbe360000000, 0x3fb5e1e640000000],
+        ),
+        (
+            "CUBIC_FRACTAL_BILLOW",
+            NoiseKind::CubicFractal(fp(FractalKind::Billow)),
+            [0xbfe854b980000000, 0xbfe947e420000000, 0xbfe8a79860000000],
+        ),
+        (
+            "CUBIC_FRACTAL_RIGID_MULTI",
+            NoiseKind::CubicFractal(fp(FractalKind::RigidMulti)),
+            [0x3fd19f8160000000, 0x3fd6af2ca0000000, 0x3fbb7a2f60000000],
+        ),
+        (
+            "CELL_EUCLIDIAN_CELL_VALUE",
+            NoiseKind::Cellular {
+                distance: CellularDistance::Euclidian,
+                ret: CellularReturn::CellValue,
+            },
+            [0x3fc663adc0000000, 0xbfeba56f60000000, 0x0000000000000000],
+        ),
+        (
+            "CELL_EUCLIDIAN_DISTANCE",
+            NoiseKind::Cellular {
+                distance: CellularDistance::Euclidian,
+                ret: CellularReturn::Distance,
+            },
+            [0xbfdb4dac40000000, 0xbfea336600000000, 0xbfe9851ec0000000],
+        ),
+        (
+            "CELL_EUCLIDIAN_DISTANCE2",
+            NoiseKind::Cellular {
+                distance: CellularDistance::Euclidian,
+                ret: CellularReturn::Distance2,
+            },
+            [0xbfd28906c0000000, 0xbfe32f4a80000000, 0xbfe5fc2ac0000000],
+        ),
+        (
+            "CELL_EUCLIDIAN_DISTANCE_ADD",
+            NoiseKind::Cellular {
+                distance: CellularDistance::Euclidian,
+                ret: CellularReturn::DistanceAdd,
+            },
+            [0x3fd2294d00000000, 0xbfdac56100000000, 0xbfdf029300000000],
+        ),
+        (
+            "CELL_EUCLIDIAN_DISTANCE_SUB",
+            NoiseKind::Cellular {
+                distance: CellularDistance::Euclidian,
+                ret: CellularReturn::DistanceSub,
+            },
+            [0xbfeb9dad40000000, 0xbfe8fbe4a0000000, 0xbfec770c00000000],
+        ),
+        (
+            "CELL_EUCLIDIAN_DISTANCE_MUL",
+            NoiseKind::Cellular {
+                distance: CellularDistance::Euclidian,
+                ret: CellularReturn::DistanceMul,
+            },
+            [0xbfe2f732c0000000, 0xbfedad7380000000, 0xbfedf8d2e0000000],
+        ),
+        (
+            "CELL_EUCLIDIAN_DISTANCE_DIV",
+            NoiseKind::Cellular {
+                distance: CellularDistance::Euclidian,
+                ret: CellularReturn::DistanceDiv,
+            },
+            [0xbfc8af8200000000, 0xbfe184eb00000000, 0xbfd6970ac0000000],
+        ),
+        (
+            "CELL_MANHATTAN_CELL_VALUE",
+            NoiseKind::Cellular {
+                distance: CellularDistance::Manhattan,
+                ret: CellularReturn::CellValue,
+            },
+            [0xbfe338a480000000, 0xbfeba56f60000000, 0xbfe67a5b40000000],
+        ),
+        (
+            "CELL_MANHATTAN_DISTANCE",
+            NoiseKind::Cellular {
+                distance: CellularDistance::Manhattan,
+                ret: CellularReturn::Distance,
+            },
+            [0xbf53df0000000000, 0xbfd8a95700000000, 0xbfd65c7080000000],
+        ),
+        (
+            "CELL_MANHATTAN_DISTANCE2",
+            NoiseKind::Cellular {
+                distance: CellularDistance::Manhattan,
+                ret: CellularReturn::Distance2,
+            },
+            [0x3fc4546500000000, 0xbfabcd1c00000000, 0xbfd452f780000000],
+        ),
+        (
+            "CELL_MANHATTAN_DISTANCE_ADD",
+            NoiseKind::Cellular {
+                distance: CellularDistance::Manhattan,
+                ret: CellularReturn::DistanceAdd,
+            },
+            [0x3ff2859500000000, 0x3fe1ee82c0000000, 0x3fd5509800000000],
+        ),
+        (
+            "CELL_MANHATTAN_DISTANCE_SUB",
+            NoiseKind::Cellular {
+                distance: CellularDistance::Manhattan,
+                ret: CellularReturn::DistanceSub,
+            },
+            [0xbfeae0f740000000, 0xbfe5682640000000, 0xbfeefb4380000000],
+        ),
+        (
+            "CELL_MANHATTAN_DISTANCE_MUL",
+            NoiseKind::Cellular {
+                distance: CellularDistance::Manhattan,
+                ret: CellularReturn::DistanceMul,
+            },
+            [0x3fc4265700000000, 0xbfdacc2b40000000, 0xbfe1cac400000000],
+        ),
+        (
+            "CELL_MANHATTAN_DISTANCE_DIV",
+            NoiseKind::Cellular {
+                distance: CellularDistance::Manhattan,
+                ret: CellularReturn::DistanceDiv,
+            },
+            [0xbfc1ad6380000000, 0xbfd6671d00000000, 0xbfa7e11200000000],
+        ),
+        (
+            "CELL_NATURAL_CELL_VALUE",
+            NoiseKind::Cellular {
+                distance: CellularDistance::Natural,
+                ret: CellularReturn::CellValue,
+            },
+            [0xbfe338a480000000, 0xbfeba56f60000000, 0x0000000000000000],
+        ),
+        (
+            "CELL_NATURAL_DISTANCE",
+            NoiseKind::Cellular {
+                distance: CellularDistance::Natural,
+                ret: CellularReturn::Distance,
+            },
+            [0x3fe6b18d00000000, 0xbfca204600000000, 0xbfbd74d400000000],
+        ),
+        (
+            "CELL_NATURAL_DISTANCE2",
+            NoiseKind::Cellular {
+                distance: CellularDistance::Natural,
+                ret: CellularReturn::Distance2,
+            },
+            [0x3feb532f00000000, 0x3fd627c780000000, 0xbfa2a63000000000],
+        ),
+        (
+            "CELL_NATURAL_DISTANCE_ADD",
+            NoiseKind::Cellular {
+                distance: CellularDistance::Natural,
+                ret: CellularReturn::DistanceAdd,
+            },
+            [0x4004812f00000000, 0x3ff245e900000000, 0x3feb270280000000],
+        ),
+        (
+            "CELL_NATURAL_DISTANCE_SUB",
+            NoiseKind::Cellular {
+                distance: CellularDistance::Natural,
+                ret: CellularReturn::DistanceSub,
+            },
+            [0xbfeb5e5e00000000, 0xbfdcc81580000000, 0xbfed7bc880000000],
+        ),
+        (
+            "CELL_NATURAL_DISTANCE_MUL",
+            NoiseKind::Cellular {
+                distance: CellularDistance::Natural,
+                ret: CellularReturn::DistanceMul,
+            },
+            [0x4001596240000000, 0x3fb247e800000000, 0xbfc2daa080000000],
+        ),
+        (
+            "CELL_NATURAL_DISTANCE_DIV",
+            NoiseKind::Cellular {
+                distance: CellularDistance::Natural,
+                ret: CellularReturn::DistanceDiv,
+            },
+            [0xbfb3fc4300000000, 0xbfda296b00000000, 0xbfb4e48d00000000],
+        ),
+    ];
+
+    for &(label, kind, expected) in cases {
+        for (i, &pt) in pts.iter().enumerate() {
+            let actual = sample_noise(kind, pt, seed, freq);
+            assert_eq!(
+                actual.to_bits(),
+                expected[i],
+                "{label} pt[{i}]={pt:?}: got 0x{:016x}, want 0x{:016x}",
+                actual.to_bits(),
+                expected[i]
+            );
+        }
+    }
+
+    // Edge cases pinned against JWildfire 9.20 (Temurin 8u512-b09):
+    // seed wrap at i32::MAX, signed zero, Inf, f64->f32 overflow, NaN, and cellular 0.5 boundary.
+    assert_eq!(
+        sample_noise(
+            NoiseKind::SimplexFractal(FractalParams::new(FractalKind::Fbm, 4, 0.5, 2.0)),
+            [0.37, -1.25, 0.81],
+            i32::MAX,
+            1.0
+        )
+        .to_bits(),
+        0xbfd00dcfc0000000
+    );
+    for (label, pt, expected) in [
+        ("WN_NEG_ZERO", [-0.0, 0.0, -0.0], 0xbfe87a02a0000000),
+        (
+            "WN_INF",
+            [f64::INFINITY, f64::NEG_INFINITY, 1.0],
+            0xbfe4e68300000000,
+        ),
+        ("WN_OVERFLOW", [1e40, -1e40, 0.5], 0xbfda2cf140000000),
+        ("WN_NAN", [f64::NAN, 0.5, 0.5], 0x3f50522a80000000),
+    ] {
+        let actual = sample_noise(NoiseKind::WhiteNoise, pt, 1337, 1.0);
+        assert_eq!(actual.to_bits(), expected, "{label}");
+    }
+    let cell_euc_d2 = NoiseKind::Cellular {
+        distance: CellularDistance::Euclidian,
+        ret: CellularReturn::Distance2,
+    };
+    for (label, pt, expected) in [
+        ("CELL_HALF", [0.5, -0.5, 1.5], 0xbfcb805880000000),
+        ("CELL_INF", [f64::INFINITY, 0.0, 0.0], 0x412e847c00000000),
+        ("CELL_NAN", [f64::NAN, 0.0, 0.0], 0x7ff8000000000000),
+    ] {
+        let actual = sample_noise(cell_euc_d2, pt, 1337, 1.0);
+        assert_eq!(actual.to_bits(), expected, "{label}");
+    }
+
+    // Verify fail-closed rejection of IMAGE_MAP, unknown enums, out-of-range octaves,
+    // non-f32 frequency/gain/lacunarity (even under NONE/VALUE_NOISE), unsupported active
+    // var_param targets, canonical XML violations, and JWildfire curve attributes.
+    let palette = "808080".repeat(256);
+    let make = |attrs: &str| {
+        format!(
+            r#"<flame size="32 32" center="0 0" scale="10"><xform weight="1" color="0.5" symmetry="1" coefs="1 0 0 1 0 0" linear3D="1" {attrs}/><palette count="256" format="RGB">{palette}</palette></flame>"#
+        )
+    };
+    for bad in [
+        r#"wfield_type="IMAGE_MAP" wfield_cmap_filename="foo.png" wfield_var_amount_intensity="0.5""#,
+        r#"wfield_type="IMAGE_MAP""#,
+        r#"wfield_type="BOGUS_NOISE" wfield_var_amount_intensity="0.5""#,
+        r#"wfield_type="VALUE_NOISE" wfield_input="OTHER" wfield_var_amount_intensity="0.5""#,
+        r#"wfield_type="SIMPLEX_FRACTAL_NOISE" wfield_fract_noise_fract_type="UNKNOWN" wfield_var_amount_intensity="0.5""#,
+        r#"wfield_type="SIMPLEX_FRACTAL_NOISE" wfield_fract_noise_octaves="0" wfield_var_amount_intensity="0.5""#,
+        r#"wfield_type="SIMPLEX_FRACTAL_NOISE" wfield_fract_noise_octaves="33" wfield_var_amount_intensity="0.5""#,
+        r#"wfield_type="VALUE_NOISE" wfield_fract_noise_octaves="33""#,
+        r#"wfield_type="NONE" wfield_noise_frequency="1e40""#,
+        r#"wfield_type="SIMPLEX_FRACTAL_NOISE" wfield_fract_noise_gain="1e40" wfield_var_amount_intensity="0.5""#,
+        r#"wfield_type="SIMPLEX_FRACTAL_NOISE" wfield_fract_noise_lacunarity="1e40" wfield_var_amount_intensity="0.5""#,
+        r#"wfield_type="CELLULAR_NOISE" wfield_cell_noise_dist_function="CHEBYSHEV" wfield_var_amount_intensity="0.5""#,
+        r#"wfield_type="CELLULAR_NOISE" wfield_cell_noise_return_type="NOISE_LOOKUP" wfield_var_amount_intensity="0.5""#,
+        r#"wfield_type="PERLIN_NOISE" wfield_noise_frequency="1e40" wfield_var_amount_intensity="0.5""#,
+        r#"wfield_type="PERLIN_NOISE" wfield_var_param2_intensity="0.5" wfield_var_param2_var_name="linear3D" wfield_var_param2_param_name="amount""#,
+        r#"wfield_type="PERLIN_NOISE" wfield_var_param1_intensity="0.5" wfield_var_param1_var_name="eclipse" wfield_var_param1_param_name="shift""#,
+        r#"wfield_type="PERLIN_NOISE" wfield_color_intensityCurve_enabled="true""#,
+        r#"wfield_type="PERLIN_NOISE" weightingFieldColorIntensityCurve_enabled="true""#,
+        r#"wfield_type='VALUE_NOISE' wfield_var_amount_intensity="0.5""#,
+        r#"wfield_type="VALUE&#95;NOISE" wfield_var_amount_intensity="0.5""#,
+        r#"wfield_type = "VALUE_NOISE" wfield_var_amount_intensity="0.5""#,
+    ] {
+        assert!(
+            crate::scene::parse(&make(bad)).is_err(),
+            "expected weighting field parse failure for: {bad}"
+        );
+    }
+
+    // Empty var_param var_name is inert in JWildfire 9.20, and NONE type disables weighting.
+    for good in [
+        r#"wfield_type="NONE" wfield_var_amount_intensity="0.5""#,
+        r#"wfield_type="CELLULAR_NOISE" wfield_var_param1_intensity="0.5" wfield_var_param1_var_name="" wfield_var_param1_param_name="" wfield_var_amount_intensity="0.25""#,
+        r#"wfield_type="WHITE_NOISE" wfield_input="POSITION" wfield_jitter_intensity="0.3""#,
+    ] {
+        assert!(
+            crate::scene::parse(&make(good)).is_ok(),
+            "expected weighting field parse success for: {good}"
+        );
+    }
+
+    // Stage/init-amount/color-propagation unit checks with nonzero VALUE_NOISE sample at (0.37, -1.25, 0.81).
+    let wf_attrs = r#"wfield_type="VALUE_NOISE" wfield_input="AFFINE" wfield_noise_seed="2027" wfield_noise_frequency="1.375" wfield_var_amount_intensity="0.6""#;
+    let wf_val = sample_noise(NoiseKind::Value, [0.37, -1.25, 0.81], 2027, 1.375_f32);
+    let factor = 1.0 + wf_val * 0.6;
+    assert!((factor - 1.0).abs() > 0.05);
+
+    let step_one = |xform_attrs: &str, preserve_z: bool| -> Point {
+        let xml = format!(
+            r#"<flame size="32 32" center="0 0" scale="10"><xform weight="1" color="0.5" symmetry="1" coefs="1 0 0 1 0 0" {xform_attrs}/><palette count="256" format="RGB">{palette}</palette></flame>"#
+        );
+        let scene = crate::scene::parse(&xml).expect("valid xform");
+        let xf = &scene.layers[0].transforms[0];
+        let mut rng = Marsaglia::seeded(17);
+        let mut st = VariationState::new(xf, &mut rng);
+        let mut pt = Point {
+            hidden: false,
+            palette_color: None,
+            x: 0.37,
+            y: -1.25,
+            z: 0.81,
+            color: 0.4,
+            material: 0.0,
+            color_mods: [0.0; 4],
+        };
+        pt.apply(xf, &mut rng, &mut st, preserve_z);
+        pt
+    };
+
+    // 1. Native post_crop scales in-bounds output by modulated amount.
+    let pc = step_one(
+        &format!(r#"{wf_attrs} linear3D="1" post_crop="0.8" post_crop_left="-5" post_crop_right="5" post_crop_top="-5" post_crop_bottom="5""#),
+        false,
+    );
+    let expected_pc_x = (0.8 * factor) * (1.0 * factor * 0.37);
+    assert!((pc.x - expected_pc_x).abs() < 1e-12, "post_crop must modulate amount");
+
+    // 2. post_zscale_wf at priority 0 modulates amount; at fx_priority="1" (enforced post) uses unmodulated v.amount.
+    let pzs0 = step_one(&format!(r#"{wf_attrs} linear3D="1" post_zscale_wf="0.5" post_zscale_wf_ztranslate="0.1""#), false);
+    let pzs1 = step_one(&format!(r#"{wf_attrs} linear3D="1" post_zscale_wf="0.5" post_zscale_wf_fx_priority="1" post_zscale_wf_ztranslate="0.1""#), false);
+    let expected_z0 = (0.5 * factor) * (1.0 * factor * 0.81) + 0.1;
+    let expected_z1 = 0.5 * (1.0 * factor * 0.81) + 0.1;
+    assert_eq!(pzs0.z.to_bits(), expected_z0.to_bits(), "priority 0 post_zscale_wf must modulate");
+    assert_eq!(pzs1.z.to_bits(), expected_z1.to_bits(), "enforced priority 1 post_zscale_wf must not modulate");
+
+    // 3. unpolar uses init-cached variation.amount for XY, modulated amount for preserve_z.
+    let unp_wf = step_one(&format!(r#"{wf_attrs} unpolar="0.7""#), true);
+    let unp_plain = step_one(r#"unpolar="0.7""#, true);
+    assert_eq!(unp_wf.x.to_bits(), unp_plain.x.to_bits(), "unpolar X must use init-cached amount");
+    assert_eq!(unp_wf.y.to_bits(), unp_plain.y.to_bits(), "unpolar Y must use init-cached amount");
+    assert_eq!(unp_wf.z.to_bits(), (0.7 * factor * 0.81).to_bits(), "unpolar preserve_z must use modulated amount");
+
+    // 4. color_type="NONE" with wfield_color_intensity propagates modulated scalar color into a following DIFFUSION final.
+    let xml_none = format!(
+        r#"<flame size="32 32" center="0 0" scale="10"><xform weight="1" color="0.5" color_type="NONE" symmetry="1" coefs="1 0 0 1 0 0" wfield_type="VALUE_NOISE" wfield_input="AFFINE" wfield_noise_seed="2027" wfield_noise_frequency="1.375" wfield_color_intensity="3.0" linear3D="1"/><finalxform color="0.2" color_type="DIFFUSION" symmetry="0.5" coefs="1 0 0 1 0 0" linear3D="1"/><palette count="256" format="RGB">{palette}</palette></flame>"#
+    );
+    let sc_none = crate::scene::parse(&xml_none).expect("valid NONE+final");
+    let mut rng = Marsaglia::seeded(17);
+    let mut st0 = VariationState::new(&sc_none.layers[0].transforms[0], &mut rng);
+    let mut stf = VariationState::new(&sc_none.layers[0].final_transforms[0], &mut rng);
+    let mut pt = Point {
+        hidden: false,
+        palette_color: None,
+        x: 0.37,
+        y: -1.25,
+        z: 0.81,
+        color: 0.4,
+        material: 0.0,
+        color_mods: [0.0; 4],
+    };
+    pt.apply(&sc_none.layers[0].transforms[0], &mut rng, &mut st0, false);
+    assert!(pt.palette_color.is_none());
+    let expected_mid = 0.4 * (1.0 + wf_val * (3.0 * 0.1));
+    assert_eq!(pt.color.to_bits(), expected_mid.to_bits());
+    pt.apply(&sc_none.layers[0].final_transforms[0], &mut rng, &mut stf, false);
+    let expected_final = expected_mid * 0.75 + 0.2 * 0.25;
+    assert_eq!(pt.palette_color.unwrap().to_bits(), expected_final.to_bits());
 }

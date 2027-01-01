@@ -2591,8 +2591,12 @@ fn transformed_background_at(
             let factor = transform
                 .cellular_amount
                 .map_or(1.0, |(intensity, seed, frequency)| {
-                    let value =
-                        crate::cellular_noise::distance2([ax, ay, 0.0], seed, frequency, false);
+                    let value = crate::weighting_field::cellular_distance2(
+                        [ax, ay, 0.0],
+                        seed,
+                        frequency,
+                        false,
+                    );
                     if value.abs() > 1e-8 {
                         1.0 + value * intensity
                     } else {

@@ -2666,9 +2666,6 @@ pub(super) fn parse_xform_variations(
                             "post {name} requires canonical double-quoted attributes"
                         ));
                     }
-                    if c.attribute("wfield_type").is_some() {
-                        return Err(format!("post {name} does not support weighting fields"));
-                    }
                     kind = match kind {
                         VariationKind::Curl3D { cx, cy, cz } => {
                             VariationKind::PostCurl3D { cx, cy, cz }

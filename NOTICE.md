@@ -15,7 +15,7 @@ The JuliaN and Julia3D radial power in [fast_pow.rs](crates/cpu/src/fast_pow.rs)
 
 [Java math compatibility helpers](crates/cpu/src/java_log.rs) also adapt Sun FDLIBM 5.3's medium-range `rem_pio2` reduction and `k_sin`/`k_cos` kernels under the same notice above.
 
-The [simplex](crates/cpu/src/simplex_noise.rs) [cellular](crates/cpu/src/cellular_noise.rs), [cubic](crates/cpu/src/cubic_noise.rs), [value](crates/cpu/src/value_noise.rs), and [Perlin](crates/cpu/src/perlin_noise.rs) weighting ports adapt `fastnoise/FastNoise.java` from the pinned JWildfire tree, copyright © 2017 Jordan Peck, under the [MIT license](LICENSE-FASTNOISE).
+The [weighting field noise port](crates/cpu/src/weighting_field.rs) adapts `fastnoise/FastNoise.java` from the pinned JWildfire tree, copyright © 2017 Jordan Peck, under the [MIT license](LICENSE-FASTNOISE), together with JWildfire 9.20's `WeightingField` wrapper classes (`NoiseWeightingField`, `FractalNoiseWeightingField`, `CellularNoiseWeightingField`, `WhiteNoiseWeightingField`, `TransformationInitWeightingFieldStep`, `TransformationApplyWeightMapJitter`, `TransformationApplyWeightMapToColorStep`, Andreas Maschke, LGPL-2.1-or-later, distributed here under GPL-3.0-or-later).
 
 [Background Spacefold](crates/cpu/src/render/mod.rs) adapts the pinned JWildfire `DC_SpacefoldFunc` and the nearest-palette lookup from `DC_BaseFunc`. The upstream palette formula credits Inigo Quilez.
 
