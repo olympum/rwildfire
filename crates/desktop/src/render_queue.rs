@@ -925,4 +925,109 @@ mod tests {
         assert_ne!(f0, f1);
         assert!(f0.contains("01_Alpha"));
     }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(48))]
+
+        #[test]
+        fn v4_pr4_render_queue_slug_presets_and_unique_allocation_properties(
+            raw_stem in "[A-Za-z0-9 _!@#./\\\\-]{0,60}",
+            raw_name in proptest::option::of("[A-Za-z0-9 _!@#./\\\\-]{0,50}"),
+            pack_idx in proptest::option::of(0usize..16),
+            rgba in proptest::prelude::any::<bool>(),
+            reserved_prefix_count in 0usize..5,
+            reserved_dev in proptest::sample::select(vec![
+                "CON", "con", "PRN!", "aux.", "NUL", "COM1", "com9", "LPT1", "lpt9"
+            ]),
+        ) {
+            // 1. Filename slug is strictly portable ASCII (<= 41 chars) and never a bare
+            //    Windows reserved device name.
+            let slug = sanitize_filename_slug(&raw_stem);
+            proptest::prop_assert!(slug.len() <= 41);
+            proptest::prop_assert!(slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
+            proptest::prop_assert!(!slug.ends_with('_'));
+            proptest::prop_assert!(!is_windows_reserved_device_name(&slug));
+
+            let dev_slug = sanitize_filename_slug(reserved_dev);
+            proptest::prop_assert!(!is_windows_reserved_device_name(&dev_slug));
+            proptest::prop_assert!(dev_slug.starts_with('_'));
+
+            // 2. All non-Custom stock presets satisfy renderer bounds & fast validation on ordinary flames.
+            let ord_doc = FlameTemplate::SierpinskiClassic.build();
+            let ord_snap = Snapshot::new(&ord_doc, Path::new("preset.flame"));
+            for preset in ExportPreset::ALL {
+                if let Some((w, h, q, p_rgba)) = preset.defaults() {
+                    proptest::prop_assert!((1..=MAX_HIRES_EDGE).contains(&w));
+                    proptest::prop_assert!((1..=MAX_HIRES_EDGE).contains(&h));
+                    proptest::prop_assert!(q >= 1);
+                    proptest::prop_assert!(
+                        preview::validate_queue_request_fast(&ord_snap, w, h, q, p_rgba).is_ok()
+                    );
+                }
+            }
+
+            // 3. Exact expected basename & collision fallback checks (including RGB counterexample
+            //    `foo_rgba` which legitimately produces `foo_rgba.png` without `_rgba` duplication).
+            let dir = tempfile::tempdir().unwrap();
+            let pinned = PinnedOutputDir::open(dir.path()).unwrap();
+            let empty_res = HashSet::new();
+            let rgb_counter = allocate_unique_filename(&pinned, "foo_rgba", None, None, false, &empty_res).unwrap();
+            proptest::prop_assert_eq!(rgb_counter.as_str(), "foo_rgba.png");
+            let rgba_counter = allocate_unique_filename(&pinned, "foo_rgba", None, None, true, &empty_res).unwrap();
+            proptest::prop_assert_eq!(rgba_counter.as_str(), "foo_rgba_rgba.png");
+
+            // On Windows, reserving lowercase key independently must force mixed-case allocation to `_2.png`.
+            #[cfg(target_os = "windows")]
+            {
+                let mut win_res = HashSet::new();
+                win_res.insert((pinned.canonical_path().to_path_buf(), "mixedcase.png".to_owned()));
+                let win_out = allocate_unique_filename(&pinned, "MixedCase", None, None, false, &win_res).unwrap();
+                proptest::prop_assert_eq!(win_out.as_str(), "MixedCase_2.png");
+            }
+
+            // 4. General unique allocation across arbitrary stems/names/indices/collisions matches
+            //    independent expected stem + suffix model and never collides with disk or `reserved`.
+            let base = if slug.is_empty() { "flame".to_owned() } else { slug };
+            let name_slug = raw_name
+                .as_deref()
+                .map(sanitize_filename_slug)
+                .filter(|s| !s.is_empty());
+            let suffix = if rgba { "_rgba" } else { "" };
+            let expected_stem = match (pack_idx, name_slug) {
+                (Some(idx), Some(ns)) => format!("{base}_{:02}_{ns}{suffix}", idx + 1),
+                (Some(idx), None) => format!("{base}_{:02}{suffix}", idx + 1),
+                (None, Some(ns)) if ns != base => format!("{base}_{ns}{suffix}"),
+                (None, _) => format!("{base}{suffix}"),
+            };
+            let mut reserved = HashSet::new();
+            let mut allocated = Vec::new();
+            for step in 0..=reserved_prefix_count {
+                let fname = allocate_unique_filename(
+                    &pinned,
+                    &raw_stem,
+                    pack_idx,
+                    raw_name.as_deref(),
+                    rgba,
+                    &reserved,
+                )
+                .unwrap();
+                let expected_name = if step == 0 {
+                    format!("{expected_stem}.png")
+                } else {
+                    format!("{expected_stem}_{}.png", step + 1)
+                };
+                proptest::prop_assert_eq!(fname.as_str(), expected_name.as_str());
+                let key = reservation_key(&pinned, &fname);
+                proptest::prop_assert!(!reserved.contains(&key));
+                if step == 0 {
+                    std::fs::write(dir.path().join(&fname), b"x").unwrap();
+                } else {
+                    reserved.insert(key);
+                }
+                allocated.push(fname);
+            }
+            let unique_count: HashSet<&String> = allocated.iter().collect();
+            proptest::prop_assert_eq!(unique_count.len(), allocated.len());
+        }
+    }
 }

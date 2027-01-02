@@ -1622,3 +1622,436 @@ fn headless_virtual_clock_wheel_stall_and_preview_draft_debounce() {
     ui.press_key(Key::Escape, Modifiers::NONE);
     assert!(ui.editor.drag.is_none());
 }
+
+#[test]
+fn headless_pack_thumbnail_gallery_cache_invalidation_and_switch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ord = FlameTemplate::SierpinskiClassic.build();
+    let sld = FlameTemplate::SolidSculpt.build();
+    let pack_xml = format!("<flames>\n{}\n{}\n</flames>\n", ord.xml(), sld.xml());
+    let (_, open_pack) = HeadlessUi::open_temp_flame(tmp.path(), "gallery.flame", &pack_xml);
+    let mut ui = HeadlessUi::new(Some(open_pack));
+    let left_panel = Rect::from_min_max(pos2(0.0, 0.0), pos2(225.0, VIEWPORT_H));
+
+    // Inspect painted left-panel image meshes (excluding the egui font atlas Managed(0)),
+    // sorted top-to-bottom so row 0 corresponds to pack entry #1 and row 1 to pack entry #2.
+    let painted_gallery_textures = |ui: &HeadlessUi| -> Vec<(egui::TextureId, Rect)> {
+        fn visit(shape: &Shape, region: Rect, out: &mut Vec<(egui::TextureId, Rect)>) {
+            match shape {
+                Shape::Mesh(mesh) => {
+                    if mesh.texture_id != egui::TextureId::Managed(0) {
+                        let rect = mesh.calc_bounds();
+                        if region.contains(rect.center()) {
+                            out.push((mesh.texture_id, rect));
+                        }
+                    }
+                }
+                Shape::Vec(v) => {
+                    for s in v {
+                        visit(s, region, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for cs in &ui.last_shapes {
+            visit(&cs.shape, left_panel, &mut out);
+        }
+        out.sort_by(|a, b| a.1.min.y.total_cmp(&b.1.min.y));
+        out
+    };
+
+    let check_no_thumbnail_failure = |ui: &HeadlessUi| {
+        if let Some((_, _, _, _, ref keys)) = ui.editor.pack_thumb_keys_cache {
+            for (i, &k) in keys.iter().enumerate() {
+                if let Some(ThumbnailEntry::Failed(err)) = ui.editor.thumbnail_cache.peek(k) {
+                    panic!("pack entry #{i} thumbnail failed immediately: {err}");
+                }
+            }
+        }
+    };
+
+    // 1. Drive synchronization purely through Editor::draw frames until BOTH gallery rows paint
+    //    distinct uploaded thumbnail textures inside the left panel (no direct sync calls).
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let mut initial_painted = painted_gallery_textures(&ui);
+    while initial_painted.len() < 2 && std::time::Instant::now() < deadline {
+        check_no_thumbnail_failure(&ui);
+        ui.idle();
+        initial_painted = painted_gallery_textures(&ui);
+        if initial_painted.len() < 2 {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    check_no_thumbnail_failure(&ui);
+    assert_eq!(
+        initial_painted.len(),
+        2,
+        "both pack gallery rows must paint real thumbnail textures in the left panel"
+    );
+    let tex0_orig = initial_painted[0].0;
+    let tex1_orig = initial_painted[1].0;
+    assert_ne!(
+        tex0_orig, tex1_orig,
+        "ordinary and solid pack rows must paint distinct texture handles"
+    );
+
+    // 2. Clicking entry #2 switches active flame without dirtying and preserves BOTH painted
+    //    row textures in place.
+    let entry2 = ui
+        .find_text_prefix_in("#2 · ", Some(left_panel))
+        .expect("#2 entry in Flame Pack gallery");
+    ui.click_at(entry2.center(), PointerButton::Primary, Modifiers::NONE);
+    ui.idle();
+    assert_eq!(ui.doc().active_flame_index(), 1);
+    assert!(ui.doc().is_solid());
+    assert!(!ui.editor.dirty());
+    let after_switch = painted_gallery_textures(&ui);
+    assert_eq!(after_switch.len(), 2);
+    assert_eq!(after_switch[0].0, tex0_orig);
+    assert_eq!(after_switch[1].0, tex1_orig);
+
+    // 3. Switch back to entry #1 and edit via real ArrowRight keyboard nudge ->
+    //    row 0 invalidates and repaints a NEW texture handle while sibling row 1 keeps its
+    //    exact original TextureId untouched.
+    let entry1 = ui
+        .find_text_prefix_in("#1 · ", Some(left_panel))
+        .expect("#1 entry in Flame Pack gallery");
+    ui.click_at(entry1.center(), PointerButton::Primary, Modifiers::NONE);
+    ui.idle();
+    assert_eq!(ui.doc().active_flame_index(), 0);
+    ui.press_key(Key::ArrowRight, Modifiers::NONE);
+    ui.idle();
+    assert!(ui.editor.dirty());
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let mut edited_painted = painted_gallery_textures(&ui);
+    while (edited_painted.len() < 2 || edited_painted[0].0 == tex0_orig)
+        && std::time::Instant::now() < deadline
+    {
+        check_no_thumbnail_failure(&ui);
+        ui.idle();
+        edited_painted = painted_gallery_textures(&ui);
+        if edited_painted.len() < 2 || edited_painted[0].0 == tex0_orig {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    check_no_thumbnail_failure(&ui);
+    assert_eq!(edited_painted.len(), 2);
+    assert_ne!(
+        edited_painted[0].0, tex0_orig,
+        "editing flame #1 must invalidate and paint a fresh thumbnail texture for row 0"
+    );
+    assert_eq!(
+        edited_painted[1].0, tex1_orig,
+        "editing flame #1 must preserve sibling row 1's exact painted TextureId"
+    );
+
+    // 4. Undo via Ctrl+Z immediately restores row 0's exact original TextureId from cache
+    //    within a single frame (zero re-render wait needed).
+    ui.press_key(Key::Z, Modifiers::COMMAND);
+    ui.idle();
+    assert!(!ui.editor.dirty());
+    let undone_painted = painted_gallery_textures(&ui);
+    assert_eq!(undone_painted.len(), 2);
+    assert_eq!(
+        undone_painted[0].0, tex0_orig,
+        "undoing flame #1 must immediately repaint its cached original TextureId"
+    );
+    assert_eq!(undone_painted[1].0, tex1_orig);
+}
+
+#[test]
+fn headless_render_queue_presets_enqueue_noclobber_cancel_and_nonblocking_edit() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let ord = FlameTemplate::SierpinskiClassic.build();
+    let sld = FlameTemplate::SolidSculpt.build();
+    let pack_xml = format!("<flames>\n{}\n{}\n</flames>\n", ord.xml(), sld.xml());
+    let (_, open_pack) = HeadlessUi::open_temp_flame(tmp.path(), "qpack.flame", &pack_xml);
+    let mut ui = HeadlessUi::new(Some(open_pack));
+    let right_panel =
+        Rect::from_min_max(pos2(VIEWPORT_W - 295.0, 0.0), pos2(VIEWPORT_W, VIEWPORT_H));
+
+    // Collapse upper sections so Render Queue sits cleanly in the right panel.
+    for hdr in [
+        "Transform & Variations",
+        "Camera",
+        "Tone & Background",
+        "Palette",
+    ] {
+        if let Some(r) = ui.find_text_rect_in(hdr, Some(right_panel)) {
+            ui.click_at(r.center(), PointerButton::Primary, Modifiers::NONE);
+        }
+    }
+    ui.idle();
+
+    let scroll_right_until = |ui: &mut HeadlessUi, target: &str| -> Rect {
+        let scroll_pt = pos2(VIEWPORT_W - 24.0, VIEWPORT_H - 40.0);
+        for _ in 0..30 {
+            if let Some(r) = ui
+                .find_text_rect_in(target, Some(right_panel))
+                .or_else(|| ui.find_text_prefix_in(target, Some(right_panel)))
+            {
+                return r;
+            }
+            ui.step(
+                vec![
+                    Event::PointerMoved(scroll_pt),
+                    Event::MouseWheel {
+                        unit: MouseWheelUnit::Point,
+                        delta: vec2(0.0, -160.0),
+                        phase: egui::TouchPhase::Move,
+                        source: MouseWheelSource::Unknown,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                Modifiers::NONE,
+                Vec::new(),
+                true,
+            );
+            ui.drain_smooth_scroll();
+        }
+        panic!("could not scroll right inspector to {target:?}");
+    };
+
+    // Helper: decode full RGB PNG payload and assert non-empty expected dimensions.
+    let decode_and_verify_rgb_png = |path: &Path, exp_w: u32, exp_h: u32| {
+        let data = std::fs::read(path).expect("read exported PNG");
+        let mut reader = png::Decoder::new(std::io::Cursor::new(data))
+            .read_info()
+            .expect("decode PNG header");
+        let info = reader.info();
+        assert_eq!(info.width, exp_w);
+        assert_eq!(info.height, exp_h);
+        assert_eq!(info.color_type, png::ColorType::Rgb);
+        let mut buf = vec![0u8; reader.output_buffer_size()];
+        let out = reader
+            .next_frame(&mut buf)
+            .expect("decode full PNG image data");
+        assert_eq!(out.width, exp_w);
+        assert_eq!(out.height, exp_h);
+        assert_eq!(out.buffer_size(), (exp_w * exp_h * 3) as usize);
+    };
+
+    // 1. Expand the collapsible "Render Queue" section via synthesized pointer click.
+    let rq_hdr = scroll_right_until(&mut ui, "Render Queue");
+    ui.click_at(rq_hdr.center(), PointerButton::Primary, Modifiers::NONE);
+    let _ = scroll_right_until(&mut ui, "+ Enqueue Active");
+
+    // 2. Drive Export Preset buttons via real UI clicks and assert exact preset values.
+    for (label, expected_preset, exp_w, exp_h, exp_q, exp_rgba) in [
+        ("4K", ExportPreset::Uhd4K, "3840", "2160", "20", false),
+        (
+            "Square 2048",
+            ExportPreset::Square2048,
+            "2048",
+            "2048",
+            "35",
+            false,
+        ),
+        (
+            "RGBA Transparent",
+            ExportPreset::RgbaTransparent,
+            "1920",
+            "1080",
+            "20",
+            true,
+        ),
+        ("1080p", ExportPreset::Hd1080p, "1920", "1080", "20", false),
+    ] {
+        let btn = ui
+            .find_text_rect_in(label, Some(right_panel))
+            .unwrap_or_else(|| panic!("preset button {label:?} should be visible"));
+        ui.click_at(btn.center(), PointerButton::Primary, Modifiers::NONE);
+        assert_eq!(ui.editor.queue_preset, expected_preset);
+        assert_eq!(ui.editor.queue_width, exp_w);
+        assert_eq!(ui.editor.queue_height, exp_h);
+        assert_eq!(ui.editor.queue_quality, exp_q);
+        assert_eq!(ui.editor.queue_rgba, exp_rgba);
+    }
+
+    // 3. Enter custom W=48, H=36, Q=2 through the real TextEdit widgets (verifying preset
+    //    switches to `Custom` automatically).
+    for (lbl, text) in [("W", "48"), ("H", "36"), ("Q", "2")] {
+        let r = ui
+            .find_text_rect_in(lbl, Some(right_panel))
+            .unwrap_or_else(|| panic!("queue field label {lbl:?} visible"));
+        let edit_pos = pos2(r.right() + 20.0, r.center().y);
+        ui.click_at(edit_pos, PointerButton::Primary, Modifiers::NONE);
+        ui.press_key(Key::A, Modifiers::COMMAND);
+        ui.send_text(text);
+        ui.press_key(Key::Enter, Modifiers::NONE);
+    }
+    assert_eq!(ui.editor.queue_preset, ExportPreset::Custom);
+    assert_eq!(ui.editor.queue_width, "48");
+    assert_eq!(ui.editor.queue_height, "36");
+    assert_eq!(ui.editor.queue_quality, "2");
+
+    // Pre-create a colliding sentinel file matching the first expected basename so no-clobber
+    // allocation must pick exact `_2.png` without touching the sentinel.
+    let sentinel = tmp.path().join("qpack_01_Sierpinski_Classic.png");
+    std::fs::write(&sentinel, b"DO-NOT-CLOBBER").unwrap();
+
+    // 4. Click "+ Enqueue Active" via synthesized click, wait for real PNG export, verify
+    //    exact `_2.png` basename, sentinel intact, and full decoded RGB frame.
+    let enq_active = scroll_right_until(&mut ui, "+ Enqueue Active");
+    ui.click_at(enq_active.center(), PointerButton::Primary, Modifiers::NONE);
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while ui.editor.render_queue.has_active_jobs() && std::time::Instant::now() < deadline {
+        ui.idle();
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let jobs_after_1 = ui.editor.render_queue.jobs();
+    assert_eq!(jobs_after_1.len(), 1);
+    assert!(
+        matches!(
+            jobs_after_1[0].status,
+            QueueJobStatus::Completed { size: [48, 36], .. }
+        ),
+        "expected completed active render job, got {:?}",
+        jobs_after_1[0].status
+    );
+    assert_eq!(
+        jobs_after_1[0].destination.file_name().unwrap(),
+        "qpack_01_Sierpinski_Classic_2.png"
+    );
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"DO-NOT-CLOBBER");
+    decode_and_verify_rgb_png(&jobs_after_1[0].destination, 48, 36);
+
+    // 5. Click "+ Enqueue Pack (2)" via synthesized click, decode BOTH exported pack PNGs
+    //    (ordinary + solid), then click "Clear finished" to empty all 3 completed entries.
+    let enq_pack = scroll_right_until(&mut ui, "+ Enqueue Pack (2)");
+    ui.click_at(enq_pack.center(), PointerButton::Primary, Modifiers::NONE);
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while ui.editor.render_queue.has_active_jobs() && std::time::Instant::now() < deadline {
+        ui.idle();
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let jobs_after_pack = ui.editor.render_queue.jobs();
+    assert_eq!(jobs_after_pack.len(), 3);
+    let mut seen_paths = HashSet::new();
+    for j in &jobs_after_pack {
+        assert!(
+            matches!(j.status, QueueJobStatus::Completed { size: [48, 36], .. }),
+            "expected completed pack job, got {:?}",
+            j.status
+        );
+        decode_and_verify_rgb_png(&j.destination, 48, 36);
+        assert!(seen_paths.insert(j.destination.clone()));
+    }
+    let clear_btn = scroll_right_until(&mut ui, "Clear finished");
+    ui.click_at(clear_btn.center(), PointerButton::Primary, Modifiers::NONE);
+    assert!(
+        ui.editor.render_queue.jobs().is_empty(),
+        "Clear finished UI button must empty completed render queue jobs"
+    );
+
+    // 6. Deterministic gated runner (reusing `RenderQueueWorker::spawn_with_runner`):
+    //    hold a running job in `Running` so BOTH (a) non-blocking editing during an active
+    //    render and (b) real UI Cancel + Remove with zero publication are 100% deterministic
+    //    and scheduler-independent on Linux and Windows x64.
+    let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    let retired = Arc::new(AtomicUsize::new(0));
+    let saw_cancel = Arc::new(AtomicBool::new(false));
+    let g_runner = Arc::clone(&gate);
+    let r_runner = Arc::clone(&retired);
+    let c_runner = Arc::clone(&saw_cancel);
+    ui.editor.render_queue = crate::render_queue::RenderQueueWorker::spawn_with_runner(
+        move |spec, cancelled| {
+            let (lock, cv) = &*g_runner;
+            {
+                let mut st = lock.lock().unwrap();
+                st.0 = true; // entered Running
+                cv.notify_all();
+                let _ = cv
+                    .wait_timeout_while(st, Duration::from_secs(10), |s| !s.1)
+                    .unwrap();
+            }
+            c_runner.store(cancelled.load(Ordering::Relaxed), Ordering::SeqCst);
+            // Stage a real valid PNG even after cancellation to prove the queue NEVER
+            // publishes a staged file for a cancelled attempt.
+            let staged =
+                spec.pinned_dir
+                    .stage_hires_png(&spec.file_name, [2, 2], &[200; 12], false)?;
+            r_runner.fetch_add(1, Ordering::SeqCst);
+            Ok((staged, [2, 2]))
+        },
+        || {},
+    )
+    .unwrap();
+
+    let enq_gated = scroll_right_until(&mut ui, "+ Enqueue Active");
+    ui.click_at(enq_gated.center(), PointerButton::Primary, Modifiers::NONE);
+    // Wait (bounded) for the worker thread to enter Running.
+    {
+        let (lock, cv) = &*gate;
+        let st = lock.lock().unwrap();
+        let (st, _) = cv
+            .wait_timeout_while(st, Duration::from_secs(5), |s| !s.0)
+            .unwrap();
+        assert!(st.0, "gated render job must enter Running state");
+    }
+    ui.idle();
+    let gated_jobs = ui.editor.render_queue.jobs();
+    assert_eq!(gated_jobs.len(), 1);
+    assert_eq!(gated_jobs[0].status, QueueJobStatus::Running);
+    let gated_dest = gated_jobs[0].destination.clone();
+
+    // (a) Non-blocking editing: while the worker is deterministically held in `Running`,
+    //     translating a transform via ArrowRight MUST commit immediately.
+    let rev_while_running = ui.doc().revision();
+    ui.press_key(Key::ArrowRight, Modifiers::NONE);
+    assert_eq!(
+        ui.doc().revision(),
+        rev_while_running + 1,
+        "editing must commit immediately while a render queue job is held in Running"
+    );
+    assert_eq!(
+        ui.editor.render_queue.jobs()[0].status,
+        QueueJobStatus::Running
+    );
+
+    // (b) Click real "Cancel" UI button while the row is stably in `Running`, then release
+    //     the runner and wait for it to retire before asserting Cancelled + no publication.
+    let cancel_btn = scroll_right_until(&mut ui, "Cancel");
+    ui.click_at(cancel_btn.center(), PointerButton::Primary, Modifiers::NONE);
+    {
+        let (lock, cv) = &*gate;
+        let mut st = lock.lock().unwrap();
+        st.1 = true;
+        cv.notify_all();
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while retired.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        retired.load(Ordering::SeqCst),
+        1,
+        "runner must retire cleanly"
+    );
+    assert!(
+        saw_cancel.load(Ordering::SeqCst),
+        "Cancel button must signal cancellation flag"
+    );
+    // Give the worker one brief moment to complete post-runner state check and drop staged file.
+    ui.idle();
+    let jobs_cancelled = ui.editor.render_queue.jobs();
+    assert_eq!(jobs_cancelled.len(), 1);
+    assert_eq!(jobs_cancelled[0].status, QueueJobStatus::Cancelled);
+    assert!(
+        !gated_dest.exists(),
+        "cancelled render queue job must never publish its staged PNG"
+    );
+
+    let remove_btn = scroll_right_until(&mut ui, "Remove");
+    ui.click_at(remove_btn.center(), PointerButton::Primary, Modifiers::NONE);
+    assert!(
+        ui.editor.render_queue.jobs().is_empty(),
+        "Remove UI button must delete the cancelled job from the queue"
+    );
+}
