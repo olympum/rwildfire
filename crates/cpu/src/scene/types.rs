@@ -157,10 +157,29 @@ const AFFINE3D_PARAMS: [(&str, f64); 15] = [
     ("affine3D_shearZY", 0.0),
 ];
 
-fn read_affine3d<'a, 'i>(n: impl AttrLookup<'i>) -> Result<Affine3D, String> {
+const AFFINE3D_SUFFIXES: [(&str, f64); 15] = [
+    ("translateX", 0.0),
+    ("translateY", 0.0),
+    ("translateZ", 0.0),
+    ("scaleX", 1.0),
+    ("scaleY", 1.0),
+    ("scaleZ", 1.0),
+    ("rotateX", 0.0),
+    ("rotateY", 0.0),
+    ("rotateZ", 0.0),
+    ("shearXY", 0.0),
+    ("shearXZ", 0.0),
+    ("shearYX", 0.0),
+    ("shearYZ", 0.0),
+    ("shearZX", 0.0),
+    ("shearZY", 0.0),
+];
+
+fn read_affine3d_prefixed<'i>(n: impl AttrLookup<'i>, prefix: &str) -> Result<Affine3D, String> {
     let mut params = [0.0; 15];
-    for (param, (name, default)) in params.iter_mut().zip(AFFINE3D_PARAMS) {
-        *param = number(n, name, default)?;
+    for (param, (suffix, default)) in params.iter_mut().zip(AFFINE3D_SUFFIXES) {
+        let key = format!("{prefix}_{suffix}");
+        *param = number(n, &key, default)?;
     }
     let [tx, ty, tz, sx, sy, sz, rx, ry, rz, xy, xz, yx, yz, zx, zy] = params;
     let radians = [rx, ry, rz].map(|degrees| degrees * std::f64::consts::PI / 180.0);
@@ -174,6 +193,10 @@ fn read_affine3d<'a, 'i>(n: impl AttrLookup<'i>) -> Result<Affine3D, String> {
             .any(|value| value.abs() > 1e-8)
             .then_some([xy * sy, xz * sz, yx * sx, yz * sz, zx * sx, zy * sy]),
     })
+}
+
+fn read_affine3d<'a, 'i>(n: impl AttrLookup<'i>) -> Result<Affine3D, String> {
+    read_affine3d_prefixed(n, "affine3D")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -612,6 +635,298 @@ pub struct PostHeat {
 }
 
 #[derive(Clone, Copy)]
+pub struct PostColorScaleWf {
+    pub scale_x: f64,
+    pub scale_y: f64,
+    pub scale_z: f64,
+    pub offset_z: f64,
+    pub reset_z: f64,
+    pub sides: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Onion2 {
+    pub meeting_pt: f64,
+    pub circle_a: f64,
+    pub circle_b: f64,
+    pub shift: [f64; 3],
+    pub top_crop: f64,
+    pub stretch: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct DevilWarp {
+    pub a: f64,
+    pub b: f64,
+    pub effect: f64,
+    pub warp: f64,
+    pub rmin: f64,
+    pub rmax: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct ParallelVar {
+    pub x1width: f64,
+    pub x1tilesize: f64,
+    pub x1mod1: f64,
+    pub x1mod2: f64,
+    pub x1height: f64,
+    pub x1move: f64,
+    pub x2width: f64,
+    pub x2tilesize: f64,
+    pub x2mod1: f64,
+    pub x2mod2: f64,
+    pub x2height: f64,
+    pub x2move: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct PointGrid3DWf {
+    pub xmin: f64,
+    pub xmax: f64,
+    pub xcount: i32,
+    pub ymin: f64,
+    pub ymax: f64,
+    pub ycount: i32,
+    pub zmin: f64,
+    pub zmax: f64,
+    pub zcount: i32,
+    pub distortion: f64,
+    pub seed: i32,
+}
+
+#[derive(Clone, Copy)]
+pub struct Crop3D {
+    pub left: f64,
+    pub right: f64,
+    pub top: f64,
+    pub bottom: f64,
+    pub floor: f64,
+    pub ceiling: f64,
+    pub scatter_area: f64,
+    pub zero: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct ExBlur {
+    pub dist: f64,
+    pub r: f64,
+    pub origin: [f64; 3],
+}
+
+#[derive(Clone, Copy)]
+pub struct JuliaN3Dx {
+    pub power: i32,
+    pub dist: f64,
+    pub a: f64,
+    pub b: f64,
+    pub c: f64,
+    pub d: f64,
+    pub e: f64,
+    pub f: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct CPow3 {
+    pub r: f64,
+    pub d: f64,
+    pub divisor: f64,
+    pub spread: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Waves2Wf {
+    pub scalex: f64,
+    pub scaley: f64,
+    pub freqx: f64,
+    pub freqy: f64,
+    pub use_cos_x: i32,
+    pub use_cos_y: i32,
+    pub dampx: f64,
+    pub dampy: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Lissajous {
+    pub tmin: f64,
+    pub tmax: f64,
+    pub a: f64,
+    pub b: f64,
+    pub c: f64,
+    pub d: f64,
+    pub e: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Cell2 {
+    pub size: f64,
+    pub mirror_x: i32,
+    pub mirror_y: i32,
+    pub a: f64,
+    pub space_ya: f64,
+    pub space_xa: f64,
+    pub space_yb: f64,
+    pub space_xb: f64,
+    pub move_xa: f64,
+    pub space_yc: f64,
+    pub move_ya: f64,
+    pub space_xc: f64,
+    pub space_yd: f64,
+    pub move_yb: f64,
+    pub space_xd: f64,
+    pub move_xb: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct TradeVar {
+    pub r1: f64,
+    pub d1: f64,
+    pub r2: f64,
+    pub d2: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct YinYang {
+    pub radius: f64,
+    pub ang1: f64,
+    pub ang2: f64,
+    pub dual_t: bool,
+    pub outside: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct PostMandelbox3dCrop {
+    pub scale: f64,
+    pub radius: f64,
+    pub f: f64,
+    pub iterations: i32,
+    pub bailout: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct CurveVar {
+    pub xamp: f64,
+    pub yamp: f64,
+    pub xlength: f64,
+    pub ylength: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Rational3 {
+    pub a: f64,
+    pub b: f64,
+    pub c: f64,
+    pub d: f64,
+    pub e: f64,
+    pub f: f64,
+    pub g: f64,
+    pub h: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct DcPerlin {
+    pub shape: i32,
+    pub map: i32,
+    pub select_centre: f64,
+    pub select_range: f64,
+    pub centre: f64,
+    pub range: f64,
+    pub edge: f64,
+    pub scale: f64,
+    pub octaves: i32,
+    pub amps: f64,
+    pub freqs: f64,
+    pub z: f64,
+    pub select_bailout: i32,
+    pub color_only: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct TqMirror {
+    pub a: f64,
+    pub b: f64,
+    pub c: f64,
+    pub d: f64,
+    pub e: f64,
+    pub f: f64,
+    pub g: f64,
+    pub h: f64,
+    pub i: f64,
+    pub j: f64,
+    pub k: f64,
+    pub l: f64,
+    pub m: f64,
+    pub n: f64,
+    pub o: f64,
+    pub p: f64,
+    pub q: f64,
+    pub r: f64,
+    pub s: f64,
+    pub var_type: i32,
+    pub mode: i32,
+}
+
+#[derive(Clone, Copy)]
+pub struct PrePostAffine {
+    pub scale: [f64; 3],
+    pub move_v: [f64; 3],
+    pub coef: [[f64; 3]; 3],
+    pub icoef: [[f64; 3]; 3],
+}
+
+#[derive(Clone, Copy)]
+pub struct PostAxisSymmetryWf {
+    pub axis: i32,
+    pub centre: [f64; 3],
+    pub rotation: f64,
+    pub shift1: [f64; 3],
+    pub shift2: [f64; 3],
+}
+
+#[derive(Clone, Copy)]
+pub struct Spirograph {
+    pub a: f64,
+    pub b: f64,
+    pub d: f64,
+    pub tmin: f64,
+    pub tmax: f64,
+    pub ymin: f64,
+    pub ymax: f64,
+    pub c1: f64,
+    pub c2: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Shredded {
+    pub x1: f64,
+    pub x2: f64,
+    pub x3: f64,
+    pub x_blur_amount: f64,
+    pub y1: f64,
+    pub y2: f64,
+    pub y3: f64,
+    pub y_blur_amount: f64,
+    pub z1: f64,
+    pub z2: f64,
+    pub z3: f64,
+    pub z_blur_amount: f64,
+    pub var_type: i32,
+    pub blur: i32,
+}
+
+#[derive(Clone, Copy)]
+pub struct FDisc {
+    pub ashift: f64,
+    pub rshift: f64,
+    pub xshift: f64,
+    pub yshift: f64,
+    pub term1: f64,
+    pub term2: f64,
+    pub term3: f64,
+    pub term4: f64,
+}
+
+#[derive(Clone, Copy)]
 pub enum EscapeFractKind {
     Julia { power: i32, xseed: f64, yseed: f64 },
     Dragon { xseed: f64, yseed: f64 },
@@ -737,7 +1052,6 @@ pub struct PostSmartCrop {
 #[derive(Clone, Copy)]
 pub enum VariationKind {
     StrangeAttractor,
-    ZeroDcPerlin,
     Linear3D,
     Affine3D(Affine3D),
     Spherical3D,
@@ -1565,6 +1879,183 @@ pub enum VariationKind {
         y: f64,
         blur: f64,
     },
+    DcPerlin(DcPerlin),
+    PostDcPerlin(DcPerlin),
+    TqMirror(TqMirror),
+    PrePostAffine(PrePostAffine),
+    PostAxisSymmetryWf(PostAxisSymmetryWf),
+    BubbleWf,
+    Waves23 {
+        scalex: f64,
+        scaley: f64,
+        freqx: f64,
+        freqy: f64,
+    },
+    PreSinusoidal3D,
+    PowerVar,
+    Parabola {
+        width: f64,
+        height: f64,
+    },
+    Onion {
+        centre_x: f64,
+        centre_y: f64,
+    },
+    Spirograph(Spirograph),
+    Octagon {
+        x: f64,
+        y: f64,
+        z: f64,
+        mode: i32,
+    },
+    PostAffine3D(Affine3D),
+    Shredded(Shredded),
+    Checks {
+        x: f64,
+        y: f64,
+        size: f64,
+        rnd: f64,
+    },
+    FDisc(FDisc),
+    BBox3D {
+        d: [f64; 3],
+        r: f64,
+    },
+    PostColorScaleWf(PostColorScaleWf),
+    Onion2(Onion2),
+    Sph3D {
+        x: f64,
+        y: f64,
+        z: f64,
+    },
+    DevilWarp(DevilWarp),
+    Parallel(ParallelVar),
+    PhoenixJulia {
+        power: f64,
+        dist: f64,
+        x_distort: f64,
+        y_distort: f64,
+    },
+    Glynnia3 {
+        rscale: f64,
+        dscale: f64,
+        rthresh: f64,
+        ythresh: f64,
+    },
+    Collideoscope {
+        a: f64,
+        num: i32,
+    },
+    PointGrid3DWf(PointGrid3DWf),
+    PostSpinZ,
+    PreSpinZ,
+    Secant2,
+    Csc,
+    Sec,
+    Sech,
+    SinVar,
+    Sinusoidal,
+    TanVar,
+    Fisheye,
+    Bent,
+    FlipCircle,
+    SpiralWing,
+    NoiseVar,
+    Perspective {
+        angle: f64,
+        dist: f64,
+    },
+    Circus {
+        scale: f64,
+    },
+    CircleSplit {
+        cs_radius: f64,
+        cs_split: f64,
+    },
+    Crop3D(Crop3D),
+    LazySensen {
+        scale: [f64; 3],
+    },
+    ExBlur(ExBlur),
+    Pie {
+        slices: f64,
+        rotation: f64,
+        thickness: f64,
+    },
+    Pie3D {
+        slices: f64,
+        rotation: f64,
+        thickness: f64,
+    },
+    Blob {
+        low: f64,
+        high: f64,
+        waves: f64,
+    },
+    Vogel {
+        n: i32,
+        scale: f64,
+    },
+    JuliaN3Dx(JuliaN3Dx),
+    LogDb {
+        base: f64,
+        fix_period: f64,
+    },
+    CPow3(CPow3),
+    Scry3D,
+    Conic {
+        eccentricity: f64,
+        holes: f64,
+    },
+    LayeredSpiral {
+        radius: f64,
+    },
+    Flower {
+        holes: f64,
+        petals: f64,
+    },
+    Loonie3D,
+    EpispiralWf {
+        waves: f64,
+    },
+    Waves2Wf(Waves2Wf),
+    Waves4Wf(Waves2Wf),
+    PostJulia3Dq {
+        power: i32,
+        divisor: i32,
+    },
+    Lissajous(Lissajous),
+    Cell {
+        size: f64,
+    },
+    Cell2(Cell2),
+    Trade(TradeVar),
+    YinYang(YinYang),
+    PostMandelbox3dCrop(PostMandelbox3dCrop),
+    Splits3D {
+        x: f64,
+        y: f64,
+        z: f64,
+    },
+    WDisc,
+    Hole {
+        a: f64,
+        inside: bool,
+    },
+    Curve(CurveVar),
+    LogTile2 {
+        spread: [f64; 3],
+    },
+    CannabisCurveWf {
+        filled: f64,
+    },
+    Panorama1,
+    BlockY {
+        x: f64,
+        y: f64,
+        mp: f64,
+    },
+    Rational3(Rational3),
 }
 
 impl VariationKind {
@@ -1588,6 +2079,16 @@ impl VariationKind {
                 | Self::PreFalloff3(_)
                 | Self::PreBoarders2 { .. }
                 | Self::PreMirror { .. }
+                | Self::PreSpinZ
+                | Self::PreSinusoidal3D
+                | Self::PrePostAffine(_)
+                | Self::PostDcPerlin(_)
+                | Self::PostAxisSymmetryWf(_)
+                | Self::PostAffine3D(_)
+                | Self::PostColorScaleWf(_)
+                | Self::PostSpinZ
+                | Self::PostJulia3Dq { .. }
+                | Self::PostMandelbox3dCrop(_)
                 | Self::PostFalloff2(_)
                 | Self::PostFalloff3(_)
                 | Self::PostGrid3DWf(_)
@@ -1739,8 +2240,86 @@ impl VariationKind {
             | Self::Asteria { .. }
             | Self::GlynnSim3 { .. }
             | Self::JuliaQ { .. }
-            | Self::Escher { .. } => true,
+            | Self::Escher { .. }
+            | Self::DcPerlin(_)
+            | Self::DevilWarp(_)
+            | Self::Parallel(_)
+            | Self::PhoenixJulia { .. }
+            | Self::Collideoscope { .. }
+            | Self::SinVar
+            | Self::Sinusoidal
+            | Self::Fisheye
+            | Self::Bent
+            | Self::FlipCircle
+            | Self::SpiralWing
+            | Self::NoiseVar
+            | Self::Circus { .. }
+            | Self::CircleSplit { .. }
+            | Self::Pie { .. }
+            | Self::Blob { .. }
+            | Self::Vogel { .. }
+            | Self::LogDb { .. }
+            | Self::CPow3(_)
+            | Self::Conic { .. }
+            | Self::LayeredSpiral { .. }
+            | Self::Waves2Wf(_)
+            | Self::Waves4Wf(_)
+            | Self::Lissajous(_)
+            | Self::Cell { .. }
+            | Self::Cell2(_)
+            | Self::Trade(_)
+            | Self::YinYang(_)
+            | Self::WDisc
+            | Self::Hole { .. }
+            | Self::Curve(_)
+            | Self::CannabisCurveWf { .. }
+            | Self::Panorama1
+            | Self::BlockY { .. }
+            | Self::Rational3(_)
+            | Self::Waves23 { .. }
+            | Self::PowerVar
+            | Self::Parabola { .. }
+            | Self::Spirograph(_)
+            | Self::Checks { .. }
+            | Self::FDisc(_) => true,
             Self::Linear3D
+            | Self::PostDcPerlin(_)
+            | Self::TqMirror(_)
+            | Self::PrePostAffine(_)
+            | Self::PostAxisSymmetryWf(_)
+            | Self::BubbleWf
+            | Self::PreSinusoidal3D
+            | Self::Onion { .. }
+            | Self::Octagon { .. }
+            | Self::PostAffine3D(_)
+            | Self::Shredded(_)
+            | Self::BBox3D { .. }
+            | Self::PostColorScaleWf(_)
+            | Self::Onion2(_)
+            | Self::Sph3D { .. }
+            | Self::Glynnia3 { .. }
+            | Self::PointGrid3DWf(_)
+            | Self::PostSpinZ
+            | Self::PreSpinZ
+            | Self::Secant2
+            | Self::Csc
+            | Self::Sec
+            | Self::Sech
+            | Self::TanVar
+            | Self::Perspective { .. }
+            | Self::Crop3D(_)
+            | Self::LazySensen { .. }
+            | Self::ExBlur(_)
+            | Self::Pie3D { .. }
+            | Self::JuliaN3Dx(_)
+            | Self::Scry3D
+            | Self::Flower { .. }
+            | Self::Loonie3D
+            | Self::EpispiralWf { .. }
+            | Self::PostJulia3Dq { .. }
+            | Self::PostMandelbox3dCrop(_)
+            | Self::Splits3D { .. }
+            | Self::LogTile2 { .. }
             | Self::LinearT3D { .. }
             | Self::CylinderApo
             | Self::Butterfly3D
@@ -1753,7 +2332,6 @@ impl VariationKind {
             | Self::TanhVar
             | Self::Affine3D(_)
             | Self::StrangeAttractor
-            | Self::ZeroDcPerlin
             | Self::DcCylinder2 { .. }
             | Self::Xerf
             | Self::Glynnia
@@ -1900,7 +2478,6 @@ impl VariationKind {
             Self::Waves => "waves",
             Self::BWraps7 { .. } => "bwraps7",
             Self::StrangeAttractor => "sattractor3D",
-            Self::ZeroDcPerlin => "dc_perlin",
             Self::LazySusan { .. } => "lazysusan",
             Self::Bubble => "bubble",
             Self::Spiral => "spiral",
@@ -2091,6 +2668,83 @@ impl VariationKind {
             Self::JuliaQ { .. } => "juliaq",
             Self::Escher { .. } => "escher",
             Self::DcCylinder { .. } => "dc_cylinder",
+            Self::DcPerlin(_) | Self::PostDcPerlin(_) => "dc_perlin",
+            Self::TqMirror(_) => "tqmirror",
+            Self::PrePostAffine(_) => "prepost_affine",
+            Self::PostAxisSymmetryWf(_) => "post_axis_symmetry_wf",
+            Self::BubbleWf => "bubble_wf",
+            Self::Waves23 { .. } => "waves23",
+            Self::PreSinusoidal3D => "pre_sinusoidal3d",
+            Self::PowerVar => "power",
+            Self::Parabola { .. } => "parabola",
+            Self::Onion { .. } => "onion",
+            Self::Spirograph(_) => "spirograph",
+            Self::Octagon { .. } => "octagon",
+            Self::PostAffine3D(_) => "post_affine3D",
+            Self::Shredded(_) => "shredded",
+            Self::Checks { .. } => "checks",
+            Self::FDisc(_) => "fdisc",
+            Self::BBox3D { .. } => "bbox3D",
+            Self::PostColorScaleWf(_) => "post_colorscale_wf",
+            Self::Onion2(_) => "onion2",
+            Self::Sph3D { .. } => "sph3D",
+            Self::DevilWarp(_) => "devil_warp",
+            Self::Parallel(_) => "parallel",
+            Self::PhoenixJulia { .. } => "phoenix_julia",
+            Self::Glynnia3 { .. } => "glynnia3",
+            Self::Collideoscope { .. } => "collideoscope",
+            Self::PointGrid3DWf(_) => "pointgrid3d_wf",
+            Self::PostSpinZ => "post_spin_z",
+            Self::PreSpinZ => "pre_spin_z",
+            Self::Secant2 => "secant2",
+            Self::Csc => "csc",
+            Self::Sec => "sec",
+            Self::Sech => "sech",
+            Self::SinVar => "sin",
+            Self::Sinusoidal => "sinusoidal",
+            Self::TanVar => "tan",
+            Self::Fisheye => "fisheye",
+            Self::Bent => "bent",
+            Self::FlipCircle => "flipcircle",
+            Self::SpiralWing => "spiralwing",
+            Self::NoiseVar => "noise",
+            Self::Perspective { .. } => "perspective",
+            Self::Circus { .. } => "circus",
+            Self::CircleSplit { .. } => "circlesplit",
+            Self::Crop3D(_) => "crop3D",
+            Self::LazySensen { .. } => "lazysensen",
+            Self::ExBlur(_) => "exblur",
+            Self::Pie { .. } => "pie",
+            Self::Pie3D { .. } => "pie3D",
+            Self::Blob { .. } => "blob",
+            Self::Vogel { .. } => "vogel",
+            Self::JuliaN3Dx(_) => "julian3Dx",
+            Self::LogDb { .. } => "log_db",
+            Self::CPow3(_) => "cpow3",
+            Self::Scry3D => "scry_3D",
+            Self::Conic { .. } => "conic",
+            Self::LayeredSpiral { .. } => "layered_spiral",
+            Self::Flower { .. } => "flower",
+            Self::Loonie3D => "loonie_3D",
+            Self::EpispiralWf { .. } => "epispiral_wf",
+            Self::Waves2Wf(_) => "waves2_wf",
+            Self::Waves4Wf(_) => "waves4_wf",
+            Self::PostJulia3Dq { .. } => "post_julia3Dq",
+            Self::Lissajous(_) => "lissajous",
+            Self::Cell { .. } => "cell",
+            Self::Cell2(_) => "cell2",
+            Self::Trade(_) => "trade",
+            Self::YinYang(_) => "yin_yang",
+            Self::PostMandelbox3dCrop(_) => "post_mandelbox3d_crop",
+            Self::Splits3D { .. } => "splits3D",
+            Self::WDisc => "wdisc",
+            Self::Hole { .. } => "hole",
+            Self::Curve(_) => "curve",
+            Self::LogTile2 { .. } => "log_tile2",
+            Self::CannabisCurveWf { .. } => "cannabiscurve_wf",
+            Self::Panorama1 => "panorama1",
+            Self::BlockY { .. } => "blocky",
+            Self::Rational3(_) => "rational3",
         }
     }
 }

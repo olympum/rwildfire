@@ -315,7 +315,7 @@ fn allowed_xform_attrs<'a, 'i>(
         if let Some((inst_prefix, base)) = inst {
             if XFORM_HEADER_KEYS.contains(&base)
                 || base.starts_with("wfield_")
-                || matches!(base, "sattractor3D" | "dc_perlin")
+                || base == "sattractor3D"
             {
                 return Err(format!(
                     "unsupported indexed {} attribute: {}",
@@ -574,23 +574,6 @@ fn parse_still(xml: &str, contract: StillContract) -> Result<Scene, String> {
     parse_still_root(doc.root_element(), contract, false, |_, _| false)
 }
 
-const ZERO_PERLIN_SETTINGS: &[(&str, f64)] = &[
-    ("dc_perlin_shape", 0.0),
-    ("dc_perlin_map", 0.0),
-    ("dc_perlin_select_centre", 0.0),
-    ("dc_perlin_select_range", 1.0),
-    ("dc_perlin_centre", 0.25),
-    ("dc_perlin_range", 0.25),
-    ("dc_perlin_edge", 0.0),
-    ("dc_perlin_scale", 1.0),
-    ("dc_perlin_octaves", 2.0),
-    ("dc_perlin_amps", 2.0),
-    ("dc_perlin_freqs", 2.0),
-    ("dc_perlin_z", 0.0),
-    ("dc_perlin_select_bailout", 10.0),
-    ("dc_perlin_color_only", 0.0),
-];
-
 const ATTRACTOR_FIXED: &[(&str, &str)] = &[
     ("sattractor3D_presetId", "14"),
     ("sattractor3D_steps", "5"),
@@ -785,6 +768,9 @@ pub(crate) fn parse_still_root(
             "de_filter_curve",
             "de_filter_adjust",
             "is_looped",
+            "loop_frames",
+            "grad_edit_color_curves",
+            "cam_zdimish",
             "meta_info_uuid",
             "meta_info_author",
             "meta_info_creation_time",
@@ -801,6 +787,7 @@ pub(crate) fn parse_still_root(
             "cam_dof_param3",
             "cam_dof_param4",
             "cam_dof_param5",
+            "cam_dof_param6",
             "cam_persp",
             "cam_perspective",
             "cam_pos_x",
@@ -868,6 +855,23 @@ pub(crate) fn parse_still_root(
         }
         if !matches!(raw, "0" | "1") {
             return Err("is_looped must be 0 or 1".into());
+        }
+    }
+    if n.attribute("loop_frames").is_some() {
+        if !canonical_opening_tag(n) {
+            return Err("loop_frames requires canonical double-quoted attributes".into());
+        }
+        number(n, "loop_frames", 0.0)?;
+    }
+    if n.attribute("grad_edit_color_curves").is_some() && !canonical_opening_tag(n) {
+        return Err("grad_edit_color_curves requires canonical double-quoted attributes".into());
+    }
+    if n.attribute("cam_zdimish").is_some() {
+        if !canonical_opening_tag(n) {
+            return Err("cam_zdimish requires canonical double-quoted attributes".into());
+        }
+        if number(n, "cam_zdimish", 0.0)? != 0.0 {
+            return Err("unsupported nonzero cam_zdimish".into());
         }
     }
     if number(n, "de_radius", 0.0)? != 0.0 && !contract.density_radius_zero {
@@ -980,6 +984,15 @@ pub(crate) fn parse_still_root(
         if n.attribute(key).is_some() && (allow_solid_focus || dof_shape != "NBLUR") {
             return Err(format!("unsupported flame attribute: {key}"));
         }
+    }
+    if n.attribute("cam_dof_param6").is_some() {
+        if root_dof.abs() > 1.0e-8 {
+            return Err("unsupported flame attribute: cam_dof_param6".into());
+        }
+        if !canonical_opening_tag(n) {
+            return Err("cam_dof_param6 requires canonical double-quoted attributes".into());
+        }
+        number(n, "cam_dof_param6", 0.0)?;
     }
     if root_supported_solid
         && (root_dof != 0.0
