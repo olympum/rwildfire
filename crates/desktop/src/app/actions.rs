@@ -19,11 +19,11 @@ impl Editor {
         };
         match file.document.add_transform(layer) {
             Ok(new_id) => {
-                self.record_undo_selection(prev_sel);
                 self.selected = Some(new_id);
                 if let Some(l) = new_id.layer() {
                     self.selected_layer = l;
                 }
+                self.record_undo_selection(prev_sel);
                 self.fit_axis_extent_for_selected();
                 self.notice = None;
                 self.request_preview();
@@ -43,8 +43,8 @@ impl Editor {
         let Some(file) = &mut self.file else { return };
         match file.document.duplicate_transform(id) {
             Ok(new_id) => {
-                self.record_undo_selection(prev_sel);
                 self.selected = Some(new_id);
+                self.record_undo_selection(prev_sel);
                 self.notice = None;
                 self.request_preview();
             }
@@ -66,14 +66,7 @@ impl Editor {
         }
         let prev_sel = (self.selected, self.selected_layer);
         let Some(file) = &self.file else { return };
-        let mut candidate = match rwildfire_flame_document::FlameDocument::open(file.document.xml())
-        {
-            Ok(doc) => doc,
-            Err(error) => {
-                self.notice = Some((format!("Could not delete transform: {error}"), true));
-                return;
-            }
-        };
+        let mut candidate = file.document.clone_without_history();
         if let Err(error) = candidate.delete_transform(id) {
             self.notice = Some((format!("Could not delete transform: {error}"), true));
             return;
@@ -136,14 +129,7 @@ impl Editor {
             return;
         }
         let layer = self.active_container_layer();
-        let mut candidate = match rwildfire_flame_document::FlameDocument::open(file.document.xml())
-        {
-            Ok(doc) => doc,
-            Err(error) => {
-                self.notice = Some((format!("Could not add finalxform: {error}"), true));
-                return;
-            }
-        };
+        let mut candidate = file.document.clone_without_history();
         if let Err(error) = candidate.add_final_transform(layer) {
             self.notice = Some((format!("Could not add finalxform: {error}"), true));
             return;
@@ -158,8 +144,8 @@ impl Editor {
         let Some(file) = &mut self.file else { return };
         match file.document.add_final_transform(layer) {
             Ok(id) => {
-                self.record_undo_selection(prev_sel);
                 self.selected = Some(id);
+                self.record_undo_selection(prev_sel);
                 self.fit_axis_extent_for_selected();
                 self.notice = None;
                 self.request_preview();
@@ -177,14 +163,7 @@ impl Editor {
         }
         let prev_sel = (self.selected, self.selected_layer);
         let Some(file) = &self.file else { return };
-        let mut candidate = match rwildfire_flame_document::FlameDocument::open(file.document.xml())
-        {
-            Ok(doc) => doc,
-            Err(error) => {
-                self.notice = Some((format!("Could not remove finalxform: {error}"), true));
-                return;
-            }
-        };
+        let mut candidate = file.document.clone_without_history();
         if let Err(error) = candidate.remove_final_transform_by_id(id) {
             self.notice = Some((format!("Could not remove finalxform: {error}"), true));
             return;
@@ -199,7 +178,6 @@ impl Editor {
         let Some(file) = &mut self.file else { return };
         match file.document.remove_final_transform_by_id(id) {
             Ok(()) => {
-                self.record_undo_selection(prev_sel);
                 if let Some(l) = id.layer() {
                     self.selected_layer = l;
                 }
@@ -207,6 +185,7 @@ impl Editor {
                     self.selected = None;
                 }
                 self.ensure_valid_selection();
+                self.record_undo_selection(prev_sel);
                 self.fit_axis_extent_for_selected();
                 self.notice = None;
                 self.request_preview();
@@ -224,14 +203,7 @@ impl Editor {
         }
         let prev_sel = (self.selected, self.selected_layer);
         let Some(file) = &self.file else { return };
-        let mut candidate = match rwildfire_flame_document::FlameDocument::open(file.document.xml())
-        {
-            Ok(doc) => doc,
-            Err(error) => {
-                self.notice = Some((format!("Could not add layer: {error}"), true));
-                return;
-            }
-        };
+        let mut candidate = file.document.clone_without_history();
         if let Err(error) = candidate.add_layer() {
             self.notice = Some((format!("Could not add layer: {error}"), true));
             return;
@@ -271,14 +243,7 @@ impl Editor {
         }
         let prev_sel = (self.selected, self.selected_layer);
         let Some(file) = &self.file else { return };
-        let mut candidate = match rwildfire_flame_document::FlameDocument::open(file.document.xml())
-        {
-            Ok(doc) => doc,
-            Err(error) => {
-                self.notice = Some((format!("Could not duplicate layer: {error}"), true));
-                return;
-            }
-        };
+        let mut candidate = file.document.clone_without_history();
         if let Err(error) = candidate.duplicate_layer(layer) {
             self.notice = Some((format!("Could not duplicate layer: {error}"), true));
             return;
@@ -318,14 +283,7 @@ impl Editor {
         }
         let prev_sel = (self.selected, self.selected_layer);
         let Some(file) = &self.file else { return };
-        let mut candidate = match rwildfire_flame_document::FlameDocument::open(file.document.xml())
-        {
-            Ok(doc) => doc,
-            Err(error) => {
-                self.notice = Some((format!("Could not delete layer: {error}"), true));
-                return;
-            }
-        };
+        let mut candidate = file.document.clone_without_history();
         if let Err(error) = candidate.delete_layer(layer) {
             self.notice = Some((format!("Could not delete layer: {error}"), true));
             return;
@@ -470,14 +428,7 @@ impl Editor {
         }
         self.attr_drag = None;
         let Some(file) = &self.file else { return };
-        let mut candidate = match rwildfire_flame_document::FlameDocument::open(file.document.xml())
-        {
-            Ok(doc) => doc,
-            Err(error) => {
-                self.notice = Some((format!("Attribute edit not applied: {error}"), true));
-                return;
-            }
-        };
+        let mut candidate = file.document.clone_without_history();
         match candidate.set_xform_numeric_attr(id, attr, value) {
             Ok(false) => return,
             Ok(true) => {}
@@ -510,14 +461,7 @@ impl Editor {
             return;
         }
         let Some(file) = &self.file else { return };
-        let mut candidate = match rwildfire_flame_document::FlameDocument::open(file.document.xml())
-        {
-            Ok(doc) => doc,
-            Err(error) => {
-                self.notice = Some((format!("Could not add variation: {error}"), true));
-                return;
-            }
-        };
+        let mut candidate = file.document.clone_without_history();
         match candidate.add_xform_variation(id, spec.name, spec.default_amount, spec.extra_params) {
             Ok(false) => return,
             Ok(true) => {}
@@ -555,14 +499,7 @@ impl Editor {
             return;
         }
         let Some(file) = &self.file else { return };
-        let mut candidate = match rwildfire_flame_document::FlameDocument::open(file.document.xml())
-        {
-            Ok(doc) => doc,
-            Err(error) => {
-                self.notice = Some((format!("Could not remove variation: {error}"), true));
-                return;
-            }
-        };
+        let mut candidate = file.document.clone_without_history();
         match candidate.remove_xform_variation(id, name) {
             Ok(false) => return,
             Ok(true) => {}
@@ -910,6 +847,282 @@ impl Editor {
             Err(error) => {
                 self.notice = Some((
                     format!("Could not export {}: {error}", path.display()),
+                    true,
+                ));
+                false
+            }
+        }
+    }
+
+    pub(super) fn select_pack_flame_action(&mut self, index: usize) {
+        self.flush_wheel_zoom();
+        if self.is_dragging() {
+            return;
+        }
+        let Some(file) = &mut self.file else { return };
+        match file.document.select_flame(index) {
+            Ok(true) => {
+                self.sync_active_flame_view_state(true, false);
+                self.notice = None;
+                self.request_preview();
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.notice = Some((format!("Could not select flame: {error}"), true));
+            }
+        }
+    }
+
+    pub(super) fn duplicate_pack_flame_action(&mut self) {
+        self.flush_wheel_zoom();
+        if self.is_dragging() {
+            return;
+        }
+        let prev_sel = (self.selected, self.selected_layer);
+        let Some(file) = &mut self.file else { return };
+        match file.document.duplicate_active_flame() {
+            Ok(new_idx) => {
+                self.sync_active_flame_view_state(true, true);
+                self.record_undo_selection(prev_sel);
+                self.notice = Some((format!("Duplicated flame as entry #{}", new_idx + 1), false));
+                self.request_preview();
+            }
+            Err(error) => {
+                self.notice = Some((format!("Could not duplicate flame: {error}"), true));
+            }
+        }
+    }
+
+    pub(super) fn delete_pack_flame_action(&mut self, index: usize) {
+        self.flush_wheel_zoom();
+        if self.is_dragging() {
+            return;
+        }
+        let prev_sel = (self.selected, self.selected_layer);
+        let Some(file) = &mut self.file else { return };
+        match file.document.delete_flame(index) {
+            Ok(()) => {
+                self.sync_active_flame_view_state(true, true);
+                self.record_undo_selection(prev_sel);
+                self.notice = None;
+                self.request_preview();
+            }
+            Err(error) => {
+                self.notice = Some((format!("Could not delete flame: {error}"), true));
+            }
+        }
+    }
+
+    pub(super) fn move_pack_flame_action(&mut self, from: usize, to: usize) {
+        self.flush_wheel_zoom();
+        if self.is_dragging() {
+            return;
+        }
+        let prev_sel = (self.selected, self.selected_layer);
+        let Some(file) = &mut self.file else { return };
+        match file.document.move_flame(from, to) {
+            Ok(true) => {
+                self.sync_active_flame_view_state(false, true);
+                self.record_undo_selection(prev_sel);
+                self.notice = None;
+                self.request_preview();
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.notice = Some((format!("Could not reorder flame: {error}"), true));
+            }
+        }
+    }
+
+    pub(super) fn import_palette_dialog(&mut self, layer: Option<usize>) {
+        self.flush_wheel_zoom();
+        self.abort_drag();
+        self.notice = None;
+        self.dialog = Some(Dialog::ImportPalette {
+            path: String::new(),
+            layer,
+        });
+        self.dialog_focus = true;
+    }
+
+    pub(super) fn export_palette_dialog(&mut self, layer: Option<usize>) {
+        self.flush_wheel_zoom();
+        self.abort_drag();
+        let Some(file) = &self.file else { return };
+        if file.document.palette_rgb(layer).is_none() {
+            self.notice = Some(("No 256-entry RGB palette to export.".into(), true));
+            return;
+        }
+        let stem = file.path.file_stem().unwrap_or_default().to_string_lossy();
+        let path = file.path.with_file_name(format!("{stem}-palette.map"));
+        self.notice = None;
+        self.dialog = Some(Dialog::ExportPalette {
+            path: path.to_string_lossy().into_owned(),
+            format: PaletteExportFormat::Map,
+            layer,
+        });
+        self.dialog_focus = true;
+    }
+
+    pub(super) fn import_palette_from_path(&mut self, path: PathBuf, layer: Option<usize>) -> bool {
+        use std::io::Read;
+        // Single-open regular-file read (avoiding symlink/FIFO TOCTOU races).
+        let read_bounded = || -> std::io::Result<String> {
+            let mut opts = std::fs::OpenOptions::new();
+            opts.read(true);
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                // O_NONBLOCK prevents blocking on a FIFO; O_NOFOLLOW rejects symlinks atomically.
+                const O_NONBLOCK: i32 = 0x0800;
+                const O_NOFOLLOW: i32 = 0x0002_0000;
+                opts.custom_flags(O_NONBLOCK | O_NOFOLLOW);
+            }
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+            {
+                let sym = std::fs::symlink_metadata(&path)?;
+                if !sym.file_type().is_file() {
+                    return Err(std::io::Error::other("not a regular file"));
+                }
+            }
+            let file = opts.open(&path)?;
+            if !file.metadata()?.is_file() {
+                return Err(std::io::Error::other("not a regular file"));
+            }
+            let mut text = String::new();
+            file.take((MAX_PALETTE_FILE_BYTES + 1) as u64)
+                .read_to_string(&mut text)?;
+            if text.len() > MAX_PALETTE_FILE_BYTES {
+                return Err(std::io::Error::other(format!(
+                    "palette file exceeds {MAX_PALETTE_FILE_BYTES} bytes"
+                )));
+            }
+            Ok(text)
+        };
+        let text = match read_bounded() {
+            Ok(t) => t,
+            Err(error) => {
+                self.notice = Some((
+                    format!("Could not read palette {}: {error}", path.display()),
+                    true,
+                ));
+                return false;
+            }
+        };
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase());
+        let parsed = match ext.as_deref() {
+            Some("ugr") => parse_ugr_palette(&text),
+            Some("map") => parse_map_palette(&text).map(|rgb| (None, rgb)),
+            _ => parse_map_palette(&text)
+                .map(|rgb| (None, rgb))
+                .or_else(|_| parse_ugr_palette(&text)),
+        };
+        let (title, rgb) = match parsed {
+            Ok(res) => res,
+            Err(error) => {
+                self.notice = Some((
+                    format!("Could not parse palette {}: {error}", path.display()),
+                    true,
+                ));
+                return false;
+            }
+        };
+        let active_flame_idx = self
+            .file
+            .as_ref()
+            .map_or(0, |f| f.document.active_flame_index());
+        let rev_before = self.file.as_ref().map(|f| f.document.revision());
+        self.apply_root_edit("Import palette", |doc| doc.set_palette_rgb(layer, &rgb));
+        if matches!(self.notice, Some((_, true))) {
+            return false;
+        }
+        let rev_after = self.file.as_ref().map(|f| f.document.revision());
+        let desc = title
+            .as_deref()
+            .map(|t| format!(" ({t})"))
+            .unwrap_or_default();
+        if rev_before != rev_after {
+            self.palette_drafts.remove(&(active_flame_idx, layer));
+            self.notice = Some((
+                format!("Imported palette{desc} from {}", path.display()),
+                false,
+            ));
+        } else {
+            self.notice = Some((format!("Palette already matches {}", path.display()), false));
+        }
+        true
+    }
+
+    pub(super) fn export_palette_to_path(
+        &mut self,
+        path: PathBuf,
+        format: PaletteExportFormat,
+        layer: Option<usize>,
+    ) -> bool {
+        use std::io::Write;
+        let Some(file) = &self.file else {
+            return false;
+        };
+        if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+            let ext_lower = ext.to_ascii_lowercase();
+            let mismatched = match format {
+                PaletteExportFormat::Map => ext_lower == "ugr",
+                PaletteExportFormat::Ugr => ext_lower == "map",
+            };
+            if mismatched {
+                self.notice = Some((
+                    format!(
+                        "Destination extension .{ext} does not match selected .{} export format.",
+                        format.extension()
+                    ),
+                    true,
+                ));
+                return false;
+            }
+        }
+        let Some(rgb) = file.document.palette_rgb(layer) else {
+            self.notice = Some(("No 256-entry RGB palette to export.".into(), true));
+            return false;
+        };
+        let title = file
+            .document
+            .pack_flames()
+            .get(file.document.active_flame_index())
+            .and_then(|info| info.name.as_deref())
+            .unwrap_or("RWildfire Palette");
+        let contents = match format {
+            PaletteExportFormat::Map => format_map_palette(&rgb),
+            PaletteExportFormat::Ugr => format_ugr_palette(title, &rgb),
+        };
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let write_result = (|| -> std::io::Result<()> {
+            let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+            staged.write_all(contents.as_bytes())?;
+            staged.as_file().sync_all()?;
+            staged.persist_noclobber(&path).map_err(|err| err.error)?;
+            Ok(())
+        })();
+        match write_result {
+            Ok(()) => {
+                self.notice = Some((format!("Exported palette: {}", path.display()), false));
+                true
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                self.notice = Some((
+                    format!("Not overwritten: {} already exists", path.display()),
+                    true,
+                ));
+                false
+            }
+            Err(error) => {
+                self.notice = Some((
+                    format!("Could not export palette {}: {error}", path.display()),
                     true,
                 ));
                 false

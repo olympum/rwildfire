@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use rwildfire_flame_document::{
-    AffineVertex, CameraSettings, DocumentError, FlameDocument, TransformId,
+    AffineVertex, CameraSettings, DocumentError, FlameDocument, TransformId, MAX_DOCUMENT_BYTES,
 };
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-const MAX_XML_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_XML_BYTES: u64 = MAX_DOCUMENT_BYTES as u64;
 
 pub(crate) struct OpenDocument {
     pub(crate) document: FlameDocument,
@@ -57,12 +57,19 @@ impl OpenDocument {
     }
 
     pub(crate) fn save_copy(&mut self, destination: &Path) -> io::Result<()> {
+        let bytes = self.document.save().as_bytes();
+        if bytes.len() as u64 > MAX_XML_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "flame XML exceeds 16 MiB",
+            ));
+        }
         let parent = destination
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         let mut staged = tempfile::NamedTempFile::new_in(parent)?;
-        staged.write_all(self.document.save().as_bytes())?;
+        staged.write_all(bytes)?;
         staged.as_file().sync_all()?;
         staged
             .persist_noclobber(destination)
@@ -300,7 +307,7 @@ impl Drag {
     }
 
     pub(crate) fn preview(&self, document: &FlameDocument) -> Result<FlameDocument, DocumentError> {
-        let mut draft = FlameDocument::open(document.xml())?;
+        let mut draft = document.clone_without_history();
         self.apply(&mut draft)?;
         Ok(draft)
     }
@@ -336,7 +343,7 @@ pub(crate) struct AttrDrag {
 
 impl AttrDrag {
     pub(crate) fn preview(&self, document: &FlameDocument) -> Result<FlameDocument, DocumentError> {
-        let mut draft = FlameDocument::open(document.xml())?;
+        let mut draft = document.clone_without_history();
         self.apply(&mut draft)?;
         Ok(draft)
     }
@@ -686,7 +693,7 @@ impl RootDrag {
     }
 
     pub(crate) fn preview(&self, document: &FlameDocument) -> Result<FlameDocument, DocumentError> {
-        let mut draft = FlameDocument::open(document.xml())?;
+        let mut draft = document.clone_without_history();
         self.apply(&mut draft)?;
         Ok(draft)
     }

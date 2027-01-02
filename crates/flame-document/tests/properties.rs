@@ -2105,3 +2105,507 @@ proptest! {
         prop_assert_eq!(adoc.xml(), alias_xml.as_str());
     }
 }
+
+#[test]
+fn v3_pr2_palette_studio_lossless_presets_formats_and_guards() {
+    use rwildfire_flame_document::{
+        adjust_hsbc_rgb, format_map_palette, format_ugr_palette, gradient_from_stops, invert_rgb,
+        parse_map_palette, parse_ugr_palette, reverse_rgb, sample_stops_from_rgb, smooth_rgb,
+        GradientStop, PalettePreset, MAX_GRADIENT_STOPS, MAX_PALETTE_FILE_BYTES, MAX_SMOOTH_PASSES,
+    };
+
+    // Build a palette with lowercase hex, CRLF line breaks, and an inner XML comment.
+    let mut pal_lines = String::new();
+    for i in 0..256u16 {
+        let r = i as u8;
+        let g = (255 - i) as u8;
+        let b = ((i * 3) & 0xFF) as u8;
+        pal_lines.push_str(&format!("{r:02x}{g:02x}{b:02x}"));
+        if i % 8 == 7 {
+            pal_lines.push_str("\r\n");
+        }
+        if i == 127 {
+            pal_lines.push_str("<!-- mid-palette-comment -->\r\n");
+        }
+    }
+    let xml = format!(
+        "<!-- outer -->\r\n<flame name=\"pal\" size=\"120 120\" scale=\"40\">\r\n  <xform weight=\"1\" coefs=\"0.5 0 0 0.5 0 0\" linear3D=\"1\" custom_attr=\"keep\" />\r\n  <palette count=\"256\" format=\"RGB\">\r\n{pal_lines}  </palette>\r\n</flame>\r\n"
+    );
+    let mut doc = FlameDocument::open(&xml).unwrap();
+    let orig_rgb = doc.palette_rgb(None).unwrap();
+
+    // 1. Reverse and invert are exact involutions, single-undo, preserving comments and CRLF.
+    assert!(doc.reverse_palette(None).unwrap());
+    assert_eq!(doc.palette_rgb(None).unwrap(), reverse_rgb(&orig_rgb));
+    assert!(doc.xml().contains("<!-- mid-palette-comment -->\r\n"));
+    assert!(doc.xml().contains("custom_attr=\"keep\""));
+    assert!(doc.reverse_palette(None).unwrap());
+    assert_eq!(doc.palette_rgb(None).unwrap(), orig_rgb);
+    assert!(doc.undo());
+    assert!(doc.undo());
+    assert_eq!(doc.xml(), xml);
+
+    assert!(doc.invert_palette(None).unwrap());
+    assert_eq!(doc.palette_rgb(None).unwrap(), invert_rgb(&orig_rgb));
+    assert!(doc.invert_palette(None).unwrap());
+    assert_eq!(doc.palette_rgb(None).unwrap(), orig_rgb);
+    assert!(doc.undo());
+    assert!(doc.undo());
+    assert_eq!(doc.xml(), xml);
+
+    // 2. Smooth bounds & behavior.
+    assert!(doc.smooth_palette(None, 0).is_err());
+    assert!(doc.smooth_palette(None, MAX_SMOOTH_PASSES + 1).is_err());
+    assert!(doc.smooth_palette(None, 2).unwrap());
+    assert_eq!(
+        doc.palette_rgb(None).unwrap(),
+        smooth_rgb(&orig_rgb, 2).unwrap()
+    );
+    assert!(doc.undo());
+    assert_eq!(doc.xml(), xml);
+
+    // 3. HSBC identity no-op, range guards, and contrast flattening.
+    assert!(!doc.adjust_palette_hsbc(None, 0.0, 0.0, 0.0, 0.0).unwrap());
+    assert!(!doc.adjust_palette_hsbc(None, 360.0, 0.0, 0.0, 0.0).unwrap());
+    assert!(doc
+        .adjust_palette_hsbc(None, f64::NAN, 0.0, 0.0, 0.0)
+        .is_err());
+    assert!(doc.adjust_palette_hsbc(None, 0.0, 1.5, 0.0, 0.0).is_err());
+    assert!(doc.adjust_palette_hsbc(None, 0.0, 0.0, -1.5, 0.0).is_err());
+    assert!(doc.adjust_palette_hsbc(None, 0.0, 0.0, 0.0, 1.1).is_err());
+    assert_eq!(doc.xml(), xml);
+    let flat = adjust_hsbc_rgb(&orig_rgb, 0.0, 0.0, 0.0, -1.0).unwrap();
+    assert!(flat.iter().all(|&c| c == [128, 128, 128]));
+    assert!(doc
+        .adjust_palette_hsbc(None, 90.0, 0.1, -0.05, 0.2)
+        .unwrap());
+    assert!(doc.undo());
+    assert_eq!(doc.xml(), xml);
+
+    // 4. All 8 presets & stop gradient editor.
+    for &preset in PalettePreset::ALL {
+        assert!(doc.apply_palette_preset(None, preset).unwrap());
+        assert_eq!(doc.palette_rgb(None).unwrap(), preset.rgb());
+        assert!(doc.xml().contains("<!-- mid-palette-comment -->\r\n"));
+        assert!(doc.undo());
+        assert_eq!(doc.xml(), xml);
+    }
+
+    let stops = [
+        GradientStop::new(1.0, [0, 0, 255]),
+        GradientStop::new(0.0, [255, 0, 0]),
+        GradientStop::new(0.5, [0, 255, 0]),
+    ];
+    let grad = gradient_from_stops(&stops).unwrap();
+    assert_eq!(grad[0], [255, 0, 0]);
+    assert_eq!(grad[255], [0, 0, 255]);
+    assert!(doc.apply_palette_gradient(None, &stops).unwrap());
+    assert_eq!(doc.palette_rgb(None).unwrap(), grad);
+    assert!(doc.undo());
+    assert_eq!(doc.xml(), xml);
+
+    let sampled = sample_stops_from_rgb(&grad, 4);
+    assert_eq!(sampled.len(), 4);
+    assert_eq!(sampled[0].rgb, [255, 0, 0]);
+    assert_eq!(sampled[3].rgb, [0, 0, 255]);
+
+    assert!(gradient_from_stops(&[GradientStop::new(0.0, [0, 0, 0])]).is_err());
+    assert!(gradient_from_stops(&[
+        GradientStop::new(-0.1, [0, 0, 0]),
+        GradientStop::new(1.0, [255, 255, 255]),
+    ])
+    .is_err());
+    assert!(gradient_from_stops(&[
+        GradientStop::new(f64::NAN, [0, 0, 0]),
+        GradientStop::new(1.0, [255, 255, 255]),
+    ])
+    .is_err());
+    let too_many = vec![GradientStop::new(0.5, [1, 2, 3]); MAX_GRADIENT_STOPS + 1];
+    assert!(gradient_from_stops(&too_many).is_err());
+
+    // 5. .map & .ugr format round-trip and fail-closed guards.
+    let map_text = format_map_palette(&orig_rgb);
+    assert_eq!(parse_map_palette(&map_text).unwrap(), orig_rgb);
+    let commented_map = format!("# header\n; second\n\n{map_text}");
+    assert_eq!(parse_map_palette(&commented_map).unwrap(), orig_rgb);
+    assert!(parse_map_palette("255 0 0\n").is_err());
+    assert!(parse_map_palette(&format!("{map_text}1 2 3\n")).is_err());
+    assert!(parse_map_palette(&"256 0 0\n".repeat(256)).is_err());
+    assert!(parse_map_palette(&"1 2 3 4\n".repeat(256)).is_err());
+    assert!(parse_map_palette(&"0 0 0\n".repeat(MAX_PALETTE_FILE_BYTES)).is_err());
+
+    let smooth_pal = PalettePreset::Plasma.rgb();
+    let ugr_text = format_ugr_palette("Neon \"Test\" {1}", &smooth_pal);
+    let (ugr_title, ugr_rgb) = parse_ugr_palette(&ugr_text).unwrap();
+    assert_eq!(ugr_title.as_deref(), Some("Neon Test 1"));
+    assert_eq!(ugr_rgb[0], smooth_pal[0]);
+    assert_eq!(ugr_rgb[255], smooth_pal[255]);
+    for i in 0..256 {
+        for ch in 0..3 {
+            assert!(
+                smooth_pal[i][ch].abs_diff(ugr_rgb[i][ch]) <= 2,
+                "ugr mismatch at {i}[{ch}]: {} vs {}",
+                smooth_pal[i][ch],
+                ugr_rgb[i][ch]
+            );
+        }
+    }
+    let commented_ugr = "; gradient:\nMyGrad {\ngradient:\n  title=\"index=999 color=999\"\n  index=0 color=255\n  index=399 color=16711680\n}\n";
+    let (ct, crgb) = parse_ugr_palette(commented_ugr).unwrap();
+    assert_eq!(ct.as_deref(), Some("index=999 color=999"));
+    assert_eq!(crgb[0], [255, 0, 0]);
+    assert_eq!(crgb[255], [0, 0, 255]);
+    assert!(parse_ugr_palette("no gradient here").is_err());
+    assert!(parse_ugr_palette("A {\ngradient:\n  index=0 color=0\n").is_err());
+    assert!(
+        parse_ugr_palette("A {\ngradient:\n  index=400 color=0\n  index=0 color=0\n}").is_err()
+    );
+    assert!(
+        parse_ugr_palette("A {\ngradient:\n  index=0 color=16777216\n  index=399 color=0\n}")
+            .is_err()
+    );
+    assert!(parse_ugr_palette("A {\ngradient:\n  index=0 color=0\n  index=10\n}").is_err());
+
+    // 6. Layered flame palette editing modifies only the targeted layer.
+    let pal_a = "112233".repeat(256);
+    let pal_b = "AABBCC".repeat(256);
+    let lay_xml = format!(
+        "<jwf-flame size=\"100 100\">\n  <layer weight=\"1\"><xform weight=\"1\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /><palette count=\"256\" format=\"RGB\">{pal_a}</palette></layer>\n  <layer weight=\"1\"><xform weight=\"1\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /><palette count=\"256\" format=\"RGB\">{pal_b}</palette></layer>\n</jwf-flame>\n"
+    );
+    let mut ldoc = FlameDocument::open(&lay_xml).unwrap();
+    assert!(ldoc.invert_palette(Some(0)).unwrap());
+    assert_eq!(ldoc.palette_rgb(Some(0)).unwrap()[0], [0xEE, 0xDD, 0xCC]);
+    assert_eq!(ldoc.palette_rgb(Some(1)).unwrap()[0], [0xAA, 0xBB, 0xCC]);
+    assert!(ldoc.xml().contains(&pal_b));
+    assert!(ldoc.undo());
+    assert_eq!(ldoc.xml(), lay_xml);
+}
+
+#[test]
+fn v3_pr2_multi_flame_packs_sibling_preservation_and_guards() {
+    use rwildfire_flame_document::{Diagnostic, Layout, PalettePreset, MAX_PACK_FLAMES};
+
+    let pal0 = "102030".repeat(256);
+    let pal1 = "405060".repeat(256);
+    let pal2 = "708090".repeat(256);
+    let flame0 = format!(
+        "<flame name=\"Alpha\" size=\"120 120\" scale=\"40\"><xform weight=\"1\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" keep0=\"yes\" /><palette count=\"256\" format=\"RGB\">{pal0}</palette></flame>"
+    );
+    let flame1 = format!(
+        "<flame name=\"SolidBeta\" sld_render_enabled=\"1\" size=\"120 120\" scale=\"40\"><xform weight=\"1\" coefs=\"0.8 0 0 0.8 0.1 0.2\" spherical3D=\"1\" keep1=\"yes\" /><palette count=\"256\" format=\"RGB\">{pal1}</palette></flame>"
+    );
+    let flame2 = format!(
+        "<jwf-flame name=\"LayeredGamma\" size=\"120 120\" scale=\"40\"><layer weight=\"1\"><xform weight=\"1\" coefs=\"0.5 0 0 0.5 0 0\" swirl=\"1\" keep2=\"yes\" /><palette count=\"256\" format=\"RGB\">{pal2}</palette></layer></jwf-flame>"
+    );
+    let pack_xml = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- pack header -->\n<flames version=\"1\">\n  <meta note=\"preserve-me\" />\n  {flame0}\n  <!-- between 0 and 1 -->\n  {flame1}\n  {flame2}\n</flames>\n"
+    );
+
+    let mut doc = FlameDocument::open(&pack_xml).unwrap();
+    assert!(doc.is_pack());
+    assert_eq!(doc.active_flame_index(), 0);
+    assert_eq!(doc.pack_flames().len(), 3);
+    assert_eq!(doc.pack_flames()[0].name.as_deref(), Some("Alpha"));
+    assert_eq!(doc.pack_flames()[0].layout, Layout::Ordinary);
+    assert!(!doc.pack_flames()[0].solid);
+    assert_eq!(doc.pack_flames()[1].name.as_deref(), Some("SolidBeta"));
+    assert!(doc.pack_flames()[1].solid);
+    assert_eq!(doc.pack_flames()[2].name.as_deref(), Some("LayeredGamma"));
+    assert_eq!(doc.pack_flames()[2].layout, Layout::Layered);
+    assert!(doc.diagnostics().contains(&Diagnostic::UnsupportedElement {
+        path: "flames".to_owned(),
+        name: "meta".to_owned(),
+    }));
+    assert_eq!(doc.active_flame_xml(), flame0);
+
+    // Selecting flames must NOT modify XML or bump revision.
+    let rev0 = doc.revision();
+    assert!(!doc.select_flame(0).unwrap());
+    assert!(doc.select_flame(1).unwrap());
+    assert_eq!(doc.active_flame_index(), 1);
+    assert!(doc.is_solid());
+    assert_eq!(doc.active_flame_xml(), flame1);
+    assert_eq!(doc.xml(), pack_xml);
+    assert_eq!(doc.revision(), rev0);
+
+    // Editing flame #1 (affine + palette + mutate_all) MUST leave flame #0, flame #2,
+    // <meta>, and comments 100% byte-for-byte intact.
+    assert!(doc.translate(TransformId::ordinary(0), 0.5, -0.25).unwrap());
+    assert!(doc.xml().contains(&flame0));
+    assert!(doc.xml().contains(&flame2));
+    assert!(doc.xml().contains("<meta note=\"preserve-me\" />"));
+    assert!(doc.xml().contains("<!-- between 0 and 1 -->"));
+    assert!(doc
+        .apply_palette_preset(None, PalettePreset::Plasma)
+        .unwrap());
+    assert!(doc.xml().contains(&flame0));
+    assert!(doc.xml().contains(&flame2));
+    assert!(doc.mutate_all(None, 42, 0.25).unwrap());
+    assert!(doc.xml().contains(&flame0));
+    assert!(doc.xml().contains(&flame2));
+    while doc.undo() {}
+    assert_eq!(doc.xml(), pack_xml);
+
+    // Reordering preserves every flame's exact bytes and outer comments, tracking active index.
+    assert!(doc.select_flame(2).unwrap());
+    assert!(doc.move_flame(2, 0).unwrap());
+    assert_eq!(doc.active_flame_index(), 0);
+    assert_eq!(doc.pack_flames()[0].name.as_deref(), Some("LayeredGamma"));
+    assert_eq!(doc.pack_flames()[1].name.as_deref(), Some("Alpha"));
+    assert_eq!(doc.pack_flames()[2].name.as_deref(), Some("SolidBeta"));
+    assert!(doc.xml().contains(&flame0));
+    assert!(doc.xml().contains(&flame1));
+    assert!(doc.xml().contains(&flame2));
+    assert!(doc.xml().contains("<!-- between 0 and 1 -->"));
+    assert!(doc.undo());
+    assert_eq!(doc.xml(), pack_xml);
+    assert_eq!(doc.active_flame_index(), 2);
+
+    // Duplicate and delete inside pack.
+    let dup_idx = doc.duplicate_active_flame().unwrap();
+    assert_eq!(dup_idx, 3);
+    assert_eq!(doc.pack_flames().len(), 4);
+    assert_eq!(doc.xml().matches(&flame2).count(), 2);
+    doc.delete_flame(3).unwrap();
+    assert_eq!(doc.pack_flames().len(), 3);
+    doc.delete_flame(0).unwrap();
+    doc.delete_flame(0).unwrap();
+    assert_eq!(doc.pack_flames().len(), 1);
+    assert_eq!(
+        doc.delete_flame(0),
+        Err(DocumentError::CannotDeleteLastFlame)
+    );
+    while doc.undo() {}
+    assert_eq!(doc.xml(), pack_xml);
+
+    // Promoting standalone flame with XML declaration keeps declaration outside <flames>
+    // and undoes back to exact standalone bytes.
+    let standalone = format!("<?xml version=\"1.0\"?>\n{flame0}\n");
+    let mut sdoc = FlameDocument::open(&standalone).unwrap();
+    assert!(!sdoc.is_pack());
+    assert_eq!(sdoc.duplicate_active_flame().unwrap(), 1);
+    assert!(sdoc.is_pack());
+    assert_eq!(sdoc.pack_flames().len(), 2);
+    assert!(sdoc.xml().starts_with("<?xml version=\"1.0\"?>\n<flames>"));
+    assert_eq!(sdoc.xml().matches(&flame0).count(), 2);
+    assert!(sdoc.undo());
+    assert!(!sdoc.is_pack());
+    assert_eq!(sdoc.xml(), standalone);
+
+    // Fail-closed pack guards.
+    assert_eq!(
+        FlameDocument::open("<flames></flames>").unwrap_err(),
+        DocumentError::EmptyPack
+    );
+    let oversized = format!(
+        "<flames>{}</flames>",
+        "<flame/>".repeat(MAX_PACK_FLAMES + 1)
+    );
+    assert_eq!(
+        FlameDocument::open(&oversized).unwrap_err(),
+        DocumentError::TooManyPackFlames {
+            max: MAX_PACK_FLAMES
+        }
+    );
+    assert!(matches!(
+        doc.select_flame(99),
+        Err(DocumentError::InvalidFlameIndex { index: 99, .. })
+    ));
+}
+
+#[test]
+fn v3_pr2_codex_regressions_pack_ns_history_ugr_nibble_case_and_ties() {
+    use rwildfire_flame_document::{
+        format_map_palette, format_ugr_palette, gradient_from_stops, next_gap_stop_position,
+        parse_map_palette, parse_ugr_palette, Diagnostic, GradientStop, MAX_DOCUMENT_BYTES,
+    };
+
+    // 1. Exact CRLF promotion with XML declaration + leading/trailing comments + undo/redo exact bytes.
+    let f_body = "<flame name=\"Solo\" size=\"100 100\"><xform weight=\"1\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /></flame>";
+    let crlf_solo = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<!-- lead -->\r\n{f_body}\r\n<!-- trail -->\r\n"
+    );
+    let expected_promoted = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<!-- lead -->\r\n<flames>\r\n{f_body}\r\n{f_body}\r\n</flames>\r\n<!-- trail -->\r\n"
+    );
+    let mut pdoc = FlameDocument::open(&crlf_solo).unwrap();
+    assert_eq!(pdoc.duplicate_active_flame().unwrap(), 1);
+    assert_eq!(pdoc.xml(), expected_promoted);
+    assert_eq!(pdoc.active_flame_index(), 1);
+    // Moving a freshly duplicated byte-identical entry still updates active_flame_index and records undo.
+    assert!(pdoc.move_flame(1, 0).unwrap());
+    assert_eq!(pdoc.active_flame_index(), 0);
+    assert!(pdoc.undo());
+    assert_eq!(pdoc.active_flame_index(), 1);
+    assert!(pdoc.undo());
+    assert_eq!(pdoc.xml(), crlf_solo);
+    assert_eq!(pdoc.active_flame_index(), 0);
+    assert!(!pdoc.is_pack());
+    assert!(pdoc.redo());
+    assert_eq!(pdoc.xml(), expected_promoted);
+    assert_eq!(pdoc.active_flame_index(), 1);
+
+    // 2. Pack entries inheriting `<flames xmlns:v="urn:vendor">` open, select, edit, and save without
+    //    injecting `xmlns:v` into saved pack XML while `active_flame_xml()` remains self-contained.
+    let ns_pack = "<flames xmlns:v=\"urn:vendor\">\n  <before />\n  <flame name=\"A\" size=\"100 100\"><v:meta /><xform weight=\"1\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /></flame>\n  <flame name=\"B\" size=\"100 100\"><v:meta /><xform weight=\"1\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /></flame>\n  <after />\n</flames>\n";
+    let mut ndoc = FlameDocument::open(ns_pack).unwrap();
+    // Diagnostics strictly preserve document order: `<before/>` -> `<v:meta/>` -> `<after/>`.
+    assert_eq!(
+        ndoc.diagnostics(),
+        &[
+            Diagnostic::UnsupportedElement {
+                path: "flames".to_owned(),
+                name: "before".to_owned(),
+            },
+            Diagnostic::UnsupportedElement {
+                path: "flame".to_owned(),
+                name: "{urn:vendor}meta".to_owned(),
+            },
+            Diagnostic::UnsupportedElement {
+                path: "flames".to_owned(),
+                name: "after".to_owned(),
+            },
+        ]
+    );
+    assert!(ndoc.select_flame(1).unwrap());
+    assert!(FlameDocument::open(ndoc.active_flame_xml()).is_ok());
+    assert!(ndoc.translate(TransformId::ordinary(0), 0.5, 0.0).unwrap());
+    // Saved pack XML must NOT have `xmlns:v` duplicated onto `<flame name="B">`.
+    assert_eq!(ndoc.xml().matches("xmlns:v=").count(), 1);
+    assert!(ndoc.xml().contains("coefs=\"1 0 0 1 0.5 0\""));
+    assert!(ndoc.undo());
+    assert_eq!(ndoc.xml(), ns_pack);
+
+    // 3. Browse-away undo & redo always restore exact recorded edit endpoints.
+    assert!(ndoc.select_flame(0).unwrap());
+    assert!(ndoc.translate(TransformId::ordinary(0), 0.25, 0.0).unwrap());
+    assert!(ndoc.select_flame(1).unwrap()); // browse away before undo
+    assert!(ndoc.undo());
+    assert_eq!(ndoc.active_flame_index(), 0);
+    assert_eq!(ndoc.xml(), ns_pack);
+    assert!(ndoc.select_flame(1).unwrap()); // browse away again before redo
+    assert!(ndoc.redo());
+    assert_eq!(
+        ndoc.active_flame_index(),
+        0,
+        "redo must return to edited flame 0 rather than the browsed flame 1"
+    );
+    assert!(ndoc.active_flame_xml().contains("coefs=\"1 0 0 1 0.25 0\""));
+
+    // 4. Deleting a flame with an inline trailing comment does NOT eat the preceding CRLF.
+    let inline_cmt = "<flames>\r\n  <flame name=\"A\"><xform coefs=\"1 0 0 1 0 0\"/></flame>\r\n  <flame name=\"B\"><xform coefs=\"1 0 0 1 0 0\"/></flame><!-- keep-line -->\r\n</flames>\r\n";
+    let mut idoc = FlameDocument::open(inline_cmt).unwrap();
+    idoc.delete_flame(1).unwrap();
+    assert_eq!(
+        idoc.xml(),
+        "<flames>\r\n  <flame name=\"A\"><xform coefs=\"1 0 0 1 0 0\"/></flame>\r\n  <!-- keep-line -->\r\n</flames>\r\n"
+    );
+
+    // 5. Lowercase nibble-preserving palette edit + entity/CDATA read-only guard.
+    let pal_lower = format!("a1b2c3{}", "000000".repeat(255));
+    let pal_xml = format!(
+        "<flame size=\"100 100\"><xform coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /><palette count=\"256\" format=\"RGB\">{pal_lower}</palette></flame>"
+    );
+    let mut lpal = FlameDocument::open(&pal_xml).unwrap();
+    let mut target_rgb = lpal.palette_rgb(None).unwrap();
+    target_rgb[0] = [0xA2, 0xB2, 0xC3];
+    assert!(lpal.set_palette_rgb(None, &target_rgb).unwrap());
+    assert!(
+        lpal.xml().contains(">a2b2c3000000"),
+        "single-nibble edit in lowercase entry must preserve lowercase case: {}",
+        &lpal.xml()[..140]
+    );
+    assert!(lpal.undo());
+    assert_eq!(lpal.xml(), pal_xml);
+
+    let cdata_pal = format!(
+        "<flame size=\"100 100\"><xform coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /><palette count=\"256\" format=\"RGB\"><![CDATA[{}]]></palette></flame>",
+        "112233".repeat(256)
+    );
+    let mut cdoc = FlameDocument::open(&cdata_pal).unwrap();
+    assert_eq!(cdoc.palette_rgb(None).unwrap()[0], [0x11, 0x22, 0x33]);
+    assert!(cdoc.translate(TransformId::ordinary(0), 1.0, 0.0).unwrap());
+    assert!(cdoc.undo());
+    assert!(cdoc.can_redo());
+    let rev_before = cdoc.revision();
+    assert!(cdoc.invert_palette(None).is_err());
+    assert_eq!(cdoc.xml(), cdata_pal);
+    assert_eq!(cdoc.revision(), rev_before);
+    assert!(cdoc.can_redo());
+
+    // 6. Coincident gradient stop ties are consistent at 0.0, exact interior sample, and 1.0.
+    let exact_mid = 128.0 / 255.0;
+    let tie_stops = [
+        GradientStop::new(0.0, [10, 0, 0]),
+        GradientStop::new(0.0, [20, 0, 0]),
+        GradientStop::new(exact_mid, [0, 30, 0]),
+        GradientStop::new(exact_mid, [0, 40, 0]),
+        GradientStop::new(1.0, [0, 0, 50]),
+        GradientStop::new(1.0, [0, 0, 60]),
+    ];
+    let tie_rgb = gradient_from_stops(&tie_stops).unwrap();
+    assert_eq!(tie_rgb[0], [20, 0, 0]);
+    assert_eq!(tie_rgb[128], [0, 40, 0]);
+    assert_eq!(tie_rgb[255], [0, 0, 60]);
+    // next_gap_stop_position places new stop strictly inside the largest gap.
+    let gap_pos = next_gap_stop_position(&[
+        GradientStop::new(0.0, [0, 0, 0]),
+        GradientStop::new(0.2, [100, 100, 100]),
+        GradientStop::new(1.0, [255, 255, 255]),
+    ]);
+    assert!((gap_pos - 0.6).abs() < 1e-12);
+
+    // 7. UTF-8 BOM MAP accepted; high-contrast checkerboard UGR round-trips bit-exactly;
+    //    UGR handles `opacity:` section, `rotation=`, braces in titles, and rejects `smooth=yes` / malformed braces.
+    let checker: [[u8; 3]; 256] = std::array::from_fn(|i| {
+        if i % 2 == 0 {
+            [0, 0, 0]
+        } else {
+            [255, 255, 255]
+        }
+    });
+    let bom_map = format!("\u{FEFF}{}", format_map_palette(&checker));
+    assert_eq!(parse_map_palette(&bom_map).unwrap(), checker);
+
+    let checker_ugr = format_ugr_palette("Checker", &checker);
+    let (_, checker_back) = parse_ugr_palette(&checker_ugr).unwrap();
+    assert_eq!(
+        checker_back, checker,
+        "UGR export -> import must round-trip alternating black/white palette bit-exactly"
+    );
+
+    let ugr_with_opacity = "OpTest {\n  ; comment with }\ngradient:\n  title=\"Brace } Inside Title\" smooth=no rotation=0\n  index=0 color=255\n  index=200 color=65280\nopacity:\n  smooth=no index=0 opacity=255\n  index=399 opacity=128\n}\n";
+    let (otitle, orgb) = parse_ugr_palette(ugr_with_opacity).unwrap();
+    assert_eq!(otitle.as_deref(), Some("Brace } Inside Title"));
+    assert_eq!(orgb[0], [255, 0, 0]);
+    // Cyclic wrap: slot 399 wraps smoothly back toward index 0 ([255, 0, 0]) from index 200 ([0, 255, 0]).
+    assert!(orgb[255][0] > 240 && orgb[255][1] < 15);
+
+    // Rotation shifts the ring predictably.
+    let rot_ugr = "Rot {\ngradient:\n  smooth=no rotation=200\n  index=0 color=255\n  index=200 color=65280\n}\n";
+    let (_, rrgb) = parse_ugr_palette(rot_ugr).unwrap();
+    assert_eq!(rrgb[0], [0, 255, 0]);
+
+    // Reject missing opening brace, `smooth=yes`, and duplicate indices.
+    assert!(parse_ugr_palette("gradient:\n  index=0 color=0\n  index=200 color=255\n}").is_err());
+    assert!(parse_ugr_palette(
+        "S {\ngradient:\n  smooth=yes\n  index=0 color=0\n  index=200 color=255\n}"
+    )
+    .is_err());
+    assert!(
+        parse_ugr_palette("D {\ngradient:\n  index=10 color=0\n  index=10 color=255\n}").is_err()
+    );
+
+    // 8. 16 MiB document cap prevents open & duplication from producing unopenable packs.
+    let big_comment = "a".repeat(MAX_DOCUMENT_BYTES / 2 + 1024);
+    let big_flame = format!(
+        "<flame size=\"100 100\"><!-- {big_comment} --><xform coefs=\"1 0 0 1 0 0\" /></flame>"
+    );
+    let mut big_doc = FlameDocument::open(&big_flame).unwrap();
+    assert_eq!(
+        big_doc.duplicate_active_flame(),
+        Err(DocumentError::DocumentTooLarge {
+            max: MAX_DOCUMENT_BYTES
+        })
+    );
+}

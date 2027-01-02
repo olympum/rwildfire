@@ -45,6 +45,93 @@ impl Editor {
             ui.small(format!("{} layers", file.document.layer_count()));
         }
         let not_dragging = !self.is_dragging();
+        let is_pack = file.document.is_pack();
+        let pack_flames = file.document.pack_flames().to_vec();
+        let active_flame_idx = file.document.active_flame_index();
+        let mut pack_action: Option<PackAction> = None;
+        if is_pack {
+            ui.add_space(10.0);
+            ui.separator();
+            ui.heading(format!("Flame Pack ({})", pack_flames.len()));
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        not_dragging && pack_flames.len() < MAX_PACK_FLAMES,
+                        egui::Button::new("Dup"),
+                    )
+                    .on_hover_text("Duplicate active flame in pack")
+                    .clicked()
+                {
+                    pack_action = Some(PackAction::Duplicate);
+                }
+                if ui
+                    .add_enabled(
+                        not_dragging && active_flame_idx > 0,
+                        egui::Button::new("Up"),
+                    )
+                    .on_hover_text("Move active flame earlier in pack")
+                    .clicked()
+                {
+                    pack_action = Some(PackAction::Move(active_flame_idx, active_flame_idx - 1));
+                }
+                if ui
+                    .add_enabled(
+                        not_dragging && active_flame_idx + 1 < pack_flames.len(),
+                        egui::Button::new("Down"),
+                    )
+                    .on_hover_text("Move active flame later in pack")
+                    .clicked()
+                {
+                    pack_action = Some(PackAction::Move(active_flame_idx, active_flame_idx + 1));
+                }
+                if ui
+                    .add_enabled(
+                        not_dragging && pack_flames.len() > 1,
+                        egui::Button::new("Del"),
+                    )
+                    .on_hover_text("Delete active flame (cannot delete last remaining flame)")
+                    .clicked()
+                {
+                    pack_action = Some(PackAction::Delete(active_flame_idx));
+                }
+            });
+            egui::ScrollArea::vertical()
+                .id_salt("pack_flame_list_scroll")
+                .max_height(130.0)
+                .show(ui, |ui| {
+                    for info in &pack_flames {
+                        let selected = info.index == active_flame_idx;
+                        let title = info.name.as_deref().unwrap_or("Untitled");
+                        let tag = match (info.solid, info.layout) {
+                            (true, _) => " · Solid",
+                            (false, Layout::Layered) => " · Layered",
+                            (false, Layout::Ordinary) => "",
+                        };
+                        let label = format!("#{} · {title}{tag}", info.index + 1);
+                        if ui
+                            .add_enabled(not_dragging, egui::Button::selectable(selected, label))
+                            .clicked()
+                            && !selected
+                        {
+                            pack_action = Some(PackAction::Select(info.index));
+                        }
+                    }
+                });
+        } else {
+            ui.add_space(4.0);
+            if ui
+                .add_enabled(not_dragging, egui::Button::new("+ Duplicate Flame"))
+                .on_hover_text("Promote standalone flame into a multi-flame <flames> pack")
+                .clicked()
+            {
+                pack_action = Some(PackAction::Duplicate);
+            }
+        }
+        if let Some(action) = pack_action {
+            // Defer execution until after `right_inspector` finishes the frame so any
+            // focused numeric widget commits its text edit to the old flame first.
+            self.pending_pack_action = Some(action);
+        }
         let canvas_dragging = self.drag.is_some()
             || matches!(
                 self.root_drag,

@@ -9,9 +9,12 @@ use crate::preview::{self, Mode, PreviewStage, Snapshot, Worker};
 use eframe::egui::{self, pos2, vec2, Color32, Context, Key, Modifiers, Pos2, Rect, Stroke, Ui};
 use rwildfire_cpu::default_render_threads;
 use rwildfire_flame_document::{
-    generate_random_flame, AffineVertex, CameraSettings, Diagnostic, FlameTemplate, Layout,
-    SolidShadowType, TransformId,
+    format_map_palette, format_ugr_palette, generate_random_flame, gradient_from_stops,
+    next_gap_stop_position, parse_map_palette, parse_ugr_palette, sample_stops_from_rgb,
+    AffineVertex, CameraSettings, Diagnostic, FlameTemplate, GradientStop, Layout, PalettePreset,
+    SolidShadowType, TransformId, MAX_PACK_FLAMES, MAX_PALETTE_FILE_BYTES,
 };
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -235,6 +238,21 @@ enum MutateKind {
     All,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PaletteExportFormat {
+    Map,
+    Ugr,
+}
+
+impl PaletteExportFormat {
+    const fn extension(self) -> &'static str {
+        match self {
+            Self::Map => "map",
+            Self::Ugr => "ugr",
+        }
+    }
+}
+
 enum Dialog {
     Open(String),
     NewFlame {
@@ -252,8 +270,37 @@ enum Dialog {
         height: String,
         quality: String,
     },
+    ImportPalette {
+        path: String,
+        layer: Option<usize>,
+    },
+    ExportPalette {
+        path: String,
+        format: PaletteExportFormat,
+        layer: Option<usize>,
+    },
     DropOpen(PathBuf),
     Close,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PackAction {
+    Select(usize),
+    Duplicate,
+    Delete(usize),
+    Move(usize, usize),
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct PaletteDraft {
+    pub(super) hsbc: [f64; 4],
+    pub(super) stops: Vec<GradientStop>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SelectionStep {
+    before: (Option<TransformId>, usize),
+    after: (Option<TransformId>, usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -272,13 +319,17 @@ struct Editor {
     exporting_hires: bool,
     texture: Option<egui::TextureHandle>,
     palette_texture: Option<([[u8; 3]; 256], egui::TextureHandle)>,
+    stop_preview_texture: Option<([[u8; 3]; 256], egui::TextureHandle)>,
+    palette_drafts: HashMap<(usize, Option<usize>), PaletteDraft>,
     ready: Option<ReadyPreview>,
     revision: u64,
     status: PreviewStatus,
     selected: Option<TransformId>,
     selected_layer: usize,
-    undo_selection: Vec<(Option<TransformId>, usize)>,
-    redo_selection: Vec<(Option<TransformId>, usize)>,
+    undo_selection: Vec<SelectionStep>,
+    redo_selection: Vec<SelectionStep>,
+    pending_pack_action: Option<PackAction>,
+    surrender_focus_next_frame: bool,
     drag: Option<Drag>,
     attr_drag: Option<(egui::Id, AttrDrag)>,
     root_drag: Option<(RootDragSource, RootDrag)>,
@@ -319,6 +370,8 @@ impl Editor {
             exporting_hires: false,
             texture: None,
             palette_texture: None,
+            stop_preview_texture: None,
+            palette_drafts: HashMap::new(),
             ready: None,
             revision: 0,
             status: PreviewStatus::Idle,
@@ -326,6 +379,8 @@ impl Editor {
             selected_layer: 0,
             undo_selection: Vec::new(),
             redo_selection: Vec::new(),
+            pending_pack_action: None,
+            surrender_focus_next_frame: false,
             drag: None,
             attr_drag: None,
             root_drag: None,
@@ -392,6 +447,10 @@ impl Editor {
         self.file = Some(file);
         self.texture = None;
         self.palette_texture = None;
+        self.stop_preview_texture = None;
+        self.palette_drafts.clear();
+        self.pending_pack_action = None;
+        self.surrender_focus_next_frame = true;
         self.ready = None;
         self.drag = None;
         self.attr_drag = None;
@@ -446,7 +505,7 @@ impl Editor {
         let (snapshot, submitted_xml) = if let Some(drag) = &self.drag {
             match drag.preview(&file.document) {
                 Ok(draft) => {
-                    let xml = draft.xml().to_owned();
+                    let xml = draft.active_flame_xml().to_owned();
                     (
                         Snapshot::new(&draft, &file.path)
                             .with_cpu_no_denoising(self.cpu_no_denoising)
@@ -463,7 +522,7 @@ impl Editor {
         } else if let Some((_, attr_drag)) = &self.attr_drag {
             match attr_drag.preview(&file.document) {
                 Ok(draft) => {
-                    let xml = draft.xml().to_owned();
+                    let xml = draft.active_flame_xml().to_owned();
                     (
                         Snapshot::new(&draft, &file.path)
                             .with_cpu_no_denoising(self.cpu_no_denoising)
@@ -480,7 +539,7 @@ impl Editor {
         } else if let Some((_, root_drag)) = &self.root_drag {
             match root_drag.preview(&file.document) {
                 Ok(draft) => {
-                    let xml = draft.xml().to_owned();
+                    let xml = draft.active_flame_xml().to_owned();
                     (
                         Snapshot::new(&draft, &file.path)
                             .with_cpu_no_denoising(self.cpu_no_denoising)
@@ -500,7 +559,7 @@ impl Editor {
                     .with_cpu_no_denoising(self.cpu_no_denoising)
                     .with_threads(threads)
                     .with_stage(stage),
-                file.document.xml().to_owned(),
+                file.document.active_flame_xml().to_owned(),
             )
         };
         let submitted_stage = snapshot.stage();
@@ -518,10 +577,9 @@ impl Editor {
         self.invalidate_ready();
         let dragging = self.is_dragging();
         let matching_draft = !dragging
-            && self
-                .file
-                .as_ref()
-                .is_some_and(|f| self.displayed_draft_xml.as_deref() == Some(f.document.xml()));
+            && self.file.as_ref().is_some_and(|f| {
+                self.displayed_draft_xml.as_deref() == Some(f.document.active_flame_xml())
+            });
         let initial_stage =
             initial_preview_stage(dragging, self.single_thread_parity, matching_draft);
         self.submit_preview(initial_stage);
@@ -590,14 +648,7 @@ impl Editor {
             return;
         }
         let Some(file) = &self.file else { return };
-        let mut candidate = match rwildfire_flame_document::FlameDocument::open(file.document.xml())
-        {
-            Ok(doc) => doc,
-            Err(error) => {
-                self.notice = Some((format!("{label} not applied: {error}"), true));
-                return;
-            }
-        };
+        let mut candidate = file.document.clone_without_history();
         match op(&mut candidate) {
             Ok(false) => return,
             Ok(true) => {}
@@ -715,8 +766,34 @@ impl Editor {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn palette_draft_mut(
+        &mut self,
+        flame_idx: usize,
+        layer: Option<usize>,
+        rgb: &[[u8; 3]; 256],
+    ) -> &mut PaletteDraft {
+        self.palette_drafts
+            .entry((flame_idx, layer))
+            .or_insert_with(|| PaletteDraft {
+                hsbc: [0.0; 4],
+                stops: sample_stops_from_rgb(rgb, 4),
+            })
+    }
+
     fn record_undo_selection(&mut self, prev: (Option<TransformId>, usize)) {
-        self.undo_selection.push(prev);
+        let after = (self.selected, self.selected_layer);
+        self.undo_selection.push(SelectionStep {
+            before: prev,
+            after,
+        });
+        if let Some(file) = &self.file {
+            let max_len = file.document.undo_len();
+            if self.undo_selection.len() > max_len {
+                let excess = self.undo_selection.len() - max_len;
+                self.undo_selection.drain(..excess);
+            }
+        }
         self.redo_selection.clear();
     }
 
@@ -760,37 +837,158 @@ impl Editor {
         }
     }
 
-    fn undo(&mut self) {
-        if !self.is_dragging() && self.file.as_mut().is_some_and(|file| file.document.undo()) {
-            let cur = (self.selected, self.selected_layer);
-            if let Some((prev_sel, prev_layer)) = self.undo_selection.pop() {
-                self.redo_selection.push(cur);
-                self.selected = prev_sel;
-                self.selected_layer = prev_layer;
+    pub(super) fn sync_active_flame_view_state(
+        &mut self,
+        reset_selection: bool,
+        clear_palette_drafts: bool,
+    ) {
+        let Some(file) = &self.file else {
+            self.selected = None;
+            return;
+        };
+        if reset_selection {
+            self.selected = file
+                .document
+                .transforms()
+                .iter()
+                .find(|t| t.is_editable())
+                .or_else(|| file.document.transforms().first())
+                .map(|t| t.id());
+            self.selected_layer = self.selected.and_then(TransformId::layer).unwrap_or(0);
+        }
+        self.axis_extent = file
+            .document
+            .transforms()
+            .iter()
+            .filter_map(|transform| transform.triangle())
+            .flatten()
+            .flatten()
+            .map(f64::abs)
+            .fold(1.5, f64::max)
+            .min(16.0);
+        self.initial_camera = Some(file.document.camera());
+        self.doc_generation = self.doc_generation.wrapping_add(1);
+        self.palette_texture = None;
+        self.stop_preview_texture = None;
+        if clear_palette_drafts {
+            self.palette_drafts.clear();
+        }
+        self.displayed_draft_xml = None;
+        self.edit_post_on_canvas = false;
+        self.surrender_focus_next_frame = true;
+        self.ensure_valid_selection();
+        self.fit_axis_extent_for_selected();
+    }
+
+    fn active_palette_key(&self) -> Option<(usize, Option<usize>)> {
+        let file = self.file.as_ref()?;
+        let layer = match file.document.layout() {
+            Layout::Ordinary => None,
+            Layout::Layered => {
+                let lc = file.document.layer_count();
+                (lc > 0).then(|| self.selected_layer.min(lc - 1))
             }
-            self.ensure_valid_selection();
-            self.fit_axis_extent_for_selected();
+        };
+        Some((file.document.active_flame_index(), layer))
+    }
+
+    fn undo(&mut self) {
+        if self.is_dragging() {
+            return;
+        }
+        let before = self
+            .file
+            .as_ref()
+            .map(|f| (f.document.active_flame_index(), f.document.is_pack()));
+        let before_pal = self.active_palette_key().and_then(|(fi, l)| {
+            self.file
+                .as_ref()
+                .and_then(|f| f.document.palette_rgb(l).map(|rgb| (fi, l, rgb)))
+        });
+        if self.file.as_mut().is_some_and(|file| file.document.undo()) {
+            let structural = self
+                .file
+                .as_ref()
+                .is_some_and(|f| f.document.last_history_was_pack_structural());
+            if let Some(step) = self.undo_selection.pop() {
+                self.selected = step.before.0;
+                self.selected_layer = step.before.1;
+                self.redo_selection.push(step);
+            }
+            let after = self
+                .file
+                .as_ref()
+                .map(|f| (f.document.active_flame_index(), f.document.is_pack()));
+            if structural || before != after {
+                self.sync_active_flame_view_state(false, structural);
+            } else {
+                self.ensure_valid_selection();
+                self.fit_axis_extent_for_selected();
+                if let Some((fi, l, prev_rgb)) = before_pal {
+                    let after_rgb = self.file.as_ref().and_then(|f| f.document.palette_rgb(l));
+                    if after_rgb != Some(prev_rgb) {
+                        self.palette_drafts.remove(&(fi, l));
+                    }
+                }
+            }
             self.notice = None;
             self.request_preview();
         }
     }
 
     fn redo(&mut self) {
-        if !self.is_dragging() && self.file.as_mut().is_some_and(|file| file.document.redo()) {
-            let cur = (self.selected, self.selected_layer);
-            if let Some((next_sel, next_layer)) = self.redo_selection.pop() {
-                self.undo_selection.push(cur);
-                self.selected = next_sel;
-                self.selected_layer = next_layer;
+        if self.is_dragging() {
+            return;
+        }
+        let before = self
+            .file
+            .as_ref()
+            .map(|f| (f.document.active_flame_index(), f.document.is_pack()));
+        let before_pal = self.active_palette_key().and_then(|(fi, l)| {
+            self.file
+                .as_ref()
+                .and_then(|f| f.document.palette_rgb(l).map(|rgb| (fi, l, rgb)))
+        });
+        if self.file.as_mut().is_some_and(|file| file.document.redo()) {
+            let structural = self
+                .file
+                .as_ref()
+                .is_some_and(|f| f.document.last_history_was_pack_structural());
+            if let Some(step) = self.redo_selection.pop() {
+                self.selected = step.after.0;
+                self.selected_layer = step.after.1;
+                self.undo_selection.push(step);
             }
-            self.ensure_valid_selection();
-            self.fit_axis_extent_for_selected();
+            let after = self
+                .file
+                .as_ref()
+                .map(|f| (f.document.active_flame_index(), f.document.is_pack()));
+            if structural || before != after {
+                self.sync_active_flame_view_state(false, structural);
+            } else {
+                self.ensure_valid_selection();
+                self.fit_axis_extent_for_selected();
+                if let Some((fi, l, prev_rgb)) = before_pal {
+                    let after_rgb = self.file.as_ref().and_then(|f| f.document.palette_rgb(l));
+                    if after_rgb != Some(prev_rgb) {
+                        self.palette_drafts.remove(&(fi, l));
+                    }
+                }
+            }
             self.notice = None;
             self.request_preview();
         }
     }
 
     fn draw(&mut self, ui: &mut Ui) {
+        if self.surrender_focus_next_frame {
+            self.surrender_focus_next_frame = false;
+            ui.ctx().memory_mut(|mem| {
+                if let Some(id) = mem.focused() {
+                    mem.surrender_focus(id);
+                }
+            });
+        }
         self.input(ui.ctx());
         egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.footer(ui));
@@ -801,6 +999,21 @@ impl Editor {
             .exact_size(295.0)
             .show(ui, |ui| self.right_inspector(ui));
         egui::CentralPanel::default().show(ui, |ui| self.canvas(ui));
+        // Execute queued pack-browser actions AFTER both inspectors have finished
+        // committing any same-frame focus-loss edits for the previous active flame.
+        if let Some(action) = self.pending_pack_action.take() {
+            ui.ctx().memory_mut(|mem| {
+                if let Some(id) = mem.focused() {
+                    mem.surrender_focus(id);
+                }
+            });
+            match action {
+                PackAction::Select(idx) => self.select_pack_flame_action(idx),
+                PackAction::Duplicate => self.duplicate_pack_flame_action(),
+                PackAction::Delete(idx) => self.delete_pack_flame_action(idx),
+                PackAction::Move(from, to) => self.move_pack_flame_action(from, to),
+            }
+        }
         self.dialogs(ui.ctx());
     }
 }
@@ -997,5 +1210,219 @@ mod v2_pr1_editor_tests {
             "CPU guard must reject deleting finalxform that breaks renderable flame"
         );
         assert!(matches!(editor.notice, Some((_, true))));
+    }
+
+    #[test]
+    fn v3_pr2_editor_palette_studio_and_flame_pack_flows() {
+        let ctx = Context::default();
+        let tmp = tempfile::tempdir().unwrap();
+
+        // 1. Build a 2-flame pack (ordinary + solid) and open from disk.
+        let ord = FlameTemplate::SierpinskiClassic.build();
+        let sld = FlameTemplate::SolidSculpt.build();
+        let ord_xml = ord.xml().to_owned();
+        let sld_xml = sld.xml().to_owned();
+        let pack_xml = format!("<flames>\n{ord_xml}\n{sld_xml}\n</flames>\n");
+        let pack_path = tmp.path().join("pack.flame");
+        std::fs::write(&pack_path, &pack_xml).unwrap();
+
+        let open_pack = OpenDocument::open(pack_path).unwrap();
+        let mut editor = Editor::new(ctx.clone(), Some(open_pack)).unwrap();
+        assert!(!editor.dirty());
+        assert!(editor.file.as_ref().unwrap().document.is_pack());
+        assert_eq!(
+            editor.file.as_ref().unwrap().document.pack_flames().len(),
+            2
+        );
+
+        // Validate Snapshot renders active flame XML cleanly for both flame 0 and flame 1.
+        let snap0 = Snapshot::new(
+            &editor.file.as_ref().unwrap().document,
+            &editor.file.as_ref().unwrap().path,
+        );
+        assert!(preview::validate_snapshot(&snap0).is_ok());
+
+        // Switching active flame does NOT dirty the file and switches mode to Solid.
+        editor.select_pack_flame_action(1);
+        assert!(!editor.dirty());
+        assert_eq!(
+            editor.file.as_ref().unwrap().document.active_flame_index(),
+            1
+        );
+        assert!(editor.file.as_ref().unwrap().document.is_solid());
+        let snap1 = Snapshot::new(
+            &editor.file.as_ref().unwrap().document,
+            &editor.file.as_ref().unwrap().path,
+        );
+        assert!(preview::validate_snapshot(&snap1).is_ok());
+
+        // Editing flame #1's palette via Palette Studio preserves flame #0 verbatim.
+        editor.apply_root_edit("Ocean", |doc| {
+            doc.apply_palette_preset(None, PalettePreset::Ocean)
+        });
+        assert!(editor.dirty());
+        assert!(editor
+            .file
+            .as_ref()
+            .unwrap()
+            .document
+            .xml()
+            .contains(&ord_xml));
+        assert_eq!(
+            editor.file.as_ref().unwrap().document.palette_rgb(None),
+            Some(PalettePreset::Ocean.rgb())
+        );
+
+        // Export .map and .ugr with no-clobber safety, then import back into flame #0.
+        let map_path = tmp.path().join("ocean.map");
+        let ugr_path = tmp.path().join("ocean.ugr");
+        assert!(editor.export_palette_to_path(map_path.clone(), PaletteExportFormat::Map, None));
+        assert!(
+            !editor.export_palette_to_path(map_path.clone(), PaletteExportFormat::Map, None),
+            "palette export must never overwrite an existing file"
+        );
+        assert!(editor.export_palette_to_path(ugr_path.clone(), PaletteExportFormat::Ugr, None));
+
+        editor.select_pack_flame_action(0);
+        assert_eq!(
+            editor.file.as_ref().unwrap().document.active_flame_index(),
+            0
+        );
+        assert!(editor.import_palette_from_path(map_path, None));
+        assert_eq!(
+            editor.file.as_ref().unwrap().document.palette_rgb(None),
+            Some(PalettePreset::Ocean.rgb())
+        );
+        assert!(editor.import_palette_from_path(ugr_path, None));
+        // Invalid palette file fails closed without modifying XML.
+        let bad_pal = tmp.path().join("bad.map");
+        std::fs::write(&bad_pal, "not a palette\n").unwrap();
+        let before_bad = editor.file.as_ref().unwrap().document.xml().to_owned();
+        assert!(!editor.import_palette_from_path(bad_pal, None));
+        assert_eq!(editor.file.as_ref().unwrap().document.xml(), before_bad);
+
+        // Duplicate, reorder across distinct flames, delete, and undo back to clean original pack bytes.
+        editor.duplicate_pack_flame_action();
+        assert_eq!(
+            editor.file.as_ref().unwrap().document.pack_flames().len(),
+            3
+        );
+        assert_eq!(
+            editor.file.as_ref().unwrap().document.active_flame_index(),
+            1
+        );
+        editor.move_pack_flame_action(1, 2);
+        assert_eq!(
+            editor.file.as_ref().unwrap().document.active_flame_index(),
+            2
+        );
+        editor.delete_pack_flame_action(2);
+        assert_eq!(
+            editor.file.as_ref().unwrap().document.pack_flames().len(),
+            2
+        );
+        while editor.file.as_ref().unwrap().document.can_undo() {
+            editor.undo();
+        }
+        assert_eq!(editor.file.as_ref().unwrap().document.xml(), pack_xml);
+        assert!(!editor.dirty());
+
+        // Render one full egui frame showing both Flame Pack Browser and Palette Studio.
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            editor.draw(ui);
+        });
+        out.textures_delta.clear();
+
+        // 2. Hi-res PNG render on nonzero pack entry (#1 Solid) matches standalone render byte-for-byte.
+        editor.select_pack_flame_action(1);
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let pack_snap = Snapshot::new(
+            &editor.file.as_ref().unwrap().document,
+            &editor.file.as_ref().unwrap().path,
+        )
+        .with_threads(1);
+        let solo_snap = Snapshot::new(&sld, &tmp.path().join("solo-solid.flame")).with_threads(1);
+        let pack_frame = preview::render_hires(&pack_snap, 64, 48, 4, &cancelled).unwrap();
+        let solo_frame = preview::render_hires(&solo_snap, 64, 48, 4, &cancelled).unwrap();
+        assert_eq!(pack_frame.size, solo_frame.size);
+        assert_eq!(pack_frame.rgb, solo_frame.rgb);
+
+        // 3. Delete active index 0 of [A, B] -> B becomes index 0 -> Undo restores A at index 0
+        //    AND refreshes initial_camera + bumps doc_generation + clears stale drafts.
+        editor.select_pack_flame_action(0);
+        let cam_a = editor.initial_camera.unwrap();
+        let gen_before_del = editor.doc_generation;
+        editor.delete_pack_flame_action(0);
+        assert_eq!(
+            editor.file.as_ref().unwrap().document.active_flame_index(),
+            0
+        );
+        let cam_b = editor.initial_camera.unwrap();
+        assert_ne!(cam_a, cam_b);
+        editor.undo();
+        assert_eq!(
+            editor.file.as_ref().unwrap().document.active_flame_index(),
+            0
+        );
+        assert_eq!(
+            editor.initial_camera.unwrap(),
+            cam_a,
+            "undoing delete of index 0 must refresh initial_camera back to A"
+        );
+        assert!(editor.doc_generation > gen_before_del + 1);
+
+        // 4. Per-flame Palette Studio drafts stay isolated; rejected preset never overwrites draft stops.
+        let rgb0 = editor
+            .file
+            .as_ref()
+            .unwrap()
+            .document
+            .palette_rgb(None)
+            .unwrap();
+        editor.palette_draft_mut(0, None, &rgb0).hsbc[0] = 45.0;
+        editor.select_pack_flame_action(1);
+        let rgb1 = editor
+            .file
+            .as_ref()
+            .unwrap()
+            .document
+            .palette_rgb(None)
+            .unwrap();
+        assert_eq!(
+            editor.palette_draft_mut(1, None, &rgb1).hsbc[0],
+            0.0,
+            "flame 0 HSBC draft must not leak onto flame 1"
+        );
+
+        // 5. Export refuses mismatched extension and existing/dangling symlinks without touching target.
+        let bad_ext = tmp.path().join("wrong.map");
+        assert!(!editor.export_palette_to_path(bad_ext, PaletteExportFormat::Ugr, None));
+        #[cfg(unix)]
+        {
+            let target = tmp.path().join("keep-target.map");
+            std::fs::write(&target, b"keep-bytes").unwrap();
+            let existing_link = tmp.path().join("existing-link.map");
+            std::os::unix::fs::symlink(&target, &existing_link).unwrap();
+            assert!(!editor.export_palette_to_path(existing_link, PaletteExportFormat::Map, None));
+            assert_eq!(std::fs::read(&target).unwrap(), b"keep-bytes");
+
+            let dangling_link = tmp.path().join("dangling-link.map");
+            std::os::unix::fs::symlink(tmp.path().join("nonexistent-target.map"), &dangling_link)
+                .unwrap();
+            assert!(!editor.export_palette_to_path(dangling_link, PaletteExportFormat::Map, None));
+            assert!(!tmp.path().join("nonexistent-target.map").exists());
+        }
+
+        // 6. Queued pending_pack_action executes cleanly at end of draw() frame.
+        editor.pending_pack_action = Some(PackAction::Select(0));
+        let mut out2 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            editor.draw(ui);
+        });
+        out2.textures_delta.clear();
+        assert!(editor.pending_pack_action.is_none());
+        assert_eq!(
+            editor.file.as_ref().unwrap().document.active_flame_index(),
+            0
+        );
     }
 }

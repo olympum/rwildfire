@@ -43,14 +43,29 @@ use roxmltree::{Document, Node};
 
 mod advanced_edit;
 mod generate;
+mod pack;
+mod palette_edit;
 mod root_edit;
 mod xform_edit;
 
 pub use advanced_edit::{LayerInfo, MAX_LAYERS};
 pub use generate::{generate_palette_rgb, generate_random_flame, FlameTemplate};
+pub use pack::{PackFlameInfo, MAX_PACK_FLAMES};
+pub use palette_edit::{
+    adjust_hsbc_rgb, format_map_palette, format_ugr_palette, gradient_from_stops, invert_rgb,
+    next_gap_stop_position, parse_map_palette, parse_ugr_palette, reverse_rgb,
+    sample_stops_from_rgb, smooth_rgb, GradientStop, PalettePreset, MAX_GRADIENT_STOPS,
+    MAX_PALETTE_FILE_BYTES, MAX_SMOOTH_PASSES,
+};
 pub use root_edit::{
     CameraSettings, SolidLightSettings, SolidLightingSettings, SolidShadowType, ToneSettings,
 };
+
+/// Maximum XML document byte size admitted on open and produced by edits (16 MiB).
+pub const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum total XML bytes retained across undo/redo history snapshots (64 MiB).
+const MAX_HISTORY_BYTES: usize = 64 * 1024 * 1024;
 
 /// The XML layout of an opened flame document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -415,6 +430,16 @@ pub enum DocumentError {
     InvalidLayerIndex { index: usize, count: usize },
     /// Adding or duplicating a layer would exceed the supported layer cap.
     TooManyLayers { max: usize },
+    /// A `<flames>` pack contains no `<flame>` or `<jwf-flame>` children.
+    EmptyPack,
+    /// A `<flames>` pack exceeds the supported maximum number of flame entries.
+    TooManyPackFlames { max: usize },
+    /// A flame index is out of range for the document's pack entries.
+    InvalidFlameIndex { index: usize, count: usize },
+    /// Refused deleting the last remaining flame in a `<flames>` pack.
+    CannotDeleteLastFlame,
+    /// Document XML exceeds the maximum admitted byte size ([`MAX_DOCUMENT_BYTES`]).
+    DocumentTooLarge { max: usize },
     /// A `chaos` matrix row could not be safely updated to match the new transform count.
     MalformedChaos { reason: String },
     /// An element's byte span could not be validated against the XML source.
@@ -433,7 +458,10 @@ impl fmt::Display for DocumentError {
         match self {
             Self::MalformedXml(message) => write!(f, "malformed XML: {message}"),
             Self::UnsupportedRoot(root) => {
-                write!(f, "expected a flame or jwf-flame root, found {root}")
+                write!(
+                    f,
+                    "expected a flame, jwf-flame, or flames root, found {root}"
+                )
             }
             Self::UnknownTransform(id) => write!(f, "unknown editable transform {id}"),
             Self::MissingCoefs(id) => write!(f, "transform {id} has no coefs attribute"),
@@ -482,6 +510,21 @@ impl fmt::Display for DocumentError {
             Self::TooManyLayers { max } => {
                 write!(f, "cannot exceed maximum of {max} layers")
             }
+            Self::EmptyPack => {
+                write!(f, "flames pack contains no flame or jwf-flame entries")
+            }
+            Self::TooManyPackFlames { max } => {
+                write!(f, "flames pack cannot exceed maximum of {max} flames")
+            }
+            Self::InvalidFlameIndex { index, count } => {
+                write!(f, "flame index {index} out of range (0..{count})")
+            }
+            Self::CannotDeleteLastFlame => {
+                write!(f, "cannot delete the last remaining flame in a pack")
+            }
+            Self::DocumentTooLarge { max } => {
+                write!(f, "flame XML exceeds maximum size of {max} bytes")
+            }
             Self::MalformedChaos { reason } => {
                 write!(f, "cannot update chaos matrix: {reason}")
             }
@@ -502,14 +545,32 @@ impl fmt::Display for DocumentError {
 
 impl std::error::Error for DocumentError {}
 
+#[derive(Clone, Debug)]
+pub(crate) struct HistoryStep {
+    pub(crate) before_xml: String,
+    pub(crate) before_active: usize,
+    pub(crate) after_xml: String,
+    pub(crate) after_active: usize,
+    pub(crate) pack_structural: bool,
+}
+
+impl HistoryStep {
+    fn byte_len(&self) -> usize {
+        self.before_xml.len().saturating_add(self.after_xml.len())
+    }
+}
+
 /// An opened, editable flame document.
 ///
-/// The document owns the exact XML it opened. Editing methods never
-/// re-serialize the tree; they splice only the bytes of a validated attribute
-/// value span.
+/// Supports standalone `<flame>` / `<jwf-flame>` documents and multi-flame
+/// `<flames>` packs. Editing methods never re-serialize the tree; they splice
+/// only validated byte spans and preserve every untouched byte (including
+/// sibling flames in a pack).
 #[derive(Clone, Debug)]
 pub struct FlameDocument {
     source: String,
+    pack: Option<pack::PackState>,
+    standalone_info: PackFlameInfo,
     layout: Layout,
     solid: bool,
     layer_count: usize,
@@ -517,37 +578,83 @@ pub struct FlameDocument {
     transforms: Vec<Transform>,
     final_transforms: Vec<Transform>,
     diagnostics: Vec<Diagnostic>,
-    undo: Vec<String>,
-    redo: Vec<String>,
+    undo: Vec<HistoryStep>,
+    redo: Vec<HistoryStep>,
+    history_bytes: usize,
+    last_history_pack_structural: bool,
     revision: u64,
 }
 
 impl FlameDocument {
-    /// Open a well-formed flame document.
+    /// Open a well-formed flame document (standalone `<flame>` / `<jwf-flame>`
+    /// or multi-flame `<flames>` pack).
     ///
     /// Unsupported structural elements do not prevent opening: they are listed
     /// in [`Self::diagnostics`] and retained in [`Self::xml`].
     ///
     /// # Errors
     ///
-    /// Returns [`DocumentError::MalformedXml`] for invalid XML and
+    /// Returns [`DocumentError::MalformedXml`] for invalid XML,
     /// [`DocumentError::UnsupportedRoot`] when the root is not a plain
-    /// flame or jwf-flame element.
+    /// `flame`, `jwf-flame`, or `flames` element, [`DocumentError::EmptyPack`]
+    /// for an empty `<flames>` pack, and [`DocumentError::TooManyPackFlames`]
+    /// when a pack exceeds [`MAX_PACK_FLAMES`].
     pub fn open(xml: &str) -> Result<Self, DocumentError> {
-        let analysis = analyze(xml)?;
+        let parsed = pack::parse_full_document(xml, 0)?;
         Ok(Self {
-            source: xml.to_owned(),
-            layout: analysis.layout,
-            solid: analysis.solid,
-            layer_count: analysis.layer_count,
-            layers: analysis.layers,
-            transforms: analysis.transforms,
-            final_transforms: analysis.final_transforms,
-            diagnostics: analysis.diagnostics,
+            source: parsed.active_source,
+            pack: parsed.pack,
+            standalone_info: parsed.standalone_info,
+            layout: parsed.analysis.layout,
+            solid: parsed.analysis.solid,
+            layer_count: parsed.analysis.layer_count,
+            layers: parsed.analysis.layers,
+            transforms: parsed.analysis.transforms,
+            final_transforms: parsed.analysis.final_transforms,
+            diagnostics: parsed.analysis.diagnostics,
             undo: Vec::new(),
             redo: Vec::new(),
+            history_bytes: 0,
+            last_history_pack_structural: false,
             revision: 0,
         })
+    }
+
+    /// Clones the document state (including pack selection) without cloning undo/redo
+    /// history. Useful for staging drag previews or candidate CPU validations.
+    #[must_use]
+    pub fn clone_without_history(&self) -> Self {
+        Self {
+            source: self.source.clone(),
+            pack: self.pack.clone(),
+            standalone_info: self.standalone_info.clone(),
+            layout: self.layout,
+            solid: self.solid,
+            layer_count: self.layer_count,
+            layers: self.layers.clone(),
+            transforms: self.transforms.clone(),
+            final_transforms: self.final_transforms.clone(),
+            diagnostics: self.diagnostics.clone(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            history_bytes: 0,
+            last_history_pack_structural: false,
+            revision: self.revision,
+        }
+    }
+
+    /// Whether the most recent `undo()` or `redo()` call crossed a pack-structural edit
+    /// (duplication, deletion, reordering, or promotion) that may replace the active flame
+    /// even when `active_flame_index()` happens to remain numerically equal.
+    #[must_use]
+    pub const fn last_history_was_pack_structural(&self) -> bool {
+        self.last_history_pack_structural
+    }
+
+    /// Number of currently retained undo steps (bounded by memory cap).
+    #[must_use]
+    pub fn undo_len(&self) -> usize {
+        self.undo.len()
     }
 
     /// The document layout.
@@ -617,10 +724,13 @@ impl FlameDocument {
         &self.diagnostics
     }
 
-    /// The exact XML source, including edits.
+    /// The exact XML source, including edits (the full `<flames>` document for packs).
     #[must_use]
     pub fn xml(&self) -> &str {
-        &self.source
+        match &self.pack {
+            Some(pack) => &pack.full_xml,
+            None => &self.source,
+        }
     }
 
     /// Save the document as exact XML bytes.
@@ -635,7 +745,10 @@ impl FlameDocument {
     /// Consume the document and return its exact XML.
     #[must_use]
     pub fn into_xml(self) -> String {
-        self.source
+        match self.pack {
+            Some(pack) => pack.full_xml,
+            None => self.source,
+        }
     }
 
     /// Monotonically increasing revision. Successful edits, undo, and redo each
@@ -912,45 +1025,49 @@ impl FlameDocument {
         self.set_scalar_xform_attr(id, "opacity", opacity)
     }
 
-    /// Undo the most recent edit.
+    /// Undo the most recent edit, restoring both the exact XML bytes and the
+    /// active flame index recorded before that edit (independent of any pack
+    /// browsing done afterwards).
     ///
     /// Returns false when there is nothing to undo.
     pub fn undo(&mut self) -> bool {
-        let Some(previous) = self.undo.pop() else {
+        let Some(step) = self.undo.pop() else {
             return false;
         };
-        match analyze(&previous) {
-            Ok(analysis) => {
-                let current = std::mem::replace(&mut self.source, previous);
-                self.redo.push(current);
-                self.install(analysis);
+        match pack::parse_full_document(&step.before_xml, step.before_active) {
+            Ok(parsed) => {
+                self.last_history_pack_structural = step.pack_structural;
+                self.redo.push(step);
+                self.install_parsed(parsed);
                 self.revision += 1;
                 true
             }
             Err(_) => {
-                self.undo.push(previous);
+                self.undo.push(step);
                 false
             }
         }
     }
 
-    /// Redo the most recently undone edit.
+    /// Redo the most recently undone edit, restoring both the exact XML bytes and
+    /// the active flame index recorded after that edit (independent of any pack
+    /// browsing done while undone).
     ///
     /// Returns false when there is nothing to redo.
     pub fn redo(&mut self) -> bool {
-        let Some(next) = self.redo.pop() else {
+        let Some(step) = self.redo.pop() else {
             return false;
         };
-        match analyze(&next) {
-            Ok(analysis) => {
-                let current = std::mem::replace(&mut self.source, next);
-                self.undo.push(current);
-                self.install(analysis);
+        match pack::parse_full_document(&step.after_xml, step.after_active) {
+            Ok(parsed) => {
+                self.last_history_pack_structural = step.pack_structural;
+                self.undo.push(step);
+                self.install_parsed(parsed);
                 self.revision += 1;
                 true
             }
             Err(_) => {
-                self.redo.push(next);
+                self.redo.push(step);
                 false
             }
         }
@@ -1042,12 +1159,92 @@ impl FlameDocument {
             return Err(DocumentError::EditNotApplied);
         }
 
-        let previous = std::mem::replace(&mut self.source, candidate);
-        self.undo.push(previous);
-        self.redo.clear();
-        self.install(analysis);
-        self.revision += 1;
-        Ok(true)
+        self.commit_active_edit(candidate, analysis)
+    }
+
+    pub(crate) fn push_history_step(&mut self, step: HistoryStep) {
+        for evicted in self.redo.drain(..) {
+            self.history_bytes = self.history_bytes.saturating_sub(evicted.byte_len());
+        }
+        self.history_bytes = self.history_bytes.saturating_add(step.byte_len());
+        self.undo.push(step);
+        while self.undo.len() > 1 && self.history_bytes > MAX_HISTORY_BYTES {
+            let oldest = self.undo.remove(0);
+            self.history_bytes = self.history_bytes.saturating_sub(oldest.byte_len());
+        }
+        self.last_history_pack_structural = false;
+    }
+
+    pub(crate) fn commit_active_edit(
+        &mut self,
+        candidate: String,
+        analysis: Analysis,
+    ) -> Result<bool, DocumentError> {
+        if let Some(pack) = &self.pack {
+            let stripped = pack::strip_synthetic_xmlns(
+                &candidate,
+                pack.synthetic_xmlns_offset,
+                &pack.inherited_xmlns,
+            )?;
+            let range = pack.active_range.clone();
+            let new_len = pack
+                .full_xml
+                .len()
+                .saturating_sub(range.len())
+                .saturating_add(stripped.len());
+            if new_len > MAX_DOCUMENT_BYTES {
+                return Err(DocumentError::DocumentTooLarge {
+                    max: MAX_DOCUMENT_BYTES,
+                });
+            }
+            let mut new_full = String::with_capacity(new_len);
+            new_full.push_str(&pack.full_xml[..range.start]);
+            new_full.push_str(&stripped);
+            new_full.push_str(&pack.full_xml[range.end..]);
+            let parsed = pack::parse_full_document(&new_full, pack.active_index)?;
+            if parsed.pack.as_ref().map(|p| p.flames.len()) != Some(pack.flames.len()) {
+                return Err(DocumentError::EditNotApplied);
+            }
+            let step = HistoryStep {
+                before_xml: pack.full_xml.clone(),
+                before_active: pack.active_index,
+                after_xml: new_full,
+                after_active: pack.active_index,
+                pack_structural: false,
+            };
+            self.push_history_step(step);
+            self.install_parsed(parsed);
+            self.revision += 1;
+            Ok(true)
+        } else {
+            if candidate.len() > MAX_DOCUMENT_BYTES {
+                return Err(DocumentError::DocumentTooLarge {
+                    max: MAX_DOCUMENT_BYTES,
+                });
+            }
+            let after_xml = candidate.clone();
+            let before_xml = std::mem::replace(&mut self.source, candidate);
+            let step = HistoryStep {
+                before_xml,
+                before_active: 0,
+                after_xml,
+                after_active: 0,
+                pack_structural: false,
+            };
+            self.push_history_step(step);
+            self.standalone_info.layout = analysis.layout;
+            self.standalone_info.solid = analysis.solid;
+            self.install(analysis);
+            self.revision += 1;
+            Ok(true)
+        }
+    }
+
+    pub(crate) fn install_parsed(&mut self, parsed: pack::ParsedDocument) {
+        self.source = parsed.active_source;
+        self.pack = parsed.pack;
+        self.standalone_info = parsed.standalone_info;
+        self.install(parsed.analysis);
     }
 
     fn install(&mut self, analysis: Analysis) {
