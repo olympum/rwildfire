@@ -27,6 +27,7 @@ pub(crate) const RESERVED_XFORM_ATTRS: &[&str] = &[
     "color_type",
     "material",
     "material_speed",
+    "mirror_pre_post_translations",
     "mod_gamma",
     "mod_gamma_speed",
     "mod_contrast",
@@ -50,16 +51,32 @@ pub(crate) const RESERVED_XFORM_ATTRS: &[&str] = &[
 /// Supported variation base names that contain an underscore and could otherwise
 /// be mistaken for a parameter of a shorter variation (e.g. `waves2_3D` vs `waves2`).
 const KNOWN_UNDERSCORE_VARIATIONS: &[&str] = &[
+    "attractor_flow",
     "bi_linear",
+    "blur_circle",
+    "blur_zoom",
     "brownian_js",
     "bubble_wf",
     "cannabiscurve_wf",
     "checkerboard_wf",
+    "cloverleaf_wf",
     "colorscale_wf",
     "coth2_bs",
+    "crop_polygon",
+    "crop_triangle",
+    "crop_vesica",
+    "cubicLattice_3D",
     "curl_sp",
+    "cut_2ewangtile",
+    "cut_alientext",
+    "cut_hexdots",
+    "cut_tileillusion",
+    "cut_wood",
+    "dc_bubble",
     "dc_carpet",
     "dc_carpet3D",
+    "dc_crackle_wf",
+    "dc_cracklep_wf",
     "dc_cube",
     "dc_cylinder",
     "dc_cylinder2",
@@ -69,15 +86,21 @@ const KNOWN_UNDERSCORE_VARIATIONS: &[&str] = &[
     "dc_linear",
     "dc_perlin",
     "devil_warp",
+    "dinis_surface_wf",
     "epispiral_wf",
     "exp2_bs",
     "exp_multi",
     "flower_db",
+    "fract_salamander_wf",
     "gaussian_blur",
     "grid3d_wf",
+    "heart_wf",
+    "hex_modulus",
     "inflateZ_1",
+    "inflateZ_6",
     "jac_cn",
     "jac_sn",
+    "lace_js",
     "layered_spiral",
     "log_apo",
     "log_db",
@@ -92,15 +115,20 @@ const KNOWN_UNDERSCORE_VARIATIONS: &[&str] = &[
     "pixel_flow",
     "plane_wf",
     "pointgrid3d_wf",
+    "pointgrid_wf",
     "polarplot3d_wf",
     "popcorn2_3D",
     "post_affine3D",
+    "post_asurf_crop",
     "post_axis_symmetry_wf",
+    "post_bulbtorus_crop",
     "post_bwraps2",
     "post_circlecrop",
     "post_colorscale_wf",
+    "post_crop_polygon",
     "post_curl",
     "post_curl3D",
+    "post_dcztransl",
     "post_heat",
     "post_julia3Dq",
     "post_log_tile2",
@@ -117,6 +145,7 @@ const KNOWN_UNDERSCORE_VARIATIONS: &[&str] = &[
     "post_trig",
     "post_zscale_wf",
     "post_ztranslate_wf",
+    "pow_block",
     "pre_blur",
     "pre_blur3D",
     "pre_boarders2",
@@ -130,6 +159,8 @@ const KNOWN_UNDERSCORE_VARIATIONS: &[&str] = &[
     "pre_sinusoidal3d",
     "pre_spherical",
     "pre_spin_z",
+    "pre_stabilize",
+    "pre_subflame_wf",
     "pre_wave3D_wf",
     "pre_zscale",
     "pre_ztranslate",
@@ -137,24 +168,35 @@ const KNOWN_UNDERSCORE_VARIATIONS: &[&str] = &[
     "prepost_circlize",
     "prepost_mobius",
     "primitives_wf",
+    "q_ode",
     "radial_blur",
     "rose_wf",
     "scry_3D",
     "sec2_bs",
     "sphere_nja",
     "spherical3D_wf",
+    "sqrt_acosech",
     "sqrt_acosh",
+    "sqrt_acoth",
     "sqrt_asech",
     "sqrt_asinh",
     "sqrt_atanh",
     "subflame_wf",
+    "super_shape",
+    "tile_reverse",
     "truchet_ae",
+    "truchet_fill",
+    "truchet_hex_crop",
+    "truchet_hex_fill",
+    "wallpaper_js",
     "waveblur_wf",
     "waves2_3D",
     "waves2_radial",
     "waves2_wf",
     "waves3_wf",
     "waves4_wf",
+    "wedge_julia",
+    "wedge_sph",
     "whitney_umbrella",
     "yin_yang",
     "yplot3d_wf",
@@ -190,6 +232,9 @@ fn shared_alias_owner(
     attr_name: &str,
     has_cpow: bool,
     has_pixel_flow: bool,
+    has_linear_t3d: bool,
+    has_linear_t: bool,
+    has_q_ode: bool,
 ) -> Option<&'static str> {
     if attr_name.starts_with("nb_") {
         Some("nBlur")
@@ -210,8 +255,34 @@ fn shared_alias_owner(
         || (attr_name == "cpow_r" && !has_cpow)
     {
         Some("cpow3")
-    } else if matches!(attr_name, "lT_powX" | "lT_powY" | "lT_powZ") {
+    } else if attr_name == "lT_powZ" {
         Some("linearT3D")
+    } else if matches!(attr_name, "lT_powX" | "lT_powY") {
+        if has_linear_t3d {
+            Some("linearT3D")
+        } else if has_linear_t {
+            Some("linearT")
+        } else {
+            Some("linearT3D")
+        }
+    } else if has_q_ode
+        && matches!(
+            attr_name,
+            "q_ode01"
+                | "q_ode02"
+                | "q_ode03"
+                | "q_ode04"
+                | "q_ode05"
+                | "q_ode06"
+                | "q_ode07"
+                | "q_ode08"
+                | "q_ode09"
+                | "q_ode10"
+                | "q_ode11"
+                | "q_ode12"
+        )
+    {
+        Some("q_ode")
     } else if matches!(
         attr_name,
         "dc_cyl_offset" | "dc_cyl_angle" | "dc_cyl_scale" | "cyl_x" | "cyl_y" | "cyl_blur"
@@ -233,11 +304,28 @@ pub(crate) fn resolve_variations(attributes: &[TransformAttr]) -> Vec<VariationE
     let has_pixel_flow = attributes
         .iter()
         .any(|a| variation_base_name(&a.name) == Some("pixel_flow") && a.numeric.is_some());
+    let has_linear_t3d = attributes
+        .iter()
+        .any(|a| variation_base_name(&a.name) == Some("linearT3D") && a.numeric.is_some());
+    let has_linear_t = attributes
+        .iter()
+        .any(|a| variation_base_name(&a.name) == Some("linearT") && a.numeric.is_some());
+    let has_q_ode = attributes
+        .iter()
+        .any(|a| variation_base_name(&a.name) == Some("q_ode") && a.numeric.is_some());
     let mut numeric_candidates: Vec<(&str, f64)> = Vec::new();
     for attr in attributes {
         if is_reserved_xform_attr(&attr.name)
             || attr.name.ends_with("_fx_priority")
-            || shared_alias_owner(&attr.name, has_cpow, has_pixel_flow).is_some()
+            || shared_alias_owner(
+                &attr.name,
+                has_cpow,
+                has_pixel_flow,
+                has_linear_t3d,
+                has_linear_t,
+                has_q_ode,
+            )
+            .is_some()
         {
             continue;
         }
@@ -282,7 +370,14 @@ pub(crate) fn resolve_variations(attributes: &[TransformAttr]) -> Vec<VariationE
         if var_list.iter().any(|&(v, _)| v == attr.name) {
             continue;
         }
-        if let Some(owner_base) = shared_alias_owner(&attr.name, has_cpow, has_pixel_flow) {
+        if let Some(owner_base) = shared_alias_owner(
+            &attr.name,
+            has_cpow,
+            has_pixel_flow,
+            has_linear_t3d,
+            has_linear_t,
+            has_q_ode,
+        ) {
             if let Some(idx) = var_list
                 .iter()
                 .position(|&(name, _)| variation_base_name(name) == Some(owner_base))
@@ -900,6 +995,15 @@ impl FlameDocument {
         let has_pixel_flow = resolved
             .iter()
             .any(|v| variation_base_name(&v.name) == Some("pixel_flow"));
+        let has_linear_t3d = resolved
+            .iter()
+            .any(|v| variation_base_name(&v.name) == Some("linearT3D"));
+        let has_linear_t = resolved
+            .iter()
+            .any(|v| variation_base_name(&v.name) == Some("linearT"));
+        let has_q_ode = resolved
+            .iter()
+            .any(|v| variation_base_name(&v.name) == Some("q_ode"));
         let target_base = variation_base_name(variation_name);
         let sibling_same_base_exists = target_base.is_some_and(|base| {
             resolved
@@ -909,8 +1013,15 @@ impl FlameDocument {
         let mut owned_names: Vec<&str> = vec![variation_name];
         for (pname, _, _) in &target_entry.params {
             if sibling_same_base_exists
-                && shared_alias_owner(pname, has_cpow, has_pixel_flow)
-                    .is_some_and(|owner| Some(owner) == target_base)
+                && shared_alias_owner(
+                    pname,
+                    has_cpow,
+                    has_pixel_flow,
+                    has_linear_t3d,
+                    has_linear_t,
+                    has_q_ode,
+                )
+                .is_some_and(|owner| Some(owner) == target_base)
             {
                 continue;
             }

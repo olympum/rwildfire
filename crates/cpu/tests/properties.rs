@@ -51,7 +51,7 @@ proptest! {
         prop_assert!(scene::parse_linux_corpus_still(&with_extrude).is_ok());
         let bad_prio = with_extrude.replacen(
             &format!("extrude=\"{amount}\""),
-            &format!("extrude=\"{amount}\" extrude_fx_priority=\"1\""),
+            &format!("extrude=\"{amount}\" extrude_fx_priority=\"2\""),
             1,
         );
         let err = scene::parse(&bad_prio).err().unwrap();

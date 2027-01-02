@@ -92,6 +92,23 @@ impl CrackleCache {
         amount: f64,
         rng: &mut Marsaglia,
     ) -> Option<[f64; 2]> {
+        self.evaluate_with_l(cellsize, power, distort, scale, z, ax, ay, amount, rng)
+            .map(|(xy, _)| xy)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn evaluate_with_l(
+        &self,
+        cellsize: f64,
+        power: f64,
+        distort: f64,
+        scale: f64,
+        z: f64,
+        ax: f64,
+        ay: f64,
+        amount: f64,
+        rng: &mut Marsaglia,
+    ) -> Option<([f64; 2], f64)> {
         if cellsize == 0.0 {
             return None;
         }
@@ -146,6 +163,6 @@ impl CrackleCache {
         let r = trg_l / (l + 1e-100);
         dx = dx * r + pts[4][0];
         dy = dy * r + pts[4][1];
-        Some([amount * dx, amount * dy])
+        Some(([amount * dx, amount * dy], l))
     }
 }

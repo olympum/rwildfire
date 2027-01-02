@@ -255,7 +255,7 @@ fn raster_settings(
             if real("cam_dof_exponent", 2.0)? != 2.0 {
                 return Err("active camera depth of field requires new exponent-two focus".into());
             }
-            if !(0.0..=1.0).contains(&area) {
+            if !area.is_finite() || area < 0.0 {
                 return Err("unsupported focus area".into());
             }
         }

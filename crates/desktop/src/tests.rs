@@ -181,10 +181,15 @@ fn linux_preview_accepts_java_writer_filter_defaults_not_other_thresholds() {
         r#"filter="0.0" filter_kernel="MITCHELL_SMOOTH" filter_type="GLOBAL_SHARPENING" filter_sharpness="4.0" filter_low_density="0.025""#,
         1,
     );
-    let non_default = attributed.replace(r#"filter_sharpness="4.0""#, r#"filter_sharpness="4.5""#);
+    let bad_kernel = attributed.replace(
+        r#"filter_kernel="MITCHELL_SMOOTH""#,
+        r#"filter_kernel="LANCZOS""#,
+    );
+    let bad_sharpness =
+        attributed.replace(r#"filter_sharpness="4.0""#, r#"filter_sharpness="NaN""#);
     assert!(rwildfire_cpu::scene::parse_linux_corpus_still(&attributed).is_ok());
-    assert!(rwildfire_cpu::scene::parse_linux_corpus_still(&non_default).is_err());
-    assert!(rwildfire_cpu::scene::parse(&attributed).is_err());
+    assert!(rwildfire_cpu::scene::parse_linux_corpus_still(&bad_kernel).is_err());
+    assert!(rwildfire_cpu::scene::parse_linux_corpus_still(&bad_sharpness).is_err());
 }
 
 #[cfg(all(

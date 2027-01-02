@@ -24,6 +24,9 @@ mod filter;
 #[path = "../src/indexed_xml.rs"]
 mod indexed_xml;
 #[allow(dead_code)]
+#[path = "../src/java_log.rs"]
+mod java_log;
+#[allow(dead_code)]
 #[path = "../src/marsaglia.rs"]
 mod marsaglia;
 #[path = "../src/pixel_xml.rs"]

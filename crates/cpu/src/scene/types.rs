@@ -517,6 +517,52 @@ pub struct Transform {
     pub(crate) color_mods: [[f64; 2]; 4],
     pub(crate) subflames: Vec<SubFlamePlan>,
     pub(crate) glitchy2: Vec<Glitchy2>,
+    pub(crate) priority_overrides: Vec<PriorityOverride>,
+    pub(crate) pre_stabilize_tables: Vec<std::sync::Arc<PreStabilizeTable>>,
+}
+
+pub(crate) struct PreStabilizeTable {
+    pub(crate) x: Vec<f64>,
+    pub(crate) y: Vec<f64>,
+    pub(crate) c: Vec<f64>,
+}
+
+impl PreStabilizeTable {
+    pub(crate) fn new(n: usize, seed: i32) -> Self {
+        let mut s = ((seed as i64 as u64) ^ 0x5DEE_CE66D) & ((1u64 << 48) - 1);
+        let mut next_double = || {
+            s = (s.wrapping_mul(0x5DEE_CE66D).wrapping_add(0xB)) & ((1u64 << 48) - 1);
+            let hi = (s >> 22) << 27;
+            s = (s.wrapping_mul(0x5DEE_CE66D).wrapping_add(0xB)) & ((1u64 << 48) - 1);
+            let lo = s >> 21;
+            ((hi + lo) as f64) / ((1u64 << 53) as f64)
+        };
+        let mut x = Vec::with_capacity(n);
+        let mut y = Vec::with_capacity(n);
+        let mut c = Vec::with_capacity(n);
+        let mut next_color = 0.5;
+        let mut color_delta = 1.0;
+        for _ in 0..n {
+            x.push(next_double() * 2.0 - 1.0);
+            y.push(next_double() * 2.0 - 1.0);
+            c.push(next_color);
+            next_color += color_delta;
+            if next_color >= 1.0 {
+                color_delta /= 2.0;
+                next_color = color_delta / 2.0;
+            }
+        }
+        Self { x, y, c }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum PriorityOverride {
+    #[default]
+    Native,
+    EnforcedPre,
+    EnforcedNormal,
+    EnforcedPost,
 }
 
 pub struct Variation {
@@ -951,6 +997,7 @@ pub enum EscapeFractKind {
     Julia { power: i32, xseed: f64, yseed: f64 },
     Dragon { xseed: f64, yseed: f64 },
     Pearls { xseed: f64, yseed: f64 },
+    Salamander { xseed: f64, yseed: f64 },
 }
 
 #[derive(Clone, Copy)]
@@ -1424,6 +1471,388 @@ pub struct Disc3 {
     pub(crate) f: f64,
     pub(crate) g: f64,
     pub(crate) h: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct AttractorFlow {
+    pub(crate) attractor_mode: i32,
+    pub(crate) wave_mode: i32,
+    pub(crate) z_mode: i32,
+    pub(crate) y_scale: f64,
+    pub(crate) x_scale: f64,
+    pub(crate) z_scale: f64,
+    pub(crate) x_amplitude: f64,
+    pub(crate) y_amplitude: f64,
+    pub(crate) z_amplitude: f64,
+    pub(crate) freq_x: f64,
+    pub(crate) freq_y: f64,
+    pub(crate) phase_x: f64,
+    pub(crate) phase_y: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Oscilloscope {
+    pub(crate) separation: f64,
+    pub(crate) frequency: f64,
+    pub(crate) amplitude: f64,
+    pub(crate) damping: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Oscilloscope2 {
+    pub(crate) separation: f64,
+    pub(crate) frequencyx: f64,
+    pub(crate) frequencyy: f64,
+    pub(crate) amplitude: f64,
+    pub(crate) perturbation: f64,
+    pub(crate) damping: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct PostBulbTorusCrop {
+    pub(crate) power1: f64,
+    pub(crate) power2: f64,
+    pub(crate) iterations: i32,
+    pub(crate) bailout: f64,
+    pub(crate) scalex: f64,
+    pub(crate) scaley: f64,
+    pub(crate) scalez: f64,
+    pub(crate) pcolor: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct MinkQM {
+    pub(crate) a: f64,
+    pub(crate) b: f64,
+    pub(crate) c: f64,
+    pub(crate) dd: f64,
+    pub(crate) e: f64,
+    pub(crate) f: i32,
+}
+
+#[derive(Clone, Copy)]
+pub struct CropTriangle {
+    pub(crate) x1: f64,
+    pub(crate) y1: f64,
+    pub(crate) x2: f64,
+    pub(crate) y2: f64,
+    pub(crate) x3: f64,
+    pub(crate) y3: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct CircleLinear {
+    pub(crate) sc: f64,
+    pub(crate) k: f64,
+    pub(crate) dens1: f64,
+    pub(crate) dens2: f64,
+    pub(crate) reverse: f64,
+    pub(crate) seed: i32,
+}
+
+#[derive(Clone, Copy)]
+pub struct YZVar {
+    pub(crate) hypergon: f64,
+    pub(crate) hypergon_n: i32,
+    pub(crate) hypergon_r: f64,
+    pub(crate) star: f64,
+    pub(crate) star_n: i32,
+    pub(crate) star_slope: f64,
+    pub(crate) lituus: f64,
+    pub(crate) lituus_a: f64,
+    pub(crate) super_v: f64,
+    pub(crate) super_m: f64,
+    pub(crate) super_n1: f64,
+    pub(crate) super_n2: f64,
+    pub(crate) super_n3: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct GDOffs {
+    pub(crate) delta_x: f64,
+    pub(crate) delta_y: f64,
+    pub(crate) area_x: f64,
+    pub(crate) area_y: f64,
+    pub(crate) center_x: f64,
+    pub(crate) center_y: f64,
+    pub(crate) gamma: i32,
+    pub(crate) square: i32,
+}
+
+#[derive(Clone, Copy)]
+pub struct CombiMirror {
+    pub(crate) vmirror: f64,
+    pub(crate) vmove: f64,
+    pub(crate) hmirror: f64,
+    pub(crate) hmove: f64,
+    pub(crate) zmirror: f64,
+    pub(crate) zmove: f64,
+    pub(crate) pmirror: f64,
+    pub(crate) pmovex: f64,
+    pub(crate) pmovey: f64,
+    pub(crate) vcolorshift: f64,
+    pub(crate) hcolorshift: f64,
+    pub(crate) zcolorshift: f64,
+    pub(crate) pcolorshift: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct SuperShape {
+    pub(crate) rnd: f64,
+    pub(crate) m: f64,
+    pub(crate) n1: f64,
+    pub(crate) n2: f64,
+    pub(crate) n3: f64,
+    pub(crate) holes: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Projective {
+    pub(crate) a: f64,
+    pub(crate) b: f64,
+    pub(crate) c: f64,
+    pub(crate) a1: f64,
+    pub(crate) b1: f64,
+    pub(crate) c1: f64,
+    pub(crate) a2: f64,
+    pub(crate) b2: f64,
+    pub(crate) c2: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct QOde {
+    pub(crate) c: [f64; 12],
+}
+
+#[derive(Clone, Copy)]
+pub struct PostAsurfCrop {
+    pub(crate) iterations: i32,
+    pub(crate) bailout: f64,
+    pub(crate) scalex: f64,
+    pub(crate) scaley: f64,
+    pub(crate) scalez: f64,
+    pub(crate) pcolor: f64,
+    pub(crate) mode: i32,
+    pub(crate) angle: f64,
+    pub(crate) rot_x: f64,
+    pub(crate) rot_y: f64,
+    pub(crate) rot_z: f64,
+    pub(crate) min_rr: f64,
+    pub(crate) max_rr: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct ChaosCubes {
+    pub(crate) mode: i32,
+    pub(crate) mode7_a: i32,
+    pub(crate) mode7_b: i32,
+    pub(crate) depth: i32,
+    pub(crate) twist_x: f64,
+    pub(crate) twist_y: f64,
+    pub(crate) twist_z: f64,
+    pub(crate) scale_x: f64,
+    pub(crate) scale_y: f64,
+    pub(crate) scale_z: f64,
+    pub(crate) offset: f64,
+    pub(crate) rot_x: f64,
+    pub(crate) rot_y: f64,
+    pub(crate) rot_z: f64,
+    pub(crate) invert: i32,
+    pub(crate) julia: i32,
+    pub(crate) color_mode: i32,
+    pub(crate) color_speed: f64,
+    pub(crate) sphere_invert: i32,
+    pub(crate) sphere_radius: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct PolySurf {
+    pub(crate) c: f64,
+    pub(crate) mirror_x: i32,
+    pub(crate) mirror_y: i32,
+    pub(crate) mirror_z: i32,
+    pub(crate) julia: i32,
+    pub(crate) julia_x: f64,
+    pub(crate) julia_y: f64,
+    pub(crate) julia_z: f64,
+    pub(crate) enable_fold: i32,
+    pub(crate) fold_x: f64,
+    pub(crate) fold_y: f64,
+    pub(crate) rot_x: f64,
+    pub(crate) rot_y: f64,
+    pub(crate) rot_z: f64,
+    pub(crate) enable_offset: i32,
+    pub(crate) offset_x: f64,
+    pub(crate) offset_y: f64,
+    pub(crate) offset_z: f64,
+    pub(crate) enable_invert: i32,
+    pub(crate) invert_radius: f64,
+    pub(crate) color_mode: i32,
+    pub(crate) color_speed: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct TruchetFill {
+    pub(crate) exponent: f64,
+    pub(crate) width: f64,
+    pub(crate) seed: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct TruchetHexFill {
+    pub(crate) n: i32,
+    pub(crate) flipx: i32,
+    pub(crate) flipy: i32,
+    pub(crate) spreadx: f64,
+    pub(crate) spready: f64,
+    pub(crate) seed: i32,
+}
+
+#[derive(Clone, Copy)]
+pub struct Truchet2 {
+    pub(crate) exponent1: f64,
+    pub(crate) exponent2: f64,
+    pub(crate) width1: f64,
+    pub(crate) width2: f64,
+    pub(crate) scale: f64,
+    pub(crate) seed: f64,
+    pub(crate) inverse: i32,
+}
+
+#[derive(Clone, Copy)]
+pub struct Mandelbox2D {
+    pub(crate) mode: i32,
+    pub(crate) iterations: i32,
+    pub(crate) scale: f64,
+    pub(crate) fold_limit: f64,
+    pub(crate) min_radius: f64,
+    pub(crate) fixed_radius: f64,
+    pub(crate) rotation: f64,
+    pub(crate) julia_mode: i32,
+    pub(crate) julia_x: f64,
+    pub(crate) julia_y: f64,
+    pub(crate) coloring_mode: i32,
+    pub(crate) color_speed: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Minkowskope {
+    pub(crate) separation: f64,
+    pub(crate) frequencyx: f64,
+    pub(crate) frequencyy: f64,
+    pub(crate) amplitude: f64,
+    pub(crate) perturbation: f64,
+    pub(crate) damping: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct GlynnSim1 {
+    pub(crate) radius: f64,
+    pub(crate) radius1: f64,
+    pub(crate) phi1: f64,
+    pub(crate) thickness: f64,
+    pub(crate) pow: f64,
+    pub(crate) contrast: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct GlynnSim2B {
+    pub(crate) radius: f64,
+    pub(crate) thickness: f64,
+    pub(crate) contrast: f64,
+    pub(crate) pow: f64,
+    pub(crate) phi1: f64,
+    pub(crate) phi2: f64,
+    pub(crate) rot_x: f64,
+    pub(crate) rot_y: f64,
+    pub(crate) rot_z: f64,
+    pub(crate) offset_z: f64,
+    pub(crate) scale_x: f64,
+    pub(crate) scale_y: f64,
+    pub(crate) scale_z: f64,
+    pub(crate) shear_xy: f64,
+    pub(crate) shear_xz: f64,
+    pub(crate) shear_yx: f64,
+    pub(crate) shear_yz: f64,
+    pub(crate) shear_zx: f64,
+    pub(crate) shear_zy: f64,
+    pub(crate) circle_rot_x: f64,
+    pub(crate) circle_rot_y: f64,
+    pub(crate) circle_thickness_z: f64,
+    pub(crate) color_mode: i32,
+    pub(crate) fixed_hue: f64,
+    pub(crate) z_hue_scale: f64,
+    pub(crate) random_hue_amount: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct SuperShape3D {
+    pub(crate) rho: f64,
+    pub(crate) phi: f64,
+    pub(crate) m1: f64,
+    pub(crate) m2: f64,
+    pub(crate) a1: f64,
+    pub(crate) a2: f64,
+    pub(crate) b1: f64,
+    pub(crate) b2: f64,
+    pub(crate) n1_1: f64,
+    pub(crate) n1_2: f64,
+    pub(crate) n2_1: f64,
+    pub(crate) n2_2: f64,
+    pub(crate) n3_1: f64,
+    pub(crate) n3_2: f64,
+    pub(crate) spiral: f64,
+    pub(crate) toroidmap: i32,
+}
+
+#[derive(Clone, Copy)]
+pub struct BusyBrad {
+    pub(crate) mode: i32,
+    pub(crate) grid_size: f64,
+    pub(crate) x_offset: f64,
+    pub(crate) y_offset: f64,
+    pub(crate) spin: f64,
+    pub(crate) twist: f64,
+    pub(crate) space: f64,
+    pub(crate) n: i32,
+    pub(crate) mod_spin_strength: f64,
+    pub(crate) mod_twist_strength: f64,
+    pub(crate) sensen_post_effect: i32,
+    pub(crate) sensen_fold: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct CutWood {
+    pub(crate) x0: f64,
+    pub(crate) y0: f64,
+    pub(crate) noise_freq: f64,
+    pub(crate) noise_smoothing: f64,
+    pub(crate) line_count: f64,
+    pub(crate) line_width: f64,
+    pub(crate) mode: i32,
+    pub(crate) zoom: f64,
+    pub(crate) invert: i32,
+}
+
+#[derive(Clone, Copy)]
+pub struct RingSubFlame {
+    pub(crate) plan: usize,
+    pub(crate) scale: f64,
+    pub(crate) cosa: f64,
+    pub(crate) sina: f64,
+    pub(crate) offset: [f64; 3],
+    pub(crate) colorscale_z: f64,
+    pub(crate) color_mode: i8,
+    pub(crate) hide: i32,
+    pub(crate) radius: f64,
+    pub(crate) radius1: f64,
+    pub(crate) radius2: f64,
+    pub(crate) gamma: f64,
+    pub(crate) contrast: f64,
+    pub(crate) abs_pow: f64,
+    pub(crate) cropradius: f64,
+    pub(crate) ca: f64,
+    pub(crate) zero: i32,
 }
 
 #[derive(Clone, Copy)]
@@ -2526,6 +2955,228 @@ pub enum VariationKind {
     Disc3(Disc3),
     Disc3D { pi: f64 },
     PreDisc3D { pi: f64 },
+    // Wave v4 PR 1 B1 deterministic variations
+    AttractorFlow(AttractorFlow),
+    Ho { xpow: f64, ypow: f64, zpow: f64 },
+    XHeart { angle: f64, ratio: f64 },
+    Stripes { space: f64, warp: f64 },
+    PostDczTransl {
+        x0: f64,
+        x1_m_x0: f64,
+        factor: f64,
+        overwrite: bool,
+        clamp: bool,
+    },
+    RoundSpher3D,
+    Oscilloscope(Oscilloscope),
+    Oscilloscope2(Oscilloscope2),
+    PostBulbTorusCrop(PostBulbTorusCrop),
+    MinkQM(MinkQM),
+    InvPolar,
+    CropTriangle(CropTriangle),
+    CropVesica { width: f64, height: f64, invert: i32 },
+    CircleLinear(CircleLinear),
+    YVar(YZVar),
+    ZVar(YZVar),
+    Svf { n: f64 },
+    GDOffs(GDOffs),
+    DcBubble {
+        centerx: f64,
+        centery: f64,
+        scale: f64,
+        invert: i32,
+    },
+    EPush { push: f64, dist: f64, rotate: f64 },
+    EMod { radius: f64, distance: f64 },
+    InflateZ6,
+    Barycentroid { coeffs: [f64; 4] },
+    HeartWf {
+        scale_x: f64,
+        shift_t: f64,
+        scale_r_left: f64,
+        scale_r_right: f64,
+    },
+    TanCos,
+    Squirrel { a: f64, b: f64 },
+    PowBlock {
+        numerator: f64,
+        denominator: f64,
+        root: f64,
+        correctn: f64,
+        correctd: f64,
+    },
+    WedgeJulia {
+        power: f64,
+        dist: f64,
+        count: f64,
+        angle: f64,
+    },
+    WedgeSph {
+        angle: f64,
+        hole: f64,
+        count: f64,
+        swirl: f64,
+    },
+    TileReverse {
+        space: f64,
+        reversal: f64,
+        vertical: i32,
+    },
+    PointGridWf {
+        xmin: f64,
+        xmax: f64,
+        xcount: i32,
+        ymin: f64,
+        ymax: f64,
+        ycount: i32,
+        distortion: f64,
+        seed: i32,
+    },
+    WallpaperJs { a: f64, b: f64, c: f64 },
+    Tanhq,
+    Hypershift2 { p: i32, q: i32 },
+    ZTwister { twist: f64, base: f64 },
+    CombiMirror(CombiMirror),
+    SuperShape(SuperShape),
+    Projective(Projective),
+    SqrtAcosech,
+    SqrtAcoth,
+    LaceJs,
+    HexModulus { size: f64 },
+    Lozi { a: f64, b: f64, c: f64 },
+    DinisSurfaceWf { a: f64, b: f64 },
+    DeltaA,
+    Waves42 {
+        scalex: f64,
+        scaley: f64,
+        freqx: f64,
+        freqy: f64,
+        cont: i32,
+        yfact: f64,
+        freqx2: f64,
+    },
+    QOde(QOde),
+    AnamorphCyl { a: f64, b: f64, k: f64 },
+    Stripfit { dx: f64 },
+    BlurZoom { length: f64, x: f64, y: f64 },
+    // Wave v4 PR 1 B2 deterministic variations
+    Hexnix3D {
+        majp: f64,
+        scale: f64,
+        zlift: f64,
+        three_side: f64,
+    },
+    PreStabilize {
+        table: usize,
+        p: f64,
+        dc: bool,
+    },
+    PostAsurfCrop(PostAsurfCrop),
+    DcCrackleWf {
+        cellsize: f64,
+        power: f64,
+        distort: f64,
+        scale: f64,
+        z: f64,
+        color_scale: f64,
+        color_offset: f64,
+        preset_variant: bool,
+    },
+    PostCropPolygon {
+        kind: i32,
+        radius: f64,
+        invert: i32,
+    },
+    ChaosCubes(ChaosCubes),
+    PolySurf(PolySurf),
+    Hexes {
+        cellsize: f64,
+        power: f64,
+        rotate: f64,
+        scale: f64,
+    },
+    TruchetFill(TruchetFill),
+    TruchetHexFill(TruchetHexFill),
+    Mandelbox2D(Mandelbox2D),
+    Hypercrop {
+        n: i32,
+        rad: f64,
+        zero: f64,
+    },
+    Minkowskope(Minkowskope),
+    BlurCircle,
+    GlynnSim1(GlynnSim1),
+    GlynnSim2B(GlynnSim2B),
+    SuperShape3D(SuperShape3D),
+    Cubic3D {
+        xpand: f64,
+        style: f64,
+    },
+    CubicLattice3D {
+        xpand: f64,
+        style: f64,
+    },
+    CloverLeafWf {
+        filled: f64,
+    },
+    Whirligig {
+        mode: i32,
+    },
+    BusyBrad(BusyBrad),
+    CutHexDots {
+        mode: i32,
+        size: f64,
+        zoom: f64,
+        invert: i32,
+    },
+    CutWood(CutWood),
+    CutTileIllusion {
+        time: f64,
+        mode: i32,
+        zoom: f64,
+        invert: i32,
+    },
+    PreSubFlameWf {
+        plan: usize,
+        scale: f64,
+        cosa: f64,
+        sina: f64,
+        offset: [f64; 3],
+        colorscale_z: f64,
+        color_mode: i8,
+    },
+    RingSubFlame(RingSubFlame),
+    CropPolygon {
+        kind: i32,
+        radius: f64,
+        invert: i32,
+    },
+    LinearT {
+        pow_x: f64,
+        pow_y: f64,
+    },
+    Cut2eWangTile {
+        x0: f64,
+        y0: f64,
+        mode: i32,
+        zoom: f64,
+        invert: i32,
+    },
+    CutAlienText {
+        x0: f64,
+        y0: f64,
+        mode: i32,
+        subdivisions: i32,
+        zoom: f64,
+        invert: i32,
+    },
+    TruchetHexCrop {
+        wd: f64,
+        mode: i32,
+        inv: i32,
+        seed: i32,
+    },
+    Truchet2(Truchet2),
 }
 
 impl VariationKind {
@@ -2604,6 +3255,11 @@ impl VariationKind {
                 | Self::PostMobiusN(_)
                 | Self::PostSpherical
                 | Self::PostPointSymmetry { .. }
+                | Self::PostDczTransl { .. }
+                | Self::PreStabilize { .. }
+                | Self::PostAsurfCrop(_)
+                | Self::PostCropPolygon { .. }
+                | Self::PreSubFlameWf { .. }
         )
     }
 
@@ -2659,7 +3315,56 @@ impl VariationKind {
             | Self::Arcsinh
             | Self::Arcsech2
             | Self::Exp2Bs(_)
-            | Self::Disc3(_) => true,
+            | Self::Disc3(_)
+            | Self::XHeart { .. }
+            | Self::Stripes { .. }
+            | Self::Oscilloscope(_)
+            | Self::Oscilloscope2(_)
+            | Self::MinkQM(_)
+            | Self::InvPolar
+            | Self::CropVesica { .. }
+            | Self::CircleLinear(_)
+            | Self::YVar(_)
+            | Self::ZVar(_)
+            | Self::GDOffs(_)
+            | Self::EPush { .. }
+            | Self::EMod { .. }
+            | Self::Barycentroid { .. }
+            | Self::HeartWf { .. }
+            | Self::TanCos
+            | Self::Squirrel { .. }
+            | Self::PowBlock { .. }
+            | Self::WedgeJulia { .. }
+            | Self::WedgeSph { .. }
+            | Self::TileReverse { .. }
+            | Self::PointGridWf { .. }
+            | Self::WallpaperJs { .. }
+            | Self::ZTwister { .. }
+            | Self::SuperShape(_)
+            | Self::Projective(_)
+            | Self::SqrtAcosech
+            | Self::SqrtAcoth
+            | Self::HexModulus { .. }
+            | Self::Lozi { .. }
+            | Self::DeltaA
+            | Self::Waves42 { .. }
+            | Self::QOde(_)
+            | Self::BlurZoom { .. }
+            | Self::TruchetFill(_)
+            | Self::Mandelbox2D(_)
+            | Self::Minkowskope(_)
+            | Self::BlurCircle
+            | Self::GlynnSim1(_)
+            | Self::CloverLeafWf { .. }
+            | Self::Whirligig { .. }
+            | Self::BusyBrad(_)
+            | Self::CutHexDots { .. }
+            | Self::CutWood(_)
+            | Self::CutTileIllusion { .. }
+            | Self::CropPolygon { .. }
+            | Self::LinearT { .. }
+            | Self::Cut2eWangTile { .. }
+            | Self::CutAlienText { .. } => true,
             | Self::Voron { .. }
             | Self::Split { .. }
             | Self::MobiusN(_)
@@ -3004,6 +3709,40 @@ impl VariationKind {
             | Self::Hypertile3D(_)
             | Self::Disc3D { .. }
             | Self::PreDisc3D { .. }
+            | Self::AttractorFlow(_)
+            | Self::Ho { .. }
+            | Self::PostDczTransl { .. }
+            | Self::RoundSpher3D
+            | Self::PostBulbTorusCrop(_)
+            | Self::CropTriangle(_)
+            | Self::Svf { .. }
+            | Self::DcBubble { .. }
+            | Self::InflateZ6
+            | Self::Tanhq
+            | Self::Hypershift2 { .. }
+            | Self::CombiMirror(_)
+            | Self::LaceJs
+            | Self::DinisSurfaceWf { .. }
+            | Self::AnamorphCyl { .. }
+            | Self::Stripfit { .. }
+            | Self::Hexnix3D { .. }
+            | Self::PreStabilize { .. }
+            | Self::PostAsurfCrop(_)
+            | Self::DcCrackleWf { .. }
+            | Self::PostCropPolygon { .. }
+            | Self::ChaosCubes(_)
+            | Self::PolySurf(_)
+            | Self::Hexes { .. }
+            | Self::TruchetHexFill(_)
+            | Self::Hypercrop { .. }
+            | Self::GlynnSim2B(_)
+            | Self::SuperShape3D(_)
+            | Self::Cubic3D { .. }
+            | Self::CubicLattice3D { .. }
+            | Self::PreSubFlameWf { .. }
+            | Self::RingSubFlame(_)
+            | Self::TruchetHexCrop { .. }
+            | Self::Truchet2(_)
             | Self::Foci => false,
         }
     }
@@ -3176,6 +3915,7 @@ impl VariationKind {
                 EscapeFractKind::Julia { .. } => "fract_julia_wf",
                 EscapeFractKind::Dragon { .. } => "fract_dragon_wf",
                 EscapeFractKind::Pearls { .. } => "fract_pearls_wf",
+                EscapeFractKind::Salamander { .. } => "fract_salamander_wf",
             },
             Self::Hypertile3D2 { .. } => "hypertile3D2",
             Self::Poincare3D { .. } => "poincare3D",
@@ -3396,6 +4136,96 @@ impl VariationKind {
             Self::Disc3(_) => "disc3",
             Self::Disc3D { .. } => "disc3d",
             Self::PreDisc3D { .. } => "pre_disc3d",
+            Self::AttractorFlow(_) => "attractor_flow",
+            Self::Ho { .. } => "ho",
+            Self::XHeart { .. } => "xheart",
+            Self::Stripes { .. } => "stripes",
+            Self::PostDczTransl { .. } => "post_dcztransl",
+            Self::RoundSpher3D => "roundspher3D",
+            Self::Oscilloscope(_) => "oscilloscope",
+            Self::Oscilloscope2(_) => "oscilloscope2",
+            Self::PostBulbTorusCrop(_) => "post_bulbtorus_crop",
+            Self::MinkQM(_) => "minkQM",
+            Self::InvPolar => "invpolar",
+            Self::CropTriangle(_) => "crop_triangle",
+            Self::CropVesica { .. } => "crop_vesica",
+            Self::CircleLinear(_) => "circleLinear",
+            Self::YVar(_) => "y",
+            Self::ZVar(_) => "z",
+            Self::Svf { .. } => "svf",
+            Self::GDOffs(_) => "gdoffs",
+            Self::DcBubble { .. } => "dc_bubble",
+            Self::EPush { .. } => "ePush",
+            Self::EMod { .. } => "eMod",
+            Self::InflateZ6 => "inflateZ_6",
+            Self::Barycentroid { .. } => "barycentroid",
+            Self::HeartWf { .. } => "heart_wf",
+            Self::TanCos => "tancos",
+            Self::Squirrel { .. } => "squirrel",
+            Self::PowBlock { .. } => "pow_block",
+            Self::WedgeJulia { .. } => "wedge_julia",
+            Self::WedgeSph { .. } => "wedge_sph",
+            Self::TileReverse { .. } => "tile_reverse",
+            Self::PointGridWf { .. } => "pointgrid_wf",
+            Self::WallpaperJs { .. } => "wallpaper_js",
+            Self::Tanhq => "tanhq",
+            Self::Hypershift2 { .. } => "hypershift2",
+            Self::ZTwister { .. } => "ztwister",
+            Self::CombiMirror(_) => "combimirror",
+            Self::SuperShape(_) => "super_shape",
+            Self::Projective(_) => "projective",
+            Self::SqrtAcosech => "sqrt_acosech",
+            Self::SqrtAcoth => "sqrt_acoth",
+            Self::LaceJs => "lace_js",
+            Self::HexModulus { .. } => "hex_modulus",
+            Self::Lozi { .. } => "lozi",
+            Self::DinisSurfaceWf { .. } => "dinis_surface_wf",
+            Self::DeltaA => "deltaA",
+            Self::Waves42 { .. } => "waves42",
+            Self::QOde(_) => "q_ode",
+            Self::AnamorphCyl { .. } => "anamorphcyl",
+            Self::Stripfit { .. } => "stripfit",
+            Self::BlurZoom { .. } => "blur_zoom",
+            Self::Hexnix3D { .. } => "hexnix3D",
+            Self::PreStabilize { .. } => "pre_stabilize",
+            Self::PostAsurfCrop(_) => "post_asurf_crop",
+            Self::DcCrackleWf {
+                preset_variant: true,
+                ..
+            } => "dc_cracklep_wf",
+            Self::DcCrackleWf {
+                preset_variant: false,
+                ..
+            } => "dc_crackle_wf",
+            Self::PostCropPolygon { .. } => "post_crop_polygon",
+            Self::ChaosCubes(_) => "chaosCubes",
+            Self::PolySurf(_) => "polySurf",
+            Self::Hexes { .. } => "hexes",
+            Self::TruchetFill(_) => "truchet_fill",
+            Self::TruchetHexFill(_) => "truchet_hex_fill",
+            Self::Mandelbox2D(_) => "mandelbox2D",
+            Self::Hypercrop { .. } => "hypercrop",
+            Self::Minkowskope(_) => "minkowskope",
+            Self::BlurCircle => "blur_circle",
+            Self::GlynnSim1(_) => "glynnSim1",
+            Self::GlynnSim2B(_) => "glynnSim2B",
+            Self::SuperShape3D(_) => "superShape3d",
+            Self::Cubic3D { .. } => "cubic3D",
+            Self::CubicLattice3D { .. } => "cubicLattice_3D",
+            Self::CloverLeafWf { .. } => "cloverleaf_wf",
+            Self::Whirligig { .. } => "whirligig",
+            Self::BusyBrad(_) => "busybrad",
+            Self::CutHexDots { .. } => "cut_hexdots",
+            Self::CutWood(_) => "cut_wood",
+            Self::CutTileIllusion { .. } => "cut_tileillusion",
+            Self::PreSubFlameWf { .. } => "pre_subflame_wf",
+            Self::RingSubFlame(_) => "ringsubflame",
+            Self::CropPolygon { .. } => "crop_polygon",
+            Self::LinearT { .. } => "linearT",
+            Self::Cut2eWangTile { .. } => "cut_2ewangtile",
+            Self::CutAlienText { .. } => "cut_alientext",
+            Self::TruchetHexCrop { .. } => "truchet_hex_crop",
+            Self::Truchet2(_) => "truchet2",
         }
     }
 }

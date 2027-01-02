@@ -377,3 +377,22 @@ fn setting_the_same_translation_is_a_noop() {
     assert_eq!(document.revision(), 0);
     assert!(!document.can_undo());
 }
+
+#[test]
+fn removing_lineart_and_qode_cleans_up_legacy_parameter_aliases() {
+    let xml = r#"<flame size="64 64" center="0 0" scale="20">
+  <xform weight="1" color="0.5" symmetry="0" linear3D="0.5" linearT="0.4" lT_powX="1.2" lT_powY="0.8" q_ode="0.3" q_ode01="0.1" q_ode03="0.5" q_ode12="-0.2" coefs="1 0 0 1 0 0" />
+</flame>"#;
+    let mut doc = FlameDocument::open(xml).expect("opens");
+    let id = TransformId::ordinary(0);
+    let vars = doc.transform(id).unwrap().variations();
+    let names: Vec<_> = vars.iter().map(|v| v.name.as_str()).collect();
+    assert_eq!(names, vec!["linear3D", "linearT", "q_ode"]);
+    assert!(doc.remove_xform_variation(id, "linearT").unwrap());
+    assert!(!doc.xml().contains("lT_powX"));
+    assert!(!doc.xml().contains("lT_powY"));
+    assert!(doc.remove_xform_variation(id, "q_ode").unwrap());
+    assert!(!doc.xml().contains("q_ode01"));
+    assert!(!doc.xml().contains("q_ode03"));
+    assert!(!doc.xml().contains("q_ode12"));
+}

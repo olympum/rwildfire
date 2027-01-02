@@ -5,6 +5,8 @@ pub(crate) mod cluster_o3_p3;
 pub(crate) mod cluster_o4_p2;
 pub(crate) mod cluster_v2_p3;
 pub(crate) mod cluster_v3_p3;
+pub(crate) mod cluster_v4_p1;
+pub(crate) mod cluster_v4_p1_b2;
 mod point;
 mod variation_kernels;
 
@@ -610,6 +612,9 @@ struct VariationState {
     dc_gnarly: Vec<(usize, BlurState<6>)>,
     dc_kaleidotile_old_color: Vec<(usize, f64)>,
     curliecue2: Vec<(usize, cluster_v3_p3::Curliecue2State)>,
+    hexnix3d: Vec<(usize, cluster_v4_p1_b2::Hexnix3DState)>,
+    pre_stabilize: Vec<(usize, cluster_v4_p1_b2::PreStabilizeState)>,
+    ring_subflame_old: Vec<(usize, [f64; 2])>,
     subflames: Vec<(usize, SubFlameState)>,
     point_crop_previous: Vec<(usize, [f64; 4])>,
     smart_crop_previous: Vec<(usize, [f64; 4])>,
@@ -1093,18 +1098,46 @@ impl VariationState {
                     distort,
                     z,
                     ..
+                }
+                | VariationKind::DcCrackleWf {
+                    cellsize,
+                    distort,
+                    z,
+                    ..
                 } => {
                     state.crackle.push((
                         index,
                         Box::new(crate::crackle::CrackleCache::new(cellsize, distort, z)),
                     ));
                 }
-                VariationKind::SubFlameWf { plan, .. } => {
+                VariationKind::SubFlameWf { plan, .. }
+                | VariationKind::PreSubFlameWf { plan, .. } => {
                     let Some(sub_plan) = transform.subflames.get(plan) else {
                         return Err("invalid subflame_wf plan index".into());
                     };
                     let sub_state = SubFlameState::try_new(sub_plan, rng, cancelled)?;
                     state.subflames.push((index, sub_state));
+                }
+                VariationKind::RingSubFlame(r) => {
+                    let Some(sub_plan) = transform.subflames.get(r.plan) else {
+                        return Err("invalid ringsubflame plan index".into());
+                    };
+                    let sub_state = SubFlameState::try_new(sub_plan, rng, cancelled)?;
+                    state.subflames.push((index, sub_state));
+                    state.ring_subflame_old.push((index, [0.0; 2]));
+                }
+                VariationKind::Hexnix3D { .. } => {
+                    state
+                        .hexnix3d
+                        .push((index, cluster_v4_p1_b2::Hexnix3DState::new(rng)));
+                }
+                VariationKind::PreStabilize { table, .. } => {
+                    state.pre_stabilize.push((
+                        index,
+                        cluster_v4_p1_b2::PreStabilizeState::new(std::sync::Arc::clone(
+                            &transform.pre_stabilize_tables[table],
+                        )),
+                    ));
                 }
                 VariationKind::Mandelbrot(p) => {
                     state
@@ -1236,13 +1269,36 @@ impl VariationState {
                         *st = [0.0; 4];
                     }
                 }
-                VariationKind::SubFlameWf { plan, .. } => {
+                VariationKind::SubFlameWf { plan, .. }
+                | VariationKind::PreSubFlameWf { plan, .. } => {
                     if let Some(sub) = slot_get_mut(&mut self.subflames, index) {
                         if fresh_subflame {
                             sub.reset_fresh(&transform.subflames[plan], rng, cancelled);
                         } else {
                             sub.reinit_from_init(&transform.subflames[plan], rng, cancelled);
                         }
+                    }
+                }
+                VariationKind::RingSubFlame(r) => {
+                    if let Some(sub) = slot_get_mut(&mut self.subflames, index) {
+                        if fresh_subflame {
+                            sub.reset_fresh(&transform.subflames[r.plan], rng, cancelled);
+                            if let Some(old) = slot_get_mut(&mut self.ring_subflame_old, index) {
+                                *old = [0.0; 2];
+                            }
+                        } else {
+                            sub.reinit_from_init(&transform.subflames[r.plan], rng, cancelled);
+                        }
+                    }
+                }
+                VariationKind::Hexnix3D { .. } => {
+                    if let Some(st) = slot_get_mut(&mut self.hexnix3d, index) {
+                        *st = cluster_v4_p1_b2::Hexnix3DState::new(rng);
+                    }
+                }
+                VariationKind::PreStabilize { .. } => {
+                    if let Some(st) = slot_get_mut(&mut self.pre_stabilize, index) {
+                        st.reset();
                     }
                 }
                 _ => {}
@@ -2794,9 +2850,7 @@ fn resolve(scene: &Scene, request: RenderRequest, cap: usize) -> Result<Resolved
         quality,
         ..
     } = request;
-    if !scene.primary_kernel.supports_radius(scene.filter_radius)
-        || (scene.filter_radius == 0.75 && scene.adaptive_filter.is_some())
-    {
+    if !scene.primary_kernel.supports_radius(scene.filter_radius) {
         return Err("unsupported radius for filter kernel".into());
     }
     if !(0.0..=1.0).contains(&request.antialias.amount)
@@ -3056,7 +3110,7 @@ impl<'a> ShadeContext<'a> {
         let smoothing = Kernel::gaussian(0.75, oversample);
         let adaptive = scene
             .adaptive_filter
-            .filter(|_| settings.filter_radius == 1.0)
+            .filter(|_| settings.filter_radius + 0.25 >= 0.5)
             .map(|config| {
                 let radius = settings.filter_radius + 0.25;
                 (

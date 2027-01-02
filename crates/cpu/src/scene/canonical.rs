@@ -50,6 +50,7 @@ pub(super) fn canonical_opening_tag(elem: Element<'_, '_>) -> bool {
                         .strip_prefix('<')
                         .and_then(|s| s.strip_prefix(stag))
                         .is_some_and(|s| s.starts_with(' '))
+                        || !sraw.ends_with("/>")
                     {
                         return false;
                     }

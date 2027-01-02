@@ -15,7 +15,7 @@ pub(crate) const IDX_MARKER: &str = "__rwf_idx_";
 ///   JWildfire's scanner) and use canonical double-quoted `key="value"` syntax
 ///   across its attributes.
 pub fn normalize_indexed_attrs(xml: &str) -> Result<std::borrow::Cow<'_, str>, String> {
-    if !xml.contains('#') && !xml.contains(IDX_MARKER) {
+    if !xml.contains('#') && !xml.contains(IDX_MARKER) && !xml.contains(" Fac.=") {
         return Ok(std::borrow::Cow::Borrowed(xml));
     }
     let bytes = xml.as_bytes();
@@ -71,7 +71,7 @@ pub fn normalize_indexed_attrs(xml: &str) -> Result<std::borrow::Cow<'_, str>, S
             i += 1;
         }
         let tag_name = &xml[name_start..i];
-        let is_xform = tag_name == "xform" || tag_name == "finalxform";
+        let is_xform = tag_name == "xform" || tag_name == "finalxform" || tag_name == "bgxform";
         let tag_non_space_delim =
             i < len && bytes[i] != b' ' && bytes[i] != b'>' && bytes[i] != b'/';
         let mut tag_had_indexed = false;
@@ -111,35 +111,87 @@ pub fn normalize_indexed_attrs(xml: &str) -> Result<std::borrow::Cow<'_, str>, S
             {
                 i += 1;
             }
-            let attr_name = &xml[attr_start..i];
+            let mut attr_name = &xml[attr_start..i];
+            // Normalize ONLY the 4 verified JWildfire 9.20 GLSL*Func spaced color-factor
+            // parameters ("Red Fac.", "Green Fac.", "Blue Fac.") into XML 1.0-valid names.
+            let mut spaced_fac = false;
+            if is_xform && xml[i..].starts_with(" Fac.=\"") {
+                let prefix_ok = ["_Red", "_Green", "_Blue"]
+                    .iter()
+                    .find_map(|suf| attr_name.strip_suffix(suf))
+                    .is_some_and(|base| {
+                        let var = if let Some(hash) = base.find('#') {
+                            let rest = &base[hash + 1..];
+                            if let Some(end) = rest.find('#') {
+                                let digits = &rest[..end];
+                                if end + 1 == rest.len()
+                                    && !digits.is_empty()
+                                    && digits.len() <= 4
+                                    && digits.bytes().all(|b| b.is_ascii_digit())
+                                {
+                                    &base[..hash]
+                                } else {
+                                    ""
+                                }
+                            } else {
+                                ""
+                            }
+                        } else {
+                            base
+                        };
+                        matches!(
+                            var,
+                            "glsl_kaleidocomplex"
+                                | "glsl_kaliset2"
+                                | "glsl_squares"
+                                | "glsl_acrilic"
+                        )
+                    });
+                if prefix_ok {
+                    i += " Fac.".len();
+                    attr_name = &xml[attr_start..i];
+                    spaced_fac = true;
+                }
+            }
             if attr_name.contains(IDX_MARKER) {
                 return Err("unsupported reserved attribute token".into());
             }
-            let rewritten_indexed = if is_xform && attr_name.contains('#') {
-                let first_hash = attr_name.find('#').unwrap();
-                let base = &attr_name[..first_hash];
-                let rest_after = &attr_name[first_hash + 1..];
-                let Some(second_rel) = rest_after.find('#') else {
-                    return Err(format!("invalid indexed attribute name: {attr_name}"));
+            let rewritten_indexed = if is_xform && (attr_name.contains('#') || spaced_fac) {
+                let normalized_name: std::borrow::Cow<'_, str> = if spaced_fac {
+                    std::borrow::Cow::Owned(attr_name.replace(" Fac.", "_Fac."))
+                } else {
+                    std::borrow::Cow::Borrowed(attr_name)
                 };
-                let digits = &rest_after[..second_rel];
-                let tail = &rest_after[second_rel + 1..];
-                let valid_ident = |s: &str| {
-                    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                };
-                let valid_digits = !digits.is_empty()
-                    && digits.len() <= 4
-                    && digits.bytes().all(|b| b.is_ascii_digit());
-                let valid_tail =
-                    tail.is_empty() || (tail.starts_with('_') && valid_ident(&tail[1..]));
-                if !valid_ident(base) || !valid_digits || !valid_tail {
-                    return Err(format!("invalid indexed attribute name: {attr_name}"));
+                if normalized_name.contains('#') {
+                    let first_hash = normalized_name.find('#').unwrap();
+                    let base = &normalized_name[..first_hash];
+                    let rest_after = &normalized_name[first_hash + 1..];
+                    let Some(second_rel) = rest_after.find('#') else {
+                        return Err(format!("invalid indexed attribute name: {attr_name}"));
+                    };
+                    let digits = &rest_after[..second_rel];
+                    let tail = &rest_after[second_rel + 1..];
+                    let valid_ident = |s: &str| {
+                        !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    };
+                    let valid_digits = !digits.is_empty()
+                        && digits.len() <= 4
+                        && digits.bytes().all(|b| b.is_ascii_digit());
+                    let valid_tail = tail.is_empty()
+                        || (spaced_fac
+                            && matches!(tail, "_Red_Fac." | "_Green_Fac." | "_Blue_Fac."))
+                        || (tail.starts_with('_') && valid_ident(&tail[1..]));
+                    if !valid_ident(base) || !valid_digits || !valid_tail {
+                        return Err(format!("invalid indexed attribute name: {attr_name}"));
+                    }
+                    out.push_str(base);
+                    out.push_str(IDX_MARKER);
+                    out.push_str(digits);
+                    out.push_str("__");
+                    out.push_str(tail);
+                } else {
+                    out.push_str(&normalized_name);
                 }
-                out.push_str(base);
-                out.push_str(IDX_MARKER);
-                out.push_str(digits);
-                out.push_str("__");
-                out.push_str(tail);
                 modified = true;
                 tag_had_indexed = true;
                 true

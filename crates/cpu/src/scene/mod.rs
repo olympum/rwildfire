@@ -769,12 +769,21 @@ pub(crate) fn parse_still_root(
             "de_filter_adjust",
             "gradient_mod_shift",
             "shading_blurRadius",
+            "shading_blurFade",
+            "shading_blurFallOff",
             "shading_ambient",
+            "shading_diffuse",
+            "shading_phong",
+            "shading_phongSize",
+            "shading_lightCount",
             "image_mix_value",
             "is_looped",
             "loop_frames",
             "grad_edit_color_curves",
             "cam_zdimish",
+            "cam_zdimcolor",
+            "cam_zdimdist",
+            "bpm",
             "meta_info_uuid",
             "meta_info_author",
             "meta_info_creation_time",
@@ -799,6 +808,23 @@ pub(crate) fn parse_still_root(
             "cam_pos_z",
         ],
         |key, value| {
+            if let Some(rest) = key.strip_prefix("shading_light") {
+                if let Some((field, idx)) = rest.rsplit_once('_') {
+                    if matches!(field, "PosX" | "PosY" | "PosZ" | "Red" | "Green" | "Blue")
+                        && !idx.is_empty()
+                        && idx.len() <= 2
+                        && idx.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        if !canonical_opening_tag(n) {
+                            return Err(format!(
+                                "{key} requires canonical double-quoted attributes"
+                            ));
+                        }
+                        finite(value, key)?;
+                        return Ok(true);
+                    }
+                }
+            }
             if !layered
                 && !allow_solid_focus
                 && (matches!(
@@ -849,7 +875,13 @@ pub(crate) fn parse_still_root(
         "de_filter_adjust",
         "gradient_mod_shift",
         "shading_blurRadius",
+        "shading_blurFade",
+        "shading_blurFallOff",
         "shading_ambient",
+        "shading_diffuse",
+        "shading_phong",
+        "shading_phongSize",
+        "shading_lightCount",
         "image_mix_value",
     ] {
         if n.attribute(key).is_some() && !canonical_opening_tag(n) {
@@ -881,6 +913,30 @@ pub(crate) fn parse_still_root(
         if number(n, "cam_zdimish", 0.0)? != 0.0 {
             return Err("unsupported nonzero cam_zdimish".into());
         }
+    }
+    if let Some(raw) = n.attribute("cam_zdimcolor") {
+        if !canonical_opening_tag(n) {
+            return Err("cam_zdimcolor requires canonical double-quoted attributes".into());
+        }
+        let parts: Vec<&str> = raw.split(' ').collect();
+        if parts.len() != 3 {
+            return Err("invalid cam_zdimcolor".into());
+        }
+        for part in parts {
+            finite(part, "cam_zdimcolor")?;
+        }
+    }
+    if n.attribute("cam_zdimdist").is_some() {
+        if !canonical_opening_tag(n) {
+            return Err("cam_zdimdist requires canonical double-quoted attributes".into());
+        }
+        let _ = number(n, "cam_zdimdist", 0.0)?;
+    }
+    if n.attribute("bpm").is_some() {
+        if !canonical_opening_tag(n) {
+            return Err("bpm requires canonical double-quoted attributes".into());
+        }
+        let _ = number(n, "bpm", 0.0)?;
     }
     if number(n, "de_radius", 0.0)? != 0.0 && !contract.density_radius_zero {
         return Err("active density estimation is unsupported".into());
@@ -1215,27 +1271,27 @@ pub(crate) fn parse_still_root(
     let (primary_kernel, adaptive_filter) =
         match (n.attribute("filter_kernel"), n.attribute("filter_type")) {
             (
-                Some(kernel @ ("GAUSSIAN" | "MITCHELL")),
+                Some(
+                    kernel @ ("GAUSSIAN" | "MITCHELL" | "SINEPOW10" | "HERMITE" | "BSPLINE"
+                    | "CATROM"),
+                ),
                 None | Some("GLOBAL_SMOOTHING" | "GLOBAL_SHARPENING"),
             ) if n.attribute("filter").is_some() => {
                 // Thresholds are read but the fixed kernels never run the adaptive selector.
                 number(n, "filter_sharpness", 4.0)?;
                 number(n, "filter_low_density", 0.025)?;
                 (
-                    if kernel == "GAUSSIAN" {
-                        PrimaryKernel::Gaussian
-                    } else {
-                        PrimaryKernel::Mitchell
+                    match kernel {
+                        "GAUSSIAN" => PrimaryKernel::Gaussian,
+                        "MITCHELL" => PrimaryKernel::Mitchell,
+                        "SINEPOW10" => PrimaryKernel::SinePow10,
+                        "HERMITE" => PrimaryKernel::Hermite,
+                        "BSPLINE" => PrimaryKernel::BSpline,
+                        "CATROM" => PrimaryKernel::CatRom,
+                        _ => unreachable!(),
                     },
                     None,
                 )
-            }
-            (Some("SINEPOW10"), None | Some("GLOBAL_SMOOTHING" | "GLOBAL_SHARPENING"))
-                if filter_radius == 0.0 && n.attribute("filter").is_some() =>
-            {
-                number(n, "filter_sharpness", 4.0)?;
-                number(n, "filter_low_density", 0.025)?;
-                (PrimaryKernel::SinePow10, None)
             }
             (Some("MITCHELL_SINEPOW"), None | Some("ADAPTIVE")) => (
                 PrimaryKernel::MitchellSmooth,
@@ -1245,7 +1301,7 @@ pub(crate) fn parse_still_root(
                 }),
             ),
             (Some("MITCHELL_SMOOTH"), None | Some("GLOBAL_SHARPENING"))
-                if filter_radius == 0.75
+                if n.attribute("filter").is_some()
                     || (contract.writer_filter_defaults
                         && number(n, "filter_sharpness", 4.0)? == 4.0
                         && number(n, "filter_low_density", 0.025)? == 0.025) =>
@@ -1263,8 +1319,7 @@ pub(crate) fn parse_still_root(
             _ => return Err("unsupported filter kernel, type or thresholds".into()),
         };
     if !primary_kernel.supports_radius(filter_radius)
-        || (filter_radius == 0.75
-            && (adaptive_filter.is_some() || n.attribute("filter_kernel").is_none()))
+        || (filter_radius == 0.75 && n.attribute("filter_kernel").is_none())
     {
         return Err("unsupported radius for filter kernel".into());
     }
@@ -1384,6 +1439,9 @@ pub(crate) fn parse_still_root(
                             | VariationKind::Blur3D
                             | VariationKind::RadialBlur { .. }
                             | VariationKind::SubFlameWf { .. }
+                            | VariationKind::PreSubFlameWf { .. }
+                            | VariationKind::RingSubFlame(_)
+                            | VariationKind::Hexnix3D { .. }
                     ) || matches!(
                         v.kind,
                         VariationKind::Grid3DWf(g) | VariationKind::PostGrid3DWf(g) if g.has_spread()
@@ -1714,6 +1772,7 @@ struct SubFlameBudget {
     mandelbrot_instances: usize,
     mandelbrot_total_max_points: usize,
     mandelbrot_total_iter: usize,
+    pre_stabilize_entries: usize,
 }
 
 fn validate_subflame_root_attrs(root: Element<'_, '_>) -> Result<(), String> {
@@ -1855,7 +1914,13 @@ fn validate_subflame_root_attrs(root: Element<'_, '_>) -> Result<(), String> {
             | "de_filter_adjust"
             | "gradient_mod_shift"
             | "shading_blurRadius"
+            | "shading_blurFade"
+            | "shading_blurFallOff"
             | "shading_ambient"
+            | "shading_diffuse"
+            | "shading_phong"
+            | "shading_phongSize"
+            | "shading_lightCount"
             | "image_mix_value"
             | "cam_zoom"
             | "cam_pitch"
@@ -2271,9 +2336,11 @@ fn read_layer_inner(
         )?;
         let variation_parse::ParsedVariations {
             variations,
+            priority_overrides,
             plot_formulas,
             subflames,
             glitchy2,
+            pre_stabilize_tables,
         } = variation_parse::parse_xform_variations(
             c,
             is_final,
@@ -2311,22 +2378,20 @@ fn read_layer_inner(
             });
             is_canonical_solid() && canonical_chaos
         };
-        let zero_weight_blur3d = !is_final
-            && shadow_free_solid
-            && c.attribute("wfield_type").is_none()
-            && weight == 0.0
-            && variations.len() == 1
-            && matches!(variations[0].kind, VariationKind::Blur3D)
-            && canonical_zero_weight();
         let final_only_circlize = is_final
             && variations.iter().any(|v| {
                 matches!(v.kind, VariationKind::PrePostCirclize { .. }) && v.amount != 0.0
             });
+        let has_any_variation = !variations.is_empty();
+        let allow_non_ordinary_xform = has_any_variation
+            && is_canonical_solid()
+            && is_canonical_tag()
+            && canonical_zero_weight();
         if weight < 0.
             || !(0.0..=1.0).contains(&color)
             || !(-1.0..=1.0).contains(&symmetry)
-            || (!zero_weight_blur3d
-                && !final_only_circlize
+            || (!final_only_circlize
+                && !allow_non_ordinary_xform
                 && variations
                     .iter()
                     .all(|v| v.amount == 0.0 || !v.kind.is_ordinary()))
@@ -2367,6 +2432,8 @@ fn read_layer_inner(
             color_mods,
             subflames,
             glitchy2,
+            priority_overrides,
+            pre_stabilize_tables,
         });
     }
     let total = transforms.iter().map(|t| t.weight).sum::<f64>();
@@ -2450,12 +2517,18 @@ fn read_layer_inner(
                 VariationKind::EscapeFract(ef) => {
                     let factor = match ef.kind {
                         EscapeFractKind::Julia { power, .. } => i64::from(power),
-                        EscapeFractKind::Dragon { .. } | EscapeFractKind::Pearls { .. } => 1,
+                        EscapeFractKind::Dragon { .. }
+                        | EscapeFractKind::Pearls { .. }
+                        | EscapeFractKind::Salamander { .. } => 1,
                     };
                     factor
                         .saturating_mul(i64::from(ef.max_iter))
                         .saturating_mul(i64::from(ef.max_clip_iter.max(1)))
                 }
+                VariationKind::Mandelbox2D(m) => i64::from(m.iterations.max(0)),
+                VariationKind::PostAsurfCrop(a) => i64::from(a.iterations.max(0)),
+                VariationKind::PostBulbTorusCrop(b) => i64::from(b.iterations.max(0)),
+                VariationKind::ChaosCubes(c) => i64::from(c.depth.max(0)),
                 _ => 0,
             })
             .fold(0i64, i64::saturating_add);
@@ -2570,7 +2643,7 @@ fn read_layer_inner(
         }
         for v in &t.variations {
             match v.kind {
-                VariationKind::Crackle { .. } => {
+                VariationKind::Crackle { .. } | VariationKind::DcCrackleWf { .. } => {
                     *crackle_count += 1;
                     if *crackle_count > MAX_CRACKLE_PER_SCENE {
                         return Err(
