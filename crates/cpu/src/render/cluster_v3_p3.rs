@@ -1479,6 +1479,7 @@ pub(crate) fn jac_sn([ax, ay]: [f64; 2], k: f64, amount: f64) -> [f64; 2] {
 
 pub(crate) fn fibonacci2([ax, ay]: [f64; 2], sc: f64, sc2: f64, amount: f64) -> [f64; 2] {
     const M_SQRT5: f64 = 2.236_067_977_499_79;
+    #[allow(clippy::approx_constant)]
     const M_PHI: f64 = 1.618_033_988_749_895;
     let ffive = 1.0 / M_SQRT5;
     let fnatlog = log(M_PHI);
