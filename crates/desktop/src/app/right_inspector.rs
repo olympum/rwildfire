@@ -7,9 +7,18 @@ impl Editor {
         ui.heading("Inspector");
         let Some(file) = &self.file else {
             ui.label("Open a flame to inspect transforms and scene settings.");
+            let jobs = self.render_queue.jobs();
+            if !jobs.is_empty() {
+                ui.add_space(10.0);
+                ui.separator();
+                let queue_events = self.render_queue_section(ui, false, 0, false);
+                self.apply_render_queue_ui_events(queue_events);
+            }
             return;
         };
         let is_solid = file.document.is_solid();
+        let is_pack = file.document.is_pack();
+        let pack_count = file.document.pack_flames().len();
         let layout = file.document.layout();
         let active_flame_idx = file.document.active_flame_index();
         let doc_gen = self.doc_generation;
@@ -156,6 +165,7 @@ impl Editor {
         });
 
         let is_any_dragging = self.is_dragging();
+        let mut queue_events = RenderQueueUiEvents::default();
 
         egui::ScrollArea::vertical()
             .id_salt("right_inspector_scroll")
@@ -1765,6 +1775,11 @@ impl Editor {
                         }
                     });
                 }
+
+                // === SECTION F: Render Queue & Export Presets ===
+                ui.add_space(6.0);
+                ui.separator();
+                queue_events = self.render_queue_section(ui, is_pack, pack_count, is_any_dragging);
             });
 
         let mut committed_or_staged_attr = false;
@@ -1955,5 +1970,268 @@ impl Editor {
         {
             self.abort_drag();
         }
+        // Apply Render Queue UI events AFTER buffered inspector actions have committed so any
+        // same-frame focus-loss numeric edit is reflected in the enqueued snapshot.
+        self.apply_render_queue_ui_events(queue_events);
     }
+
+    fn apply_render_queue_ui_events(&mut self, ev: RenderQueueUiEvents) {
+        if let Some(preset) = ev.selected_preset {
+            self.apply_queue_preset(preset);
+        }
+        if ev.enqueue_active && !self.is_dragging() {
+            if let Err(err) = self.enqueue_active_to_render_queue() {
+                self.notice = Some((err, true));
+            }
+        }
+        if ev.enqueue_all && !self.is_dragging() {
+            if let Err(err) = self.enqueue_all_pack_to_render_queue() {
+                self.notice = Some((err, true));
+            }
+        }
+        if let Some(id) = ev.cancel_id {
+            self.render_queue.cancel_job(id);
+        }
+        if let Some(id) = ev.retry_id {
+            if let Err(err) = self.render_queue.retry_job(id) {
+                self.notice = Some((err, true));
+            }
+        }
+        if let Some(id) = ev.remove_id {
+            self.render_queue.remove_job(id);
+        }
+        if ev.clear_finished {
+            self.render_queue.clear_finished();
+        }
+    }
+
+    pub(super) fn render_queue_section(
+        &mut self,
+        ui: &mut Ui,
+        is_pack: bool,
+        pack_count: usize,
+        is_any_dragging: bool,
+    ) -> RenderQueueUiEvents {
+        let jobs = self.render_queue.jobs();
+        let active_count = jobs.iter().filter(|j| j.status.is_active()).count();
+        let finished_count = jobs.iter().filter(|j| j.status.is_finished()).count();
+        let header_title = if active_count > 0 {
+            format!("Render Queue ({active_count} active)")
+        } else if !jobs.is_empty() {
+            format!("Render Queue ({})", jobs.len())
+        } else {
+            "Render Queue".to_owned()
+        };
+        let mut ev = RenderQueueUiEvents::default();
+
+        egui::CollapsingHeader::new(egui::RichText::new(header_title).strong().color(PALE))
+            .id_salt("render_queue_section")
+            .default_open(false)
+            .show(ui, |ui| {
+                if self.file.is_some() {
+                    ui.small("Export preset");
+                    ui.horizontal_wrapped(|ui| {
+                        for preset in ExportPreset::ALL {
+                            if ui
+                                .selectable_label(self.queue_preset == preset, preset.label())
+                                .clicked()
+                            {
+                                ev.selected_preset = Some(preset);
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Out dir");
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.queue_out_dir)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text("output directory"),
+                            )
+                            .changed()
+                        {
+                            self.queue_out_dir_default = None;
+                        }
+                    });
+                    let mut custom_edited = false;
+                    ui.horizontal(|ui| {
+                        ui.label("W");
+                        custom_edited |= ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.queue_width)
+                                    .desired_width(52.0),
+                            )
+                            .changed();
+                        ui.label("H");
+                        custom_edited |= ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.queue_height)
+                                    .desired_width(52.0),
+                            )
+                            .changed();
+                        ui.label("Q");
+                        custom_edited |= ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.queue_quality)
+                                    .desired_width(42.0),
+                            )
+                            .changed();
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Threads");
+                        ui.add(
+                            egui::DragValue::new(&mut self.queue_threads)
+                                .range(1..=MAX_RENDER_THREADS)
+                                .speed(0.1),
+                        );
+                        if ui
+                            .checkbox(&mut self.queue_rgba, "RGBA")
+                            .on_hover_text(
+                                "Transparent background PNG (ordinary flames only; solid flames require RGB)",
+                            )
+                            .changed()
+                        {
+                            custom_edited = true;
+                        }
+                    });
+                    if custom_edited {
+                        self.queue_preset = ExportPreset::Custom;
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(
+                                !is_any_dragging,
+                                egui::Button::new("+ Enqueue Active"),
+                            )
+                            .clicked()
+                        {
+                            ev.enqueue_active = true;
+                        }
+                        if is_pack
+                            && ui
+                                .add_enabled(
+                                    !is_any_dragging,
+                                    egui::Button::new(format!("+ Enqueue Pack ({pack_count})")),
+                                )
+                                .clicked()
+                        {
+                            ev.enqueue_all = true;
+                        }
+                    });
+                }
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.small(format!(
+                        "{} total · {} active · {} finished",
+                        jobs.len(),
+                        active_count,
+                        finished_count
+                    ));
+                    if finished_count > 0 && ui.small_button("Clear finished").clicked() {
+                        ev.clear_finished = true;
+                    }
+                });
+                if jobs.is_empty() {
+                    ui.small("No queued renders.");
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("render_queue_jobs_scroll")
+                        .max_height(180.0)
+                        .show(ui, |ui| {
+                            for job in &jobs {
+                                ui.group(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!("#{} {}", job.id, job.label))
+                                                .strong()
+                                                .color(PALE),
+                                        );
+                                        let mode_tag = if job.rgba { "RGBA" } else { "RGB" };
+                                        ui.small(format!(
+                                            "{}×{} q={} {}T {}",
+                                            job.width, job.height, job.quality, job.threads, mode_tag
+                                        ));
+                                    });
+                                    let file_name = job
+                                        .destination
+                                        .file_name()
+                                        .unwrap_or_default()
+                                        .to_string_lossy();
+                                    ui.small(file_name.as_ref())
+                                        .on_hover_text(job.destination.display().to_string());
+                                    ui.horizontal(|ui| {
+                                        match &job.status {
+                                            QueueJobStatus::Queued => {
+                                                ui.colored_label(PALE, "Queued");
+                                                if ui.small_button("Cancel").clicked() {
+                                                    ev.cancel_id = Some(job.id);
+                                                }
+                                            }
+                                            QueueJobStatus::Running => {
+                                                ui.spinner();
+                                                ui.colored_label(ACCENT, "Rendering…");
+                                                if ui.small_button("Cancel").clicked() {
+                                                    ev.cancel_id = Some(job.id);
+                                                }
+                                            }
+                                            QueueJobStatus::Committing => {
+                                                ui.spinner();
+                                                ui.colored_label(ACCENT, "Saving…");
+                                            }
+                                            QueueJobStatus::Completed { size, elapsed_ms } => {
+                                                ui.colored_label(
+                                                    ACCENT,
+                                                    format!(
+                                                        "Done {}×{} ({:.2}s)",
+                                                        size[0],
+                                                        size[1],
+                                                        *elapsed_ms as f64 / 1000.0
+                                                    ),
+                                                );
+                                                if ui.small_button("Remove").clicked() {
+                                                    ev.remove_id = Some(job.id);
+                                                }
+                                            }
+                                            QueueJobStatus::Cancelled => {
+                                                ui.colored_label(WARN, "Cancelled");
+                                                if ui.small_button("Retry").clicked() {
+                                                    ev.retry_id = Some(job.id);
+                                                }
+                                                if ui.small_button("Remove").clicked() {
+                                                    ev.remove_id = Some(job.id);
+                                                }
+                                            }
+                                            QueueJobStatus::Failed(err) => {
+                                                ui.colored_label(WARN, "Failed")
+                                                    .on_hover_text(err.as_str());
+                                                if ui.small_button("Retry").clicked() {
+                                                    ev.retry_id = Some(job.id);
+                                                }
+                                                if ui.small_button("Remove").clicked() {
+                                                    ev.remove_id = Some(job.id);
+                                                }
+                                            }
+                                        }
+                                    });
+                                });
+                            }
+                        });
+                }
+            });
+        ev
+    }
+}
+
+#[derive(Default)]
+pub(super) struct RenderQueueUiEvents {
+    selected_preset: Option<ExportPreset>,
+    enqueue_active: bool,
+    enqueue_all: bool,
+    cancel_id: Option<u64>,
+    retry_id: Option<u64>,
+    remove_id: Option<u64>,
+    clear_finished: bool,
 }

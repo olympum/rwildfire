@@ -593,6 +593,8 @@ impl BrownianCanvas {
 struct VariationState {
     affine: AffinePath,
     post: AffinePath,
+    has_pre: bool,
+    has_post: bool,
     blur3d: Vec<(usize, BlurState<4>)>,
     exblur: Vec<(usize, BlurState<4>)>,
     dc_cylinder2: Vec<(usize, DcCylinder2State)>,
@@ -960,6 +962,16 @@ impl VariationState {
         rng: &mut Marsaglia,
         cancelled: &impl Fn() -> bool,
     ) -> Result<Self, String> {
+        let has_pre = transform.variations.iter().enumerate().any(|(i, v)| {
+            !v.kind.is_ordinary()
+                || transform.priority_overrides.get(i).copied()
+                    == Some(crate::scene::PriorityOverride::EnforcedPre)
+        });
+        let has_post = transform.variations.iter().enumerate().any(|(i, v)| {
+            !v.kind.is_ordinary()
+                || transform.priority_overrides.get(i).copied()
+                    == Some(crate::scene::PriorityOverride::EnforcedPost)
+        });
         let mut state = Self {
             affine: AffinePath::new([
                 &transform.affine,
@@ -967,6 +979,8 @@ impl VariationState {
                 &transform.affine_yz_zx[1],
             ]),
             post: AffinePath::new(transform.post.each_ref()),
+            has_pre,
+            has_post,
             ..Self::default()
         };
         for (index, variation) in transform.variations.iter().enumerate() {
@@ -2487,6 +2501,54 @@ impl ResolvedStill<'_> {
         let cancel_stride = (1024 / max_fanout).max(1);
         let mut raster = vec![Bin::default(); raster_width * raster_height];
         let orbits_count = orbits.len();
+        if orbits_count == 1
+            && symmetry.is_none()
+            && max_fanout == 1
+            && orbits[0].layer.density >= 1.0
+        {
+            let orbit = &mut orbits[0];
+            let (view, weight_scale) = &packet_views[0];
+            let layer = orbit.layer;
+            let weight = layer.weight * weight_scale;
+            let mut errors = 0;
+            let mut next_cancel_check = 0;
+            for iteration in 0..sample_budget {
+                if iteration >= next_cancel_check {
+                    check_cancelled(cancelled)?;
+                    next_cancel_check = iteration + cancel_stride;
+                }
+                if iteration % 1000 == 0 {
+                    let Point { x, y, z, .. } = orbit.state;
+                    if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                        orbit.warm_up_cancellable(&mut rng, cancelled);
+                        if let Some(err) = orbit.abort_error {
+                            return Err(err.into());
+                        }
+                        check_cancelled(cancelled)?;
+                    }
+                }
+                let prior_errors = orbit.null_transitions;
+                let sample = orbit.step_cancellable_with_project(view, &mut rng, true, cancelled);
+                if let Some(err) = orbit.abort_error {
+                    return Err(err.into());
+                }
+                errors += orbit.null_transitions - prior_errors;
+                if errors > MAX_ITERATION_ERRORS {
+                    break;
+                }
+                if let Some([x, y]) = sample.pixel {
+                    let base = plotted_color(layer, &sample);
+                    let color = if sample.color_mods == [0.0; 4] {
+                        base
+                    } else {
+                        transform_plot_color(base, sample.color_mods)
+                    };
+                    raster[y * raster_width + x].add_weighted(color, weight);
+                }
+            }
+            check_cancelled(cancelled)?;
+            return Ok(raster);
+        }
         let mut buffers = vec![Vec::new(); orbits_count];
         let mut errors = 0;
         let mut next_cancel_check = 0;
@@ -3240,37 +3302,55 @@ impl<'a> ShadeContext<'a> {
                     }
                 }
                 intensity
-            } else {
+            } else if !sharpen {
+                let mut intensity = 0.0;
+                let mixer_active = scene.channel_mixer.is_active();
+                let balance = scene.balance;
                 for (weight, scale, bin) in color_filter
                     .taps(sx, sy, self.border)
                     .filter_map(|t| self.sample(t))
                 {
-                    if scene.channel_mixer.is_active() {
+                    if mixer_active {
                         let count = f64::from(bin.count);
                         let filter_scale = crate::channel_mixer::FILTER_SCALE;
                         let raw = bin.rgb.map(|sum| f64::from(sum) * filter_scale / count);
                         let mapped = scene.channel_mixer.map_rgb(raw);
-                        for ((channel, value), balance) in
-                            rgb.iter_mut().zip(mapped).zip(scene.balance)
-                        {
+                        for ((channel, value), bal) in rgb.iter_mut().zip(mapped).zip(balance) {
                             let trans = value * count / filter_scale;
-                            *channel += (weight * scale) * (trans * balance);
+                            *channel += (weight * scale) * (trans * bal);
                         }
                     } else {
-                        for ((channel, sum), balance) in
-                            rgb.iter_mut().zip(bin.rgb).zip(scene.balance)
-                        {
-                            *channel += weight * scale * (f64::from(sum) * balance);
+                        for ((channel, sum), bal) in rgb.iter_mut().zip(bin.rgb).zip(balance) {
+                            *channel += weight * scale * (f64::from(sum) * bal);
+                        }
+                    }
+                    intensity += (weight * self.white_level) * (scale * f64::from(bin.count));
+                }
+                intensity
+            } else {
+                let mixer_active = scene.channel_mixer.is_active();
+                let balance = scene.balance;
+                for (weight, scale, bin) in color_filter
+                    .taps(sx, sy, self.border)
+                    .filter_map(|t| self.sample(t))
+                {
+                    if mixer_active {
+                        let count = f64::from(bin.count);
+                        let filter_scale = crate::channel_mixer::FILTER_SCALE;
+                        let raw = bin.rgb.map(|sum| f64::from(sum) * filter_scale / count);
+                        let mapped = scene.channel_mixer.map_rgb(raw);
+                        for ((channel, value), bal) in rgb.iter_mut().zip(mapped).zip(balance) {
+                            let trans = value * count / filter_scale;
+                            *channel += (weight * scale) * (trans * bal);
+                        }
+                    } else {
+                        for ((channel, sum), bal) in rgb.iter_mut().zip(bin.rgb).zip(balance) {
+                            *channel += weight * scale * (f64::from(sum) * bal);
                         }
                     }
                 }
                 // Java substitutes Gaussian intensity only for a sharpening kernel.
-                let intensity_filter = if sharpen {
-                    &self.smoothing
-                } else {
-                    color_filter
-                };
-                intensity_filter
+                self.smoothing
                     .taps(sx, sy, self.border)
                     .filter_map(|t| self.sample(t))
                     .map(|(weight, scale, bin)| {

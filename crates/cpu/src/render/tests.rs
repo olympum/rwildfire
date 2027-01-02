@@ -10699,3 +10699,102 @@ fn v4_pr1_parity_2450_pins_java_bits_and_guards() {
     assert!(crate::scene::parse(&make_scene("", r#"linear3D="1" linear3D_Red Fac.="1.0""#)).is_err());
     assert!(crate::scene::parse(&make_scene("", r#"linear3D#1#="1" linear3D#1#_foo.bar="1.0""#)).is_err());
 }
+
+#[test]
+fn v4_pr3_hot_path_optimizations_preserve_bit_exact_parity() {
+    let fnv64 = |bytes: &[u8]| -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h
+    };
+    let pal = (0..256)
+        .map(|i| format!("{:02X}{:02X}{:02X}", i, (i * 3) & 255, (255 - i) & 255))
+        .collect::<String>();
+    // Exercise all 8 inline-dispatched normal variations + preserve_z="1" + pre/post stage-skip
+    // vs active pre/post stages + single-orbit fast path + fused non-sharpen filter shading,
+    // pinned directly to Temurin 8u512-b09 JWildfire 9.20 WholeRenderProbe outputs.
+    let xml_inline_filtered = format!(
+        r#"<flame name="hot" size="48 36" center="0 0" scale="16" quality="4" oversample="1" filter="0.6" filter_kernel="GAUSSIAN" brightness="4" gamma="4" gamma_threshold="0.04" vibrancy="1" preserve_z="1" background="0 0 0" background_type="SINGLE_COLOR" bg_transparency="0">
+  <xform weight="1" color="0.1" coefs="0.6 0.1 -0.1 0.6 -0.2 0.1" linear3D="0.3" linear="0.2" bubble="0.15" spherical="0.15" spherical3D="0.1" swirl="0.15" sinusoidal="0.15" waves22="0.2" waves22_scalex="0.2" waves22_scaley="0.2" waves22_freqx="2" waves22_freqy="2" waves22_modex="0" waves22_modey="0" waves22_powerx="2" waves22_powery="2"/>
+  <xform weight="1" color="0.8" coefs="0.5 -0.2 0.2 0.5 0.25 -0.15" pre_zscale="0.8" linear3D="0.7" post_zscale_wf="0.9"/>
+  <palette count="256" format="RGB">{pal}</palette>
+</flame>"#
+    );
+    let scene = crate::scene::parse(&xml_inline_filtered).unwrap();
+    let resolved = crate::RenderRequest::from_scene(&scene, 48, 36, 4, 77)
+        .resolve(&scene)
+        .unwrap();
+    let mut raster_gauss = Vec::new();
+    let rgb_1t = resolved
+        .render_with_raster(|r| {
+            raster_gauss = r.to_vec();
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(rgb_1t.len(), 5184);
+    assert_eq!(
+        fnv64(&rgb_1t),
+        0xc3c8_1503_06eb_896a,
+        "1T GAUSSIAN RGB must match pinned Java 9.20 byte-for-byte"
+    );
+
+    // Pinned Java 9.20 RGBA (bg_transparency="1") with fused non-sharpen filter shading.
+    let xml_rgba = xml_inline_filtered.replace(r#"bg_transparency="0""#, r#"bg_transparency="1""#);
+    let rgba_scene = crate::scene::parse(&xml_rgba).unwrap();
+    let rgba_1t = crate::RenderRequest::from_scene(&rgba_scene, 48, 36, 4, 77)
+        .resolve(&rgba_scene)
+        .unwrap()
+        .render_rgba_threads(1)
+        .unwrap();
+    assert_eq!(rgba_1t.len(), 6912);
+    assert_eq!(
+        fnv64(&rgba_1t),
+        0xe41f_e42d_f105_620e,
+        "1T GAUSSIAN RGBA must match pinned Java 9.20 byte-for-byte"
+    );
+
+    // Real adaptive sharpening kernel (`MITCHELL_SINEPOW` + `ADAPTIVE`) pinned to Java 9.20;
+    // must share identical density raster with `GAUSSIAN` while producing sharpened RGB.
+    let xml_sharp = xml_inline_filtered.replace(
+        r#"filter_kernel="GAUSSIAN""#,
+        r#"filter_kernel="MITCHELL_SINEPOW" filter_type="ADAPTIVE" filter_sharpness="4.0" filter_low_density="0.025""#,
+    );
+    let sharp_scene = crate::scene::parse(&xml_sharp).unwrap();
+    let mut raster_sharp = Vec::new();
+    let rgb_sharp = crate::RenderRequest::from_scene(&sharp_scene, 48, 36, 4, 77)
+        .resolve(&sharp_scene)
+        .unwrap()
+        .render_with_raster(|r| {
+            raster_sharp = r.to_vec();
+            Ok(())
+        })
+        .unwrap();
+    let raster_bits = |r: &[crate::Bin]| -> Vec<(u32, [u32; 3])> {
+        r.iter()
+            .map(|b| {
+                (
+                    b.count,
+                    [b.rgb[0].to_bits(), b.rgb[1].to_bits(), b.rgb[2].to_bits()],
+                )
+            })
+            .collect()
+    };
+    assert_eq!(raster_bits(&raster_gauss), raster_bits(&raster_sharp));
+    assert_eq!(rgb_sharp.len(), 5184);
+    assert_eq!(
+        fnv64(&rgb_sharp),
+        0x74d3_0a2b_7ff6_ddd5,
+        "1T ADAPTIVE MITCHELL_SINEPOW RGB must match pinned Java 9.20 byte-for-byte"
+    );
+    assert_ne!(rgb_1t, rgb_sharp);
+
+    // Multi-thread (4T) repeatability across runs.
+    let rgb_4a = resolved.render_threads(4).unwrap();
+    let rgb_4b = resolved.render_threads(4).unwrap();
+    assert_eq!(rgb_4a, rgb_4b);
+    assert_eq!(rgb_4a.len(), 5184);
+    assert!(rgb_4a.iter().any(|&b| b > 0));
+}

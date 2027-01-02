@@ -4,17 +4,19 @@ use crate::document::{
     apply_root_scalar, viewport_pan_mapping, AttrDrag, Drag, OpenDocument, RootDrag,
     RootScalarTarget,
 };
-use crate::export::{self, ExportWorker, HiresRequest, ReadyPreview};
+use crate::export::{self, ExportWorker, HiresRequest, PinnedOutputDir, ReadyPreview};
 use crate::preview::{self, Mode, PreviewStage, Snapshot, Worker};
+use crate::render_queue::{ExportPreset, QueueJobStatus, RenderQueueWorker};
+use crate::thumbnails::{ThumbnailCache, ThumbnailEntry, ThumbnailKey, ThumbnailWorker};
 use eframe::egui::{self, pos2, vec2, Color32, Context, Key, Modifiers, Pos2, Rect, Stroke, Ui};
-use rwildfire_cpu::default_render_threads;
+use rwildfire_cpu::{default_render_threads, MAX_RENDER_THREADS};
 use rwildfire_flame_document::{
     format_map_palette, format_ugr_palette, generate_random_flame, gradient_from_stops,
     next_gap_stop_position, parse_map_palette, parse_ugr_palette, sample_stops_from_rgb,
     AffineVertex, CameraSettings, Diagnostic, FlameTemplate, GradientStop, Layout, PalettePreset,
     SolidShadowType, TransformId, MAX_PACK_FLAMES, MAX_PALETTE_FILE_BYTES,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -316,6 +318,20 @@ struct Editor {
     initial_camera: Option<CameraSettings>,
     worker: Worker,
     export_worker: ExportWorker,
+    thumbnail_worker: ThumbnailWorker,
+    thumbnail_cache: ThumbnailCache,
+    thumbnail_textures: HashMap<ThumbnailKey, egui::TextureHandle>,
+    pack_thumb_keys_cache: Option<(u64, u64, bool, bool, Vec<ThumbnailKey>)>,
+    render_queue: RenderQueueWorker,
+    queue_preset: ExportPreset,
+    queue_out_dir: String,
+    queue_out_dir_default: Option<PathBuf>,
+    queue_width: String,
+    queue_height: String,
+    queue_quality: String,
+    queue_threads: usize,
+    queue_rgba: bool,
+    closing: bool,
     exporting_hires: bool,
     texture: Option<egui::TextureHandle>,
     palette_texture: Option<([[u8; 3]; 256], egui::TextureHandle)>,
@@ -360,13 +376,33 @@ impl Editor {
     fn new(ctx: Context, file: Option<OpenDocument>) -> std::io::Result<Self> {
         let preview_ctx = ctx.clone();
         let worker = Worker::spawn(preview::render, move || preview_ctx.request_repaint())?;
-        let export_worker = ExportWorker::spawn(move || ctx.request_repaint())?;
+        let export_ctx = ctx.clone();
+        let export_worker = ExportWorker::spawn(move || export_ctx.request_repaint())?;
+        let thumb_ctx = ctx.clone();
+        let thumbnail_worker = ThumbnailWorker::spawn(move || thumb_ctx.request_repaint())?;
+        let queue_ctx = ctx.clone();
+        let render_queue = RenderQueueWorker::spawn(move || queue_ctx.request_repaint())?;
+        let (def_w, def_h, def_q, def_rgba) = ExportPreset::Hd1080p.defaults().unwrap();
         let mut editor = Self {
             file: None,
             doc_generation: 0,
             initial_camera: None,
             worker,
             export_worker,
+            thumbnail_worker,
+            thumbnail_cache: ThumbnailCache::default(),
+            thumbnail_textures: HashMap::new(),
+            pack_thumb_keys_cache: None,
+            render_queue,
+            queue_preset: ExportPreset::Hd1080p,
+            queue_out_dir: ".".into(),
+            queue_out_dir_default: Some(PathBuf::from(".")),
+            queue_width: def_w.to_string(),
+            queue_height: def_h.to_string(),
+            queue_quality: def_q.to_string(),
+            queue_threads: default_render_threads(),
+            queue_rgba: def_rgba,
+            closing: false,
             exporting_hires: false,
             texture: None,
             palette_texture: None,
@@ -422,7 +458,14 @@ impl Editor {
 
     fn install(&mut self, file: OpenDocument) {
         self.worker.cancel();
+        self.thumbnail_worker.cancel_all();
+        self.thumbnail_cache.clear_in_flight();
+        self.pack_thumb_keys_cache = None;
         self.cpu_no_denoising = false;
+        if let Some(parent) = file.path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            self.queue_out_dir_default = Some(parent.to_path_buf());
+            self.queue_out_dir = parent.to_string_lossy().into_owned();
+        }
         self.selected = file
             .document
             .transforms()
@@ -495,6 +538,9 @@ impl Editor {
     }
 
     fn submit_preview(&mut self, stage: PreviewStage) {
+        if self.closing {
+            return;
+        }
         let Some(file) = &self.file else { return };
         let mode = Mode::for_document(&file.document);
         if !mode.supported() {
@@ -980,6 +1026,321 @@ impl Editor {
         }
     }
 
+    pub(super) fn poll_thumbnails(&mut self, ctx: &Context) {
+        let completed = self.thumbnail_worker.drain_completed();
+        let had_any = !completed.is_empty();
+        for (key, outcome) in completed {
+            match outcome {
+                Ok(frame) => {
+                    let image = egui::ColorImage::from_rgb(frame.size, &frame.rgb);
+                    let evicted = self.thumbnail_cache.insert(key, ThumbnailEntry::Ready);
+                    if let Some(old_key) = evicted {
+                        self.thumbnail_textures.remove(&old_key);
+                    }
+                    let handle = ctx.load_texture(
+                        format!("pack_thumb_{key:?}"),
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.thumbnail_textures.insert(key, handle);
+                }
+                Err(err) => {
+                    let evicted = self
+                        .thumbnail_cache
+                        .insert(key, ThumbnailEntry::Failed(err));
+                    if let Some(old_key) = evicted {
+                        self.thumbnail_textures.remove(&old_key);
+                    }
+                }
+            }
+        }
+        if had_any {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Synchronizes background pack thumbnail jobs with the current document's pack flames,
+    /// cancelling stale jobs on edit/reorder/mode switch and enqueueing cache misses.
+    /// Reuses cached keys in O(1) while `(doc_generation, revision, cpu_no_denoising)` is
+    /// unchanged and hashes raw slices + namespaces with zero per-frame XML copies.
+    pub(super) fn sync_pack_thumbnails(&mut self) -> Vec<ThumbnailKey> {
+        if self.closing {
+            return Vec::new();
+        }
+        let Some(file) = &self.file else {
+            self.pack_thumb_keys_cache = None;
+            self.thumbnail_worker.cancel_all();
+            self.thumbnail_cache.clear_in_flight();
+            return Vec::new();
+        };
+        if !file.document.is_pack() {
+            self.pack_thumb_keys_cache = None;
+            self.thumbnail_worker.cancel_all();
+            self.thumbnail_cache.clear_in_flight();
+            return Vec::new();
+        }
+        let doc_gen = self.doc_generation;
+        let doc_rev = file.document.revision();
+        let cpu_no_denoising = self.cpu_no_denoising;
+
+        if let Some((cg, cr, cnd, has_backdrop, ref cached_keys)) = self.pack_thumb_keys_cache {
+            if cg == doc_gen && cr == doc_rev && cnd == cpu_no_denoising && !has_backdrop {
+                return cached_keys.clone();
+            }
+        }
+
+        let pack_flames = file.document.pack_flames().to_vec();
+        let namespaces = file.document.pack_namespaces();
+        let doc_dir = file
+            .path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let path = file.path.clone();
+        let mut keys = Vec::with_capacity(pack_flames.len());
+        let mut has_any_backdrop = false;
+        let mut missing_indices: Vec<(ThumbnailKey, usize, bool)> = Vec::new();
+        for info in &pack_flames {
+            let raw = file
+                .document
+                .pack_flame_raw_xml(info.index)
+                .unwrap_or_default();
+            let stamp = preview::backdrop_cache_stamp(&path, raw);
+            if stamp.is_some() {
+                has_any_backdrop = true;
+            }
+            let key =
+                ThumbnailKey::from_flame_parts(raw, namespaces, doc_dir, cpu_no_denoising, stamp);
+            keys.push(key);
+            if self.thumbnail_cache.get(key).is_none() && !self.thumbnail_cache.is_in_flight(key) {
+                missing_indices.push((key, info.index, info.solid));
+            }
+        }
+        let keep_keys: HashSet<ThumbnailKey> = keys.iter().copied().collect();
+        self.thumbnail_worker.cancel_stale(&keep_keys);
+        self.thumbnail_cache.retain_in_flight(&keep_keys);
+        for (key, index, solid) in missing_indices {
+            let mode = if solid {
+                Mode::ExperimentalSolid
+            } else {
+                Mode::Ordinary
+            };
+            if !mode.supported() {
+                let evicted = self.thumbnail_cache.insert(
+                    key,
+                    ThumbnailEntry::Failed(mode.unavailable_reason().into()),
+                );
+                if let Some(old_key) = evicted {
+                    self.thumbnail_textures.remove(&old_key);
+                }
+                continue;
+            }
+            let Some(xml) = file.document.pack_flame_xml(index) else {
+                continue;
+            };
+            let snapshot =
+                Snapshot::from_flame_xml(xml, &path, solid).with_cpu_no_denoising(cpu_no_denoising);
+            if self.thumbnail_worker.enqueue(key, snapshot) {
+                self.thumbnail_cache.mark_in_flight(key);
+            }
+        }
+        self.pack_thumb_keys_cache = Some((
+            doc_gen,
+            doc_rev,
+            cpu_no_denoising,
+            has_any_backdrop,
+            keys.clone(),
+        ));
+        keys
+    }
+
+    pub(super) fn apply_queue_preset(&mut self, preset: ExportPreset) {
+        self.queue_preset = preset;
+        if let Some((w, h, q, rgba)) = preset.defaults() {
+            self.queue_width = w.to_string();
+            self.queue_height = h.to_string();
+            self.queue_quality = q.to_string();
+            self.queue_rgba = rgba;
+        }
+    }
+
+    pub(super) fn parse_queue_settings(
+        &self,
+    ) -> Result<(PinnedOutputDir, usize, usize, usize, usize, bool), String> {
+        let out_dir = if let Some(ref native_default) = self.queue_out_dir_default {
+            native_default.clone()
+        } else {
+            let dir_str = self.queue_out_dir.trim();
+            if dir_str.is_empty() {
+                return Err("Output directory cannot be empty.".into());
+            }
+            PathBuf::from(dir_str)
+        };
+        let pinned_dir = PinnedOutputDir::open(&out_dir)?;
+        let width: usize = self
+            .queue_width
+            .trim()
+            .parse()
+            .map_err(|_| "Queue width must be a positive integer.".to_owned())?;
+        let height: usize = self
+            .queue_height
+            .trim()
+            .parse()
+            .map_err(|_| "Queue height must be a positive integer.".to_owned())?;
+        let quality: usize = self
+            .queue_quality
+            .trim()
+            .parse()
+            .map_err(|_| "Queue quality must be a positive integer.".to_owned())?;
+        if width == 0
+            || height == 0
+            || width > export::MAX_HIRES_EDGE
+            || height > export::MAX_HIRES_EDGE
+            || quality == 0
+        {
+            return Err(format!(
+                "Queue width/height must be 1..={} and quality >= 1.",
+                export::MAX_HIRES_EDGE
+            ));
+        }
+        let threads = self.queue_threads.clamp(1, MAX_RENDER_THREADS);
+        Ok((pinned_dir, width, height, quality, threads, self.queue_rgba))
+    }
+
+    pub(super) fn enqueue_active_to_render_queue(&mut self) -> Result<u64, String> {
+        if self.closing {
+            return Err("Editor is closing.".into());
+        }
+        let Some(file) = &self.file else {
+            return Err("Open a flame before enqueueing a render.".into());
+        };
+        let (pinned_dir, width, height, quality, threads, rgba) = self.parse_queue_settings()?;
+        let snapshot = Snapshot::new(&file.document, &file.path)
+            .with_cpu_no_denoising(self.cpu_no_denoising)
+            .with_threads(threads);
+        // Fast, zero-backdrop-IO validation of dimensions, quality, oversample, 200M cap & RGBA.
+        preview::validate_queue_request_fast(&snapshot, width, height, quality, rgba)?;
+        let stem = file
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("flame");
+        let active_idx = file.document.active_flame_index();
+        let pack_index = file.document.is_pack().then_some(active_idx);
+        let flame_name = file
+            .document
+            .pack_flames()
+            .get(active_idx)
+            .and_then(|info| info.name.as_deref());
+        let label = match (pack_index, flame_name) {
+            (Some(idx), Some(name)) => format!("#{} · {name}", idx + 1),
+            (Some(idx), None) => format!("#{} · {stem}", idx + 1),
+            (None, Some(name)) => name.to_owned(),
+            (None, None) => stem.to_owned(),
+        };
+        let (id, destination) = self.render_queue.enqueue_unique(
+            label, pinned_dir, stem, pack_index, flame_name, snapshot, width, height, quality, rgba,
+        )?;
+        self.notice = Some((
+            format!("Queued render #{id} → {}", destination.display()),
+            false,
+        ));
+        Ok(id)
+    }
+
+    pub(super) fn enqueue_all_pack_to_render_queue(&mut self) -> Result<usize, String> {
+        if self.closing {
+            return Err("Editor is closing.".into());
+        }
+        let Some(file) = &self.file else {
+            return Err("Open a flame pack before enqueueing all flames.".into());
+        };
+        let (pinned_dir, width, height, quality, threads, rgba) = self.parse_queue_settings()?;
+        let stem = file
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("pack")
+            .to_owned();
+        let pack_flames = file.document.pack_flames().to_vec();
+        let mut enqueued = 0usize;
+        let mut skipped = 0usize;
+        let mut capacity_dropped = 0usize;
+        let mut last_err: Option<String> = None;
+        for (pos, info) in pack_flames.iter().enumerate() {
+            let mode = if info.solid {
+                Mode::ExperimentalSolid
+            } else {
+                Mode::Ordinary
+            };
+            if !mode.supported() {
+                skipped += 1;
+                last_err = Some(mode.unavailable_reason().into());
+                continue;
+            }
+            if rgba && info.solid {
+                skipped += 1;
+                last_err = Some("RGBA transparent export is ordinary-only".into());
+                continue;
+            }
+            let Some(xml) = file.document.pack_flame_xml(info.index) else {
+                skipped += 1;
+                continue;
+            };
+            // Keep per-entry parsing/backdrop validation off the UI thread: the background
+            // worker validates & renders each entry sequentially and reports any per-entry error.
+            let snapshot = Snapshot::from_flame_xml(xml, &file.path, info.solid)
+                .with_cpu_no_denoising(self.cpu_no_denoising)
+                .with_threads(threads);
+            let label = match info.name.as_deref() {
+                Some(name) => format!("#{} · {name}", info.index + 1),
+                None => format!("#{} · {stem}", info.index + 1),
+            };
+            match self.render_queue.enqueue_unique(
+                label,
+                pinned_dir.clone(),
+                &stem,
+                Some(info.index),
+                info.name.as_deref(),
+                snapshot,
+                width,
+                height,
+                quality,
+                rgba,
+            ) {
+                Ok(_) => enqueued += 1,
+                Err(err) => {
+                    capacity_dropped = pack_flames.len() - pos;
+                    last_err = Some(err);
+                    break;
+                }
+            }
+        }
+        if enqueued == 0 {
+            let reason = last_err.unwrap_or_else(|| "no flames could be queued".into());
+            return Err(reason);
+        }
+        let not_queued = skipped + capacity_dropped;
+        if not_queued > 0 {
+            let note = last_err.map(|e| format!(" ({e})")).unwrap_or_default();
+            self.notice = Some((
+                format!("Queued {enqueued} pack flame(s); {not_queued} not queued{note}."),
+                capacity_dropped > 0,
+            ));
+        } else {
+            self.notice = Some((format!("Queued all {enqueued} pack flame(s)."), false));
+        }
+        Ok(enqueued)
+    }
+
+    pub(super) fn begin_shutdown(&mut self) {
+        self.closing = true;
+        self.worker.cancel();
+        self.export_worker.cancel();
+        self.thumbnail_worker.cancel_all();
+        self.render_queue.cancel_all();
+    }
+
     fn draw(&mut self, ui: &mut Ui) {
         if self.surrender_focus_next_frame {
             self.surrender_focus_next_frame = false;
@@ -990,6 +1351,10 @@ impl Editor {
             });
         }
         self.input(ui.ctx());
+        self.poll_thumbnails(ui.ctx());
+        if self.render_queue.has_active_jobs() {
+            ui.ctx().request_repaint_after(Duration::from_millis(200));
+        }
         egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.footer(ui));
         egui::Panel::left("document")
@@ -1015,6 +1380,13 @@ impl Editor {
             }
         }
         self.dialogs(ui.ctx());
+    }
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        // Signal EVERY background worker to cancel before Rust drops and joins fields in order.
+        self.begin_shutdown();
     }
 }
 
@@ -1424,5 +1796,106 @@ mod v2_pr1_editor_tests {
             editor.file.as_ref().unwrap().document.active_flame_index(),
             0
         );
+    }
+
+    #[test]
+    fn v4_pr3_thumbnail_gallery_and_render_queue_flows() {
+        let ctx = Context::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let ord = FlameTemplate::SierpinskiClassic.build();
+        let sld = FlameTemplate::SolidSculpt.build();
+        let pack_xml = format!("<flames>\n{}\n{}\n</flames>\n", ord.xml(), sld.xml());
+        let pack_path = tmp.path().join("studio-pack.flame");
+        std::fs::write(&pack_path, &pack_xml).unwrap();
+
+        let open_pack = OpenDocument::open(pack_path).unwrap();
+        let mut editor = Editor::new(ctx.clone(), Some(open_pack)).unwrap();
+        assert_eq!(editor.queue_out_dir, tmp.path().to_string_lossy());
+
+        // 1. Pack thumbnails enqueue asynchronously and upload into GPU textures without blocking.
+        let keys_initial = editor.sync_pack_thumbnails();
+        assert_eq!(keys_initial.len(), 2);
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while editor.thumbnail_textures.len() < 2 && std::time::Instant::now() < deadline {
+            editor.poll_thumbnails(&ctx);
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(
+            editor.thumbnail_textures.contains_key(&keys_initial[0]),
+            "ordinary pack entry thumbnail should render and upload"
+        );
+        assert!(
+            editor.thumbnail_textures.contains_key(&keys_initial[1]),
+            "solid pack entry thumbnail should render and upload"
+        );
+
+        // 2. Editing flame #0 invalidates ONLY flame #0's thumbnail key while keeping #1 cached;
+        //    undoing restores flame #0's cached key immediately with zero re-render.
+        let x0 = editor.file.as_ref().unwrap().document.transforms()[0].id();
+        assert!(editor
+            .file
+            .as_mut()
+            .unwrap()
+            .document
+            .translate(x0, 0.15, -0.05)
+            .unwrap());
+        let keys_edited = editor.sync_pack_thumbnails();
+        assert_ne!(keys_edited[0], keys_initial[0]);
+        assert_eq!(keys_edited[1], keys_initial[1]);
+        assert!(editor.thumbnail_textures.contains_key(&keys_edited[1]));
+        editor.undo();
+        let keys_undone = editor.sync_pack_thumbnails();
+        assert_eq!(keys_undone[0], keys_initial[0]);
+        assert!(editor.thumbnail_textures.contains_key(&keys_undone[0]));
+
+        // 3. Export presets update width/height/quality/rgba and custom overrides work cleanly.
+        editor.apply_queue_preset(ExportPreset::Uhd4K);
+        assert_eq!(editor.queue_width, "3840");
+        assert_eq!(editor.queue_height, "2160");
+        assert!(!editor.queue_rgba);
+        editor.apply_queue_preset(ExportPreset::RgbaTransparent);
+        assert!(editor.queue_rgba);
+
+        // Shrink dimensions for fast test execution.
+        editor.queue_width = "48".into();
+        editor.queue_height = "36".into();
+        editor.queue_quality = "2".into();
+        editor.queue_threads = 2;
+
+        // Enqueueing active solid flame with RGBA checked must fail closed cleanly.
+        editor.select_pack_flame_action(1);
+        assert!(editor.enqueue_active_to_render_queue().is_err());
+
+        // Enqueueing all pack flames with RGBA checked queues the ordinary entry and skips solid.
+        assert_eq!(editor.enqueue_all_pack_to_render_queue().unwrap(), 1);
+        // Switching to RGB and enqueueing all pack flames queues both entries with distinct paths.
+        editor.queue_rgba = false;
+        assert_eq!(editor.enqueue_all_pack_to_render_queue().unwrap(), 2);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while editor.render_queue.has_active_jobs() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let jobs = editor.render_queue.jobs();
+        assert_eq!(jobs.len(), 3);
+        let mut unique_paths = HashSet::new();
+        for job in &jobs {
+            assert!(
+                matches!(job.status, QueueJobStatus::Completed { size: [48, 36], .. }),
+                "expected completed job, got {:?}",
+                job.status
+            );
+            assert!(job.destination.is_file());
+            assert!(unique_paths.insert(job.destination.clone()));
+        }
+
+        // Draw a full egui frame to exercise the Visual Pack Thumbnail Gallery & Render Queue UI.
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            editor.draw(ui);
+        });
+        out.textures_delta.clear();
+
+        assert_eq!(editor.render_queue.clear_finished(), 3);
+        assert!(editor.render_queue.jobs().is_empty());
     }
 }

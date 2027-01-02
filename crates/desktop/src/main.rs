@@ -9,8 +9,12 @@ mod document;
 mod export;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod preview;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod render_queue;
 #[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
 mod tests;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod thumbnails;
 
 #[cfg(target_os = "linux")]
 const HELP: &str = "Native Linux X11 flame editor prototype.

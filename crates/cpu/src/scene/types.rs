@@ -3180,7 +3180,7 @@ pub enum VariationKind {
 }
 
 impl VariationKind {
-    fn is_ordinary(self) -> bool {
+    pub(crate) fn is_ordinary(self) -> bool {
         !matches!(
             self,
             Self::PrePostCirclize { .. }

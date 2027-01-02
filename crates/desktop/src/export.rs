@@ -25,7 +25,9 @@ pub(crate) const MAX_EXPORT_BYTES: u64 = 8 * 1024 * 1024;
 /// Bounded hi-res still export limits (matches `rwildfire_cpu::RenderRequest` 4096 px max edge).
 pub(crate) const MAX_HIRES_EDGE: usize = 4096;
 pub(crate) const MAX_HIRES_PIXELS: usize = MAX_HIRES_EDGE * MAX_HIRES_EDGE;
-pub(crate) const MAX_HIRES_BYTES: u64 = 64 * 1024 * 1024;
+/// Conservative encoded PNG bound covering a worst-case incompressible 4096 x 4096 RGBA8 frame
+/// (64 MiB raw pixels + scanline filter bytes + uncompressed deflate overhead + PNG headers).
+pub(crate) const MAX_HIRES_BYTES: u64 = 80 * 1024 * 1024;
 
 /// A preview frame accepted for one editor revision. The editor invalidates
 /// the revision whenever the document, drag, request, or cancellation changes,
@@ -282,6 +284,162 @@ impl Drop for ExportWorker {
     }
 }
 
+/// A verified output directory pinned at enqueue time so subsequent symlink/junction
+/// swaps on ancestor path components cannot redirect staged files or final publication.
+pub(crate) struct PinnedOutputDir {
+    display_dir: PathBuf,
+    canonical_dir: PathBuf,
+    #[cfg(target_os = "linux")]
+    dir_file: std::sync::Arc<std::fs::File>,
+}
+
+impl Clone for PinnedOutputDir {
+    fn clone(&self) -> Self {
+        Self {
+            display_dir: self.display_dir.clone(),
+            canonical_dir: self.canonical_dir.clone(),
+            #[cfg(target_os = "linux")]
+            dir_file: std::sync::Arc::clone(&self.dir_file),
+        }
+    }
+}
+
+impl PinnedOutputDir {
+    pub(crate) fn open(dir: &Path) -> Result<Self, String> {
+        let meta = std::fs::metadata(dir).map_err(|err| {
+            format!(
+                "Output directory {} is not accessible: {err}",
+                dir.display()
+            )
+        })?;
+        if !meta.is_dir() {
+            return Err(format!("Output path {} is not a directory.", dir.display()));
+        }
+        let canonical_dir = std::fs::canonicalize(dir).map_err(|err| {
+            format!(
+                "Could not resolve output directory {}: {err}",
+                dir.display()
+            )
+        })?;
+        #[cfg(target_os = "linux")]
+        let dir_file = {
+            use std::os::unix::fs::OpenOptionsExt;
+            const O_DIRECTORY: i32 = 0x0001_0000;
+            const O_CLOEXEC: i32 = 0x0008_0000;
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(O_DIRECTORY | O_CLOEXEC)
+                .open(&canonical_dir)
+                .map_err(|err| {
+                    format!("Could not pin output directory {}: {err}", dir.display())
+                })?;
+            std::sync::Arc::new(file)
+        };
+        Ok(Self {
+            display_dir: dir.to_path_buf(),
+            canonical_dir,
+            #[cfg(target_os = "linux")]
+            dir_file,
+        })
+    }
+
+    pub(crate) fn canonical_path(&self) -> &Path {
+        &self.canonical_dir
+    }
+
+    pub(crate) fn display_destination(&self, file_name: &str) -> PathBuf {
+        self.display_dir.join(file_name)
+    }
+
+    fn effective_dir(&self) -> Result<PathBuf, String> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::io::AsRawFd;
+            Ok(PathBuf::from(format!(
+                "/proc/self/fd/{}",
+                self.dir_file.as_raw_fd()
+            )))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let current = std::fs::canonicalize(&self.canonical_dir).map_err(|err| {
+                format!(
+                    "Output directory {} is no longer accessible: {err}",
+                    self.display_dir.display()
+                )
+            })?;
+            if current != self.canonical_dir {
+                return Err(format!(
+                    "Output directory {} changed after enqueue; refusing to write",
+                    self.display_dir.display()
+                ));
+            }
+            Ok(self.canonical_dir.clone())
+        }
+    }
+
+    pub(crate) fn check_entry_absent(&self, file_name: &str) -> Result<bool, String> {
+        let dir = self.effective_dir()?;
+        let target = dir.join(file_name);
+        match std::fs::symlink_metadata(&target) {
+            Ok(_) => Ok(false),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(err) => Err(format!(
+                "Could not inspect {}: {err}",
+                self.display_destination(file_name).display()
+            )),
+        }
+    }
+
+    pub(crate) fn stage_hires_png(
+        &self,
+        file_name: &str,
+        size: [usize; 2],
+        pixels: &[u8],
+        rgba: bool,
+    ) -> Result<tempfile::NamedTempFile, String> {
+        let dir = self.effective_dir()?;
+        let target = dir.join(file_name);
+        stage_bounded_png_raw(
+            &target,
+            size,
+            pixels,
+            rgba,
+            MAX_HIRES_EDGE,
+            MAX_HIRES_PIXELS,
+            MAX_HIRES_BYTES,
+        )
+        .map_err(|err| {
+            format!(
+                "Could not export {}: {err}",
+                self.display_destination(file_name).display()
+            )
+        })
+    }
+
+    pub(crate) fn persist_noclobber(
+        &self,
+        staged: tempfile::NamedTempFile,
+        file_name: &str,
+    ) -> Result<(), String> {
+        let dir = self.effective_dir()?;
+        let target = dir.join(file_name);
+        let display = self.display_destination(file_name);
+        match staged.persist_noclobber(&target) {
+            Ok(_) => Ok(()),
+            Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => Err(format!(
+                "Not overwritten: {} already exists",
+                display.display()
+            )),
+            Err(err) => Err(format!(
+                "Could not export {}: {}",
+                display.display(),
+                err.error
+            )),
+        }
+    }
+}
+
 fn stage_bounded_png(
     destination: &Path,
     frame: &Frame,
@@ -289,7 +447,27 @@ fn stage_bounded_png(
     max_pixels: usize,
     max_bytes: u64,
 ) -> io::Result<tempfile::NamedTempFile> {
-    validate(frame, max_edge, max_pixels)?;
+    stage_bounded_png_raw(
+        destination,
+        frame.size,
+        &frame.rgb,
+        false,
+        max_edge,
+        max_pixels,
+        max_bytes,
+    )
+}
+
+fn stage_bounded_png_raw(
+    destination: &Path,
+    size: [usize; 2],
+    pixels: &[u8],
+    rgba: bool,
+    max_edge: usize,
+    max_pixels: usize,
+    max_bytes: u64,
+) -> io::Result<tempfile::NamedTempFile> {
+    validate_raw(size, pixels, if rgba { 4 } else { 3 }, max_edge, max_pixels)?;
 
     let parent = destination
         .parent()
@@ -298,25 +476,35 @@ fn stage_bounded_png(
     let mut staged = tempfile::NamedTempFile::new_in(parent)?;
     {
         let mut limited = LimitedWriter::new(staged.as_file_mut(), max_bytes);
-        let width = u32::try_from(frame.size[0]).map_err(|_| {
+        let width = u32::try_from(size[0]).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "preview width is too large")
         })?;
-        let height = u32::try_from(frame.size[1]).map_err(|_| {
+        let height = u32::try_from(size[1]).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "preview height is too large")
         })?;
         let mut encoder = png::Encoder::new(&mut limited, width, height);
-        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_color(if rgba {
+            png::ColorType::Rgba
+        } else {
+            png::ColorType::Rgb
+        });
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder.write_header().map_err(encode_error)?;
-        writer.write_image_data(&frame.rgb).map_err(encode_error)?;
+        writer.write_image_data(pixels).map_err(encode_error)?;
         writer.finish().map_err(encode_error)?;
     }
     staged.as_file().sync_all()?;
     Ok(staged)
 }
 
-fn validate(frame: &Frame, max_edge: usize, max_pixels: usize) -> io::Result<()> {
-    let [width, height] = frame.size;
+fn validate_raw(
+    size: [usize; 2],
+    pixels: &[u8],
+    channels: usize,
+    max_edge: usize,
+    max_pixels: usize,
+) -> io::Result<()> {
+    let [width, height] = size;
     if width == 0 || height == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -329,24 +517,24 @@ fn validate(frame: &Frame, max_edge: usize, max_pixels: usize) -> io::Result<()>
             format!("preview frame {width} x {height} exceeds the {max_edge} px export bound"),
         ));
     }
-    let pixels = width.checked_mul(height).ok_or_else(|| {
+    let pixel_count = width.checked_mul(height).ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "preview dimensions overflow")
     })?;
-    if pixels > max_pixels {
+    if pixel_count > max_pixels {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "preview frame exceeds the export pixel bound",
         ));
     }
-    let expected = pixels.checked_mul(3).ok_or_else(|| {
+    let expected = pixel_count.checked_mul(channels).ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "preview RGB length overflows")
     })?;
-    if frame.rgb.len() != expected {
+    if pixels.len() != expected {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
-                "preview frame has {} RGB bytes, expected {expected} for {} x {}",
-                frame.rgb.len(),
+                "preview frame has {} bytes, expected {expected} for {} x {} ({channels} ch)",
+                pixels.len(),
                 width,
                 height
             ),

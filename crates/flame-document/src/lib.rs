@@ -2225,5 +2225,58 @@ mod tests {
                 ]
             );
         }
+
+        #[test]
+        fn pack_flame_xml_tracks_edits_and_inherits_namespaces() {
+            let solo = crate::FlameTemplate::SierpinskiClassic.build();
+            assert_eq!(
+                solo.pack_flame_xml(0).as_deref(),
+                Some(solo.active_flame_xml())
+            );
+            assert!(solo.pack_flame_xml(1).is_none());
+
+            let pal = "FF8040".repeat(256);
+            let pack_xml = format!(
+                "<flames xmlns:ext=\"https://example.invalid/ext\">\n\
+  <flame name=\"One\" size=\"64 64\" scale=\"20\" ext:tag=\"a\"><xform weight=\"1\" color=\"0.1\" coefs=\"0.5 0 0 0.5 0 0\" linear3D=\"1\"/><palette count=\"256\" format=\"RGB\">{pal}</palette></flame>\n\
+  <flame name=\"Two\" size=\"64 64\" scale=\"20\" ext:tag=\"b\"><xform weight=\"1\" color=\"0.9\" coefs=\"0.5 0 0 0.5 0.1 0\" linear3D=\"1\"/><palette count=\"256\" format=\"RGB\">{pal}</palette></flame>\n\
+</flames>\n"
+            );
+            let mut doc = FlameDocument::open(&pack_xml).unwrap();
+            let xml0 = doc.pack_flame_xml(0).unwrap();
+            let xml1 = doc.pack_flame_xml(1).unwrap();
+            assert!(xml0.contains("xmlns:ext=\"https://example.invalid/ext\""));
+            assert!(xml1.contains("xmlns:ext=\"https://example.invalid/ext\""));
+            assert!(xml0.contains("name=\"One\""));
+            assert!(xml1.contains("name=\"Two\""));
+            assert!(doc.pack_flame_xml(2).is_none());
+
+            // Editing flame #0 shifts flame #1's byte range inside `full_xml`;
+            // `pack_flame_xml(1)` must remain exact and parseable without switching active flame.
+            let x0 = doc.transforms()[0].id();
+            assert!(doc.translate(x0, 0.1234567, -0.7654321).unwrap());
+            let xml1_after = doc.pack_flame_xml(1).unwrap();
+            assert_eq!(xml1_after, xml1);
+            assert!(FlameDocument::open(&xml1_after).is_ok());
+            assert_ne!(doc.pack_flame_xml(0).unwrap(), xml0);
+
+            // Quoted attribute text containing ` xmlns:ext='fake'` must NOT suppress
+            // inheriting the real outer `xmlns:ext` on either active or inactive entries.
+            let quoted_ns_pack = format!(
+                "<flames xmlns:ext=\"https://example.invalid/real\">\n\
+  <flame name=\"QuotedA\" note=\" xmlns:ext='fake'\" ext:tag=\"a\" size=\"64 64\" scale=\"20\"><xform weight=\"1\" color=\"0.1\" coefs=\"0.5 0 0 0.5 0 0\" linear3D=\"1\"/><palette count=\"256\" format=\"RGB\">{pal}</palette></flame>\n\
+  <flame name=\"QuotedB\" note=\" xmlns:ext='fake'\" ext:tag=\"b\" size=\"64 64\" scale=\"20\"><xform weight=\"1\" color=\"0.9\" coefs=\"0.5 0 0 0.5 0 0\" linear3D=\"1\"/><palette count=\"256\" format=\"RGB\">{pal}</palette></flame>\n\
+</flames>\n"
+            );
+            let qdoc = FlameDocument::open(&quoted_ns_pack).unwrap();
+            let qa = qdoc.pack_flame_xml(0).unwrap();
+            let qb = qdoc.pack_flame_xml(1).unwrap();
+            assert!(qa.contains("xmlns:ext=\"https://example.invalid/real\""));
+            assert!(qb.contains("xmlns:ext=\"https://example.invalid/real\""));
+            assert!(FlameDocument::open(&qa).is_ok());
+            assert!(FlameDocument::open(&qb).is_ok());
+            assert!(qdoc.pack_flame_raw_xml(1).unwrap().contains("QuotedB"));
+            assert_eq!(qdoc.pack_namespaces().len(), 1);
+        }
     }
 }
