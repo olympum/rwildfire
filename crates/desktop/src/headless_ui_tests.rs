@@ -13,7 +13,6 @@ use eframe::egui::{
 };
 use std::path::Path;
 use std::sync::Arc;
-use std::thread;
 
 #[derive(Debug)]
 struct TestDroppedFile(PathBuf);
@@ -61,14 +60,15 @@ impl HeadlessUi {
         harness
     }
 
-    fn step(
+    fn step_dt(
         &mut self,
+        dt: f64,
         mut events: Vec<Event>,
         modifiers: Modifiers,
         dropped_files: Vec<DroppedFileHandle>,
         focused: bool,
     ) {
-        self.time += 1.0 / 60.0;
+        self.time += dt;
         events.insert(0, Event::ModifiersChanged(modifiers));
         let raw = RawInput {
             screen_rect: Some(Rect::from_min_size(
@@ -85,6 +85,16 @@ impl HeadlessUi {
         let out = self.ctx.run_ui(raw, |ui| self.editor.draw(ui));
         self.last_shapes = out.shapes.clone();
         out.drop_without_applying_deltas();
+    }
+
+    fn step(
+        &mut self,
+        events: Vec<Event>,
+        modifiers: Modifiers,
+        dropped_files: Vec<DroppedFileHandle>,
+        focused: bool,
+    ) {
+        self.step_dt(1.0 / 60.0, events, modifiers, dropped_files, focused);
     }
 
     fn idle(&mut self) {
@@ -113,10 +123,8 @@ impl HeadlessUi {
         );
     }
 
-    fn sleep_and_advance(&mut self, dur: Duration) {
-        thread::sleep(dur);
-        self.time += dur.as_secs_f64();
-        self.idle();
+    fn advance_time(&mut self, secs: f64) {
+        self.step_dt(secs, Vec::new(), Modifiers::NONE, Vec::new(), true);
     }
 
     /// Locates the live canvas `Rect` directly from the painted scene background
@@ -350,14 +358,64 @@ fn headless_canvas_pointer_drag_handles_pan_and_orbit_single_undo() {
     let orig_coefs = ui.doc().transform(x0).unwrap().coefs().unwrap();
     let orig_cam = ui.doc().camera();
 
-    // 1. Centroid drag translates selected transform in 1 undo step and queues a fresh preview.
-    // Cancel the initial open preview first so transitioning out of `Cancelled` proves the drag
-    // itself queued a new preview.
+    // 1. Centroid drag translates selected transform in 1 undo step, honors the 35 ms
+    //    virtual-clock draft throttle mid-drag, and queues a fresh preview on release.
     ui.editor.cancel_preview();
     assert!(matches!(ui.editor.status, PreviewStatus::Cancelled));
     let [_o, x_handle, _y, centroid] = ui.triangle_handles(x0, false);
+    let mid = centroid + vec2(21.0, -14.0);
     let target = centroid + vec2(42.0, -28.0);
-    ui.drag(centroid, target, PointerButton::Primary, Modifiers::NONE);
+    ui.step(
+        vec![Event::PointerMoved(centroid)],
+        Modifiers::NONE,
+        Vec::new(),
+        true,
+    );
+    ui.step(
+        vec![Event::PointerButton {
+            pos: centroid,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        }],
+        Modifiers::NONE,
+        Vec::new(),
+        true,
+    );
+    ui.step(
+        vec![Event::PointerMoved(mid)],
+        Modifiers::NONE,
+        Vec::new(),
+        true,
+    );
+    assert!(
+        ui.editor.draft_due.is_some(),
+        "mid-drag move must arm the 35 ms draft throttle rather than firing immediately"
+    );
+    // Advance past DRAFT_DELAY_SECS while still holding pointer -> throttled draft fires mid-drag.
+    ui.step_dt(
+        DRAFT_DELAY_SECS + 0.01,
+        vec![Event::PointerMoved(target)],
+        Modifiers::NONE,
+        Vec::new(),
+        true,
+    );
+    assert!(
+        ui.editor.draft_due.is_none(),
+        "35 ms draft throttle must fire once virtual time passes DRAFT_DELAY_SECS"
+    );
+    ui.step(
+        vec![Event::PointerButton {
+            pos: target,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }],
+        Modifiers::NONE,
+        Vec::new(),
+        true,
+    );
+    ui.idle();
     assert_eq!(
         ui.doc().revision(),
         1,
@@ -516,8 +574,8 @@ fn headless_mouse_wheel_coalescing_and_opposing_delta_cancellation() {
         "document must not commit before wheel idle delay expires"
     );
 
-    // Let WHEEL_COMMIT_DELAY (220ms) elapse -> single undo commit for BOTH ticks (+240 pts exact).
-    ui.sleep_and_advance(WHEEL_COMMIT_DELAY + Duration::from_millis(40));
+    // Let WHEEL_COMMIT_DELAY_SECS (0.22s) elapse on egui's virtual clock -> single undo commit for BOTH ticks.
+    ui.advance_time(WHEEL_COMMIT_DELAY_SECS + 0.04);
     assert!(ui.editor.root_drag.is_none());
     assert_eq!(
         ui.doc().revision(),
@@ -557,7 +615,7 @@ fn headless_mouse_wheel_coalescing_and_opposing_delta_cancellation() {
             );
         }
         ui.drain_smooth_scroll();
-        ui.sleep_and_advance(WHEEL_COMMIT_DELAY + Duration::from_millis(40));
+        ui.advance_time(WHEEL_COMMIT_DELAY_SECS + 0.04);
         assert!(ui.editor.root_drag.is_none());
         assert_eq!(
             ui.doc().revision(),
@@ -588,7 +646,7 @@ fn headless_mouse_wheel_coalescing_and_opposing_delta_cancellation() {
         );
     }
     ui.drain_smooth_scroll();
-    ui.sleep_and_advance(WHEEL_COMMIT_DELAY + Duration::from_millis(40));
+    ui.advance_time(WHEEL_COMMIT_DELAY_SECS + 0.04);
     assert_eq!(ui.doc().revision(), rev_before_line);
     assert_eq!(ui.doc().xml(), orig_xml);
 
@@ -616,7 +674,7 @@ fn headless_mouse_wheel_coalescing_and_opposing_delta_cancellation() {
     ui.press_key(Key::Escape, Modifiers::NONE);
     assert!(ui.editor.root_drag.is_none());
     ui.drain_smooth_scroll();
-    ui.sleep_and_advance(WHEEL_COMMIT_DELAY + Duration::from_millis(40));
+    ui.advance_time(WHEEL_COMMIT_DELAY_SECS + 0.04);
     assert!(
         ui.editor.root_drag.is_none(),
         "Escape during live wheel tail must not restart zoom gesture"
@@ -641,14 +699,30 @@ fn headless_mouse_wheel_coalescing_and_opposing_delta_cancellation() {
         Vec::new(),
         true,
     );
-    thread::sleep(WHEEL_COMMIT_DELAY + Duration::from_millis(40));
+    // Simulate a >220ms frame stall on egui's virtual clock while smooth_scroll_delta still has live tail.
+    ui.advance_time(WHEEL_COMMIT_DELAY_SECS + 0.04);
+    assert_eq!(
+        ui.doc().revision(),
+        rev_before_stall,
+        "stalled frame with live smooth-scroll tail must NOT flush early"
+    );
+    assert!(matches!(
+        ui.editor.root_drag,
+        Some((RootDragSource::Wheel, _))
+    ));
     ui.drain_smooth_scroll();
-    ui.sleep_and_advance(WHEEL_COMMIT_DELAY + Duration::from_millis(40));
+    ui.advance_time(WHEEL_COMMIT_DELAY_SECS + 0.04);
     assert!(ui.editor.root_drag.is_none());
     assert_eq!(
         ui.doc().revision(),
         rev_before_stall + 1,
         "a stalled frame mid-smooth-scroll must coalesce into 1 commit, not split into 2"
+    );
+    let expected_one_tick = orig_scale * 2.0_f64.powf(120.0 / 400.0);
+    assert!(
+        (ui.doc().camera().scale - expected_one_tick).abs() <= 1e-4,
+        "stalled frame must preserve full +120 tick scale ({expected_one_tick}), got {}",
+        ui.doc().camera().scale
     );
     ui.press_key(Key::Z, Modifiers::COMMAND);
     assert_eq!(ui.doc().xml(), orig_xml);
@@ -905,7 +979,7 @@ fn headless_cross_document_file_drop_focus_isolation() {
         true,
     );
     ui.drain_smooth_scroll();
-    ui.sleep_and_advance(WHEEL_COMMIT_DELAY + Duration::from_millis(40));
+    ui.advance_time(WHEEL_COMMIT_DELAY_SECS + 0.04);
     assert_eq!(ui.editor.file.as_ref().unwrap().path, path_a);
     assert_eq!(
         ui.doc().xml(),
