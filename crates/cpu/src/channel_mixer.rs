@@ -430,5 +430,40 @@ mod tests {
             MixerCurve::new_with_budget(big_x, big_y, CurveInterpolation::Linear, &mut budget)
                 .is_err()
         );
+
+        // Pin eval_bezier directly and confirm Bezier's final segment endpoint reaches src[2] = 13.0.
+        let u = 0.25;
+        let (xa, xb, xc) = (2.0, 7.0, 1.0);
+        let expected_bez = (1.0 - u) * (1.0 - u) * xa + 2.0 * u * (1.0 - u) * xb + u * u * xc;
+        assert!((eval_bezier(u, xa, xb, xc) - expected_bez).abs() < 1e-12);
+        let bez_src = [1.0, 5.0, 13.0];
+        let bez = interpolate(&bez_src, 4, 24, CurveInterpolation::Bezier).unwrap();
+        assert!((bez[4] - 13.0).abs() < 1e-12);
+
+        // Exact xdist == 1e-8 boundary must interpolate linearly rather than returning vsy[il].
+        let narrow = MixerCurve {
+            y: vec![10.0, 20.0],
+            xmin: -1,
+            xmax: 1,
+            vsx: vec![0.0, 1.0e-8],
+            vsy: vec![10.0, 20.0],
+        };
+        assert!((narrow.evaluate(0.5e-8) - 15.0).abs() < 1e-12);
+
+        // Full mixer row 1 must sum all three channel contributions (2 + 3 + 5 = 10, not 2 * 3 + 5 = 11).
+        let const_curve = |v: f64| MixerCurve {
+            y: vec![v, v],
+            xmin: 0,
+            xmax: 10,
+            vsx: vec![0.0, 10.0],
+            vsy: vec![v, v],
+        };
+        let (c2, c3, c5) = (const_curve(2.0), const_curve(3.0), const_curve(5.0));
+        let full_sum = ChannelMixer::Full(Box::new([
+            [c2.clone(), c3.clone(), c5.clone()],
+            [c2.clone(), c3.clone(), c5.clone()],
+            [c2, c3, c5],
+        ]));
+        assert_eq!(full_sum.map_rgb([5.0, 5.0, 5.0]), [10.0, 10.0, 10.0]);
     }
 }

@@ -172,7 +172,7 @@ run_lane() {
     SELECTED_LANES+=("$lane")
     printf '==> mutants-nightly [%s] %s\n' "$lane" "$*" >&2
     local status=0
-    cargo mutants "$@" -j "$JOBS" --no-shuffle -o "$lane_dir" || status=$?
+    cargo mutants "$@" -j "$JOBS" --no-shuffle --output="$lane_dir" || status=$?
     # cargo-mutants exits 0 (all caught), 2 (missed mutants), or 3 (timeout).
     if [ "$status" -ne 0 ] && [ "$status" -ne 2 ] && [ "$status" -ne 3 ]; then
         die "lane $lane failed with exit $status"
@@ -186,7 +186,10 @@ if crate_selected "rwildfire-flame-document"; then
     run_lane "rwildfire-flame-document" -p rwildfire-flame-document
 fi
 if crate_selected "rwildfire-desktop"; then
+    # The desktop test binary includes headless egui UI tests and can exceed the
+    # 30s floor under parallel cargo-mutants CPU contention.
     run_lane "rwildfire-desktop" -p rwildfire-desktop \
+        --minimum-test-timeout 120 \
         -C --config -C 'profile.test.package.rwildfire-cpu.opt-level=2'
 fi
 if crate_selected "rwildfire-cpu"; then

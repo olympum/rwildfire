@@ -1726,4 +1726,33 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn raster_settings_and_oracle_batches_enforce_light_dof_and_shadow_bounds() {
+        let base_fast = include_str!("../../../fixtures/solid-waves22.flame");
+
+        // Strictly above MAX_SOLID_LIGHTS (16), not just == 17.
+        let too_many_lights = base_fast.replace(
+            r#"sld_render_ligtht_count="2""#,
+            r#"sld_render_ligtht_count="18""#,
+        );
+        assert!(prepare(&too_many_lights, StillContract::LINUX_CORPUS).is_err());
+
+        // cam_dof == 1e-8 is excluded by the open lower bound (1e-8, 1.0].
+        let dof_at_lower_bound = base_fast.replace(
+            r#"sld_render_enabled="1""#,
+            r#"sld_render_enabled="1" cam_dof="1e-8""#,
+        );
+        assert!(prepare(&dof_at_lower_bound, StillContract::LINUX_CORPUS).is_err());
+
+        // solid_oracle_batches requires FAST shadows and rejects SMOOTH.
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            let smooth = base_fast.replace(
+                r#"sld_render_shadow_type="FAST""#,
+                r#"sld_render_shadow_type="SMOOTH""#,
+            );
+            let err = solid_oracle_batches(&smooth).unwrap_err();
+            assert!(err.to_string().contains("FAST"), "{err}");
+        }
+    }
 }
