@@ -2110,6 +2110,171 @@ def check_o4_pr2_procedural_3d_cluster(probe_pool, work, capture_bin):
     }
 
 
+def check_v2_pr3_parity_2150(probe_pool, work, capture_bin):
+    """Verify Desktop Studio v2 PR 3: 76 deterministic variations, generalized dc_perlin (normal + prio 1), gamma==0 log10/pow parity, and inert loop_frames/grad_edit_color_curves/cam_zdimish/cam_dof_param6."""
+    args = [str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--corpus"]
+    solid_args = [str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--solid"]
+    base_tr = (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8")
+    base_solid = (oracle.ROOT / "fixtures/solid-waves22.flame").read_text(encoding="utf-8")
+
+    def run_ord(tag, xml):
+        src = work / f"v2p3-{tag}.flame"
+        src.write_text(xml, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"v2p3-{tag}-{rep}"
+            probe_pool.run([str(src), str(pref), *args], slot=rep)
+            j_caps.append(tuple(pref.with_suffix(ext).read_bytes() for ext in (".raster", ".rgb")))
+        if j_caps[0] != j_caps[1]:
+            raise oracle.OracleError(f"v2p3-{tag}: Java repeat differed")
+        rust = work / f"v2p3-{tag}-rust"
+        _run_cmd([str(capture_bin), str(src), str(rust), *args], cwd=oracle.ROOT, check=True, timeout=180)
+        cand = tuple(rust.with_suffix(ext).read_bytes() for ext in (".raster", ".rgb"))
+        if cand != j_caps[0]:
+            raise oracle.OracleError(f"v2p3-{tag}: Rust differed from Java")
+        return j_caps[0]
+
+    def run_solid(tag, xml):
+        src = work / f"v2p3-solid-{tag}.flame"
+        src.write_text(xml, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"v2p3-solid-{tag}-{rep}"
+            probe_pool.run([str(src), str(pref), *solid_args], slot=rep)
+            j_caps.append(tuple(pref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")))
+        if j_caps[0] != j_caps[1]:
+            raise oracle.OracleError(f"v2p3-solid-{tag}: Java repeat differed")
+        rust = work / f"v2p3-solid-{tag}-rust"
+        _run_cmd([str(capture_bin), str(src), str(rust), *args], cwd=oracle.ROOT, check=True, timeout=180)
+        cand = tuple(rust.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb"))
+        if cand != j_caps[0]:
+            raise oracle.OracleError(f"v2p3-solid-{tag}: Rust differed from Java")
+        return j_caps[0]
+
+    tr_base = run_ord("base", base_tr)
+
+    # 1. Inert root attributes must be byte-identical to omitted in 2x Java and Rust.
+    inert_xml = base_tr.replace(
+        'scale="50"',
+        'scale="50" loop_frames="100" grad_edit_color_curves="" cam_zdimish="0" cam_dof_param6="0.25"',
+        1,
+    )
+    if run_ord("inert-attrs", inert_xml) != tr_base:
+        raise oracle.OracleError("v2p3: inert attrs must match base byte-for-byte")
+
+    # 2. Gamma=0 control on identical geometry (verifies Java fast_pow + java_log::log10 parity).
+    gamma0_xml = base_tr.replace('gamma="4.0" gamma_threshold="0.04"', 'gamma="0" gamma_threshold="0.05"', 1)
+    if 'gamma="0"' not in gamma0_xml:
+        raise oracle.OracleError("v2p3: missing gamma=4.0 fixture anchor")
+    gamma0 = run_ord("gamma-zero", gamma0_xml)
+    if gamma0[0] != tr_base[0] or gamma0[1] == tr_base[1]:
+        raise oracle.OracleError("v2p3: gamma=0 must preserve raster and change RGB")
+
+    # 3. Pack A (ordinary, gamma=0 + waves4_wf damping + Wave 3A/3B core + aliases; lazysensen on its own xform).
+    pack_a_xml = (
+        base_tr
+        .replace('gamma="4.0" gamma_threshold="0.04"', 'gamma="0" gamma_threshold="0.05"', 1)
+        .replace(
+            'linear3D="0.75"',
+            'pre_spin_z="0.3" onion2="0.2" sph3D="0.15" devil_warp="0.15" parallel="0.15" '
+            'phoenix_julia="0.2" phoenix_power="3" glynnia3="0.15" collideoscope="0.15" '
+            'pointgrid3d_wf="0.15" secant2="0.1" csc="0.1" sec="0.1" sech="0.1" sin="0.15" '
+            'sinusoidal="0.2" tan="0.1" fisheye="0.15" bent="0.15" flipcircle="0.15" '
+            'spiralwing="0.1" noise="0.1" perspective="0.15" post_spin_z="0.2"',
+            1,
+        )
+        .replace(
+            'linear3D="1"',
+            'circus="0.15" circlesplit="0.15" exblur="0.15" pie="0.15" '
+            'pie3D="0.15" blob="0.15" vogel="0.1" julian3Dx="0.15" julian3Dx_power="3" '
+            'log_db="0.1" cpow3="0.15" cpow_r="1.1" scry_3D="0.15" conic="0.1" '
+            'layered_spiral="0.1" flower="0.15" loonie_3D="0.15" epispiral_wf="0.1" '
+            'waves2_wf="0.15" waves4_wf="0.25" waves4_wf_dampx="-0.05" waves4_wf_dampy="0.04" '
+            'post_julia3Dq="0.3" post_julia3Dq_power="3"',
+            1,
+        )
+        .replace(
+            '</flame>',
+            '  <xform weight="0.4" color="0.6" coefs="0.6 0 0 0.6 0.1 -0.1" pre_blur="0.1" lazysensen="0.7" post_spin_z="0.2" />\n</flame>',
+            1,
+        )
+    )
+    if 'gamma="0"' not in pack_a_xml or 'lazysensen="0.7"' not in pack_a_xml:
+        raise oracle.OracleError("v2p3: missing pack-a fixture anchor")
+    pack_a = run_ord("pack-a", pack_a_xml)
+    if pack_a[0] == tr_base[0] or pack_a[1] == tr_base[1]:
+        raise oracle.OracleError("v2p3: pack-a must change both raster and RGB")
+
+    # 3b. tqmirror_preset attribute-order invariance (preset before a vs a before preset, plus indexed tqmirror#1#).
+    tq_order_1 = run_ord(
+        "tqmirror-order-1",
+        base_tr.replace('linear3D="0.75"', 'tqmirror="0.6" tqmirror_preset="1" tqmirror_a="0" tqmirror#1#="0.25" tqmirror#1#_a="0" tqmirror#1#_preset="2"', 1),
+    )
+    tq_order_2 = run_ord(
+        "tqmirror-order-2",
+        base_tr.replace('linear3D="0.75"', 'tqmirror="0.6" tqmirror_a="0" tqmirror_preset="1" tqmirror#1#="0.25" tqmirror#1#_preset="2" tqmirror#1#_a="0"', 1),
+    )
+    if tq_order_1 != tq_order_2:
+        raise oracle.OracleError("v2p3: tqmirror preset/param XML order must be invariant")
+
+    # 4. Pack B (ordinary, Wave 3B tail + Wave 3C + prepost_affine + tqmirror preset + generalized dc_perlin).
+    pack_b_xml = (
+        base_tr
+        .replace(
+            'linear3D="0.75"',
+            'pre_sinusoidal3d="0.8" prepost_affine="0.7" prepost_affine_yaw="20" '
+            'lissajous="0.15" cell="0.15" cell2="0.15" cell2_mirror_x="1" trade="0.15" '
+            'yin_yang="0.15" splits3D="0.15" wdisc="0.15" hole="0.2" curve="0.15" '
+            'log_tile2="0.1" cannabiscurve_wf="0.1" panorama1="0.15" blocky="0.15" rational3="0.15" '
+            'post_mandelbox3d_crop="0.9" post_mandelbox3d_crop_iterations="4"',
+            1,
+        )
+        .replace(
+            'linear3D="1"',
+            'dc_perlin="0.25" dc_perlin_shape="1" dc_perlin_map="2" tqmirror="0.3" tqmirror_preset="1" '
+            'bubble_wf="0.15" waves23="0.15" power="0.1" parabola="0.1" onion="0.15" '
+            'spirograph="0.1" octagon="0.15" octa_x="0.1" shredded="0.15" checks="0.15" '
+            'fdisc="0.15" crop3D="0.8" crop3D_left="-2" crop3D_right="2" '
+            'post_affine3D="0.9" post_affine3D_rotateZ="15"',
+            1,
+        )
+    )
+    pack_b = run_ord("pack-b", pack_b_xml)
+    if pack_b[0] == tr_base[0] or pack_b[1] == tr_base[1]:
+        raise oracle.OracleError("v2p3: pack-b must change both raster and RGB")
+
+    # 5. Pack C (solid: post_colorscale_wf + PostDcPerlin (prio 1) + post_axis_symmetry_wf + bbox3D).
+    solid_pack_xml = base_solid.replace(
+        'linear3D="1"',
+        'linear3D="0.6" bbox3D="0.4" post_colorscale_wf="0.5" post_colorscale_wf_scale_z="0.4" '
+        'dc_perlin="0.3" dc_perlin_fx_priority="1" post_axis_symmetry_wf="0.4"',
+        1,
+    )
+    if solid_pack_xml == base_solid:
+        raise oracle.OracleError("v2p3: missing solid fixture anchor")
+    run_solid("pack-c", solid_pack_xml)
+
+    # 6. Fail-closed negative controls.
+    for tag, bad_xml, needle in [
+        ("phoenix-no-power", base_tr.replace('linear3D="0.75"', 'phoenix_julia="0.5"', 1), "phoenix_julia_power"),
+        ("julian3dx-no-power", base_tr.replace('linear3D="0.75"', 'julian3Dx="0.5"', 1), "julian3Dx_power"),
+        ("post-julia3dq-no-power", base_tr.replace('linear3D="0.75"', 'post_julia3Dq="0.5"', 1), "post_julia3Dq_power"),
+        ("cam-zdimish-nonzero", base_tr.replace('scale="50"', 'scale="50" cam_zdimish="0.5"', 1), "cam_zdimish"),
+        ("cam-dof-param6-active", base_tr.replace('scale="50"', 'scale="50" cam_dof="0.1" cam_dof_param6="0.5"', 1), "cam_dof_param6"),
+        ("ambiguous-cpow-r", base_tr.replace('linear3D="0.75"', 'cpow="0.3" cpow3="0.3" cpow_r="1.1"', 1), "ambiguous cpow_r"),
+        ("cpow1-d-rejected", base_tr.replace('linear3D="0.75"', 'cpow#1#="0.3" cpow#1#_d="0.9" cpow3="0.4"', 1), "cpow#1#_d"),
+        ("lazysensen-mixed-normal", base_tr.replace('linear3D="0.75"', 'polar="0.5" lazysensen="0.5"', 1), "lazysensen"),
+    ]:
+        bad = work / f"v2p3-bad-{tag}.flame"
+        bad.write_text(bad_xml, encoding="utf-8")
+        proc = _run_cmd([str(capture_bin), str(bad), str(work / f"v2p3-bad-{tag}-out"), *args], cwd=oracle.ROOT, check=False, capture_output=True, text=True, timeout=60)
+        if proc.returncode == 0 or needle not in (proc.stderr or ""):
+            raise oracle.OracleError(f"v2p3-{tag}: expected failure containing {needle!r}, rc={proc.returncode}, stderr={proc.stderr!r}")
+
+    print("v2-pr3-parity-2150: inert attrs, gamma=0, tqmirror order invariance, 76 variations + dc_perlin (normal/post) + solid pack match 2x Java and fail closed", flush=True)
+    return {"status": "passed", "scenes": ["inert-attrs", "gamma-zero", "pack-a", "tqmirror-order-1", "tqmirror-order-2", "pack-b", "solid-pack-c"], "negative_controls": 8}
+
+
 def check_o3_pr3_parity_1800(probe_pool, work, capture_bin):
     """Verify Option 3 PR 3: DISTANCE color_type, generalized prepost_circlize, PreMirror, inert is_looped, raised size/tone bounds, and 27 deterministic variations."""
     args = [str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--corpus"]
@@ -7308,6 +7473,7 @@ def _check_scenes_and_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool
             ("o4_pr2_procedural_3d_cluster", lambda: check_o4_pr2_procedural_3d_cluster(probe_pool, work, capture_bin)),
             ("o4_pr3_weighting_fields", lambda: check_o4_pr3_weighting_fields(probe_pool, work, capture_bin)),
             ("o3_pr3_parity_1800", lambda: check_o3_pr3_parity_1800(probe_pool, work, capture_bin)),
+            ("v2_pr3_parity_2150", lambda: check_v2_pr3_parity_2150(probe_pool, work, capture_bin)),
         ]
         _aux_results = _run_pool(_aux_tasks, workers, on_abort=probe_pool.close)
         for _k, _ in _aux_tasks:

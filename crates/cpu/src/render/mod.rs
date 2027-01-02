@@ -3,6 +3,7 @@
 // This Rust port is distributed under GPL-3.0-or-later.
 pub(crate) mod cluster_o3_p3;
 pub(crate) mod cluster_o4_p2;
+pub(crate) mod cluster_v2_p3;
 mod point;
 mod variation_kernels;
 
@@ -588,6 +589,7 @@ struct VariationState {
     affine: AffinePath,
     post: AffinePath,
     blur3d: Vec<(usize, BlurState<4>)>,
+    exblur: Vec<(usize, BlurState<4>)>,
     dc_cylinder2: Vec<(usize, DcCylinder2State)>,
     dc_dmodulus_old_color: Vec<(usize, f64)>,
     radial_blur: Vec<(usize, BlurState<4>)>,
@@ -895,6 +897,7 @@ impl VariationState {
                     ));
                 }
                 VariationKind::Blur3D => state.blur3d.push((index, BlurState::new(rng))),
+                VariationKind::ExBlur(_) => state.exblur.push((index, BlurState::new(rng))),
                 VariationKind::DcCylinder2 { scale, .. }
                 | VariationKind::DcCylinder { scale, .. } => {
                     state
@@ -1065,6 +1068,11 @@ impl VariationState {
                 }
                 VariationKind::Blur3D => {
                     if let Some(st) = slot_get_mut(&mut self.blur3d, index) {
+                        *st = BlurState::new(rng);
+                    }
+                }
+                VariationKind::ExBlur(_) => {
+                    if let Some(st) = slot_get_mut(&mut self.exblur, index) {
                         *st = BlurState::new(rng);
                     }
                 }
@@ -2807,12 +2815,13 @@ impl<'a> ShadeContext<'a> {
         let threshold_scale = if threshold == 0.0 {
             0.0
         } else {
-            threshold.powf(gamma - 1.0)
+            crate::fast_pow::pow(threshold, gamma - 1.0)
         };
         let motion_scale = 1.0 / (scene.shutter.len() + 1) as f64;
         let log_scale = |count: u32| {
             let count = f64::from(count) * motion_scale;
-            (k1 * (1.0 + count * k2).log10() + glow / (count + 1.0)) / (white_level * count)
+            (k1 * crate::java_log::log10(1.0 + count * k2) + glow / (count + 1.0))
+                / (white_level * count)
         };
         let scales: [f64; 513] = std::array::from_fn(|i| log_scale(i as u32));
         let smoothing = Kernel::gaussian(0.75, oversample);
@@ -2866,7 +2875,7 @@ impl<'a> ShadeContext<'a> {
 
     fn log_scale(&self, count: u32) -> f64 {
         let count = f64::from(count) * self.motion_scale;
-        (self.k1 * (1.0 + count * self.k2).log10() + self.glow / (count + 1.0))
+        (self.k1 * crate::java_log::log10(1.0 + count * self.k2) + self.glow / (count + 1.0))
             / (self.white_level * count)
     }
 
@@ -2998,7 +3007,7 @@ impl<'a> ShadeContext<'a> {
                 }
                 continue;
             }
-            let power = intensity.powf(self.gamma);
+            let power = crate::fast_pow::pow(intensity, self.gamma);
             let alpha = if intensity <= self.threshold {
                 let fraction = intensity / self.threshold;
                 (1.0 - fraction) * intensity * self.threshold_scale + fraction * power
@@ -3014,7 +3023,7 @@ impl<'a> ShadeContext<'a> {
                 let channel = if channel < 0.0 { 0.0 } else { channel };
                 let scaled = gamma_scale * channel;
                 let mixed = if self.inverse_vibrancy > 0.0 {
-                    scaled + self.inverse_vibrancy * channel.powf(self.gamma)
+                    scaled + self.inverse_vibrancy * crate::fast_pow::pow(channel, self.gamma)
                 } else {
                     scaled
                 };

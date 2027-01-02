@@ -51,6 +51,8 @@ pub(crate) const RESERVED_XFORM_ATTRS: &[&str] = &[
 /// be mistaken for a parameter of a shorter variation (e.g. `waves2_3D` vs `waves2`).
 const KNOWN_UNDERSCORE_VARIATIONS: &[&str] = &[
     "brownian_js",
+    "bubble_wf",
+    "cannabiscurve_wf",
     "curl_sp",
     "dc_carpet",
     "dc_carpet3D",
@@ -59,23 +61,36 @@ const KNOWN_UNDERSCORE_VARIATIONS: &[&str] = &[
     "dc_cylinder2",
     "dc_dmodulus",
     "dc_perlin",
+    "devil_warp",
+    "epispiral_wf",
     "flower_db",
     "gaussian_blur",
     "grid3d_wf",
     "inflateZ_1",
     "jac_cn",
+    "layered_spiral",
+    "log_db",
+    "log_tile2",
+    "loonie_3D",
     "mobius3D_with_inverse",
     "mobius_dragon_3D",
     "obj_mesh_primitive_wf",
     "obj_mesh_wf",
     "parplot2d_wf",
+    "phoenix_julia",
     "plane_wf",
+    "pointgrid3d_wf",
     "polarplot3d_wf",
+    "post_affine3D",
+    "post_axis_symmetry_wf",
     "post_circlecrop",
+    "post_colorscale_wf",
     "post_curl",
     "post_curl3D",
     "post_heat",
+    "post_julia3Dq",
     "post_log_tile2",
+    "post_mandelbox3d_crop",
     "post_mirror_wf",
     "post_point_crop",
     "post_point_symmetry_wf",
@@ -84,6 +99,7 @@ const KNOWN_UNDERSCORE_VARIATIONS: &[&str] = &[
     "post_rotate_y",
     "post_smartcrop",
     "post_spherical",
+    "post_spin_z",
     "post_trig",
     "post_zscale_wf",
     "post_ztranslate_wf",
@@ -94,13 +110,17 @@ const KNOWN_UNDERSCORE_VARIATIONS: &[&str] = &[
     "pre_circlecrop",
     "pre_curl",
     "pre_recip",
+    "pre_sinusoidal3d",
     "pre_spherical",
+    "pre_spin_z",
     "pre_wave3D_wf",
     "pre_zscale",
     "pre_ztranslate",
+    "prepost_affine",
     "prepost_circlize",
     "prepost_mobius",
     "radial_blur",
+    "scry_3D",
     "sphere_nja",
     "spherical3D_wf",
     "sqrt_atanh",
@@ -109,7 +129,10 @@ const KNOWN_UNDERSCORE_VARIATIONS: &[&str] = &[
     "waveblur_wf",
     "waves2_3D",
     "waves2_radial",
+    "waves2_wf",
     "waves3_wf",
+    "waves4_wf",
+    "yin_yang",
     "yplot3d_wf",
 ];
 
@@ -139,18 +162,45 @@ fn is_known_underscore_variation(name: &str) -> bool {
     variation_base_name(name).is_some_and(|base| KNOWN_UNDERSCORE_VARIATIONS.contains(&base))
 }
 
-fn is_nblur_variation(name: &str) -> bool {
-    variation_base_name(name) == Some("nBlur")
+fn shared_alias_owner(attr_name: &str, has_cpow: bool) -> Option<&'static str> {
+    if attr_name.starts_with("nb_") {
+        Some("nBlur")
+    } else if matches!(
+        attr_name,
+        "phoenix_power" | "phoenix_dist" | "x_distort" | "y_distort"
+    ) {
+        Some("phoenix_julia")
+    } else if matches!(attr_name, "octa_x" | "octa_y" | "octa_z" | "octa_mode") {
+        Some("octagon")
+    } else if matches!(attr_name, "cpow_d" | "cpow_divisor" | "cpow_spread")
+        || (attr_name == "cpow_r" && !has_cpow)
+    {
+        Some("cpow3")
+    } else if matches!(attr_name, "lT_powX" | "lT_powY" | "lT_powZ") {
+        Some("linearT3D")
+    } else if matches!(
+        attr_name,
+        "dc_cyl_offset" | "dc_cyl_angle" | "dc_cyl_scale" | "cyl_x" | "cyl_y" | "cyl_blur"
+    ) {
+        Some("dc_cylinder")
+    } else if attr_name.starts_with("post_scrop_") {
+        Some("post_smartcrop")
+    } else {
+        None
+    }
 }
 
 /// Shared variation-grouping and parameter-ownership resolver used by both
 /// `Transform::variations()` and `FlameDocument::remove_xform_variation()`.
 pub(crate) fn resolve_variations(attributes: &[TransformAttr]) -> Vec<VariationEntry> {
+    let has_cpow = attributes
+        .iter()
+        .any(|a| variation_base_name(&a.name) == Some("cpow") && a.numeric.is_some());
     let mut numeric_candidates: Vec<(&str, f64)> = Vec::new();
     for attr in attributes {
         if is_reserved_xform_attr(&attr.name)
             || attr.name.ends_with("_fx_priority")
-            || attr.name.starts_with("nb_")
+            || shared_alias_owner(&attr.name, has_cpow).is_some()
         {
             continue;
         }
@@ -188,10 +238,6 @@ pub(crate) fn resolve_variations(attributes: &[TransformAttr]) -> Vec<VariationE
         })
         .collect();
 
-    let first_nblur_idx = var_list
-        .iter()
-        .position(|&(name, _)| is_nblur_variation(name));
-
     for attr in attributes {
         if is_reserved_xform_attr(&attr.name) {
             continue;
@@ -199,8 +245,11 @@ pub(crate) fn resolve_variations(attributes: &[TransformAttr]) -> Vec<VariationE
         if var_list.iter().any(|&(v, _)| v == attr.name) {
             continue;
         }
-        if attr.name.starts_with("nb_") {
-            if let Some(idx) = first_nblur_idx {
+        if let Some(owner_base) = shared_alias_owner(&attr.name, has_cpow) {
+            if let Some(idx) = var_list
+                .iter()
+                .position(|&(name, _)| variation_base_name(name) == Some(owner_base))
+            {
                 entries[idx]
                     .params
                     .push((attr.name.clone(), attr.value.clone(), attr.numeric));
@@ -816,13 +865,21 @@ impl FlameDocument {
         let Some(target_entry) = resolved.iter().find(|v| v.name == variation_name) else {
             return Ok(false);
         };
-        let other_nblur_exists = is_nblur_variation(variation_name)
-            && resolved
+        let has_cpow = resolved
+            .iter()
+            .any(|v| variation_base_name(&v.name) == Some("cpow"));
+        let target_base = variation_base_name(variation_name);
+        let sibling_same_base_exists = target_base.is_some_and(|base| {
+            resolved
                 .iter()
-                .any(|v| v.name != variation_name && is_nblur_variation(&v.name));
+                .any(|v| v.name != variation_name && variation_base_name(&v.name) == Some(base))
+        });
         let mut owned_names: Vec<&str> = vec![variation_name];
         for (pname, _, _) in &target_entry.params {
-            if other_nblur_exists && pname.starts_with("nb_") {
+            if sibling_same_base_exists
+                && shared_alias_owner(pname, has_cpow)
+                    .is_some_and(|owner| Some(owner) == target_base)
+            {
                 continue;
             }
             owned_names.push(pname.as_str());
@@ -1147,5 +1204,43 @@ impl FlameDocument {
         self.install(analysis);
         self.revision += 1;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod alias_tests {
+    use super::*;
+
+    #[test]
+    fn shared_unprefixed_aliases_bind_to_owner_and_clean_up_on_last_removal() {
+        let xml = r#"<flame size="160 120" scale="50">
+  <xform weight="1" color="0.2" coefs="1 0 0 1 0 0" linear3D="0.5" phoenix_julia="0.4" phoenix_power="3" phoenix_julia#1#="0.2" octagon="0.3" octa_x="0.1" cpow3="0.3" cpow_r="1.1" cpow_d="0.9" />
+</flame>"#;
+        let mut doc = FlameDocument::open(xml).expect("open");
+        let id = TransformId::ordinary(0);
+        let vars = doc.transform(id).unwrap().variations();
+        let names: Vec<&str> = vars.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "linear3D",
+                "phoenix_julia",
+                "phoenix_julia#1#",
+                "octagon",
+                "cpow3"
+            ]
+        );
+        // Removing first phoenix_julia keeps shared phoenix_power because phoenix_julia#1# remains.
+        assert!(doc.remove_xform_variation(id, "phoenix_julia").unwrap());
+        assert!(doc.xml().contains("phoenix_power=\"3\""));
+        // Removing last phoenix_julia#1# deletes phoenix_power as well.
+        assert!(doc.remove_xform_variation(id, "phoenix_julia#1#").unwrap());
+        assert!(!doc.xml().contains("phoenix_power"));
+        // Removing octagon deletes octa_x; removing cpow3 deletes cpow_r and cpow_d.
+        assert!(doc.remove_xform_variation(id, "octagon").unwrap());
+        assert!(!doc.xml().contains("octa_x"));
+        assert!(doc.remove_xform_variation(id, "cpow3").unwrap());
+        assert!(!doc.xml().contains("cpow_r"));
+        assert!(!doc.xml().contains("cpow_d"));
     }
 }

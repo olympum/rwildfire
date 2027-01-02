@@ -401,9 +401,16 @@ pub(crate) fn cos(x: f64) -> f64 {
     libm::cos(x)
 }
 
+/// Sun FDLIBM-compatible `atan2` matching Java 8 `Math.atan2` / `StrictMath.atan2`
+/// bit-for-bit across Linux and Windows x86-64.
+#[allow(dead_code)]
+pub(crate) fn atan2(y: f64, x: f64) -> f64 {
+    libm::atan2(y, x)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{cos, exp, log, log10, sin};
+    use super::{atan2, cos, exp, log, log10, sin};
 
     #[test]
     fn log10_handles_special_values_and_matches_temurin_bits() {
@@ -423,6 +430,13 @@ mod tests {
         assert!(sin(f64::INFINITY).is_nan());
         assert!(cos(f64::NAN).is_nan());
         assert!(cos(f64::NEG_INFINITY).is_nan());
+        // Witness where glibc atan2 differs by 1 ULP from Java 8 Math.atan2 / StrictMath.atan2.
+        assert_eq!(
+            atan2(-0.8371641520707249, 0.7545125357981337).to_bits(),
+            0xbfea_cafd_3c7b_ea75_u64
+        );
+        assert_eq!(atan2(0.0, -0.0).to_bits(), 0x4009_21fb_5444_2d18_u64);
+        assert_eq!(atan2(-0.0, -0.0).to_bits(), 0xc009_21fb_5444_2d18_u64);
 
         #[cfg(all(
             any(target_os = "linux", target_os = "windows"),

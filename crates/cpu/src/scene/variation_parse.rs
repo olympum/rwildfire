@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{
     display_attr_name, finite, ftoi, number, parse_subflame_xml, quat_div1, quat_mul, quat_sub,
-    read_affine3d, read_waves22, required, strip_index, AttrLookup, BWRands, DcCarpet3D,
-    DcDModulus, Element, EscapeFract, EscapeFractKind, Falloff2, Falloff3, Grid3DWf, Intersection,
-    Inversion, Mobiq, Mobius3DWithInverse, MobiusN, PlaneWf, PostHeat, PostSmartCrop, PostTrig,
-    PreRecip, Ripple, SubFlameBudget, SubFlamePlan, Synth, SynthWave, Truchet, TruchetAE, VarScope,
-    Variation, VariationKind, Waves2B, Waves3Wf, XTrb, ZERO_PERLIN_SETTINGS,
+    read_affine3d, read_affine3d_prefixed, read_waves22, required, strip_index, AttrLookup,
+    BWRands, CPow3, Cell2, Crop3D, CurveVar, DcCarpet3D, DcDModulus, DcPerlin, DevilWarp, Element,
+    EscapeFract, EscapeFractKind, ExBlur, FDisc, Falloff2, Falloff3, Grid3DWf, Intersection,
+    Inversion, JuliaN3Dx, Lissajous, Mobiq, Mobius3DWithInverse, MobiusN, Onion2, ParallelVar,
+    PlaneWf, PointGrid3DWf, PostAxisSymmetryWf, PostColorScaleWf, PostHeat, PostMandelbox3dCrop,
+    PostSmartCrop, PostTrig, PrePostAffine, PreRecip, Rational3, Ripple, Shredded, Spirograph,
+    SubFlameBudget, SubFlamePlan, Synth, SynthWave, TqMirror, TradeVar, Truchet, TruchetAE,
+    VarScope, Variation, VariationKind, Waves2B, Waves2Wf, Waves3Wf, XTrb, YinYang,
 };
 
 pub(super) struct ParsedVariations {
@@ -50,15 +53,28 @@ pub(super) fn parse_xform_variations(
         let mut kind = match canon_name.as_ref() {
             "sattractor3D" => VariationKind::StrangeAttractor,
             "dc_perlin" => {
-                if finite(attr.value(), "dc_perlin")? != 0.0 {
-                    return Err("nonzero dc_perlin amount is unsupported".into());
-                }
-                for &(key, expected) in ZERO_PERLIN_SETTINGS {
-                    if number(c, key, expected)? != expected {
-                        return Err(format!("unsupported {key}"));
+                if let Some(raw) = c.attribute("dc_perlin_description") {
+                    if !raw.len().is_multiple_of(2) || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return Err("invalid dc_perlin_description hex".into());
                     }
                 }
-                VariationKind::ZeroDcPerlin
+                VariationKind::DcPerlin(DcPerlin {
+                    shape: ftoi(number(c, "dc_perlin_shape", 0.0)?).clamp(0, 2),
+                    map: ftoi(number(c, "dc_perlin_map", 0.0)?).clamp(0, 5),
+                    select_centre: number(c, "dc_perlin_select_centre", 0.0)?.clamp(-1.0, 1.0),
+                    select_range: number(c, "dc_perlin_select_range", 1.0)?.clamp(0.1, 2.0),
+                    centre: number(c, "dc_perlin_centre", 0.25)?,
+                    range: number(c, "dc_perlin_range", 0.25)?,
+                    edge: number(c, "dc_perlin_edge", 0.0)?,
+                    scale: number(c, "dc_perlin_scale", 1.0)?,
+                    octaves: ftoi(number(c, "dc_perlin_octaves", 2.0)?).clamp(1, 5),
+                    amps: number(c, "dc_perlin_amps", 2.0)?,
+                    freqs: number(c, "dc_perlin_freqs", 2.0)?,
+                    z: number(c, "dc_perlin_z", 0.0)?,
+                    select_bailout: ftoi(number(c, "dc_perlin_select_bailout", 10.0)?)
+                        .clamp(2, 1000),
+                    color_only: ftoi(number(c, "dc_perlin_color_only", 0.0)?).clamp(0, 1) != 0,
+                })
             }
             "linear3D" => VariationKind::Linear3D,
             "affine3D" => VariationKind::Affine3D(read_affine3d(c)?),
@@ -1991,6 +2007,7 @@ pub(super) fn parse_xform_variations(
                 let _ = ftoi(number(c, "subflame_wf_flame_sequence_end", 0.0)?);
                 let _ = ftoi(number(c, "subflame_wf_flame_sequence_repeat", 1.0)?);
                 let _ = ftoi(number(c, "subflame_wf_flame_sequence_digits", 4.0)?);
+                let _ = number(c, "subflame_wf_use_colors", 0.0)?;
                 let color_mode = ftoi(number(c, "subflame_wf_color_mode", -1.0)?).clamp(-2, 4);
                 let direct_color = match color_mode {
                     -1 => false,
@@ -2739,6 +2756,550 @@ pub(super) fn parse_xform_variations(
                     blur: param("dc_cylinder_blur", "cyl_blur", 1.0)?,
                 }
             }
+            "post_colorscale_wf" => VariationKind::PostColorScaleWf(PostColorScaleWf {
+                scale_x: number(c, "post_colorscale_wf_scale_x", 0.0)?,
+                scale_y: number(c, "post_colorscale_wf_scale_y", 0.0)?,
+                scale_z: number(c, "post_colorscale_wf_scale_z", 0.5)?,
+                offset_z: number(c, "post_colorscale_wf_offset_z", 0.0)?,
+                reset_z: number(c, "post_colorscale_wf_reset_z", 0.0)?,
+                sides: number(c, "post_colorscale_wf_sides", 0.0)?,
+            }),
+            "onion2" => {
+                let raw_stretch = number(c, "onion2_stretch", 1.0)?;
+                let stretch = if raw_stretch > 0.0 { raw_stretch } else { 1.0 };
+                VariationKind::Onion2(Onion2 {
+                    meeting_pt: number(c, "onion2_meeting_pt", 0.5)?,
+                    circle_a: number(c, "onion2_circle_a", 1.0)?,
+                    circle_b: number(c, "onion2_circle_b", 1.0)?,
+                    shift: [
+                        number(c, "onion2_shift_x", 0.0)?,
+                        number(c, "onion2_shift_y", 0.0)?,
+                        number(c, "onion2_shift_z", 0.0)?,
+                    ],
+                    top_crop: number(c, "onion2_top_crop", 0.0)?,
+                    stretch,
+                })
+            }
+            "sph3D" => VariationKind::Sph3D {
+                x: number(c, "sph3D_x", 0.75)?,
+                y: number(c, "sph3D_y", 1.0)?,
+                z: number(c, "sph3D_z", 0.5)?,
+            },
+            "devil_warp" => VariationKind::DevilWarp(DevilWarp {
+                a: number(c, "devil_warp_a", 2.0)?,
+                b: number(c, "devil_warp_b", 1.0)?,
+                effect: number(c, "devil_warp_effect", 1.0)?,
+                warp: number(c, "devil_warp_warp", 0.5)?,
+                rmin: number(c, "devil_warp_rmin", -0.24)?,
+                rmax: number(c, "devil_warp_rmax", 100.0)?,
+            }),
+            "parallel" => VariationKind::Parallel(ParallelVar {
+                x1width: number(c, "parallel_x1width", 5.0)?,
+                x1tilesize: number(c, "parallel_x1tilesize", 0.50)?,
+                x1mod1: number(c, "parallel_x1mod1", 0.30)?,
+                x1mod2: number(c, "parallel_x1mod2", 1.0)?,
+                x1height: number(c, "parallel_x1height", 0.50)?,
+                x1move: number(c, "parallel_x1move", 1.0)?,
+                x2width: number(c, "parallel_x2width", 5.0)?,
+                x2tilesize: number(c, "parallel_x2tilesize", 0.50)?,
+                x2mod1: number(c, "parallel_x2mod1", 0.30)?,
+                x2mod2: number(c, "parallel_x2mod2", 1.0)?,
+                x2height: number(c, "parallel_x2height", 0.50)?,
+                x2move: number(c, "parallel_x2move", 1.0)?,
+            }),
+            "phoenix_julia" => {
+                let param = |key: &str, alt: &str, default: f64| -> Result<f64, String> {
+                    if let Some(raw) = c.attribute(key) {
+                        finite(raw, key)
+                    } else if let Some(raw) = elem.attribute(alt) {
+                        finite(raw, alt)
+                    } else {
+                        Ok(default)
+                    }
+                };
+                let power = if let Some(raw) = c.attribute("phoenix_julia_power") {
+                    finite(raw, "phoenix_julia_power")?
+                } else if let Some(raw) = elem.attribute("phoenix_power") {
+                    finite(raw, "phoenix_power")?
+                } else {
+                    return Err("phoenix_julia requires explicit phoenix_julia_power".into());
+                };
+                if power == 0.0 {
+                    return Err("phoenix_julia_power must be nonzero".into());
+                }
+                VariationKind::PhoenixJulia {
+                    power,
+                    dist: param("phoenix_julia_dist", "phoenix_dist", 1.0)?,
+                    x_distort: param("phoenix_julia_x_distort", "x_distort", -0.5)?,
+                    y_distort: param("phoenix_julia_y_distort", "y_distort", 0.0)?,
+                }
+            }
+            "glynnia3" => VariationKind::Glynnia3 {
+                rscale: number(c, "glynnia3_rscale", 1.0)?,
+                dscale: number(c, "glynnia3_dscale", 1.0)?,
+                rthresh: number(c, "glynnia3_rthresh", 0.0)?,
+                ythresh: number(c, "glynnia3_ythresh", 0.0)?,
+            },
+            "collideoscope" => VariationKind::Collideoscope {
+                a: number(c, "collideoscope_a", 0.20)?.clamp(0.0, 1.0),
+                num: ftoi(number(c, "collideoscope_num", 1.0)?).clamp(1, i32::MAX),
+            },
+            "pointgrid3d_wf" => {
+                let xcount = ftoi(number(c, "pointgrid3d_wf_xcount", 10.0)?);
+                let ycount = ftoi(number(c, "pointgrid3d_wf_ycount", 10.0)?);
+                let zcount = ftoi(number(c, "pointgrid3d_wf_zcount", 10.0)?);
+                if xcount <= 0 || ycount <= 0 || zcount <= 0 {
+                    return Err("pointgrid3d_wf counts must be positive".into());
+                }
+                VariationKind::PointGrid3DWf(PointGrid3DWf {
+                    xmin: number(c, "pointgrid3d_wf_xmin", -3.0)?,
+                    xmax: number(c, "pointgrid3d_wf_xmax", 3.0)?,
+                    xcount,
+                    ymin: number(c, "pointgrid3d_wf_ymin", -3.0)?,
+                    ymax: number(c, "pointgrid3d_wf_ymax", 3.0)?,
+                    ycount,
+                    zmin: number(c, "pointgrid3d_wf_zmin", -1.0)?,
+                    zmax: number(c, "pointgrid3d_wf_zmax", 1.0)?,
+                    zcount,
+                    distortion: number(c, "pointgrid3d_wf_distortion", 2.3)?,
+                    seed: ftoi(number(c, "pointgrid3d_wf_seed", 1234.0)?),
+                })
+            }
+            "post_spin_z" => VariationKind::PostSpinZ,
+            "pre_spin_z" => VariationKind::PreSpinZ,
+            "secant2" => VariationKind::Secant2,
+            "csc" => VariationKind::Csc,
+            "sec" => VariationKind::Sec,
+            "sech" => VariationKind::Sech,
+            "sin" => VariationKind::SinVar,
+            "sinusoidal" => VariationKind::Sinusoidal,
+            "tan" => VariationKind::TanVar,
+            "fisheye" => VariationKind::Fisheye,
+            "bent" => VariationKind::Bent,
+            "flipcircle" => VariationKind::FlipCircle,
+            "spiralwing" => VariationKind::SpiralWing,
+            "noise" => VariationKind::NoiseVar,
+            "perspective" => VariationKind::Perspective {
+                angle: number(c, "perspective_angle", 0.62)?,
+                dist: number(c, "perspective_dist", 2.2)?,
+            },
+            "circus" => VariationKind::Circus {
+                scale: number(c, "circus_scale", 0.92)?,
+            },
+            "circlesplit" => VariationKind::CircleSplit {
+                cs_radius: number(c, "circlesplit_cs_radius", 1.0)?,
+                cs_split: number(c, "circlesplit_cs_split", 0.5)?,
+            },
+            "crop3D" => VariationKind::Crop3D(Crop3D {
+                left: number(c, "crop3D_left", -1.0)?,
+                right: number(c, "crop3D_right", 1.0)?,
+                top: number(c, "crop3D_top", -1.0)?,
+                bottom: number(c, "crop3D_bottom", 1.0)?,
+                floor: number(c, "crop3D_floor", -1.0)?,
+                ceiling: number(c, "crop3D_ceiling", 1.0)?,
+                scatter_area: number(c, "crop3D_scatter_area", 0.0)?.clamp(-1.0, 1.0),
+                zero: ftoi(number(c, "crop3D_zero", 0.0)?).clamp(0, 1) != 0,
+            }),
+            "lazysensen" => VariationKind::LazySensen {
+                scale: [
+                    number(c, "lazysensen_scale_x", 1.0)?,
+                    number(c, "lazysensen_scale_y", 1.0)?,
+                    number(c, "lazysensen_scale_z", 0.0)?,
+                ],
+            },
+            "exblur" => VariationKind::ExBlur(ExBlur {
+                dist: number(c, "exblur_dist", 0.50)?,
+                r: number(c, "exblur_r", 0.25)?,
+                origin: [
+                    number(c, "exblur_x_origin", 0.0)?,
+                    number(c, "exblur_y_origin", 0.0)?,
+                    number(c, "exblur_z_origin", 0.0)?,
+                ],
+            }),
+            "pie" => VariationKind::Pie {
+                slices: number(c, "pie_slices", 6.0)?,
+                rotation: number(c, "pie_rotation", 0.0)?,
+                thickness: number(c, "pie_thickness", 0.5)?,
+            },
+            "pie3D" => VariationKind::Pie3D {
+                slices: number(c, "pie3D_slices", 7.0)?,
+                rotation: number(c, "pie3D_rotation", 0.0)?,
+                thickness: number(c, "pie3D_thickness", 0.5)?,
+            },
+            "blob" => VariationKind::Blob {
+                low: number(c, "blob_low", 0.3)?,
+                high: number(c, "blob_high", 1.2)?,
+                waves: number(c, "blob_waves", 6.0)?,
+            },
+            "vogel" => VariationKind::Vogel {
+                n: ftoi(number(c, "vogel_n", 20.0)?).clamp(1, i32::MAX),
+                scale: number(c, "vogel_scale", 1.0)?,
+            },
+            "julian3Dx" => {
+                let power = ftoi(finite(&required(c, "julian3Dx_power")?, "julian3Dx_power")?);
+                if power == 0 {
+                    return Err("julian3Dx_power must round to a nonzero integer".into());
+                }
+                VariationKind::JuliaN3Dx(JuliaN3Dx {
+                    power,
+                    dist: number(c, "julian3Dx_dist", 1.0)?,
+                    a: number(c, "julian3Dx_a", 1.0)?,
+                    b: number(c, "julian3Dx_b", 0.0)?,
+                    c: number(c, "julian3Dx_c", 0.0)?,
+                    d: number(c, "julian3Dx_d", 1.0)?,
+                    e: number(c, "julian3Dx_e", 0.0)?,
+                    f: number(c, "julian3Dx_f", 0.0)?,
+                })
+            }
+            "log_db" => VariationKind::LogDb {
+                base: number(c, "log_db_base", 1.0)?,
+                fix_period: number(c, "log_db_fix_period", 1.0)?,
+            },
+            "cpow3" => {
+                let param = |key: &str, alt: &str, default: f64| -> Result<f64, String> {
+                    if let Some(raw) = c.attribute(key) {
+                        finite(raw, key)
+                    } else if let Some(raw) = elem.attribute(alt) {
+                        finite(raw, alt)
+                    } else {
+                        Ok(default)
+                    }
+                };
+                let raw_div = param("cpow3_divisor", "cpow_divisor", 1.0)?;
+                VariationKind::CPow3(CPow3 {
+                    r: param("cpow3_r", "cpow_r", 1.0)?,
+                    d: param("cpow3_d", "cpow_d", 1.0)?,
+                    divisor: if raw_div == 0.0 { 1.0 } else { raw_div },
+                    spread: param("cpow3_spread", "cpow_spread", 1.0)?,
+                })
+            }
+            "scry_3D" => VariationKind::Scry3D,
+            "conic" => VariationKind::Conic {
+                eccentricity: number(c, "conic_eccentricity", 1.0)?,
+                holes: number(c, "conic_holes", 0.0)?,
+            },
+            "layered_spiral" => VariationKind::LayeredSpiral {
+                radius: number(c, "layered_spiral_radius", 1.0)?,
+            },
+            "flower" => VariationKind::Flower {
+                holes: number(c, "flower_holes", 0.40)?,
+                petals: number(c, "flower_petals", 7.0)?,
+            },
+            "loonie_3D" => VariationKind::Loonie3D,
+            "epispiral_wf" => VariationKind::EpispiralWf {
+                waves: number(c, "epispiral_wf_waves", 4.0)?,
+            },
+            "waves2_wf" => VariationKind::Waves2Wf(Waves2Wf {
+                scalex: number(c, "waves2_wf_scalex", 0.25)?,
+                scaley: number(c, "waves2_wf_scaley", 0.5)?,
+                freqx: number(c, "waves2_wf_freqx", std::f64::consts::FRAC_PI_2)?,
+                freqy: number(c, "waves2_wf_freqy", std::f64::consts::FRAC_PI_4)?,
+                use_cos_x: ftoi(number(c, "waves2_wf_use_cos_x", 1.0)?),
+                use_cos_y: ftoi(number(c, "waves2_wf_use_cos_y", 0.0)?),
+                dampx: number(c, "waves2_wf_dampx", 0.0)?,
+                dampy: number(c, "waves2_wf_dampy", 0.0)?,
+            }),
+            "waves4_wf" => VariationKind::Waves4Wf(Waves2Wf {
+                scalex: number(c, "waves4_wf_scalex", 0.25)?,
+                scaley: number(c, "waves4_wf_scaley", 0.5)?,
+                freqx: number(c, "waves4_wf_freqx", std::f64::consts::FRAC_PI_2)?,
+                freqy: number(c, "waves4_wf_freqy", std::f64::consts::FRAC_PI_4)?,
+                use_cos_x: ftoi(number(c, "waves4_wf_use_cos_x", 1.0)?),
+                use_cos_y: ftoi(number(c, "waves4_wf_use_cos_y", 0.0)?),
+                dampx: number(c, "waves4_wf_dampx", 0.0)?,
+                dampy: number(c, "waves4_wf_dampy", 0.0)?,
+            }),
+            "post_julia3Dq" => {
+                let power = ftoi(finite(
+                    &required(c, "post_julia3Dq_power")?,
+                    "post_julia3Dq_power",
+                )?);
+                if power == 0 {
+                    return Err("post_julia3Dq_power must round to a nonzero integer".into());
+                }
+                VariationKind::PostJulia3Dq {
+                    power,
+                    divisor: ftoi(number(c, "post_julia3Dq_divisor", 2.0)?),
+                }
+            }
+            "lissajous" => VariationKind::Lissajous(Lissajous {
+                tmin: number(c, "lissajous_tmin", -std::f64::consts::PI)?,
+                tmax: number(c, "lissajous_tmax", std::f64::consts::PI)?,
+                a: number(c, "lissajous_a", 3.0)?,
+                b: number(c, "lissajous_b", 2.0)?,
+                c: number(c, "lissajous_c", 0.0)?,
+                d: number(c, "lissajous_d", 0.0)?,
+                e: number(c, "lissajous_e", 0.0)?,
+            }),
+            "cell" => VariationKind::Cell {
+                size: number(c, "cell_size", 0.60)?,
+            },
+            "cell2" => VariationKind::Cell2(Cell2 {
+                size: number(c, "cell2_size", 0.60)?,
+                mirror_x: ftoi(number(c, "cell2_mirror_x", 0.0)?),
+                mirror_y: ftoi(number(c, "cell2_mirror_y", 0.0)?),
+                a: number(c, "cell2_a", 1.0)?,
+                space_ya: number(c, "cell2_space_ya", 2.0)?,
+                space_xa: number(c, "cell2_space_xa", 2.0)?,
+                space_yb: number(c, "cell2_space_yb", 2.0)?,
+                space_xb: number(c, "cell2_space_xb", 2.0)?,
+                move_xa: number(c, "cell2_move_xa", 1.0)?,
+                space_yc: number(c, "cell2_space_yc", 2.0)?,
+                move_ya: number(c, "cell2_move_ya", 1.0)?,
+                space_xc: number(c, "cell2_space_xc", 2.0)?,
+                space_yd: number(c, "cell2_space_yd", 2.0)?,
+                move_yb: number(c, "cell2_move_yb", 1.0)?,
+                space_xd: number(c, "cell2_space_xd", 2.0)?,
+                move_xb: number(c, "cell2_move_xb", 1.0)?,
+            }),
+            "trade" => VariationKind::Trade(TradeVar {
+                r1: number(c, "trade_r1", 1.0)?.clamp(1.0e-8, f64::MAX),
+                d1: number(c, "trade_d1", 1.0)?.clamp(0.0, f64::MAX),
+                r2: number(c, "trade_r2", 1.0)?.clamp(1.0e-8, f64::MAX),
+                d2: number(c, "trade_d2", 1.0)?.clamp(0.0, f64::MAX),
+            }),
+            "yin_yang" => VariationKind::YinYang(YinYang {
+                radius: number(c, "yin_yang_radius", 0.5)?.clamp(0.0, 1.0),
+                ang1: number(c, "yin_yang_ang1", 0.0)?,
+                ang2: number(c, "yin_yang_ang2", 0.0)?,
+                dual_t: ftoi(number(c, "yin_yang_dual_t", 1.0)?).clamp(0, 1) != 0,
+                outside: ftoi(number(c, "yin_yang_outside", 0.0)?).clamp(0, 1) != 0,
+            }),
+            "post_mandelbox3d_crop" => VariationKind::PostMandelbox3dCrop(PostMandelbox3dCrop {
+                scale: number(c, "post_mandelbox3d_crop_scale", 2.0)?,
+                radius: number(c, "post_mandelbox3d_crop_radius", 0.5)?,
+                f: number(c, "post_mandelbox3d_crop_f", 1.0)?,
+                iterations: ftoi(number(c, "post_mandelbox3d_crop_iterations", 12.0)?)
+                    .clamp(0, 250),
+                bailout: number(c, "post_mandelbox3d_crop_bailout", 16.0)?,
+            }),
+            "splits3D" => VariationKind::Splits3D {
+                x: number(c, "splits3D_x", 0.1)?,
+                y: number(c, "splits3D_y", 0.3)?,
+                z: number(c, "splits3D_z", 0.2)?,
+            },
+            "wdisc" => VariationKind::WDisc,
+            "hole" => VariationKind::Hole {
+                a: number(c, "hole_a", 1.0)?,
+                inside: ftoi(number(c, "hole_inside", 0.0)?).clamp(0, 1) != 0,
+            },
+            "curve" => VariationKind::Curve(CurveVar {
+                xamp: number(c, "curve_xamp", 0.25)?,
+                yamp: number(c, "curve_yamp", 0.5)?,
+                xlength: number(c, "curve_xlength", 1.0)?,
+                ylength: number(c, "curve_ylength", 1.0)?,
+            }),
+            "log_tile2" => VariationKind::LogTile2 {
+                spread: [
+                    number(c, "log_tile2_spreadx", 2.0)?,
+                    number(c, "log_tile2_spready", 2.0)?,
+                    number(c, "log_tile2_spreadz", 0.0)?,
+                ],
+            },
+            "cannabiscurve_wf" => VariationKind::CannabisCurveWf {
+                filled: number(c, "cannabiscurve_wf_filled", 0.85)?,
+            },
+            "panorama1" => VariationKind::Panorama1,
+            "blocky" => VariationKind::BlockY {
+                x: number(c, "blocky_x", 1.0)?,
+                y: number(c, "blocky_y", 1.0)?,
+                mp: number(c, "blocky_mp", 4.0)?,
+            },
+            "rational3" => VariationKind::Rational3(Rational3 {
+                a: number(c, "rational3_a", 0.5)?,
+                b: number(c, "rational3_b", 0.0)?,
+                c: number(c, "rational3_c", 0.25)?,
+                d: number(c, "rational3_d", 1.0)?,
+                e: number(c, "rational3_e", 0.0)?,
+                f: number(c, "rational3_f", 0.9)?,
+                g: number(c, "rational3_g", 0.0)?,
+                h: number(c, "rational3_h", 1.0)?,
+            }),
+            "tqmirror" => {
+                // JWildfire AbstractFlameReader applies preset first, then explicit parameters
+                // regardless of XML attribute order.
+                let preset = ftoi(number(c, "tqmirror_preset", 0.0)?);
+                let (df, dg, dh, di, do_val) = match preset {
+                    1 => (0.0, 1.0, -1.0, 1.0, 0.0),
+                    2 => (0.0, 0.0, -1.0, -1.0, 0.0),
+                    3 => (1.0, 0.0, 1.0, 1.0, -1.0),
+                    _ => (1.0, 1.0, 1.0, 1.0, 0.0),
+                };
+                VariationKind::TqMirror(TqMirror {
+                    a: number(c, "tqmirror_a", 1.0)?,
+                    b: number(c, "tqmirror_b", 1.0)?,
+                    c: number(c, "tqmirror_c", 1.0)?,
+                    d: number(c, "tqmirror_d", 1.0)?,
+                    e: number(c, "tqmirror_e", 1.0)?,
+                    f: number(c, "tqmirror_f", df)?,
+                    g: number(c, "tqmirror_g", dg)?,
+                    h: number(c, "tqmirror_h", dh)?,
+                    i: number(c, "tqmirror_i", di)?,
+                    j: number(c, "tqmirror_j", 1.0)?,
+                    k: number(c, "tqmirror_k", 1.0)?,
+                    l: number(c, "tqmirror_l", 0.0)?,
+                    m: number(c, "tqmirror_m", 0.0)?,
+                    n: number(c, "tqmirror_n", 0.0)?,
+                    o: number(c, "tqmirror_o", do_val)?,
+                    p: number(c, "tqmirror_p", 0.0)?,
+                    q: number(c, "tqmirror_q", 0.0)?,
+                    r: number(c, "tqmirror_r", 1.0)?,
+                    s: number(c, "tqmirror_s", 1.0)?,
+                    var_type: number(c, "tqmirror_type", 0.0)?.clamp(0.0, 1.0) as i32,
+                    mode: number(c, "tqmirror_mode", 0.0)?.clamp(0.0, 2.0) as i32,
+                })
+            }
+            "prepost_affine" => {
+                let nz = |val: f64| if val == 0.0 { 1.0e-8 } else { val };
+                let sx = nz(number(c, "prepost_affine_scale_x", 1.0)?);
+                let sy = nz(number(c, "prepost_affine_scale_y", 1.0)?);
+                let sz = nz(number(c, "prepost_affine_scale_z", 1.0)?);
+                let yaw = number(c, "prepost_affine_yaw", 0.0)?;
+                let pitch = number(c, "prepost_affine_pitch", 0.0)?;
+                let roll = number(c, "prepost_affine_roll", 0.0)?;
+                let d2r = std::f64::consts::PI / 180.0;
+                let sinyaw = crate::fast_sin::sin(yaw * d2r);
+                let cosyaw = crate::fast_sin::cos(yaw * d2r);
+                let sinpitch = crate::fast_sin::sin(pitch * d2r);
+                let cospitch = crate::fast_sin::cos(pitch * d2r);
+                let sinroll = crate::fast_sin::sin(roll * d2r);
+                let cosroll = crate::fast_sin::cos(roll * d2r);
+                let coef = [
+                    [
+                        cosyaw * cosroll - sinyaw * sinpitch * sinroll,
+                        -sinyaw * cosroll - cosyaw * sinpitch * sinroll,
+                        -cospitch * sinroll,
+                    ],
+                    [sinyaw * cospitch, cosyaw * cospitch, -sinpitch],
+                    [
+                        cosyaw * sinroll + sinyaw * sinpitch * cosroll,
+                        cosyaw * sinpitch * cosroll - sinyaw * sinroll,
+                        cospitch * cosroll,
+                    ],
+                ];
+                let icoef = [
+                    [coef[0][0], coef[1][0], coef[2][0]],
+                    [coef[0][1], coef[1][1], coef[2][1]],
+                    [coef[0][2], coef[1][2], coef[2][2]],
+                ];
+                VariationKind::PrePostAffine(PrePostAffine {
+                    scale: [sx, sy, sz],
+                    move_v: [
+                        number(c, "prepost_affine_move_x", 0.0)?,
+                        number(c, "prepost_affine_move_y", 0.0)?,
+                        number(c, "prepost_affine_move_z", 0.0)?,
+                    ],
+                    coef,
+                    icoef,
+                })
+            }
+            "post_axis_symmetry_wf" => VariationKind::PostAxisSymmetryWf(PostAxisSymmetryWf {
+                axis: ftoi(number(c, "post_axis_symmetry_wf_axis", 0.0)?).clamp(0, 2),
+                centre: [
+                    number(c, "post_axis_symmetry_wf_centre_x", 0.25)?,
+                    number(c, "post_axis_symmetry_wf_centre_y", 0.5)?,
+                    number(c, "post_axis_symmetry_wf_centre_z", 0.5)?,
+                ],
+                rotation: number(c, "post_axis_symmetry_wf_rotation", 30.0)?,
+                shift1: [
+                    number(c, "post_axis_symmetry_wf_x1colorshift", 0.0)?,
+                    number(c, "post_axis_symmetry_wf_y1colorshift", 0.0)?,
+                    number(c, "post_axis_symmetry_wf_z1colorshift", 0.0)?,
+                ],
+                shift2: [
+                    number(c, "post_axis_symmetry_wf_x2colorshift", 0.0)?,
+                    number(c, "post_axis_symmetry_wf_y2colorshift", 0.0)?,
+                    number(c, "post_axis_symmetry_wf_z2colorshift", 0.0)?,
+                ],
+            }),
+            "bubble_wf" => VariationKind::BubbleWf,
+            "waves23" => VariationKind::Waves23 {
+                scalex: number(c, "waves23_scalex", 0.05)?,
+                scaley: number(c, "waves23_scaley", 0.05)?,
+                freqx: number(c, "waves23_freqx", 7.0)?,
+                freqy: number(c, "waves23_freqy", 13.0)?,
+            },
+            "pre_sinusoidal3d" => VariationKind::PreSinusoidal3D,
+            "power" => VariationKind::PowerVar,
+            "parabola" => VariationKind::Parabola {
+                width: number(c, "parabola_width", 1.0)?,
+                height: number(c, "parabola_height", 0.5)?,
+            },
+            "onion" => VariationKind::Onion {
+                centre_x: number(c, "onion_centre_x", 0.0)?,
+                centre_y: number(c, "onion_centre_y", 0.0)?,
+            },
+            "spirograph" => VariationKind::Spirograph(Spirograph {
+                a: number(c, "spirograph_a", 3.0)?,
+                b: number(c, "spirograph_b", 2.0)?,
+                d: number(c, "spirograph_d", 0.0)?,
+                tmin: number(c, "spirograph_tmin", -1.0)?,
+                tmax: number(c, "spirograph_tmax", 1.0)?,
+                ymin: number(c, "spirograph_ymin", -1.0)?,
+                ymax: number(c, "spirograph_ymax", 1.0)?,
+                c1: number(c, "spirograph_c1", 0.0)?,
+                c2: number(c, "spirograph_c2", 0.0)?,
+            }),
+            "octagon" => {
+                let param = |key: &str, alt: &str, default: f64| -> Result<f64, String> {
+                    if let Some(raw) = c.attribute(key) {
+                        finite(raw, key)
+                    } else if let Some(raw) = elem.attribute(alt) {
+                        finite(raw, alt)
+                    } else {
+                        Ok(default)
+                    }
+                };
+                VariationKind::Octagon {
+                    x: param("octagon_x", "octa_x", 0.0)?,
+                    y: param("octagon_y", "octa_y", 0.0)?,
+                    z: param("octagon_z", "octa_z", 0.0)?,
+                    mode: ftoi(param("octagon_mode", "octa_mode", 1.0)?).clamp(0, 6),
+                }
+            }
+            "post_affine3D" => {
+                VariationKind::PostAffine3D(read_affine3d_prefixed(c, "post_affine3D")?)
+            }
+            "shredded" => VariationKind::Shredded(Shredded {
+                x1: number(c, "shredded_x1", 1.0)?,
+                x2: number(c, "shredded_x2", 3.0)?,
+                x3: number(c, "shredded_x3", 1.0)?,
+                x_blur_amount: number(c, "shredded_x_blur_amount", 0.1)?,
+                y1: number(c, "shredded_y1", 1.0)?,
+                y2: number(c, "shredded_y2", 3.0)?,
+                y3: number(c, "shredded_y3", 1.0)?,
+                y_blur_amount: number(c, "shredded_y_blur_amount", 0.1)?,
+                z1: number(c, "shredded_z1", 1.0)?,
+                z2: number(c, "shredded_z2", 3.0)?,
+                z3: number(c, "shredded_z3", 1.0)?,
+                z_blur_amount: number(c, "shredded_z_blur_amount", 0.1)?,
+                var_type: number(c, "shredded_type", 0.0)?.clamp(0.0, 2.0) as i32,
+                blur: number(c, "shredded_blur", 0.0)?.clamp(0.0, 1.0) as i32,
+            }),
+            "checks" => VariationKind::Checks {
+                x: number(c, "checks_x", 3.0)?,
+                y: number(c, "checks_y", 3.0)?,
+                size: number(c, "checks_size", 1.0)?,
+                rnd: number(c, "checks_rnd", 0.5)?,
+            },
+            "fdisc" => VariationKind::FDisc(FDisc {
+                ashift: number(c, "fdisc_ashift", 1.0)?,
+                rshift: number(c, "fdisc_rshift", 1.0)?,
+                xshift: number(c, "fdisc_xshift", 0.0)?,
+                yshift: number(c, "fdisc_yshift", 0.0)?,
+                term1: number(c, "fdisc_term1", 1.0)?,
+                term2: number(c, "fdisc_term2", 0.0)?,
+                term3: number(c, "fdisc_term3", 0.0)?,
+                term4: number(c, "fdisc_term4", 0.0)?,
+            }),
+            "bbox3D" => VariationKind::BBox3D {
+                d: [
+                    number(c, "bbox3D_dx", 0.30)?.clamp(0.0, 0.5),
+                    number(c, "bbox3D_dy", 0.25)?.clamp(0.0, 0.5),
+                    number(c, "bbox3D_dz", 0.20)?.clamp(0.0, 0.5),
+                ],
+                r: number(c, "bbox3D_r", 0.05)?.clamp(0.0, 0.25),
+            },
             _ => continue,
         };
         if let Some((inst_prefix, _)) = inst {
@@ -2748,7 +3309,9 @@ pub(super) fn parse_xform_variations(
             let (raw_prio_name, priority) = priorities.remove(index);
             let name = display_attr_name(raw_prio_name);
             let native = match kind {
-                VariationKind::PrePostCirclize { .. } | VariationKind::PrePostMobius { .. } => 2,
+                VariationKind::PrePostCirclize { .. }
+                | VariationKind::PrePostMobius { .. }
+                | VariationKind::PrePostAffine(_) => 2,
                 VariationKind::PreBlur
                 | VariationKind::PreBlur3D
                 | VariationKind::PreWave3DWf { .. }
@@ -2762,9 +3325,17 @@ pub(super) fn parse_xform_variations(
                 | VariationKind::PreBWraps2 { .. }
                 | VariationKind::PreFalloff3(_)
                 | VariationKind::PreBoarders2 { .. }
+                | VariationKind::PreSpinZ
+                | VariationKind::PreSinusoidal3D
                 | VariationKind::Crop { post: false, .. } => -1,
                 VariationKind::Crop { post: true, .. }
                 | VariationKind::Flatten
+                | VariationKind::PostColorScaleWf(_)
+                | VariationKind::PostSpinZ
+                | VariationKind::PostJulia3Dq { .. }
+                | VariationKind::PostMandelbox3dCrop(_)
+                | VariationKind::PostAxisSymmetryWf(_)
+                | VariationKind::PostAffine3D(_)
                 | VariationKind::PostFalloff2(_)
                 | VariationKind::PostFalloff3(_)
                 | VariationKind::PostSmartCrop(_)
@@ -2859,6 +3430,9 @@ pub(super) fn parse_xform_variations(
                 }
                 (VariationKind::Grid3DWf(g), Some(1)) => {
                     kind = VariationKind::PostGrid3DWf(g);
+                }
+                (VariationKind::DcPerlin(p), Some(1)) => {
+                    kind = VariationKind::PostDcPerlin(p);
                 }
                 (
                     VariationKind::PostMirror {
@@ -2975,6 +3549,16 @@ pub(super) fn parse_xform_variations(
                 ));
             }
         }
+    }
+    if variations
+        .iter()
+        .any(|v| matches!(v.kind, VariationKind::LazySensen { .. }))
+        && variations.iter().filter(|v| v.kind.is_ordinary()).count() > 1
+    {
+        return Err(
+            "lazysensen cannot be combined with other normal-stage variations on one transform"
+                .into(),
+        );
     }
     Ok(ParsedVariations {
         variations,

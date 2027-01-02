@@ -8621,3 +8621,1120 @@ fn o3_pr3_variations_and_modes_match_pinned_java_bits() {
         );
     }
 }
+
+#[test]
+fn v2_pr3_variations_match_pinned_java_920_bits_and_enforce_guards() {
+    let ax = 0.45_f64;
+    let ay = -0.65_f64;
+    let az = 0.25_f64;
+    let amt = 0.8_f64;
+    let seed = 12345_i64;
+
+    let check3 = |label: &str, got: [f64; 3], exp: [u64; 3]| {
+        assert_eq!(got[0].to_bits(), exp[0], "{label} x bits");
+        assert_eq!(got[1].to_bits(), exp[1], "{label} y bits");
+        assert_eq!(got[2].to_bits(), exp[2], "{label} z bits");
+    };
+    let check2 = |label: &str, got: [f64; 2], ex: u64, ey: u64| {
+        assert_eq!(got[0].to_bits(), ex, "{label} x bits");
+        assert_eq!(got[1].to_bits(), ey, "{label} y bits");
+    };
+
+    // Pinned Java 9.20 (Temurin 8u512-b09) reference bits for Wave 3A + 3B + 3C + dc_perlin.
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check3(
+            "post_colorscale_wf",
+            cluster_v2_p3::post_colorscale_wf(
+                [ax, ay, az],
+                0.37,
+                crate::scene::PostColorScaleWf {
+                    scale_x: 0.0,
+                    scale_y: 0.0,
+                    scale_z: 0.5,
+                    offset_z: 0.0,
+                    reset_z: 0.0,
+                    sides: 0.0,
+                },
+                amt,
+                &mut rng,
+            ),
+            [0x3fdccccccccccccd, 0xbfe4cccccccccccd, 0x3fd978d4fdf3b646],
+        );
+    }
+    {
+        let mut out = [0.0; 3];
+        cluster_v2_p3::onion2(
+            [ax, ay, az],
+            crate::scene::Onion2 {
+                meeting_pt: 0.5,
+                circle_a: 1.0,
+                circle_b: 1.0,
+                shift: [0.0; 3],
+                top_crop: 0.0,
+                stretch: 1.0,
+            },
+            amt,
+            &mut out,
+        );
+        check3(
+            "onion2",
+            out,
+            [0x3fd9e472291c4b88, 0xbfe2b336013f1a1c, 0xbfe90ae0972f0b59],
+        );
+    }
+    check3(
+        "sph3D",
+        cluster_v2_p3::sph3d([ax, ay, az], 0.75, 1.0, amt),
+        [0x3fe427c02cca1cd5, 0xbfed1cf924406289, 0x3fd6650e6aa7ae42],
+    );
+    check2(
+        "devil_warp",
+        cluster_v2_p3::devil_warp(
+            [ax, ay],
+            crate::scene::DevilWarp {
+                a: 2.0,
+                b: 1.0,
+                effect: 1.0,
+                warp: 0.5,
+                rmin: -0.24,
+                rmax: 100.0,
+            },
+        ),
+        0x3fd9feefe4091d81,
+        0xbfe2c657ebcdb1c1,
+    );
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check2(
+            "parallel",
+            cluster_v2_p3::parallel(
+                [ax, ay],
+                crate::scene::ParallelVar {
+                    x1width: 5.0,
+                    x1tilesize: 0.5,
+                    x1mod1: 0.3,
+                    x1mod2: 1.0,
+                    x1height: 0.5,
+                    x1move: 1.0,
+                    x2width: 5.0,
+                    x2tilesize: 0.5,
+                    x2mod1: 0.3,
+                    x2mod2: 1.0,
+                    x2height: 0.5,
+                    x2move: 1.0,
+                },
+                amt,
+                &mut rng,
+            ),
+            0xbffc666666666666,
+            0x3fed99999999999a,
+        );
+    }
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check2(
+            "phoenix_julia",
+            cluster_v2_p3::phoenix_julia([ax, ay], 3.0, 1.0, -0.5, 0.0, amt, &mut rng),
+            0xbfb4fdfe1d82b127,
+            0x3fe78679a3df3279,
+        );
+    }
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check2(
+            "glynnia3",
+            cluster_v2_p3::glynnia3([ax, ay], 1.0, 1.0, 0.0, 0.0, amt, amt, &mut rng).unwrap(),
+            0xbfe980d4dc0b2e48,
+            0xbfdab999d9e9db44,
+        );
+    }
+    check2(
+        "collideoscope",
+        cluster_v2_p3::collideoscope([ax, ay], 0.2, 1, amt),
+        0xbf8d7ee8560f5416,
+        0xbfe43bbb713bd2f4,
+    );
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check3(
+            "pointgrid3d_wf",
+            cluster_v2_p3::pointgrid3d_wf(
+                crate::scene::PointGrid3DWf {
+                    xmin: -3.0,
+                    xmax: 3.0,
+                    xcount: 10,
+                    ymin: -3.0,
+                    ymax: 3.0,
+                    ycount: 10,
+                    zmin: -1.0,
+                    zmax: 1.0,
+                    zcount: 10,
+                    distortion: 2.3,
+                    seed: 1234,
+                },
+                amt,
+                &mut rng,
+            ),
+            [0xbff5f83d94096120, 0xbfff47cfe5663db4, 0xbfcbea9b5204a200],
+        );
+    }
+    check2(
+        "spin_z",
+        cluster_v2_p3::spin_z([ax, ay], amt),
+        0xbfdeaa0d0d034580,
+        0xbfe41f6dadce5214,
+    );
+    check2(
+        "secant2",
+        cluster_v2_p3::secant2([ax, ay], amt).unwrap(),
+        0x3fd70a3d70a3d70b,
+        0x3fc88e58911e8a6d,
+    );
+    check2(
+        "csc",
+        cluster_v2_p3::csc([ax, ay], amt).unwrap(),
+        0x3fe41dbc55ba555e,
+        0x3fe7ce702afc9cfe,
+    );
+    check2(
+        "sec",
+        cluster_v2_p3::sec([ax, ay], amt).unwrap(),
+        0x3fe5ac7f48c30096,
+        0xbfc7f0d3c636a059,
+    );
+    check2(
+        "sech",
+        cluster_v2_p3::sech([ax, ay], amt).unwrap(),
+        0x3fea6f97329151f2,
+        0x3fd0f521b2d2996c,
+    );
+    check2(
+        "sin",
+        cluster_v2_p3::sin_var([ax, ay], amt),
+        0x3fdb248f70314dc9,
+        0xbfe00fa02d2cc413,
+    );
+    check2(
+        "sinusoidal",
+        cluster_v2_p3::sinusoidal([ax, ay], amt),
+        0x3fd6452e24c76b51,
+        0xbfdefc4c9c1fbf7a,
+    );
+    check2(
+        "tan",
+        cluster_v2_p3::tan_var([ax, ay], amt).unwrap(),
+        0x3fcef0a3412bbfbc,
+        0xbfe0c550418a08c8,
+    );
+    check2(
+        "fisheye",
+        cluster_v2_p3::fisheye([ax, ay], amt),
+        0xbfe296158c915b7c,
+        0x3fd9bc1dd6531c35,
+    );
+    check2(
+        "bent",
+        cluster_v2_p3::bent([ax, ay], amt),
+        0x3fd70a3d70a3d70b,
+        0xbfd0a3d70a3d70a4,
+    );
+    check2(
+        "flipcircle",
+        cluster_v2_p3::flipcircle([ax, ay], amt),
+        0x3fd70a3d70a3d70b,
+        0x3fe0a3d70a3d70a4,
+    );
+    check2(
+        "spiralwing",
+        cluster_v2_p3::spiralwing([ax, ay], amt),
+        0x3fe073bf1bb673d4,
+        0x3fbb05d8e1a7f8b8,
+    );
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check2(
+            "noise",
+            cluster_v2_p3::noise_var([ax, ay], amt, &mut rng),
+            0xbf9202aabca73756,
+            0xbface1f7fc880841,
+        );
+    }
+    check2(
+        "perspective",
+        cluster_v2_p3::perspective([ax, ay], 0.62, 2.2, amt).unwrap(),
+        0x3fd283f5f8897a4a,
+        0xbfce10bb3fa0174d,
+    );
+    check2(
+        "circus",
+        cluster_v2_p3::circus([ax, ay], 0.92, amt),
+        0x3fd532617c1bda50,
+        0xbfde9e1b089a0275,
+    );
+    check2(
+        "circlesplit",
+        cluster_v2_p3::circlesplit([ax, ay], 1.0, 0.5, amt),
+        0x3fe2ce4ea8806c38,
+        0xbfeb29ffd6f2636f,
+    );
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        let (out, hidden) = cluster_v2_p3::crop3d(
+            [1.5, ay, az],
+            crate::scene::Crop3D {
+                left: -1.0,
+                right: 1.0,
+                top: -1.0,
+                bottom: 1.0,
+                floor: -1.0,
+                ceiling: 1.0,
+                scatter_area: 0.0,
+                zero: false,
+            },
+            amt,
+            &mut rng,
+        );
+        assert!(!hidden);
+        check3(
+            "crop3D",
+            out,
+            [0x3fe999999999999a, 0xbfe0a3d70a3d70a4, 0x3fc999999999999a],
+        );
+    }
+    {
+        let mut aff = [ax, ay, az];
+        check3(
+            "lazysensen",
+            cluster_v2_p3::lazysensen_mutate(&mut aff, [1.0, 1.0, 0.0], amt),
+            [0x3fd70a3d70a3d70b, 0xbfe0a3d70a3d70a4, 0x3fc999999999999a],
+        );
+    }
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        let mut st = BlurState::<4>::new(&mut rng);
+        check3(
+            "exblur",
+            cluster_v2_p3::exblur(
+                [ax, ay, az],
+                crate::scene::ExBlur {
+                    dist: 0.5,
+                    r: 0.25,
+                    origin: [0.0; 3],
+                },
+                amt,
+                &mut st,
+                &mut rng,
+            ),
+            [0xbfc6dada14e6b2f5, 0x3fc6ccd1135afef7, 0xbfa7a1e5d98d8261],
+        );
+    }
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check2(
+            "pie",
+            cluster_v2_p3::pie(6.0, 0.0, 0.5, amt, &mut rng),
+            0xbfc8bf978028c6e9,
+            0x3fd2a5755e8a1517,
+        );
+    }
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check3(
+            "pie3D",
+            cluster_v2_p3::pie3d(7.0, 0.0, 0.5, amt, &mut rng),
+            [0xbfb88c5cf7e181e6, 0x3fd5854fadc12b5a, 0x3fbeaa9bf2d2d50b],
+        );
+    }
+    check2(
+        "blob",
+        cluster_v2_p3::blob([ax, ay], 0.3, 1.2, 6.0, amt),
+        0x3fd62cbd9d8503dd,
+        0xbfe003de4718f48d,
+    );
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check2(
+            "vogel",
+            cluster_v2_p3::vogel([ax, ay], 20, 1.0, amt, &mut rng),
+            0xbf9eb4220fc93f5a,
+            0xc010e7f831a51811,
+        );
+    }
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check3(
+            "julian3Dx",
+            cluster_v2_p3::julian3dx(
+                [ax, ay],
+                crate::scene::JuliaN3Dx {
+                    power: 3,
+                    dist: 1.0,
+                    a: 1.0,
+                    b: 0.0,
+                    c: 0.0,
+                    d: 1.0,
+                    e: 0.0,
+                    f: 0.0,
+                },
+                amt,
+                &mut rng,
+            ),
+            [0x3fe6317a2b241b07, 0xbfcd974d8edaceb3, 0x3fc1c12e88e9af39],
+        );
+    }
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check2(
+            "log_db",
+            cluster_v2_p3::log_db([ax, ay], 1.0, 1.0, amt, amt, &mut rng),
+            0xbfc8106e7b528566,
+            0xc02aad594d4d7904,
+        );
+    }
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check2(
+            "cpow3",
+            cluster_v2_p3::cpow3(
+                [ax, ay],
+                crate::scene::CPow3 {
+                    r: 1.0,
+                    d: 1.0,
+                    divisor: 1.0,
+                    spread: 1.0,
+                },
+                amt,
+                &mut rng,
+            ),
+            0x3fd70a3d70a3d70b,
+            0xbfe0a3d70a3d70a4,
+        );
+    }
+    check3(
+        "scry_3D",
+        cluster_v2_p3::scry_3d([ax, ay, az], amt),
+        [0x3fd1ed624943c8cf, 0xbfd9e51c30f0220f, 0x3fc3eb50c32edf1f],
+    );
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check2(
+            "conic",
+            cluster_v2_p3::conic([ax, ay], 1.0, 0.0, amt, &mut rng),
+            0x3fb7933f8c944a14,
+            0xbfc106ca574ea747,
+        );
+    }
+    check2(
+        "layered_spiral",
+        cluster_v2_p3::layered_spiral([ax, ay], 1.0, amt),
+        0x3fd2af414ca06cad,
+        0x3fcaf6169fad0bc7,
+    );
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check2(
+            "flower",
+            cluster_v2_p3::flower([ax, ay], 0.4, 7.0, amt, &mut rng).unwrap(),
+            0xbfa126505c67f207,
+            0x3fa8c5908579b2ed,
+        );
+    }
+    check3(
+        "loonie_3D",
+        cluster_v2_p3::loonie_3d([ax, ay, az], amt).unwrap(),
+        [0x3fd70a3d70a3d70b, 0xbfe0a3d70a3d70a4, 0x3fb999999999999a],
+    );
+    check2(
+        "epispiral_wf",
+        cluster_v2_p3::epispiral_wf([ax, ay], 4.0, amt).unwrap(),
+        0xbfd35f5694183bff,
+        0x3fdbfb7d0ecdabf5,
+    );
+    check2(
+        "waves2_wf",
+        cluster_v2_p3::waves2_wf(
+            [ax, ay],
+            crate::scene::Waves2Wf {
+                scalex: 0.25,
+                scaley: 0.5,
+                freqx: std::f64::consts::FRAC_PI_2,
+                freqy: std::f64::consts::FRAC_PI_4,
+                use_cos_x: 1,
+                use_cos_y: 0,
+                dampx: 0.0,
+                dampy: 0.0,
+            },
+            amt,
+        ),
+        0x3fddba5d0105e9b0,
+        0xbfd86b5e04680c78,
+    );
+    check2(
+        "waves4_wf",
+        cluster_v2_p3::waves4_wf(
+            [ax, ay],
+            crate::scene::Waves2Wf {
+                scalex: 0.25,
+                scaley: 0.5,
+                freqx: std::f64::consts::FRAC_PI_2,
+                freqy: std::f64::consts::FRAC_PI_4,
+                use_cos_x: 1,
+                use_cos_y: 0,
+                dampx: -0.05,
+                dampy: 0.04,
+            },
+            amt,
+        ),
+        0x3fd33868a785874d,
+        0xbfdf8573ada87b34,
+    );
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check3(
+            "post_julia3Dq",
+            cluster_v2_p3::post_julia3dq([ax, ay, az], 3, 2, amt, &mut rng),
+            [0x3fb4cb2905caa52b, 0x3fe592d8e26c2fbf, 0x3fc252f40ccf5768],
+        );
+    }
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check2(
+            "lissajous",
+            cluster_v2_p3::lissajous(
+                crate::scene::Lissajous {
+                    tmin: -std::f64::consts::PI,
+                    tmax: std::f64::consts::PI,
+                    a: 3.0,
+                    b: 2.0,
+                    c: 0.0,
+                    d: 0.0,
+                    e: 0.0,
+                },
+                amt,
+                &mut rng,
+            ),
+            0x3fce648843238900,
+            0xbfe32b8fb3c71823,
+        );
+    }
+    check2(
+        "cell",
+        cluster_v2_p3::cell([ax, ay], 0.6, amt),
+        0x3fd70a3d70a3d70b,
+        0xbffe147ae147ae14,
+    );
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        let mut out = [0.0; 2];
+        cluster_v2_p3::cell2(
+            [ax, ay],
+            crate::scene::Cell2 {
+                size: 0.6,
+                mirror_x: 1,
+                mirror_y: 1,
+                a: 1.0,
+                space_ya: 2.0,
+                space_xa: 2.0,
+                space_yb: 2.0,
+                space_xb: 2.0,
+                move_xa: 1.0,
+                space_yc: 2.0,
+                move_ya: 1.0,
+                space_xc: 2.0,
+                space_yd: 2.0,
+                move_yb: 1.0,
+                space_xd: 2.0,
+                move_xb: 1.0,
+            },
+            amt,
+            &mut rng,
+            &mut out,
+        );
+        check2("cell2", out, 0xbfd70a3d70a3d70b, 0x3ffe147ae147ae14);
+    }
+    check2(
+        "trade",
+        cluster_v2_p3::trade(
+            [ax, ay],
+            crate::scene::TradeVar {
+                r1: 1.0,
+                d1: 1.0,
+                r2: 1.0,
+                d2: 1.0,
+            },
+            amt,
+        ),
+        0x3fd70a3d70a3d70b,
+        0xbfe0a3d70a3d70a4,
+    );
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check2(
+            "yin_yang",
+            cluster_v2_p3::yin_yang(
+                [ax, ay],
+                crate::scene::YinYang {
+                    radius: 0.5,
+                    ang1: 0.0,
+                    ang2: 0.0,
+                    dual_t: true,
+                    outside: false,
+                },
+                amt,
+                &mut rng,
+            ),
+            0x3fe28f5c28f5c28f,
+            0xbfd0a3d70a3d70a4,
+        );
+    }
+    {
+        let mut out = [0.08, -0.07, 0.05];
+        let mut hidden = false;
+        cluster_v2_p3::post_mandelbox3d_crop(
+            &mut out,
+            &mut hidden,
+            crate::scene::PostMandelbox3dCrop {
+                scale: 2.0,
+                radius: 0.5,
+                f: 1.0,
+                iterations: 12,
+                bailout: 16.0,
+            },
+            0.9,
+        );
+        assert!(!hidden);
+        check3(
+            "post_mandelbox3d_crop",
+            out,
+            [0x3f9722fa073c3d16, 0xbf943e9ac654b573, 0x3f8cebb8890b4c5a],
+        );
+    }
+    check3(
+        "splits3D",
+        cluster_v2_p3::splits3d([ax, ay, az], [0.1, 0.3, 0.2], amt),
+        [0x3fdc28f5c28f5c2a, 0xbfe851eb851eb852, 0x3fd70a3d70a3d70b],
+    );
+    check2(
+        "wdisc",
+        cluster_v2_p3::wdisc([ax, ay], amt),
+        0x3fa6fde834484ae8,
+        0xbfceeecbfbc9c236,
+    );
+    check2(
+        "hole",
+        cluster_v2_p3::hole([ax, ay], 1.0, false, amt),
+        0x3fe0ba389b14d824,
+        0xbfe8296e3556ff51,
+    );
+    check2(
+        "curve",
+        cluster_v2_p3::curve(
+            [ax, ay],
+            crate::scene::CurveVar {
+                xamp: 0.25,
+                yamp: 0.5,
+                xlength: 1.0,
+                ylength: 1.0,
+            },
+            amt,
+        ),
+        0x3fdf6de00e095054,
+        0xbfc8bee30e30f068,
+    );
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check3(
+            "log_tile2",
+            cluster_v2_p3::log_tile2([ax, ay, az], [2.0, 2.0, 0.0], amt, &mut rng),
+            [0x3fd70a3d70a3d70b, 0xc00dc28f5c28f5c4, 0x3fc999999999999a],
+        );
+    }
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check2(
+            "cannabiscurve_wf",
+            cluster_v2_p3::cannabiscurve_wf([ax, ay], 0.85, amt, &mut rng),
+            0xbfbde4c49f192e60,
+            0xbfb4b211f7fdbda7,
+        );
+    }
+    check2(
+        "panorama1",
+        cluster_v2_p3::panorama1([ax, ay], amt),
+        0x3fe4aa6354a13afb,
+        0x3fb89c8fbc1d6100,
+    );
+    check2(
+        "blocky",
+        cluster_v2_p3::blocky([ax, ay], 1.0, 1.0, 4.0, amt, amt),
+        0x3fbba991351e203b,
+        0xbfc636d702c93428,
+    );
+    check2(
+        "rational3",
+        cluster_v2_p3::rational3(
+            [ax, ay],
+            crate::scene::Rational3 {
+                a: 0.5,
+                b: 0.0,
+                c: 0.25,
+                d: 1.0,
+                e: 0.0,
+                f: 0.9,
+                g: 0.0,
+                h: 1.0,
+            },
+            amt,
+        ),
+        0x3fe6bb260ed7969b,
+        0x3fcf43ec4d05fc39,
+    );
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        let (delta, col) = cluster_v2_p3::dc_perlin(
+            [ax, ay],
+            crate::scene::DcPerlin {
+                shape: 0,
+                map: 0,
+                select_centre: 0.0,
+                select_range: 1.0,
+                centre: 0.25,
+                range: 0.25,
+                edge: 0.0,
+                scale: 1.0,
+                octaves: 2,
+                amps: 2.0,
+                freqs: 2.0,
+                z: 0.0,
+                select_bailout: 10,
+                color_only: false,
+            },
+            amt,
+            &mut rng,
+        );
+        check2("dc_perlin", delta, 0xbfc2b42693bf01e7, 0xbfd38223465a377a);
+        assert_eq!(col.to_bits(), 0x3fd36d13dce3ccf3, "dc_perlin color bits");
+    }
+    {
+        let (delta, do_z) = cluster_v2_p3::tqmirror(
+            [ax, ay],
+            crate::scene::TqMirror {
+                a: 1.0,
+                b: 1.0,
+                c: 1.0,
+                d: 1.0,
+                e: 1.0,
+                f: 0.0,
+                g: 1.0,
+                h: -1.0,
+                i: 1.0,
+                j: 1.0,
+                k: 1.0,
+                l: 0.0,
+                m: 0.0,
+                n: 0.0,
+                o: 0.0,
+                p: 0.0,
+                q: 0.0,
+                r: 1.0,
+                s: 1.0,
+                var_type: 0,
+                mode: 0,
+            },
+            amt,
+        );
+        assert!(do_z);
+        check2("tqmirror", delta, 0xbfe4cccccccccccd, 0xbfdccccccccccccd);
+    }
+    {
+        let mut out = [ax, ay, az];
+        let mut color = 0.37;
+        let mut rng = Marsaglia::seeded(seed);
+        cluster_v2_p3::post_axis_symmetry_wf(
+            &mut out,
+            &mut color,
+            crate::scene::PostAxisSymmetryWf {
+                axis: 0,
+                centre: [0.25, 0.5, 0.5],
+                rotation: 30.0,
+                shift1: [0.0; 3],
+                shift2: [0.0; 3],
+            },
+            amt,
+            amt,
+            &mut rng,
+        );
+        check3(
+            "post_axis_symmetry_wf",
+            out,
+            [0x3fc8e926fa6d84d4, 0xbfe978408b32582a, 0x3fd0000000000000],
+        );
+    }
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check3(
+            "bubble_wf",
+            cluster_v2_p3::bubble_wf([ax, ay], amt, &mut rng),
+            [0x3fd3ed2e37e7a53a, 0xbfdcc85f344e9953, 0xbfe2ae5b54692ae7],
+        );
+    }
+    check2(
+        "waves23",
+        cluster_v2_p3::waves23([ax, ay], 0.05, 0.05, 7.0, 13.0, amt),
+        0x3fd7bf048d8faf8c,
+        0xbfe13116ac4f842e,
+    );
+    check2(
+        "power",
+        cluster_v2_p3::power_var([ax, ay], amt),
+        0xbfe269ad041a45ea,
+        0x3fd97ea0ca9a882f,
+    );
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check2(
+            "parabola",
+            cluster_v2_p3::parabola([ax, ay], 1.0, 0.5, amt, &mut rng),
+            0x3fb06a8b35760f03,
+            0x3fb123f4f3e15b36,
+        );
+    }
+    check3(
+        "onion",
+        cluster_v2_p3::onion([ax, ay, az], 0.0, 0.0, amt),
+        [0x3fdccccccccccccd, 0xbfe4cccccccccccd, 0x3fc052c189924bc8],
+    );
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check2(
+            "spirograph",
+            cluster_v2_p3::spirograph(
+                crate::scene::Spirograph {
+                    a: 3.0,
+                    b: 2.0,
+                    d: 0.0,
+                    tmin: -1.0,
+                    tmax: 1.0,
+                    ymin: -1.0,
+                    ymax: 1.0,
+                    c1: 0.0,
+                    c2: 0.0,
+                },
+                amt,
+                &mut rng,
+            ),
+            0x400902e8dc07447a,
+            0xc0004f02f0e4974f,
+        );
+    }
+    {
+        let mut out = [0.0; 3];
+        cluster_v2_p3::octagon([ax, ay, az], [0.0; 3], 1, amt, &mut out);
+        check3(
+            "octagon",
+            out,
+            [0x3fec869536202ed0, 0xbff49a166e33b008, 0x3fdfb1fb1fb1fb20],
+        );
+    }
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check3(
+            "shredded",
+            cluster_v2_p3::shredded(
+                [ax, ay, az],
+                crate::scene::Shredded {
+                    x1: 1.0,
+                    x2: 3.0,
+                    x3: 1.0,
+                    x_blur_amount: 0.1,
+                    y1: 1.0,
+                    y2: 3.0,
+                    y3: 1.0,
+                    y_blur_amount: 0.1,
+                    z1: 1.0,
+                    z2: 3.0,
+                    z3: 1.0,
+                    z_blur_amount: 0.1,
+                    var_type: 0,
+                    blur: 0,
+                },
+                amt,
+                &mut rng,
+            ),
+            [0xbfcc4f4053d0859a, 0x3fc39953eb419792, 0x3fc999999999999a],
+        );
+    }
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check2(
+            "checks",
+            cluster_v2_p3::checks([ax, ay], 3.0, 3.0, 1.0, 0.5, amt, &mut rng),
+            0x4006147ae147ae15,
+            0x3ffed769abaf9a58,
+        );
+    }
+    check2(
+        "fdisc",
+        cluster_v2_p3::fdisc(
+            [ax, ay],
+            crate::scene::FDisc {
+                ashift: 1.0,
+                rshift: 1.0,
+                xshift: 0.0,
+                yshift: 0.0,
+                term1: 1.0,
+                term2: 0.0,
+                term3: 0.0,
+                term4: 0.0,
+            },
+            amt,
+        ),
+        0xbfd08cf2ffbe160b,
+        0xbfb97bc41c093cf0,
+    );
+    {
+        let mut rng = Marsaglia::seeded(seed);
+        check3(
+            "bbox3D",
+            cluster_v2_p3::bbox3d([0.3, 0.25, 0.2], 0.05, amt, &mut rng).unwrap(),
+            [0xbfb09dd3e4213ba7, 0x3fc680132ef9ccf4, 0x3fc18623f9563f7a],
+        );
+    }
+
+    // Fail-closed parser boundary tests for Wave 3A+3B+3C + inert/inactive attrs.
+    let base = include_str!("../../../../fixtures/translation-only.flame");
+    for (label, xml, expected) in [
+        (
+            "phoenix_missing_power",
+            base.replace(r#"linear3D="0.75""#, r#"phoenix_julia="0.5""#),
+            "phoenix_julia requires explicit phoenix_julia_power",
+        ),
+        (
+            "phoenix_zero_power",
+            base.replace(r#"linear3D="0.75""#, r#"phoenix_julia="0.5" phoenix_julia_power="0""#),
+            "phoenix_julia_power must be nonzero",
+        ),
+        (
+            "julian3dx_missing_power",
+            base.replace(r#"linear3D="0.75""#, r#"julian3Dx="0.5""#),
+            "missing julian3Dx_power",
+        ),
+        (
+            "post_julia3dq_missing_power",
+            base.replace(r#"linear3D="0.75""#, r#"post_julia3Dq="0.5""#),
+            "missing post_julia3Dq_power",
+        ),
+        (
+            "pointgrid3d_zero_count",
+            base.replace(r#"linear3D="0.75""#, r#"pointgrid3d_wf="0.5" pointgrid3d_wf_xcount="0""#),
+            "pointgrid3d_wf counts must be positive",
+        ),
+        (
+            "cam_zdimish_nonzero",
+            base.replace(r#"scale="50""#, r#"scale="50" cam_zdimish="0.25""#),
+            "unsupported nonzero cam_zdimish",
+        ),
+        (
+            "cam_dof_param6_active",
+            base.replace(r#"scale="50""#, r#"scale="50" cam_dof="0.1" cam_dof_param6="0.5""#),
+            "unsupported flame attribute: cam_dof_param6",
+        ),
+        (
+            "ambiguous_cpow_r",
+            base.replace(r#"linear3D="0.75""#, r#"cpow="0.3" cpow3="0.3" cpow_r="1.2""#),
+            "ambiguous cpow_r with both cpow and cpow3",
+        ),
+        (
+            "orphan_octa_x",
+            base.replace(r#"linear3D="0.75""#, r#"linear3D="0.75" octa_x="0.5""#),
+            "octagon parameters require an octagon variation",
+        ),
+        (
+            "orphan_phoenix_alias",
+            base.replace(r#"linear3D="0.75""#, r#"linear3D="0.75" phoenix_power="3""#),
+            "phoenix_julia parameters require a phoenix_julia variation",
+        ),
+        (
+            "loop_frames_non_canonical",
+            base.replace(r#"scale="50""#, "scale='50' loop_frames='100'"),
+            "loop_frames requires canonical double-quoted attributes",
+        ),
+        (
+            "dc_perlin_bad_hex_desc",
+            base.replace(r#"linear3D="0.75""#, r#"dc_perlin="0.5" dc_perlin_description="zz""#),
+            "invalid dc_perlin_description hex",
+        ),
+        (
+            "cpow1_d_rejected",
+            base.replace(
+                r#"linear3D="0.75""#,
+                r#"cpow#1#="0.3" cpow#1#_d="0.9" cpow3="0.4""#,
+            ),
+            "unsupported xform attribute: cpow#1#_d",
+        ),
+        (
+            "lazysensen_coexists_with_normal",
+            base.replace(r#"linear3D="0.75""#, r#"polar="0.5" lazysensen="0.5""#),
+            "lazysensen cannot be combined with other normal-stage variations",
+        ),
+    ] {
+        assert_ne!(xml, base, "{label}: anchor did not match");
+        let err = crate::scene::parse(&xml).err().unwrap_or_default();
+        assert!(
+            err.contains(expected),
+            "{label}: expected `{expected}`, got `{err}`"
+        );
+    }
+    // Positive parser checks for prepost_affine, tqmirror preset ordering, aliases, and inert root attrs.
+    let parsed_ppa = crate::scene::parse(&base.replace(
+        r#"linear3D="0.75""#,
+        r#"prepost_affine="0.8" prepost_affine_yaw="25" prepost_affine_pitch="-15" prepost_affine_move_x="0.2" linear3D="0.75""#,
+    ))
+    .expect("prepost_affine parses");
+    if let VariationKind::PrePostAffine(p) = parsed_ppa.layers[0].transforms[0].variations[0].kind {
+        check3(
+            "prepost_affine_post",
+            cluster_v2_p3::prepost_affine_post([ax, ay, az], p, amt),
+            [0x3fe7df7f20fb1e1c, 0xbfd06a7c1ffadf87, 0x3fd1a67206999170],
+        );
+    } else {
+        panic!("expected PrePostAffine");
+    }
+    for (label, xml) in [
+        (
+            "inert_root_attrs",
+            base.replace(
+                r#"scale="50""#,
+                r#"scale="50" loop_frames="100" grad_edit_color_curves="" cam_zdimish="0" cam_dof_param6="0.25""#,
+            ),
+        ),
+        (
+            "aliases_and_post_dc_perlin",
+            base.replace(
+                r#"linear3D="0.75""#,
+                r#"phoenix_julia="0.4" phoenix_power="3" cpow3="0.3" cpow_r="1.1" cpow_d="0.9" octagon="0.3" octa_x="0.1" dc_perlin="0.4" dc_perlin_fx_priority="1""#,
+            ),
+        ),
+    ] {
+        assert!(
+            crate::scene::parse(&xml).is_ok(),
+            "{label}: expected Ok, got {:?}",
+            crate::scene::parse(&xml).err()
+        );
+    }
+
+    // Codex review regressions:
+    // 1. devil_warp negative base with integer exponents (2.0 -> 4.0, 3.0 -> -8.0).
+    let dw_even = cluster_v2_p3::devil_warp(
+        [1.0, 1.0],
+        crate::scene::DevilWarp {
+            a: 0.0,
+            b: -6.0,
+            effect: 1.0,
+            warp: 2.0,
+            rmin: -100.0,
+            rmax: 100.0,
+        },
+    );
+    assert_eq!(dw_even, [4.0, 4.0], "devil_warp negative base even exponent");
+    let dw_odd = cluster_v2_p3::devil_warp(
+        [1.0, 1.0],
+        crate::scene::DevilWarp {
+            a: 0.0,
+            b: -6.0,
+            effect: 1.0,
+            warp: 3.0,
+            rmin: -100.0,
+            rmax: 100.0,
+        },
+    );
+    assert!(
+        dw_odd[0].is_finite() && dw_odd[0] < 0.0,
+        "devil_warp negative base odd exponent should be finite negative, got {dw_odd:?}"
+    );
+
+    // 2. loonie_3D zero-Z FDLIBM atan2 witness matching Java 8 Math.atan2 on Linux and Windows.
+    let l3d_z0 = cluster_v2_p3::loonie_3d([0.7545125357981337, -0.8371641520707249, 0.0], 0.8)
+        .expect("nonzero r2");
+    assert_eq!(
+        l3d_z0[2].to_bits(),
+        (0.8 * f64::from_bits(0xbfea_cafd_3c7b_ea75_u64) * 0.5).to_bits(),
+        "loonie_3D zero-Z must use Java FDLIBM atan2"
+    );
+
+    // 3. tqmirror_preset applies preset before explicit params regardless of XML attribute order.
+    let tq_a = crate::scene::parse(&base.replace(
+        r#"linear3D="0.75""#,
+        r#"tqmirror="0.5" tqmirror_preset="1" tqmirror_a="0""#,
+    ))
+    .expect("tqmirror preset-then-a");
+    let tq_b = crate::scene::parse(&base.replace(
+        r#"linear3D="0.75""#,
+        r#"tqmirror="0.5" tqmirror_a="0" tqmirror_preset="1""#,
+    ))
+    .expect("tqmirror a-then-preset");
+    match (
+        tq_a.layers[0].transforms[0].variations[0].kind,
+        tq_b.layers[0].transforms[0].variations[0].kind,
+    ) {
+        (VariationKind::TqMirror(pa), VariationKind::TqMirror(pb)) => {
+            assert_eq!(pa.a, 0.0);
+            assert_eq!(pb.a, 0.0);
+            assert_eq!(pa.f, 0.0);
+            assert_eq!(pb.f, 0.0);
+            assert_eq!(pa.h, -1.0);
+            assert_eq!(pb.h, -1.0);
+        }
+        _ => panic!("expected TqMirror"),
+    }
+
+    // 4. Indexed cpow#1#_r coexists cleanly with cpow3 without false ambiguity.
+    assert!(crate::scene::parse(&base.replace(
+        r#"linear3D="0.75""#,
+        r#"cpow#1#="0.3" cpow#1#_r="1.1" cpow3="0.4""#,
+    ))
+    .is_ok());
+
+    // 5. Enforced-post dc_perlin uses unmodulated v.amount when a weighting field is active.
+    let wf_post_xml = base
+        .replace(r#"scale="50""#, r#"scale="50" preserve_z="1""#)
+        .replace(
+            r#"linear3D="0.75" bubble="0.25""#,
+            r#"wfield_type="PERLIN_NOISE" wfield_input="POSITION" wfield_var_amount_intensity="1.0" linear3D="1.0" dc_perlin="0.5" dc_perlin_fx_priority="1""#,
+        );
+    let wf_scene = crate::scene::parse(&wf_post_xml).expect("post dc_perlin + wfield");
+    let xf = &wf_scene.layers[0].transforms[0];
+    let mut rng = Marsaglia::seeded(12345);
+    let mut st = VariationState::new(xf, &mut rng);
+    let mut pt = Point {
+        hidden: false,
+        palette_color: None,
+        direct_palette_index: None,
+        x: 0.3,
+        y: -0.4,
+        z: 1.0,
+        color: 0.2,
+        material: 0.0,
+        color_mods: [0.0; 4],
+    };
+    pt.apply(xf, &mut rng, &mut st, true);
+    // linear3D gets modulated amount (1 + w), producing z1 = 1 + w; post dc_perlin adds 0.5 * z1 (unmodulated),
+    // so pt.z must equal 1.5 * z1 rather than (1 + 0.5 * (1 + w)) * z1.
+    let wf_val = xf
+        .weighting_field
+        .as_ref()
+        .expect("wfield")
+        .sample([0.3, -0.4, 1.0]);
+    assert!(
+        wf_val.abs() > 1e-6,
+        "expected nonzero weighting field sample, got {wf_val}"
+    );
+    let z1 = 1.0 * (1.0 + wf_val);
+    let expected_z = z1 + 0.5 * z1;
+    assert_eq!(
+        pt.z.to_bits(),
+        expected_z.to_bits(),
+        "post dc_perlin must use unmodulated v.amount"
+    );
+}

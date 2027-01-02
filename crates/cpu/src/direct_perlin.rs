@@ -46,11 +46,3 @@ pub(crate) fn simplex(v: [f64; 3]) -> f64 {
     }
     32.0 * noise
 }
-
-pub(crate) fn color(x: f64, y: f64) -> f64 {
-    // Zero amount samples the affine coordinates. A notch retry reads the same
-    // point, so it has no effect on the result or on the random stream.
-    let p = simplex([x, y, 0.0]) + simplex([x * 2.0, y * 2.0, 0.0]) / 2.0;
-    let color = 0.25 + 0.25 * p;
-    color - color.floor()
-}
