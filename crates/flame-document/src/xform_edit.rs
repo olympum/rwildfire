@@ -763,11 +763,7 @@ impl FlameDocument {
             return Err(DocumentError::EditNotApplied);
         }
 
-        let previous = std::mem::replace(&mut self.source, candidate);
-        self.undo.push(previous);
-        self.redo.clear();
-        self.install(analysis);
-        self.revision += 1;
+        let _ = self.commit_active_edit(candidate, analysis)?;
         Ok(true)
     }
 
@@ -835,11 +831,7 @@ impl FlameDocument {
             return Err(DocumentError::EditNotApplied);
         }
 
-        let previous = std::mem::replace(&mut self.source, candidate);
-        self.undo.push(previous);
-        self.redo.clear();
-        self.install(analysis);
-        self.revision += 1;
+        let _ = self.commit_active_edit(candidate, analysis)?;
         Ok(true)
     }
 
@@ -926,11 +918,7 @@ impl FlameDocument {
             return Err(DocumentError::EditNotApplied);
         }
 
-        let previous = std::mem::replace(&mut self.source, candidate);
-        self.undo.push(previous);
-        self.redo.clear();
-        self.install(analysis);
-        self.revision += 1;
+        let _ = self.commit_active_edit(candidate, analysis)?;
         Ok(true)
     }
 
@@ -1042,11 +1030,7 @@ impl FlameDocument {
             return Err(DocumentError::EditNotApplied);
         }
 
-        let previous = std::mem::replace(&mut self.source, candidate);
-        self.undo.push(previous);
-        self.redo.clear();
-        self.install(analysis);
-        self.revision += 1;
+        let _ = self.commit_active_edit(candidate, analysis)?;
         Ok(new_id)
     }
 
@@ -1131,11 +1115,7 @@ impl FlameDocument {
             return Err(DocumentError::EditNotApplied);
         }
 
-        let previous = std::mem::replace(&mut self.source, candidate);
-        self.undo.push(previous);
-        self.redo.clear();
-        self.install(analysis);
-        self.revision += 1;
+        let _ = self.commit_active_edit(candidate, analysis)?;
         Ok(new_id)
     }
 
@@ -1198,11 +1178,7 @@ impl FlameDocument {
             return Err(DocumentError::EditNotApplied);
         }
 
-        let previous = std::mem::replace(&mut self.source, candidate);
-        self.undo.push(previous);
-        self.redo.clear();
-        self.install(analysis);
-        self.revision += 1;
+        let _ = self.commit_active_edit(candidate, analysis)?;
         Ok(())
     }
 }

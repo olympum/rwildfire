@@ -78,7 +78,7 @@ pub(crate) struct Snapshot {
 impl Snapshot {
     pub(crate) fn new(document: &FlameDocument, _path: &Path) -> Self {
         Self {
-            xml: document.xml().to_owned(),
+            xml: document.active_flame_xml().to_owned(),
             mode: Mode::for_document(document),
             #[cfg(any(target_os = "linux", test))]
             path: _path.to_owned(),

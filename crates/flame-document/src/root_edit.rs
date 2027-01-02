@@ -849,12 +849,7 @@ impl FlameDocument {
         candidate: String,
     ) -> Result<bool, DocumentError> {
         let analysis = analyze(&candidate)?;
-        let previous = std::mem::replace(&mut self.source, candidate);
-        self.undo.push(previous);
-        self.redo.clear();
-        self.install(analysis);
-        self.revision += 1;
-        Ok(true)
+        self.commit_active_edit(candidate, analysis)
     }
 
     /// Sets camera center (`center="x y"`).

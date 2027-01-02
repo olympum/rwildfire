@@ -11,6 +11,7 @@ impl Editor {
         };
         let is_solid = file.document.is_solid();
         let layout = file.document.layout();
+        let active_flame_idx = file.document.active_flame_index();
         let doc_gen = self.doc_generation;
         let doc_rev = file.document.revision();
         let selected_id = self.selected;
@@ -99,6 +100,15 @@ impl Editor {
             ResetCamera,
             SwitchSingleColorBg,
             RotatePalette(Option<usize>, i32),
+            ReversePalette(Option<usize>),
+            InvertPalette(Option<usize>),
+            SmoothPalette(Option<usize>),
+            ApplyPalettePreset(Option<usize>, PalettePreset),
+            ApplyPaletteHsbc(Option<usize>, [f64; 4]),
+            ApplyPaletteStops(Option<usize>, Vec<GradientStop>),
+            SamplePaletteStops(Vec<GradientStop>),
+            ImportPalette(Option<usize>),
+            ExportPalette(Option<usize>),
             SolidShadowType(SolidShadowType),
             SolidAoEnabled(bool),
             SolidLightCast(usize, bool),
@@ -1260,76 +1270,356 @@ impl Editor {
                     });
                 });
 
-                // === SECTION D: Palette ===
+                // === SECTION D: Palette Studio ===
                 ui.add_space(6.0);
                 ui.separator();
-                egui::CollapsingHeader::new(egui::RichText::new("Palette").strong().color(PALE))
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        if let Some(layer) = palette_layer {
-                            ui.small(format!("Layer {layer} palette"));
+                egui::CollapsingHeader::new(
+                    egui::RichText::new("Palette Studio").strong().color(PALE),
+                )
+                .default_open(true)
+                .show(ui, |ui| {
+                    if let Some(layer) = palette_layer {
+                        ui.small(format!("Layer {layer} palette"));
+                    }
+                    if let (Some(rgb), Some(tex_id)) = (palette_rgb, palette_tex_id) {
+                        let width = ui.available_width().max(128.0);
+                        let (rect, resp) =
+                            ui.allocate_exact_size(vec2(width, 22.0), egui::Sense::hover());
+                        let painter = ui.painter();
+                        painter.image(
+                            tex_id,
+                            rect,
+                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                        painter.rect_stroke(
+                            rect,
+                            2.0,
+                            Stroke::new(1.0, Color32::from_gray(90)),
+                            egui::StrokeKind::Inside,
+                        );
+                        if let Some(pos) = resp.hover_pos() {
+                            let idx = (((pos.x - rect.left()) / rect.width().max(1.0)) * 256.0)
+                                .floor()
+                                .clamp(0.0, 255.0)
+                                as usize;
+                            let [r, g, b] = rgb[idx];
+                            resp.on_hover_text(format!("Index {idx} · #{r:02X}{g:02X}{b:02X}"));
                         }
-                        if let (Some(rgb), Some(tex_id)) = (palette_rgb, palette_tex_id) {
-                            let width = ui.available_width().max(128.0);
-                            let (rect, resp) =
-                                ui.allocate_exact_size(vec2(width, 22.0), egui::Sense::hover());
-                            let painter = ui.painter();
-                            painter.image(
-                                tex_id,
-                                rect,
-                                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                                Color32::WHITE,
-                            );
-                            painter.rect_stroke(
-                                rect,
-                                2.0,
-                                Stroke::new(1.0, Color32::from_gray(90)),
-                                egui::StrokeKind::Inside,
-                            );
-                            if let Some(pos) = resp.hover_pos() {
-                                let idx = (((pos.x - rect.left()) / rect.width().max(1.0)) * 256.0)
-                                    .floor()
-                                    .clamp(0.0, 255.0)
-                                    as usize;
-                                let [r, g, b] = rgb[idx];
-                                resp.on_hover_text(format!("Index {idx} · #{r:02X}{g:02X}{b:02X}"));
-                            }
-                            ui.add_space(4.0);
-                            match &palette_rotatable {
-                                Ok(()) => {
+                        ui.add_space(4.0);
+                        match &palette_rotatable {
+                            Ok(()) => {
+                                ui.horizontal(|ui| {
+                                    ui.small("Shift:");
+                                    for (lbl, delta) in [
+                                        ("<< -16", -16),
+                                        ("< -1", -1),
+                                        ("+1 >", 1),
+                                        ("+16 >>", 16),
+                                    ] {
+                                        if ui
+                                            .add_enabled(!is_any_dragging, egui::Button::new(lbl))
+                                            .clicked()
+                                        {
+                                            actions.push(InspectorAction::RotatePalette(
+                                                palette_layer,
+                                                delta,
+                                            ));
+                                        }
+                                    }
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui
+                                        .add_enabled(!is_any_dragging, egui::Button::new("Reverse"))
+                                        .clicked()
+                                    {
+                                        actions.push(InspectorAction::ReversePalette(palette_layer));
+                                    }
+                                    if ui
+                                        .add_enabled(!is_any_dragging, egui::Button::new("Invert"))
+                                        .clicked()
+                                    {
+                                        actions.push(InspectorAction::InvertPalette(palette_layer));
+                                    }
+                                    if ui
+                                        .add_enabled(!is_any_dragging, egui::Button::new("Smooth"))
+                                        .on_hover_text("Circular 3-tap blur (1 pass)")
+                                        .clicked()
+                                    {
+                                        actions.push(InspectorAction::SmoothPalette(palette_layer));
+                                    }
+                                });
+
+                                ui.add_space(4.0);
+                                ui.small("Presets:");
+                                ui.horizontal_wrapped(|ui| {
+                                    for &preset in PalettePreset::ALL {
+                                        if ui
+                                            .add_enabled(
+                                                !is_any_dragging,
+                                                egui::Button::new(preset.name()),
+                                            )
+                                            .clicked()
+                                        {
+                                            actions.push(InspectorAction::ApplyPalettePreset(
+                                                palette_layer,
+                                                preset,
+                                            ));
+                                        }
+                                    }
+                                });
+
+                                ui.add_space(4.0);
+                                let draft_key = (active_flame_idx, palette_layer);
+                                egui::CollapsingHeader::new(
+                                    egui::RichText::new("HSBC Adjust").small().color(PALE),
+                                )
+                                .id_salt(("palette_hsbc", doc_gen, draft_key))
+                                .default_open(false)
+                                .show(ui, |ui| {
+                                    let draft = self
+                                        .palette_drafts
+                                        .entry((active_flame_idx, palette_layer))
+                                        .or_insert_with(|| PaletteDraft {
+                                            hsbc: [0.0; 4],
+                                            stops: sample_stops_from_rgb(&rgb, 4),
+                                        });
+                                    egui::Grid::new(("palette_hsbc_grid", doc_gen, draft_key))
+                                        .num_columns(2)
+                                        .spacing([8.0, 3.0])
+                                        .show(ui, |ui| {
+                                            ui.small("Hue (°)");
+                                            ui.add(
+                                                egui::DragValue::new(&mut draft.hsbc[0])
+                                                    .range(-180.0..=180.0)
+                                                    .speed(1.0)
+                                                    .max_decimals(1),
+                                            );
+                                            ui.end_row();
+                                            ui.small("Saturation");
+                                            ui.add(
+                                                egui::DragValue::new(&mut draft.hsbc[1])
+                                                    .range(-1.0..=1.0)
+                                                    .speed(0.01)
+                                                    .max_decimals(2),
+                                            );
+                                            ui.end_row();
+                                            ui.small("Brightness");
+                                            ui.add(
+                                                egui::DragValue::new(&mut draft.hsbc[2])
+                                                    .range(-1.0..=1.0)
+                                                    .speed(0.01)
+                                                    .max_decimals(2),
+                                            );
+                                            ui.end_row();
+                                            ui.small("Contrast");
+                                            ui.add(
+                                                egui::DragValue::new(&mut draft.hsbc[3])
+                                                    .range(-1.0..=1.0)
+                                                    .speed(0.01)
+                                                    .max_decimals(2),
+                                            );
+                                            ui.end_row();
+                                        });
+                                    let cur_hsbc = draft.hsbc;
                                     ui.horizontal(|ui| {
-                                        ui.small("Shift:");
-                                        for (lbl, delta) in [
-                                            ("<< -16", -16),
-                                            ("< -1", -1),
-                                            ("+1 >", 1),
-                                            ("+16 >>", 16),
-                                        ] {
-                                            if ui
-                                                .add_enabled(
-                                                    !is_any_dragging,
-                                                    egui::Button::new(lbl),
-                                                )
-                                                .clicked()
-                                            {
-                                                actions.push(InspectorAction::RotatePalette(
-                                                    palette_layer,
-                                                    delta,
-                                                ));
-                                            }
+                                        if ui
+                                            .add_enabled(
+                                                !is_any_dragging,
+                                                egui::Button::new("Apply HSBC"),
+                                            )
+                                            .clicked()
+                                        {
+                                            actions.push(InspectorAction::ApplyPaletteHsbc(
+                                                palette_layer,
+                                                cur_hsbc,
+                                            ));
+                                        }
+                                        if ui.button("Reset").clicked() {
+                                            draft.hsbc = [0.0; 4];
                                         }
                                     });
-                                }
-                                Err(reason) => {
-                                    ui.small(format!(
-                                        "Display only (rotation unavailable: {reason})"
-                                    ));
+                                });
+
+                                ui.add_space(4.0);
+                                egui::CollapsingHeader::new(
+                                    egui::RichText::new("Gradient Stops").small().color(PALE),
+                                )
+                                .id_salt(("palette_stops", doc_gen, draft_key))
+                                .default_open(false)
+                                .show(ui, |ui| {
+                                    let stops_snapshot = self
+                                        .palette_drafts
+                                        .entry((active_flame_idx, palette_layer))
+                                        .or_insert_with(|| PaletteDraft {
+                                            hsbc: [0.0; 4],
+                                            stops: sample_stops_from_rgb(&rgb, 4),
+                                        })
+                                        .stops
+                                        .clone();
+                                    if let Ok(preview_rgb) = gradient_from_stops(&stops_snapshot) {
+                                        let needs_upload = self
+                                            .stop_preview_texture
+                                            .as_ref()
+                                            .is_none_or(|(cached, _)| *cached != preview_rgb);
+                                        if needs_upload {
+                                            let mut pixels = Vec::with_capacity(256 * 3);
+                                            for [r, g, b] in preview_rgb {
+                                                pixels.extend_from_slice(&[r, g, b]);
+                                            }
+                                            let img = egui::ColorImage::from_rgb([256, 1], &pixels);
+                                            let handle = ui.ctx().load_texture(
+                                                "stop_gradient_strip",
+                                                img,
+                                                egui::TextureOptions::NEAREST,
+                                            );
+                                            self.stop_preview_texture = Some((preview_rgb, handle));
+                                        }
+                                        if let Some((_, handle)) = &self.stop_preview_texture {
+                                            let w = ui.available_width().max(120.0);
+                                            let (srect, _) = ui.allocate_exact_size(
+                                                vec2(w, 16.0),
+                                                egui::Sense::hover(),
+                                            );
+                                            ui.painter().image(
+                                                handle.id(),
+                                                srect,
+                                                Rect::from_min_max(
+                                                    pos2(0.0, 0.0),
+                                                    pos2(1.0, 1.0),
+                                                ),
+                                                Color32::WHITE,
+                                            );
+                                            ui.painter().rect_stroke(
+                                                srect,
+                                                2.0,
+                                                Stroke::new(1.0, Color32::from_gray(90)),
+                                                egui::StrokeKind::Inside,
+                                            );
+                                        }
+                                    }
+                                    let draft = self
+                                        .palette_drafts
+                                        .entry((active_flame_idx, palette_layer))
+                                        .or_insert_with(|| PaletteDraft {
+                                            hsbc: [0.0; 4],
+                                            stops: sample_stops_from_rgb(&rgb, 4),
+                                        });
+                                    let mut remove_idx: Option<usize> = None;
+                                    let stop_count = draft.stops.len();
+                                    for (idx, stop) in draft.stops.iter_mut().enumerate() {
+                                        ui.push_id(("grad_stop", doc_gen, draft_key, idx), |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.color_edit_button_srgb(&mut stop.rgb);
+                                                ui.add(
+                                                    egui::DragValue::new(&mut stop.position)
+                                                        .range(0.0..=1.0)
+                                                        .speed(0.01)
+                                                        .max_decimals(2),
+                                                );
+                                                if ui
+                                                    .add_enabled(
+                                                        stop_count > 2,
+                                                        egui::Button::new("×"),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    remove_idx = Some(idx);
+                                                }
+                                            });
+                                        });
+                                    }
+                                    if let Some(rm) = remove_idx {
+                                        if draft.stops.len() > 2 {
+                                            draft.stops.remove(rm);
+                                        }
+                                    }
+                                    let mut sampled_clicked = false;
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui
+                                            .add_enabled(
+                                                draft.stops.len() < 8,
+                                                egui::Button::new("+ Stop"),
+                                            )
+                                            .clicked()
+                                        {
+                                            let next_pos = next_gap_stop_position(&draft.stops);
+                                            let idx =
+                                                (next_pos * 255.0).round().clamp(0.0, 255.0) as usize;
+                                            let col = gradient_from_stops(&draft.stops)
+                                                .map_or([200, 200, 200], |g| g[idx]);
+                                            draft.stops.push(GradientStop::new(next_pos, col));
+                                        }
+                                        if ui
+                                            .button("Sample")
+                                            .on_hover_text(
+                                                "Sample 4 stops from the active flame palette",
+                                            )
+                                            .clicked()
+                                        {
+                                            sampled_clicked = true;
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                !is_any_dragging,
+                                                egui::Button::new("Apply gradient"),
+                                            )
+                                            .clicked()
+                                        {
+                                            actions.push(InspectorAction::ApplyPaletteStops(
+                                                palette_layer,
+                                                draft.stops.clone(),
+                                            ));
+                                        }
+                                    });
+                                    if sampled_clicked {
+                                        actions.push(InspectorAction::SamplePaletteStops(
+                                            sample_stops_from_rgb(&rgb, 4),
+                                        ));
+                                    }
+                                });
+
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .add_enabled(
+                                            !is_any_dragging,
+                                            egui::Button::new("Import .map/.ugr…"),
+                                        )
+                                        .clicked()
+                                    {
+                                        actions.push(InspectorAction::ImportPalette(palette_layer));
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            !is_any_dragging,
+                                            egui::Button::new("Export .map/.ugr…"),
+                                        )
+                                        .clicked()
+                                    {
+                                        actions.push(InspectorAction::ExportPalette(palette_layer));
+                                    }
+                                });
+                            }
+                            Err(reason) => {
+                                ui.small(format!(
+                                    "Display only (in-place palette editing unavailable: {reason})"
+                                ));
+                                if ui
+                                    .add_enabled(
+                                        !is_any_dragging,
+                                        egui::Button::new("Export .map/.ugr…"),
+                                    )
+                                    .clicked()
+                                {
+                                    actions.push(InspectorAction::ExportPalette(palette_layer));
                                 }
                             }
-                        } else {
-                            ui.small("No 256-entry RGB <palette> found.");
                         }
-                    });
+                    } else {
+                        ui.small("No 256-entry RGB <palette> found.");
+                    }
+                });
 
                 // === SECTION E: Solid Lighting (shown automatically for solid flames) ===
                 if is_solid {
@@ -1570,6 +1860,71 @@ impl Editor {
                 }
                 InspectorAction::RotatePalette(layer, delta) => {
                     self.apply_root_edit("Palette shift", |doc| doc.rotate_palette(layer, delta));
+                }
+                InspectorAction::ReversePalette(layer) => {
+                    let rev0 = self.file.as_ref().map(|f| f.document.revision());
+                    self.apply_root_edit("Reverse palette", |doc| doc.reverse_palette(layer));
+                    if self.file.as_ref().map(|f| f.document.revision()) != rev0 {
+                        self.palette_drafts.remove(&(active_flame_idx, layer));
+                    }
+                }
+                InspectorAction::InvertPalette(layer) => {
+                    let rev0 = self.file.as_ref().map(|f| f.document.revision());
+                    self.apply_root_edit("Invert palette", |doc| doc.invert_palette(layer));
+                    if self.file.as_ref().map(|f| f.document.revision()) != rev0 {
+                        self.palette_drafts.remove(&(active_flame_idx, layer));
+                    }
+                }
+                InspectorAction::SmoothPalette(layer) => {
+                    let rev0 = self.file.as_ref().map(|f| f.document.revision());
+                    self.apply_root_edit("Smooth palette", |doc| doc.smooth_palette(layer, 1));
+                    if self.file.as_ref().map(|f| f.document.revision()) != rev0 {
+                        self.palette_drafts.remove(&(active_flame_idx, layer));
+                    }
+                }
+                InspectorAction::ApplyPalettePreset(layer, preset) => {
+                    let rev0 = self.file.as_ref().map(|f| f.document.revision());
+                    self.apply_root_edit(preset.name(), |doc| {
+                        doc.apply_palette_preset(layer, preset)
+                    });
+                    if self.file.as_ref().map(|f| f.document.revision()) != rev0 {
+                        self.palette_drafts.insert(
+                            (active_flame_idx, layer),
+                            PaletteDraft {
+                                hsbc: [0.0; 4],
+                                stops: preset.stops().to_vec(),
+                            },
+                        );
+                    }
+                }
+                InspectorAction::ApplyPaletteHsbc(layer, [hue, sat, bright, contrast]) => {
+                    let rev0 = self.file.as_ref().map(|f| f.document.revision());
+                    self.apply_root_edit("Palette HSBC", |doc| {
+                        doc.adjust_palette_hsbc(layer, hue, sat, bright, contrast)
+                    });
+                    if self.file.as_ref().map(|f| f.document.revision()) != rev0 {
+                        self.palette_drafts.remove(&(active_flame_idx, layer));
+                    }
+                }
+                InspectorAction::ApplyPaletteStops(layer, stops) => {
+                    self.apply_root_edit("Apply gradient", |doc| {
+                        doc.apply_palette_gradient(layer, &stops)
+                    });
+                }
+                InspectorAction::SamplePaletteStops(stops) => {
+                    self.palette_drafts.insert(
+                        (active_flame_idx, palette_layer),
+                        PaletteDraft {
+                            hsbc: [0.0; 4],
+                            stops,
+                        },
+                    );
+                }
+                InspectorAction::ImportPalette(layer) => {
+                    self.import_palette_dialog(layer);
+                }
+                InspectorAction::ExportPalette(layer) => {
+                    self.export_palette_dialog(layer);
                 }
                 InspectorAction::SolidShadowType(st) => {
                     self.apply_root_edit("Shadow mode", |doc| doc.set_solid_shadow_type(st));

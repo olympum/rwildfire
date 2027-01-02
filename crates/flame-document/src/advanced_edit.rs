@@ -248,11 +248,7 @@ fn splice_6_tuple_attr(
         return Err(DocumentError::EditNotApplied);
     }
 
-    let previous = std::mem::replace(&mut doc.source, candidate);
-    doc.undo.push(previous);
-    doc.redo.clear();
-    doc.install(analysis);
-    doc.revision += 1;
+    let _ = doc.commit_active_edit(candidate, analysis)?;
     Ok(true)
 }
 
@@ -292,11 +288,7 @@ fn clear_xform_attr(
         return Err(DocumentError::EditNotApplied);
     }
 
-    let previous = std::mem::replace(&mut doc.source, candidate);
-    doc.undo.push(previous);
-    doc.redo.clear();
-    doc.install(analysis);
-    doc.revision += 1;
+    let _ = doc.commit_active_edit(candidate, analysis)?;
     Ok(true)
 }
 
@@ -419,11 +411,7 @@ fn set_layer_unit_scalar(
         return Err(DocumentError::EditNotApplied);
     }
 
-    let previous = std::mem::replace(&mut doc.source, candidate);
-    doc.undo.push(previous);
-    doc.redo.clear();
-    doc.install(analysis);
-    doc.revision += 1;
+    let _ = doc.commit_active_edit(candidate, analysis)?;
     Ok(true)
 }
 
@@ -552,11 +540,7 @@ impl FlameDocument {
             return Err(DocumentError::EditNotApplied);
         }
 
-        let previous = std::mem::replace(&mut self.source, candidate);
-        self.undo.push(previous);
-        self.redo.clear();
-        self.install(analysis);
-        self.revision += 1;
+        let _ = self.commit_active_edit(candidate, analysis)?;
         Ok(target_id)
     }
 
@@ -593,11 +577,7 @@ impl FlameDocument {
             return Err(DocumentError::EditNotApplied);
         }
 
-        let previous = std::mem::replace(&mut self.source, candidate);
-        self.undo.push(previous);
-        self.redo.clear();
-        self.install(analysis);
-        self.revision += 1;
+        let _ = self.commit_active_edit(candidate, analysis)?;
         Ok(())
     }
 
@@ -898,11 +878,7 @@ impl FlameDocument {
             return Err(DocumentError::EditNotApplied);
         }
 
-        let previous = std::mem::replace(&mut self.source, candidate);
-        self.undo.push(previous);
-        self.redo.clear();
-        self.install(analysis);
-        self.revision += 1;
+        let _ = self.commit_active_edit(candidate, analysis)?;
         Ok(true)
     }
 
@@ -1031,11 +1007,7 @@ impl FlameDocument {
             return Err(DocumentError::EditNotApplied);
         }
 
-        let previous = std::mem::replace(&mut self.source, candidate);
-        self.undo.push(previous);
-        self.redo.clear();
-        self.install(analysis);
-        self.revision += 1;
+        let _ = self.commit_active_edit(candidate, analysis)?;
         Ok(new_index)
     }
 
@@ -1082,11 +1054,7 @@ impl FlameDocument {
             return Err(DocumentError::EditNotApplied);
         }
 
-        let previous = std::mem::replace(&mut self.source, candidate);
-        self.undo.push(previous);
-        self.redo.clear();
-        self.install(analysis);
-        self.revision += 1;
+        let _ = self.commit_active_edit(candidate, analysis)?;
         Ok(layer + 1)
     }
 
@@ -1128,11 +1096,7 @@ impl FlameDocument {
             return Err(DocumentError::EditNotApplied);
         }
 
-        let previous = std::mem::replace(&mut self.source, candidate);
-        self.undo.push(previous);
-        self.redo.clear();
-        self.install(analysis);
-        self.revision += 1;
+        let _ = self.commit_active_edit(candidate, analysis)?;
         Ok(())
     }
 }

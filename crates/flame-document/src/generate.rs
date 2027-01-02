@@ -913,7 +913,7 @@ fn build_affine_mutated_xml(
     strength: f64,
 ) -> Result<Option<String>, DocumentError> {
     let mut rng = SplitMix64::new(seed ^ 0xAFF1_4E00_0000_0001);
-    let source = doc.xml();
+    let source = doc.active_flame_xml();
     let parsed = sanitize_indexed_xform_attrs(source);
     let xml_doc =
         Document::parse(&parsed).map_err(|error| DocumentError::MalformedXml(error.to_string()))?;
@@ -996,7 +996,7 @@ fn build_variation_mutated_xml(
 ) -> Result<Option<String>, DocumentError> {
     let mut rng = SplitMix64::new(seed ^ 0x7A21_A710_0000_0002);
     let is_solid = doc.is_solid();
-    let source = doc.xml();
+    let source = doc.active_flame_xml();
     let parsed = sanitize_indexed_xform_attrs(source);
     let xml_doc =
         Document::parse(&parsed).map_err(|error| DocumentError::MalformedXml(error.to_string()))?;
@@ -1123,11 +1123,11 @@ fn build_palette_mutated_xml(
     seed: u64,
     strength: f64,
 ) -> Result<Option<String>, DocumentError> {
-    let parsed = sanitize_indexed_xform_attrs(doc.xml());
+    let parsed = sanitize_indexed_xform_attrs(doc.active_flame_xml());
     let xml_doc =
         Document::parse(&parsed).map_err(|error| DocumentError::MalformedXml(error.to_string()))?;
     let palette_node = locate_palette_node(&xml_doc, doc.layout(), layer)?;
-    let offsets = extract_palette_hex_offsets(doc.xml(), palette_node)?;
+    let offsets = extract_palette_hex_offsets(doc.active_flame_xml(), palette_node)?;
     let Some(cur_rgb) = doc.palette_rgb(layer) else {
         return Err(DocumentError::InvalidPalette {
             reason: "could not decode palette RGB".to_owned(),
@@ -1137,7 +1137,7 @@ fn build_palette_mutated_xml(
     let mut rng = SplitMix64::new(seed ^ 0x9A1E_77E0_0000_0003);
     let target_rgb = generate_palette_rgb(rng.next_u64());
     let shift = ((rng.range_f64(-96.0, 96.0) * strength).round() as i32).rem_euclid(256) as usize;
-    let orig_bytes = doc.xml().as_bytes();
+    let orig_bytes = doc.active_flame_xml().as_bytes();
     let default_lower = offsets
         .iter()
         .take(32)
@@ -1244,7 +1244,7 @@ impl FlameDocument {
         if strength == 0.0 {
             return Ok(false);
         }
-        let mut current_xml = self.xml().to_owned();
+        let mut current_xml = self.active_flame_xml().to_owned();
         let mut changed = false;
 
         if let Some(next_xml) = build_affine_mutated_xml(self, seed, strength)? {
@@ -1254,7 +1254,7 @@ impl FlameDocument {
         let step_doc = if changed {
             FlameDocument::open(&current_xml)?
         } else {
-            FlameDocument::open(self.xml())?
+            FlameDocument::open(self.active_flame_xml())?
         };
         if let Some(next_xml) = build_variation_mutated_xml(&step_doc, seed, strength)? {
             current_xml = next_xml;
@@ -1272,7 +1272,7 @@ impl FlameDocument {
             }
         }
 
-        if !changed || current_xml == self.xml() {
+        if !changed || current_xml == self.active_flame_xml() {
             return Ok(false);
         }
         self.commit_root_candidate(current_xml)

@@ -245,6 +245,90 @@ This is not a full-resolution production render.",
                         close |= ui.button("Cancel").clicked();
                     });
                 }
+                Dialog::ImportPalette { path, layer } => {
+                    let layer = *layer;
+                    ui.heading("Import palette (.map / .ugr)");
+                    ui.label("Enter the path to a Fractint .map or UltraFractal .ugr palette file.");
+                    ui.add_space(6.0);
+                    let text = ui.add(
+                        egui::TextEdit::singleline(path)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("path/to/palette.map or gradient.ugr"),
+                    );
+                    if self.dialog_focus {
+                        text.request_focus();
+                        self.dialog_focus = false;
+                    }
+                    let accept = !path.trim().is_empty();
+                    let enter =
+                        text.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(accept, egui::Button::new("Import palette"))
+                            .clicked()
+                            || (accept && enter)
+                        {
+                            close = self.import_palette_from_path(
+                                PathBuf::from(path.trim()),
+                                layer,
+                            );
+                        }
+                        close |= ui.button("Cancel").clicked();
+                    });
+                }
+                Dialog::ExportPalette {
+                    path,
+                    format,
+                    layer,
+                } => {
+                    let layer = *layer;
+                    ui.heading("Export palette");
+                    ui.label("Choose a new destination path. Existing files are never overwritten.");
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Format:");
+                        for (lbl, fmt) in [
+                            (".map (256 RGB)", PaletteExportFormat::Map),
+                            (".ugr (UltraFractal)", PaletteExportFormat::Ugr),
+                        ] {
+                            if ui.selectable_label(*format == fmt, lbl).clicked() && *format != fmt
+                            {
+                                *format = fmt;
+                                let p = PathBuf::from(path.as_str());
+                                let updated = p.with_extension(fmt.extension());
+                                *path = updated.to_string_lossy().into_owned();
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                    let text = ui.add(
+                        egui::TextEdit::singleline(path)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("path/to/palette.map"),
+                    );
+                    if self.dialog_focus {
+                        text.request_focus();
+                        self.dialog_focus = false;
+                    }
+                    let accept = !path.trim().is_empty();
+                    let enter =
+                        text.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+                    let chosen_fmt = *format;
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(accept, egui::Button::new("Export palette"))
+                            .clicked()
+                            || (accept && enter)
+                        {
+                            close = self.export_palette_to_path(
+                                PathBuf::from(path.trim()),
+                                chosen_fmt,
+                                layer,
+                            );
+                        }
+                        close |= ui.button("Cancel").clicked();
+                    });
+                }
                 Dialog::DropOpen(path) => {
                     ui.heading("Open dropped file?");
                     ui.colored_label(WARN, "Opening this file will discard unsaved edits.");
