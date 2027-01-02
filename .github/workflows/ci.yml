@@ -108,14 +108,14 @@ jobs:
       - name: Test the Windows rwildfire CLI binary
         run: cargo test --locked -p rwildfire-cpu --bin rwildfire --test cli_rwildfire --target x86_64-pc-windows-msvc
 
-      - name: Test Windows parallel solid and PR 3 proptest specifications
+      - name: Test Windows parallel solid and PR 3/4 proptest specifications
         shell: pwsh
         run: |
-          $out = cargo test --locked -p rwildfire-cpu --lib --target x86_64-pc-windows-msvc proptest_specs::o3_pr 2>&1 | Out-String
+          $out = cargo test --locked -p rwildfire-cpu --lib --target x86_64-pc-windows-msvc proptest_specs::o3_pr proptest_specs::v2_pr4 2>&1 | Out-String
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($out -notmatch 'test result: ok\. 2 passed; 0 failed') {
-            throw "Expected both o3_pr proptests to run and pass on Windows"
+          if ($out -notmatch 'test result: ok\. 3 passed; 0 failed') {
+            throw "Expected all 3 o3_pr/v2_pr4 proptests to run and pass on Windows"
           }
 
       - name: Compare public Windows CPU captures with pinned Java

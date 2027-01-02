@@ -1874,3 +1874,234 @@ fn v2_pr2_codex_regressions_entities_nbsp_multiple_finals_self_closing_and_mixed
     // Only the header had CRLF; the inserted finalxform line inside the LF body must use LF.
     assert_eq!(mdoc.xml().matches("\r\n").count(), 1);
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 48,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    /// PR 1 property invariants: deterministic random generation, lossless comment/attribute
+    /// preservation across all 4 mutators, valid 256-entry RGB palette invariants, single-step
+    /// undo/redo byte-identity, and fail-closed invalid-strength rejection without history drift.
+    #[test]
+    fn v2_pr4_templates_randomizer_and_mutators_properties(
+        seed in any::<u64>(),
+        mut_seed in any::<u64>(),
+        solid in any::<bool>(),
+        strength_steps in 5u32..=100u32,
+        bad_neg in -10.0f64..-0.01f64,
+        bad_hi in 1.01f64..10.0f64,
+    ) {
+        use rwildfire_flame_document::{generate_random_flame, FlameTemplate};
+
+        let strength = f64::from(strength_steps) / 100.0;
+
+        // 1. Deterministic random flame generation & structural distinctness across distinct seeds
+        //    (stripping the `name="..."` attribute so seed-only title changes cannot satisfy it).
+        let r1 = generate_random_flame(seed, solid);
+        let r2 = generate_random_flame(seed, solid);
+        prop_assert_eq!(r1.xml(), r2.xml());
+        prop_assert_eq!(r1.is_solid(), solid);
+        prop_assert!(r1.transforms().len() >= 2);
+        let r_other = generate_random_flame(seed.wrapping_add(1), solid);
+        let strip_name = |s: &str| {
+            let start = s.find("name=\"").unwrap();
+            let end = start + 6 + s[start + 6..].find('"').unwrap() + 1;
+            format!("{}{}", &s[..start], &s[end..])
+        };
+        prop_assert_ne!(strip_name(r1.xml()), strip_name(r_other.xml()));
+
+        // 2. Every built-in template opens with >= 2 editable transforms and a 256-entry RGB palette.
+        for tpl in FlameTemplate::ALL {
+            let doc = tpl.build();
+            prop_assert!(doc.transforms().len() >= 2);
+            prop_assert_eq!(doc.is_solid(), tpl.is_solid());
+            prop_assert_eq!(doc.palette_rgb(None).expect("template palette").len(), 256);
+        }
+
+        // 3. Inject an untouched comment + unknown root/xform attrs and verify all 4 mutators
+        //    preserve them losslessly and undo/redo byte-identically in a single step.
+        let marker_comment = "<!-- v2-pr4-preserve-me -->\n";
+        let injected = format!(
+            "{marker_comment}{}",
+            r1.xml()
+                .replacen("<flame ", "<flame custom_keep=\"alpha &amp; beta\" ", 1)
+                .replacen("<xform ", "<xform custom_xf=\"keep42\" ", 1)
+        );
+        let mut doc = FlameDocument::open(&injected).expect("open injected random flame");
+
+        for kind in 0u8..4 {
+            let before = doc.xml().to_owned();
+            let rev0 = doc.revision();
+            let changed = match kind {
+                0 => doc.mutate_affines(mut_seed, strength).unwrap(),
+                1 => doc.mutate_variations(mut_seed, strength).unwrap(),
+                2 => doc.mutate_palette(None, mut_seed, strength).unwrap(),
+                _ => doc.mutate_all(None, mut_seed, strength).unwrap(),
+            };
+            prop_assert!(doc.xml().starts_with(marker_comment));
+            prop_assert!(doc.xml().contains("custom_keep=\"alpha &amp; beta\""));
+            prop_assert!(doc.xml().contains("custom_xf=\"keep42\""));
+            let pal = doc.palette_rgb(None).expect("valid 256-entry palette after mutation");
+            prop_assert_eq!(pal.len(), 256);
+            if matches!(kind, 0 | 2 | 3) && strength >= 0.25 {
+                prop_assert!(changed, "mutator kind={kind} at strength={strength} must mutate");
+            }
+            if changed {
+                prop_assert_eq!(doc.revision(), rev0 + 1, "mutation must commit in exactly 1 undo step");
+                prop_assert_ne!(doc.xml(), before.as_str());
+                let after = doc.xml().to_owned();
+                prop_assert!(doc.undo());
+                prop_assert_eq!(doc.xml(), before.as_str());
+                prop_assert!(doc.redo());
+                prop_assert_eq!(doc.xml(), after.as_str());
+                prop_assert!(doc.undo());
+                prop_assert_eq!(doc.xml(), before.as_str());
+            } else {
+                prop_assert_eq!(doc.revision(), rev0);
+                prop_assert_eq!(doc.xml(), before.as_str());
+            }
+        }
+
+        // 4. Out-of-range / non-finite strength fails closed without mutating XML, revision, or redo.
+        prop_assert!(doc.mutate_affines(mut_seed, 0.5).unwrap());
+        prop_assert!(doc.undo());
+        prop_assert!(doc.can_redo());
+        let snap_xml = doc.xml().to_owned();
+        let snap_rev = doc.revision();
+        for bad in [bad_neg, bad_hi, f64::NAN, f64::INFINITY] {
+            prop_assert!(doc.mutate_affines(mut_seed, bad).is_err());
+            prop_assert!(doc.mutate_variations(mut_seed, bad).is_err());
+            prop_assert!(doc.mutate_palette(None, mut_seed, bad).is_err());
+            prop_assert!(doc.mutate_all(None, mut_seed, bad).is_err());
+        }
+        prop_assert_eq!(doc.xml(), snap_xml.as_str());
+        prop_assert_eq!(doc.revision(), snap_rev);
+        prop_assert!(doc.can_redo());
+    }
+
+    /// PR 2 & PR 3 document invariants: lossless <finalxform>, post/yzCoefs/zxCoefs round-trips,
+    /// chaos cell splicing, layered add/dup/delete + last-layer guard, and shared unprefixed alias
+    /// ownership (`phoenix_*`, `octa_*`, `cpow_*`) under `#N#` indexed peers.
+    #[test]
+    fn v2_pr4_finalxform_post_3d_chaos_layers_and_shared_aliases_properties(
+        post_vals in prop::array::uniform6(coord()),
+        yz_vals in prop::array::uniform6(coord()),
+        zx_vals in prop::array::uniform6(coord()),
+        chaos0 in (0u32..=400u32).prop_map(|n| f64::from(n) / 100.0),
+        chaos1 in (0u32..=400u32).prop_map(|n| f64::from(n) / 100.0),
+        layer_w in (0u32..=100u32).prop_map(|n| f64::from(n) / 100.0),
+        layer_d in (0u32..=100u32).prop_map(|n| f64::from(n) / 100.0),
+        alias_case in 0u8..3u8,
+    ) {
+        let pal = "102030".repeat(256);
+        let ord_xml = format!(
+            "<!-- keep-ord -->\n<flame size=\"120 120\" scale=\"40\">\n  <xform weight=\"1\" color=\"0.1\" coefs=\"0.5 0 0 0.5 0 0\" linear3D=\"1\" chaos=\"1.00  2.50\" />\n  <xform weight=\"1\" color=\"0.9\" coefs=\"0.5 0 0 0.5 0.2 0\" linear3D=\"1\" />\n  <palette count=\"256\" format=\"RGB\">{pal}</palette>\n</flame>\n"
+        );
+        let mut doc = FlameDocument::open(&ord_xml).unwrap();
+        let x0 = TransformId::ordinary(0);
+
+        // 1. <finalxform> add, duplicate-add guard, post/yzCoefs/zxCoefs round-trip & clear.
+        let fid = doc.add_final_transform(None).unwrap();
+        prop_assert_eq!(fid, TransformId::ordinary_final());
+        prop_assert!(matches!(
+            doc.add_final_transform(None),
+            Err(DocumentError::FinalTransformAlreadyExists)
+        ));
+        let _ = doc.set_post_coefs(fid, post_vals).unwrap();
+        prop_assert_eq!(doc.transform(fid).unwrap().post_coefs(), Some(post_vals));
+        let _ = doc.set_yz_coefs(fid, yz_vals).unwrap();
+        prop_assert_eq!(doc.transform(fid).unwrap().yz_coefs(), Some(yz_vals));
+        let _ = doc.set_zx_coefs(fid, zx_vals).unwrap();
+        prop_assert_eq!(doc.transform(fid).unwrap().zx_coefs(), Some(zx_vals));
+
+        // Non-finite 3D/post edits must fail closed without clearing redo history.
+        prop_assert!(doc.undo());
+        prop_assert!(doc.can_redo());
+        let rev_hold = doc.revision();
+        prop_assert!(doc.set_post_coefs(fid, [f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0]).is_err());
+        prop_assert!(doc.set_yz_coefs(fid, [f64::INFINITY, 0.0, 0.0, 1.0, 0.0, 0.0]).is_err());
+        prop_assert!(doc.set_zx_coefs(fid, [1.0, 0.0, 0.0, f64::NEG_INFINITY, 0.0, 0.0]).is_err());
+        prop_assert_eq!(doc.revision(), rev_hold);
+        prop_assert!(doc.can_redo());
+        prop_assert!(doc.redo());
+
+        prop_assert!(doc.clear_post_coefs(fid).unwrap());
+        prop_assert!(doc.transform(fid).unwrap().post_coefs().is_none());
+        prop_assert!(doc.clear_yz_coefs(fid).unwrap());
+        prop_assert!(doc.transform(fid).unwrap().yz_coefs().is_none());
+        prop_assert!(doc.clear_zx_coefs(fid).unwrap());
+        prop_assert!(doc.transform(fid).unwrap().zx_coefs().is_none());
+        doc.remove_final_transform_by_id(fid).unwrap();
+        prop_assert!(doc.final_transforms().is_empty());
+
+        // 2. Chaos matrix cell editing preserves exact untouched token spellings/separators and guards.
+        let _ = doc.set_chaos_weight(x0, 0, chaos0).unwrap();
+        prop_assert!(
+            doc.xml().contains("  2.50\""),
+            "editing chaos cell 0 must preserve untouched double-space separator and spelling `2.50`"
+        );
+        let _ = doc.set_chaos_weight(x0, 1, chaos1).unwrap();
+        prop_assert_eq!(doc.chaos_row(x0).unwrap(), vec![chaos0, chaos1]);
+        prop_assert!(doc.set_chaos_weight(x0, 0, -0.01).is_err());
+        prop_assert!(doc.set_chaos_weight(x0, 0, f64::NAN).is_err());
+        prop_assert!(doc.set_chaos_weight(x0, 2, 1.0).is_err());
+        prop_assert_eq!(doc.chaos_row(x0).unwrap(), vec![chaos0, chaos1]);
+        prop_assert!(doc.xml().starts_with("<!-- keep-ord -->\n"));
+        while doc.undo() {}
+        prop_assert_eq!(doc.xml(), ord_xml.as_str());
+
+        // 3. Layered <jwf-flame> weight/density/add/dup/delete + last-layer guard + distinguishable dup content.
+        let lay_xml = format!(
+            "<!-- keep-lay -->\n<jwf-flame size=\"120 120\" scale=\"40\">\n  <layer weight=\"1\" density=\"1\" visible=\"1\" custom_layer=\"L0-unique\">\n    <xform weight=\"1\" color=\"0.37\" coefs=\"0.5 0 0 0.5 0 0\" linear3D=\"1\" />\n    <palette count=\"256\" format=\"RGB\">{pal}</palette>\n  </layer>\n</jwf-flame>\n"
+        );
+        let mut ldoc = FlameDocument::open(&lay_xml).unwrap();
+        prop_assert!(matches!(
+            ldoc.delete_layer(0),
+            Err(DocumentError::CannotDeleteLastLayer)
+        ));
+        let _ = ldoc.set_layer_weight(0, layer_w).unwrap();
+        let _ = ldoc.set_layer_density(0, layer_d).unwrap();
+        prop_assert_eq!(ldoc.layers()[0].weight, layer_w);
+        prop_assert_eq!(ldoc.layers()[0].density, layer_d);
+        let l1 = ldoc.add_layer().unwrap();
+        let l2 = ldoc.duplicate_layer(0).unwrap();
+        prop_assert_eq!(ldoc.layer_count(), 3);
+        prop_assert_eq!(
+            ldoc.xml().matches("custom_layer=\"L0-unique\"").count(),
+            2,
+            "duplicate_layer(0) must clone layer 0's distinguishable XML rather than inserting a default layer"
+        );
+        prop_assert_eq!(ldoc.xml().matches("color=\"0.37\"").count(), 2);
+        ldoc.delete_layer(l2).unwrap();
+        prop_assert_eq!(ldoc.layer_count(), 2);
+        prop_assert_eq!(l1, 1);
+        prop_assert!(ldoc.xml().starts_with("<!-- keep-lay -->\n"));
+        while ldoc.undo() {}
+        prop_assert_eq!(ldoc.xml(), lay_xml.as_str());
+
+        // 4. Shared unprefixed alias ownership under #N# indexed peers (`phoenix_*`, `octa_*`, `cpow_*`).
+        let (owner, indexed, alias_attr, alias_val) = match alias_case {
+            0 => ("phoenix_julia", "phoenix_julia#1#", "phoenix_power", "3"),
+            1 => ("octagon", "octagon#1#", "octa_x", "0.25"),
+            _ => ("cpow3", "cpow3#1#", "cpow_d", "0.9"),
+        };
+        let alias_xml = format!(
+            "<flame size=\"120 120\"><xform weight=\"1\" coefs=\"1 0 0 1 0 0\" linear3D=\"0.5\" {owner}=\"0.4\" {alias_attr}=\"{alias_val}\" {indexed}=\"0.2\" keep_attr=\"7\" /></flame>"
+        );
+        let mut adoc = FlameDocument::open(&alias_xml).unwrap();
+        let expected_alias = format!("{alias_attr}=\"{alias_val}\"");
+        // Removing first owner MUST preserve shared unprefixed alias while #1# peer remains.
+        prop_assert!(adoc.remove_xform_variation(x0, owner).unwrap());
+        prop_assert!(adoc.xml().contains(&expected_alias));
+        prop_assert!(adoc.xml().contains("keep_attr=\"7\""));
+        // Removing last owning #1# peer MUST delete the shared unprefixed alias too.
+        prop_assert!(adoc.remove_xform_variation(x0, indexed).unwrap());
+        prop_assert!(!adoc.xml().contains(alias_attr));
+        prop_assert!(adoc.xml().contains("keep_attr=\"7\""));
+        while adoc.undo() {}
+        prop_assert_eq!(adoc.xml(), alias_xml.as_str());
+    }
+}

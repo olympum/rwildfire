@@ -284,6 +284,7 @@ struct Editor {
     root_drag: Option<(RootDragSource, RootDrag)>,
     saw_active_root_widget_frame: bool,
     wheel_commit_due: Option<Instant>,
+    suppress_wheel_tail: bool,
     escape_this_frame: bool,
     variation_search: String,
     draft_due: Option<Instant>,
@@ -329,6 +330,7 @@ impl Editor {
             root_drag: None,
             saw_active_root_widget_frame: false,
             wheel_commit_due: None,
+            suppress_wheel_tail: false,
             escape_this_frame: false,
             variation_search: String::new(),
             draft_due: None,
@@ -393,6 +395,7 @@ impl Editor {
         self.attr_drag = None;
         self.root_drag = None;
         self.wheel_commit_due = None;
+        self.suppress_wheel_tail = true;
         self.edit_post_on_canvas = false;
         self.variation_search.clear();
         self.pending_draft_xml = None;
@@ -552,6 +555,9 @@ impl Editor {
 
     fn abort_drag(&mut self) {
         self.wheel_commit_due = None;
+        if matches!(self.root_drag, Some((RootDragSource::Wheel, _))) {
+            self.suppress_wheel_tail = true;
+        }
         let had = self.drag.take().is_some()
             | self.attr_drag.take().is_some()
             | self.root_drag.take().is_some();
@@ -2800,18 +2806,30 @@ This is not a full-resolution production render.",
             })
             .unwrap_or_default();
 
-        // Flush coalesced wheel-zoom gesture once its idle window expires.
-        if let Some(due) = self.wheel_commit_due {
-            let wait = due.saturating_duration_since(Instant::now());
-            if wait.is_zero() {
-                self.flush_wheel_zoom();
-            } else {
-                ui.ctx().request_repaint_after(wait);
-            }
+        // Viewport mouse-wheel zoom (`scale`) coalesced into a single undo gesture.
+        // Read smooth-scroll delta BEFORE flushing the idle deadline so a frame stall > 220 ms
+        // merges the remaining tail into the active gesture instead of splitting into two commits.
+        let (scroll_y, has_raw_wheel) = ui.input(|input| {
+            (
+                input.smooth_scroll_delta.y,
+                input
+                    .raw
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::MouseWheel { .. })),
+            )
+        });
+        if self.suppress_wheel_tail
+            && (has_raw_wheel
+                || (ui.ctx().current_pass_index() == 0
+                    && scroll_y == 0.0
+                    && !ui.input(|i| i.is_scrolling())))
+        {
+            self.suppress_wheel_tail = false;
         }
-
-        // Viewport mouse-wheel zoom (`scale`) coalesced into a single undo gesture with reciprocal factor.
-        if response.hovered()
+        let wheel_active = matches!(self.root_drag, Some((RootDragSource::Wheel, _)));
+        let wheel_eligible = !self.suppress_wheel_tail
+            && response.hovered()
             && self.dialog.is_none()
             && self.drag.is_none()
             && self.attr_drag.is_none()
@@ -2819,20 +2837,41 @@ This is not a full-resolution production render.",
                 self.root_drag,
                 Some((RootDragSource::Viewport(_) | RootDragSource::Widget(_), _))
             )
-            && self.file.is_some()
+            && self.file.is_some();
+        let mut applied_wheel_this_frame = false;
+        if wheel_eligible
+            && scroll_y.is_finite()
+            && (scroll_y.abs() > 0.5 || (wheel_active && scroll_y != 0.0))
         {
-            let scroll_y = ui.input(|input| input.smooth_scroll_delta.y);
-            if scroll_y.is_finite() && scroll_y.abs() > 0.5 {
+            if let Some((RootDragSource::Wheel, drag)) = &mut self.root_drag {
+                if drag.apply_wheel_delta(scroll_y) {
+                    self.wheel_commit_due = Some(Instant::now() + WHEEL_COMMIT_DELAY);
+                    self.queue_throttled_draft();
+                    applied_wheel_this_frame = true;
+                }
+            } else {
                 let start_scale = self
                     .file
                     .as_ref()
                     .map_or(100.0, |f| f.document.camera().scale);
-                let (_, drag) = self.root_drag.get_or_insert_with(|| {
-                    (RootDragSource::Wheel, RootDrag::new_zoom(start_scale))
-                });
+                let mut drag = RootDrag::new_zoom(start_scale);
                 if drag.apply_wheel_delta(scroll_y) {
+                    self.root_drag = Some((RootDragSource::Wheel, drag));
                     self.wheel_commit_due = Some(Instant::now() + WHEEL_COMMIT_DELAY);
                     self.queue_throttled_draft();
+                    applied_wheel_this_frame = true;
+                }
+            }
+        }
+
+        // Flush coalesced wheel-zoom gesture once its idle window expires and no live delta applied.
+        if !applied_wheel_this_frame {
+            if let Some(due) = self.wheel_commit_due {
+                let wait = due.saturating_duration_since(Instant::now());
+                if wait.is_zero() {
+                    self.flush_wheel_zoom();
+                } else {
+                    ui.ctx().request_repaint_after(wait);
                 }
             }
         }
@@ -4892,10 +4931,7 @@ This is not a full-resolution production render.",
             }
         });
     }
-}
-
-impl eframe::App for Editor {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn draw(&mut self, ui: &mut Ui) {
         self.input(ui.ctx());
         egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.footer(ui));
@@ -4909,6 +4945,16 @@ impl eframe::App for Editor {
         self.dialogs(ui.ctx());
     }
 }
+
+impl eframe::App for Editor {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+    }
+}
+
+#[cfg(test)]
+#[path = "headless_ui_tests.rs"]
+mod headless_ui_tests;
 
 #[cfg(test)]
 mod v2_pr1_editor_tests {
