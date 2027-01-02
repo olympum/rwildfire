@@ -1289,7 +1289,14 @@ fn motion_rejects_unproven_combinations() {
 fn post_symmetry_rejects_unsupported_modes_and_invalid_parameters() {
     let fixture = include_str!("../../../fixtures/adaptive-mitchell.flame");
     assert!(parse(fixture).is_ok());
-    for mode in ["X_AXIS", "Y_AXIS", "unknown"] {
+    for mode in ["X_AXIS", "Y_AXIS"] {
+        let active = fixture.replace(
+            "post_symmetry_type=\"NONE\"",
+            &format!("post_symmetry_type=\"{mode}\""),
+        );
+        assert!(parse(&active).is_ok(), "{mode} should be supported");
+    }
+    for mode in ["unknown", "Z_AXIS"] {
         let active = fixture.replace(
             "post_symmetry_type=\"NONE\"",
             &format!("post_symmetry_type=\"{mode}\""),

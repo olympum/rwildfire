@@ -23,7 +23,18 @@ pub(super) fn resolve(
     let doc = roxmltree::Document::parse(&normalized)?;
     let n = doc.root_element();
     for a in n.attributes() {
-        if a.name().starts_with("sld_render_") {
+        if a.name().starts_with("sld_render_")
+            || matches!(
+                a.name(),
+                "background_type"
+                    | "background"
+                    | "background_ul"
+                    | "background_ur"
+                    | "background_ll"
+                    | "background_lr"
+                    | "background_cc"
+            )
+        {
             let raw = &doc.input_text()[a.range()];
             let canonical = format!("{}=\"{}\"", a.name(), a.value());
             if raw != canonical {
@@ -84,7 +95,7 @@ pub(super) fn resolve(
     let color = |key| -> Result<[u8; 3], Box<dyn std::error::Error>> {
         let mut result = [0; 3];
         if let Some(value) = attr(key) {
-            let mut fields = value.split_ascii_whitespace();
+            let mut fields = value.split(' ');
             for channel in &mut result {
                 let v: f64 = fields.next().ok_or("missing background channel")?.parse()?;
                 if !v.is_finite() {
@@ -98,28 +109,38 @@ pub(super) fn resolve(
         }
         Ok(result)
     };
-    let background = match attr("background_type").unwrap_or(if attr("background").is_some() {
-        "SINGLE_COLOR"
-    } else {
-        "GRADIENT_2X2_C"
-    }) {
-        "SINGLE_COLOR" => color("background")?,
-        "GRADIENT_2X2_C" => {
-            for key in [
-                "background_ul",
-                "background_ur",
-                "background_ll",
-                "background_lr",
-                "background_cc",
-            ] {
-                if color(key)? != [0; 3] {
-                    return Err("only black gradient is supported".into());
+    let (background, gradient) =
+        match attr("background_type").unwrap_or(if attr("background").is_some() {
+            "SINGLE_COLOR"
+        } else {
+            "GRADIENT_2X2_C"
+        }) {
+            "SINGLE_COLOR" => (color("background")?, None),
+            kind @ ("GRADIENT_2X2" | "GRADIENT_2X2_C") => {
+                let corners = [
+                    color("background_ul")?,
+                    color("background_ur")?,
+                    color("background_ll")?,
+                    color("background_lr")?,
+                ];
+                let center = if kind == "GRADIENT_2X2_C" {
+                    Some(color("background_cc")?)
+                } else {
+                    None
+                };
+                let is_all_black =
+                    corners.iter().all(|&c| c == [0; 3]) && center.is_none_or(|c| c == [0; 3]);
+                if is_all_black {
+                    ([0; 3], None)
+                } else {
+                    (
+                        [0; 3],
+                        Some(crate::solid_pixels::SolidGradient { corners, center }),
+                    )
                 }
             }
-            [0; 3]
-        }
-        _ => return Err("unsupported solid background".into()),
-    };
+            _ => return Err("unsupported solid background".into()),
+        };
     let oversample = match attr("oversample") {
         Some("1") => 1,
         Some("2") => 2,
@@ -150,6 +171,7 @@ pub(super) fn resolve(
     }
     let tone = Tone {
         background,
+        gradient,
         gamma: real("gamma", 4.0)?,
         opacity: real("fg_opacity", 1.0)?,
         saturation: real("saturation", 1.0)?,

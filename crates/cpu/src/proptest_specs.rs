@@ -988,6 +988,7 @@ proptest! {
             opacity,
             saturation,
             background: [bg_r, bg_g, bg_b],
+            gradient: None,
         };
         let sat_adj = (saturation - 1.0).max(-1.0);
         prop_assert_eq!(tone.pixel(None), saturate([bg_r, bg_g, bg_b], sat_adj));
@@ -1837,6 +1838,7 @@ fn solid_pixels_shade_and_render_apply_oversampling_weights_distances_and_bokeh(
         opacity: 1.5,
         saturation: 1.0,
         background: [20, 40, 60],
+        gradient: None,
     };
     assert_eq!(tone.pixel(Some(([-50.0, 300.0, 128.0], 1.0)))[0], 0);
     assert_eq!(tone.pixel(Some(([-50.0, 300.0, 128.0], 1.0)))[1], 255);

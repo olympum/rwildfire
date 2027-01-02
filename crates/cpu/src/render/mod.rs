@@ -4,6 +4,7 @@
 pub(crate) mod cluster_o3_p3;
 pub(crate) mod cluster_o4_p2;
 pub(crate) mod cluster_v2_p3;
+pub(crate) mod cluster_v3_p3;
 mod point;
 mod variation_kernels;
 
@@ -14,7 +15,7 @@ use self::variation_kernels::*;
 use crate::{
     filter::Kernel,
     marsaglia::Marsaglia,
-    scene::{ColorType, DrawMode, Layer, Scene, Transform, VariationKind},
+    scene::{ColorType, DrawMode, Layer, PostSymmetry, Scene, Transform, VariationKind},
 };
 
 const TABLE_SIZE: usize = 1024;
@@ -97,6 +98,8 @@ struct Point {
     hidden: bool,
     palette_color: Option<f64>,
     direct_palette_index: Option<usize>,
+    direct_rgb: Option<[f64; 3]>,
+    rgb_color: bool,
     x: f64,
     y: f64,
     z: f64,
@@ -603,6 +606,10 @@ struct VariationState {
     truchet_ae: Vec<(usize, [f64; 4])>,
     grid3d_wf: Vec<(usize, cluster_o4_p2::Grid3DWfState)>,
     scrambly: Vec<(usize, cluster_o4_p2::ScramblyTable)>,
+    mandelbrot: Vec<(usize, cluster_v3_p3::MandelbrotState)>,
+    dc_gnarly: Vec<(usize, BlurState<6>)>,
+    dc_kaleidotile_old_color: Vec<(usize, f64)>,
+    curliecue2: Vec<(usize, cluster_v3_p3::Curliecue2State)>,
     subflames: Vec<(usize, SubFlameState)>,
     point_crop_previous: Vec<(usize, [f64; 4])>,
     smart_crop_previous: Vec<(usize, [f64; 4])>,
@@ -630,6 +637,48 @@ struct SubFlameState {
     xf: Option<usize>,
     p: Point,
     q: Point,
+    p_rgb: [f64; 3],
+    q_rgb: [f64; 3],
+}
+
+fn smooth_palette_rgb(palette: &[[u8; 3]; 256], color: f64) -> [f64; 3] {
+    let index = color * 254.0;
+    let left = index as i32;
+    let fraction = index - index.trunc();
+    let entry = |i: i32| palette.get(i as usize).copied().unwrap_or([0; 3]);
+    let start = entry(left).map(raster_channel);
+    let end = entry(left.wrapping_add(1)).map(raster_channel);
+    std::array::from_fn(|i| start[i] + (end[i] - start[i]) * fraction)
+}
+
+fn update_subflame_rgb(
+    rgb: &mut [f64; 3],
+    pt: &Point,
+    color_type: ColorType,
+    palette: &[[u8; 3]; 256],
+    smooth_gradient: bool,
+) {
+    if pt.rgb_color {
+        if let Some(direct) = pt.direct_rgb {
+            *rgb = direct;
+        }
+        return;
+    }
+    match color_type {
+        ColorType::Diffusion | ColorType::Cyclic => {
+            *rgb = if smooth_gradient {
+                smooth_palette_rgb(palette, pt.color)
+            } else {
+                palette[palette_index(pt.color)].map(raster_channel)
+            };
+        }
+        ColorType::Distance => {
+            if let Some(idx) = pt.direct_palette_index {
+                *rgb = palette[idx].map(raster_channel);
+            }
+        }
+        ColorType::None => {}
+    }
 }
 
 impl SubFlameState {
@@ -660,6 +709,8 @@ impl SubFlameState {
             hidden: false,
             palette_color: None,
             direct_palette_index: None,
+            direct_rgb: None,
+            rgb_color: false,
             x: 0.0,
             y: 0.0,
             z: 0.0,
@@ -674,6 +725,8 @@ impl SubFlameState {
             xf: Some(0),
             p: zero,
             q: zero,
+            p_rgb: [0.0; 3],
+            q_rgb: [0.0; 3],
         };
         state.warm_up_after_init(plan, rng, cancelled);
         if cancelled() {
@@ -739,6 +792,8 @@ impl SubFlameState {
             hidden: false,
             palette_color: None,
             direct_palette_index: None,
+            direct_rgb: None,
+            rgb_color: false,
             x: 0.0,
             y: 0.0,
             z: 0.0,
@@ -746,6 +801,7 @@ impl SubFlameState {
             material: 0.0,
             color_mods: [0.0; 4],
         };
+        self.q_rgb = [0.0; 3];
         self.reinit_from_init(plan, rng, cancelled);
     }
 
@@ -760,10 +816,13 @@ impl SubFlameState {
             return;
         }
         self.xf = Some(0);
+        self.p_rgb = [0.0; 3];
         self.p = Point {
             hidden: false,
             palette_color: None,
             direct_palette_index: None,
+            direct_rgb: None,
+            rgb_color: false,
             x: rng.next() - 0.5,
             y: rng.next() - 0.5,
             z: 0.0,
@@ -789,6 +848,13 @@ impl SubFlameState {
                 &mut self.variations[next],
                 plan.preserve_z,
                 cancelled,
+            );
+            update_subflame_rgb(
+                &mut self.p_rgb,
+                &self.p,
+                plan.transforms[next].color_type,
+                &plan.palette,
+                plan.smooth_gradient,
             );
         }
     }
@@ -832,6 +898,13 @@ impl SubFlameState {
                 plan.preserve_z,
                 cancelled,
             );
+            update_subflame_rgb(
+                &mut self.p_rgb,
+                &self.p,
+                plan.transforms[next].color_type,
+                &plan.palette,
+                plan.smooth_gradient,
+            );
             match plan.transforms[next].draw_mode {
                 DrawMode::Hidden => continue,
                 DrawMode::Stochastic(opacity) if rng.next() > opacity => continue,
@@ -839,6 +912,7 @@ impl SubFlameState {
             }
             if !plan.final_transforms.is_empty() {
                 let mut q = self.p;
+                let mut q_rgb = self.p_rgb;
                 for (final_xform, state) in
                     plan.final_transforms.iter().zip(&mut self.final_variations)
                 {
@@ -846,10 +920,19 @@ impl SubFlameState {
                         return;
                     }
                     q.apply_inner(final_xform, rng, state, plan.preserve_z, cancelled);
+                    update_subflame_rgb(
+                        &mut q_rgb,
+                        &q,
+                        final_xform.color_type,
+                        &plan.palette,
+                        plan.smooth_gradient,
+                    );
                 }
                 self.q = q;
+                self.q_rgb = q_rgb;
             } else {
                 self.q = self.p;
+                self.q_rgb = self.p_rgb;
             }
             break;
         }
@@ -1023,6 +1106,22 @@ impl VariationState {
                     let sub_state = SubFlameState::try_new(sub_plan, rng, cancelled)?;
                     state.subflames.push((index, sub_state));
                 }
+                VariationKind::Mandelbrot(p) => {
+                    state
+                        .mandelbrot
+                        .push((index, cluster_v3_p3::MandelbrotState::new(p.seed)));
+                }
+                VariationKind::DcGnarly(_) => {
+                    state.dc_gnarly.push((index, BlurState::new(rng)));
+                }
+                VariationKind::DcKaleidotile(_) => {
+                    state.dc_kaleidotile_old_color.push((index, 0.5));
+                }
+                VariationKind::Curliecue2 { seed } => {
+                    state
+                        .curliecue2
+                        .push((index, cluster_v3_p3::Curliecue2State::new(seed)));
+                }
                 _ => {}
             }
         }
@@ -1085,6 +1184,26 @@ impl VariationState {
                 VariationKind::DcDModulus(_) => {
                     if let Some(old) = slot_get_mut(&mut self.dc_dmodulus_old_color, index) {
                         *old = 0.5;
+                    }
+                }
+                VariationKind::Mandelbrot(p) => {
+                    if let Some(st) = slot_get_mut(&mut self.mandelbrot, index) {
+                        *st = cluster_v3_p3::MandelbrotState::new(p.seed);
+                    }
+                }
+                VariationKind::DcGnarly(_) => {
+                    if let Some(st) = slot_get_mut(&mut self.dc_gnarly, index) {
+                        *st = BlurState::new(rng);
+                    }
+                }
+                VariationKind::DcKaleidotile(_) => {
+                    if let Some(old) = slot_get_mut(&mut self.dc_kaleidotile_old_color, index) {
+                        *old = 0.5;
+                    }
+                }
+                VariationKind::Curliecue2 { seed } => {
+                    if let Some(st) = slot_get_mut(&mut self.curliecue2, index) {
+                        *st = cluster_v3_p3::Curliecue2State::new(seed);
                     }
                 }
                 VariationKind::RadialBlur { .. } => {
@@ -1283,6 +1402,8 @@ impl<'a> Orbit<'a> {
                 hidden: false,
                 palette_color: None,
                 direct_palette_index: None,
+                direct_rgb: None,
+                rgb_color: false,
                 x: 0.0,
                 y: 0.0,
                 z: 0.0,
@@ -1308,6 +1429,8 @@ impl<'a> Orbit<'a> {
             hidden: false,
             palette_color: None,
             direct_palette_index: None,
+            direct_rgb: None,
+            rgb_color: false,
             x: 2.0 * rng.next() - 1.0,
             y: 2.0 * rng.next() - 1.0,
             z: 0.0,
@@ -1417,12 +1540,27 @@ impl<'a> Orbit<'a> {
         rng: &mut Marsaglia,
         cancelled: &impl Fn() -> bool,
     ) -> Sample {
+        self.step_cancellable_with_project(view, rng, true, cancelled)
+    }
+
+    fn step_cancellable_with_project(
+        &mut self,
+        view: &View,
+        rng: &mut Marsaglia,
+        project_base: bool,
+        cancelled: &impl Fn() -> bool,
+    ) -> Sample {
         let (transform, plot) = self.advance_cancellable(rng, cancelled);
         let palette_color = plot.map_or(self.state.palette_color, |p| p.palette_color);
         let direct_palette_index =
             plot.map_or(self.state.direct_palette_index, |p| p.direct_palette_index);
+        let direct_rgb = plot.map_or(self.state.direct_rgb, |p| p.direct_rgb);
         let plot_position = plot.filter(|p| !p.hidden).map(|p| [p.x, p.y, p.z]);
-        let pixel = plot_position.and_then(|p| view.plot_pixel(p, rng, cancelled));
+        let pixel = if project_base {
+            plot_position.and_then(|p| view.plot_pixel(p, rng, cancelled))
+        } else {
+            None
+        };
         Sample {
             transform,
             point: [self.state.x, self.state.y],
@@ -1435,6 +1573,7 @@ impl<'a> Orbit<'a> {
             }),
             direct_palette_index,
             palette_color,
+            direct_rgb,
             pixel,
             plot_position,
             color_mods: self.state.color_mods,
@@ -1788,6 +1927,7 @@ pub struct Sample {
     pub palette_index: Option<usize>,
     direct_palette_index: Option<usize>,
     palette_color: Option<f64>,
+    direct_rgb: Option<[f64; 3]>,
     pub pixel: Option<[usize; 2]>,
     plot_position: Option<[f64; 3]>,
     color_mods: [f64; 4],
@@ -1993,6 +2133,9 @@ fn transform_plot_color(
 }
 
 fn plotted_color(layer: &Layer, sample: &Sample) -> [f64; 3] {
+    if let Some(rgb) = sample.direct_rgb {
+        return rgb;
+    }
     if let Some(i) = sample.direct_palette_index {
         return layer.palette[i].map(raster_channel);
     }
@@ -2005,13 +2148,7 @@ fn plotted_color(layer: &Layer, sample: &Sample) -> [f64; 3] {
     let Some(color) = sample.palette_color else {
         return [0.0; 3];
     };
-    let index = color * 254.0;
-    let left = index as i32;
-    let fraction = index - index.trunc();
-    let entry = |i: i32| layer.palette.get(i as usize).copied().unwrap_or([0; 3]);
-    let start = entry(left).map(raster_channel);
-    let end = entry(left.wrapping_add(1)).map(raster_channel);
-    std::array::from_fn(|i| start[i] + (end[i] - start[i]) * fraction)
+    smooth_palette_rgb(&layer.palette, color)
 }
 
 fn flush_layer(raster: &mut [Bin], buffer: &mut Vec<(usize, [f64; 3])>, weight: f64) {
@@ -2021,6 +2158,21 @@ fn flush_layer(raster: &mut [Bin], buffer: &mut Vec<(usize, [f64; 3])>, weight: 
 }
 
 pub use crate::antialias::Antialias;
+
+enum SymmetryPlan {
+    Point {
+        center: [f64; 2],
+        rotations: Vec<[f64; 2]>,
+    },
+    Axis {
+        y_axis: bool,
+        center: [f64; 2],
+        halve_dist: f64,
+        do_rotate: bool,
+        sina: f64,
+        cosa: f64,
+    },
+}
 
 /// Explicit inputs for a single-worker CPU still render.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2205,25 +2357,43 @@ impl ResolvedStill<'_> {
         .collect()
     }
 
-    fn build_rotations(&self) -> Option<([f64; 2], Vec<[f64; 2]>)> {
-        self.scene.point_symmetry.map(|(center, order)| {
-            let da = std::f64::consts::TAU / order as f64;
-            let mut angle = 0.0;
-            let rotations: Vec<_> = (0..order)
-                .map(|_| {
-                    let pair = [crate::fast_sin::sin(angle), crate::fast_sin::cos(angle)];
-                    angle += da;
-                    pair
-                })
-                .collect();
-            (center, rotations)
+    fn build_symmetry(&self) -> Option<SymmetryPlan> {
+        self.scene.post_symmetry.map(|sym| match sym {
+            PostSymmetry::Point { center, order } => {
+                let da = std::f64::consts::TAU / order as f64;
+                let mut angle = 0.0;
+                let rotations: Vec<_> = (0..order)
+                    .map(|_| {
+                        let pair = [crate::fast_sin::sin(angle), crate::fast_sin::cos(angle)];
+                        angle += da;
+                        pair
+                    })
+                    .collect();
+                SymmetryPlan::Point { center, rotations }
+            }
+            PostSymmetry::Axis {
+                y_axis,
+                center,
+                distance,
+                rotation,
+            } => {
+                let a = rotation * std::f64::consts::TAU / 180.0 / 2.0;
+                SymmetryPlan::Axis {
+                    y_axis,
+                    center,
+                    halve_dist: distance / 2.0,
+                    do_rotate: a.abs() > 1.0e-8,
+                    sina: crate::fast_sin::sin(a),
+                    cosa: crate::fast_sin::cos(a),
+                }
+            }
         })
     }
 
     fn sample_ordinary_worker(
         &self,
         packet_views: &[(View, f64)],
-        rotations: Option<&([f64; 2], Vec<[f64; 2]>)>,
+        symmetry: Option<&SymmetryPlan>,
         seed: i64,
         sample_budget: usize,
         cancelled: &impl Fn() -> bool,
@@ -2290,7 +2460,9 @@ impl ResolvedStill<'_> {
                     continue;
                 }
                 let prior_errors = orbit.null_transitions;
-                let sample = orbit.step_cancellable(view, &mut rng, cancelled);
+                let project_base = !matches!(symmetry, Some(SymmetryPlan::Axis { .. }));
+                let sample =
+                    orbit.step_cancellable_with_project(view, &mut rng, project_base, cancelled);
                 if let Some(err) = orbit.abort_error {
                     return Err(err.into());
                 }
@@ -2309,7 +2481,12 @@ impl ResolvedStill<'_> {
                         transform_plot_color(base, sample.color_mods)
                     }
                 };
-                if let Some(([cx, cy], angles)) = rotations {
+                if let Some(SymmetryPlan::Point {
+                    center: [cx, cy],
+                    rotations: angles,
+                }) = symmetry
+                {
+                    let (cx, cy) = (*cx, *cy);
                     let copies = sample.plot_position.into_iter().flat_map(|[x, y, z]| {
                         let (dx, dy) = (x - cx, y - cy);
                         angles.iter().map(move |&[sin, cos]| {
@@ -2330,6 +2507,49 @@ impl ResolvedStill<'_> {
                             buffer.push((index, color));
                             if buffer.len() == PLOT_BUFFER_SIZE {
                                 flush_layer(&mut raster, buffer, weight);
+                            }
+                        }
+                    }
+                } else if let Some(&SymmetryPlan::Axis {
+                    y_axis,
+                    center: [cx, cy],
+                    halve_dist,
+                    do_rotate,
+                    sina,
+                    cosa,
+                }) = symmetry
+                {
+                    if let Some([x, y, z]) = sample.plot_position {
+                        let (mut ax, mut ay, mut bx, mut by) = if y_axis {
+                            let dy = y - cy;
+                            (x, cy + dy + halve_dist, x, cy - dy - halve_dist)
+                        } else {
+                            let dx = x - cx;
+                            (cx + dx + halve_dist, y, cx - dx - halve_dist, y)
+                        };
+                        if do_rotate {
+                            let dx = ax - cx;
+                            let dy = ay - cy;
+                            ax = cx + dx * cosa + dy * sina;
+                            ay = cy + dy * cosa - dx * sina;
+                            let dx = bx - cx;
+                            let dy = by - cy;
+                            bx = cx + dx * cosa - dy * sina;
+                            by = cy + dy * cosa + dx * sina;
+                        }
+                        let weight = layer.weight * weight_scale;
+                        for pt in [[ax, ay, z], [bx, by, z]] {
+                            if let Some([px, py]) = view.plot_pixel(pt, &mut rng, cancelled) {
+                                let index = py * raster_width + px;
+                                let color = plot_color(&sample);
+                                if orbits_count == 1 {
+                                    raster[index].add_weighted(color, weight);
+                                } else {
+                                    buffer.push((index, color));
+                                    if buffer.len() == PLOT_BUFFER_SIZE {
+                                        flush_layer(&mut raster, buffer, weight);
+                                    }
+                                }
                             }
                         }
                     }
@@ -2364,10 +2584,10 @@ impl ResolvedStill<'_> {
     ) -> Result<Vec<u8>, String> {
         check_cancelled(&cancelled)?;
         let packet_views = self.build_packet_views();
-        let rotations = self.build_rotations();
+        let symmetry = self.build_symmetry();
         let raster = self.sample_ordinary_worker(
             &packet_views,
-            rotations.as_ref(),
+            symmetry.as_ref(),
             self.settings.request.seed,
             self.settings.sample_budget,
             &cancelled,
@@ -2396,20 +2616,28 @@ impl ResolvedStill<'_> {
         }
         check_cancelled(cancelled)?;
         let packet_views = self.build_packet_views();
-        let rotations = self.build_rotations();
+        let symmetry = self.build_symmetry();
         let orbits_count = self.scene.layers.len() * packet_views.len();
         let total_rounds = self.settings.sample_budget.div_ceil(orbits_count);
         let raster_len = self.settings.raster_width * self.settings.raster_height;
         let raster_bytes = raster_len.saturating_mul(std::mem::size_of::<Bin>());
+        let mandelbrot_bytes = self.scene.mandelbrot_total_max_points.saturating_mul(24);
+        let worker_bytes = raster_bytes.saturating_add(mandelbrot_bytes);
         let mem_cap = MAX_TOTAL_RASTER_BYTES
-            .checked_div(raster_bytes)
+            .checked_div(worker_bytes)
             .map_or(1, |n| n.max(1));
-        let workers = threads.min(mem_cap).min(total_rounds.max(1));
+        let mandelbrot_cap = (64 * 1024 * 1024usize)
+            .checked_div(mandelbrot_bytes)
+            .map_or(usize::MAX, |n| n.max(1));
+        let workers = threads
+            .min(mem_cap)
+            .min(mandelbrot_cap)
+            .min(total_rounds.max(1));
         let base_seed = self.settings.request.seed;
         let raster = if workers == 1 {
             self.sample_ordinary_worker(
                 &packet_views,
-                rotations.as_ref(),
+                symmetry.as_ref(),
                 worker_seed(base_seed, 0),
                 total_rounds * orbits_count,
                 cancelled,
@@ -2427,7 +2655,7 @@ impl ResolvedStill<'_> {
                     let budget = rounds * orbits_count;
                     let seed = worker_seed(base_seed, w);
                     let packet_views_ref = &packet_views;
-                    let rotations_ref = rotations.as_ref();
+                    let symmetry_ref = symmetry.as_ref();
                     let failed_ref = &failed;
                     match std::thread::Builder::new().spawn_scoped(scope, move || {
                         let mut guard = SignalOnDrop {
@@ -2438,7 +2666,7 @@ impl ResolvedStill<'_> {
                             || cancelled() || failed_ref.load(std::sync::atomic::Ordering::Relaxed);
                         let res = self.sample_ordinary_worker(
                             packet_views_ref,
-                            rotations_ref,
+                            symmetry_ref,
                             seed,
                             budget,
                             &stop,
@@ -2795,9 +3023,10 @@ impl<'a> ShadeContext<'a> {
         let white_level = scene.white_level;
         let area = (width * height) as f64 / (ppu * ppu);
         let k1 = scene.contrast * 2.0 * scene.brightness / oversample as f64;
-        let k1 = scene
-            .point_symmetry
-            .map_or(k1, |(_, order)| k1 / order as f64);
+        let k1 = scene.post_symmetry.map_or(k1, |sym| match sym {
+            PostSymmetry::Point { order, .. } => k1 / order as f64,
+            PostSymmetry::Axis { .. } => k1 / 2.0,
+        });
         let k2 = 1.0 / (scene.contrast * area * quality as f64);
         let glow = if scene.shutter.is_empty() {
             scene.low_density_brightness * k2 * area / oversample as f64
@@ -3140,7 +3369,6 @@ fn spacefold(mut uv: [f64; 2], sin: f64, cos: f64, palette: &[[u8; 3]; 256]) -> 
         .expect("palette always has 256 colors")
 }
 
-// JWildfire LogDensityFilter.calculateBGColor, evaluated in output-pixel coordinates.
 fn background_at(scene: &Scene, x: usize, y: usize, width: usize, height: usize) -> [u8; 3] {
     if let Some(image) = &scene.background_image {
         return image.sample(x, y, width, height);
@@ -3148,35 +3376,7 @@ fn background_at(scene: &Scene, x: usize, y: usize, width: usize, height: usize)
     let Some(gradient) = &scene.gradient else {
         return scene.background;
     };
-    let lerp = |s: f64, e, t| s + (e - s) * t;
-    let bilerp = |[ul, ur, ll, lr]: [f64; 4], x, y| lerp(lerp(ul, ur, x), lerp(ll, lr, x), y);
-    if let Some(center) = gradient.center {
-        // Java splits at floor(size / 2) - 1; the far edge may extrapolate.
-        let split_x = (width / 2) as f64 - 1.0;
-        let split_y = (height / 2) as f64 - 1.0;
-        let (x, y) = (x as f64, y as f64);
-        let left = x <= split_x;
-        let top = y <= split_y;
-        let tx = if left { x } else { x - split_x } / split_x;
-        let ty = if top { y } else { y - split_y } / split_y;
-        std::array::from_fn(|i| {
-            let [ul, ur, ll, lr] = gradient.corners.map(|c| f64::from(c[i]));
-            let cc = f64::from(center[i]);
-            let corners = match (left, top) {
-                (true, true) => [ul, lerp(ul, ur, 0.5), lerp(ll, ul, 0.5), cc],
-                (true, false) => [lerp(ul, ll, 0.5), cc, ll, lerp(ll, lr, 0.5)],
-                (false, true) => [lerp(ul, ur, 0.5), ur, cc, lerp(ur, lr, 0.5)],
-                (false, false) => [cc, lerp(ur, lr, 0.5), lerp(ll, lr, 0.5), lr],
-            };
-            (bilerp(corners, tx, ty) + 0.5) as u8
-        })
-    } else {
-        let tx = x as f64 / (width - 1) as f64;
-        let ty = y as f64 / (height - 1) as f64;
-        std::array::from_fn(|i| {
-            (bilerp(gradient.corners.map(|c| f64::from(c[i])), tx, ty) + 0.5) as u8
-        })
-    }
+    crate::solid_pixels::gradient_color_at(gradient.corners, gradient.center, x, y, width, height)
 }
 
 fn scharr_log(raster: &[Bin], w: usize, h: usize, x: usize, y: usize) -> f64 {
@@ -3374,6 +3574,7 @@ pub(crate) fn sample_solid_with_settings(
                             }),
                             direct_palette_index: point.direct_palette_index,
                             palette_color: point.palette_color,
+                            direct_rgb: point.direct_rgb,
                             pixel: Some(sample.pixel),
                             plot_position: None,
                             color_mods: [0.0; 4],
@@ -3538,6 +3739,7 @@ fn sample_solid_rounds(
                             }),
                             direct_palette_index: point.direct_palette_index,
                             palette_color: point.palette_color,
+                            direct_rgb: point.direct_rgb,
                             pixel: Some(sample.pixel),
                             plot_position: None,
                             color_mods: [0.0; 4],
@@ -3635,10 +3837,21 @@ pub(crate) fn sample_solid_multi(
         return Ok(base_raster);
     }
 
-    let mem_cap = (MAX_TOTAL_RASTER_BYTES / base_raster.estimated_bytes().max(1))
+    let mandelbrot_bytes = scene.mandelbrot_total_max_points.saturating_mul(24);
+    let worker_bytes = base_raster
+        .estimated_bytes()
+        .saturating_add(mandelbrot_bytes)
+        .max(1);
+    let mem_cap = (MAX_TOTAL_RASTER_BYTES / worker_bytes)
         .saturating_sub(1)
         .max(1);
-    let workers = threads.min(mem_cap).min(remaining_rounds.max(1));
+    let mandelbrot_cap = (64 * 1024 * 1024usize)
+        .checked_div(mandelbrot_bytes)
+        .map_or(usize::MAX, |n| n.max(1));
+    let workers = threads
+        .min(mem_cap)
+        .min(mandelbrot_cap)
+        .min(remaining_rounds.max(1));
     if workers == 1 {
         sample_solid_rounds(
             scene,

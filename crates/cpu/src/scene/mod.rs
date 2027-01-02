@@ -767,6 +767,10 @@ pub(crate) fn parse_still_root(
             "de_filter_amount",
             "de_filter_curve",
             "de_filter_adjust",
+            "gradient_mod_shift",
+            "shading_blurRadius",
+            "shading_ambient",
+            "image_mix_value",
             "is_looped",
             "loop_frames",
             "grad_edit_color_curves",
@@ -843,6 +847,10 @@ pub(crate) fn parse_still_root(
         "de_filter_amount",
         "de_filter_curve",
         "de_filter_adjust",
+        "gradient_mod_shift",
+        "shading_blurRadius",
+        "shading_ambient",
+        "image_mix_value",
     ] {
         if n.attribute(key).is_some() && !canonical_opening_tag(n) {
             return Err(format!("{key} requires canonical double-quoted attributes"));
@@ -1130,15 +1138,31 @@ pub(crate) fn parse_still_root(
         number(n, "post_symmetry_centre_x", 0.0)?,
         number(n, "post_symmetry_centre_y", 0.0)?,
     ];
-    let point_symmetry = match n.attribute("post_symmetry_type") {
+    let symmetry_distance = number(n, "post_symmetry_distance", 1.25)?;
+    let symmetry_rotation = number(n, "post_symmetry_rotation", 6.0)?;
+    let post_symmetry = match n.attribute("post_symmetry_type") {
         None | Some("NONE") => None,
         Some("POINT") if !layered && !allow_solid_focus && (1..=16).contains(&order) => {
-            Some((symmetry_center, order as usize))
+            Some(PostSymmetry::Point {
+                center: symmetry_center,
+                order: order as usize,
+            })
+        }
+        Some(kind @ ("X_AXIS" | "Y_AXIS")) if !layered && !allow_solid_focus => {
+            if !canonical_opening_tag(n) {
+                return Err(format!(
+                    "post_symmetry_type=\"{kind}\" requires canonical double-quoted attributes"
+                ));
+            }
+            Some(PostSymmetry::Axis {
+                y_axis: kind == "Y_AXIS",
+                center: symmetry_center,
+                distance: symmetry_distance,
+                rotation: symmetry_rotation,
+            })
         }
         _ => return Err("unsupported post_symmetry_type or order".into()),
     };
-    number(n, "post_symmetry_distance", 0.0)?;
-    number(n, "post_symmetry_rotation", 0.0)?;
     for key in ["zbuffer_scale", "zbuffer_bias", "zbuffer_shift"] {
         number(n, key, 0.0)?;
     }
@@ -1263,6 +1287,7 @@ pub(crate) fn parse_still_root(
     }
     let mut antialias_amount = number(n, "antialias_amount", 0.25)?;
     let mut antialias_radius = number(n, "antialias_radius", 0.5)?;
+    let mut budget = SubFlameBudget::default();
     let layers = if layered {
         if allow_solid_focus && !canonical_solid_xml(n) {
             return Err("layered solid flames require canonical double-quoted attributes".into());
@@ -1299,22 +1324,24 @@ pub(crate) fn parse_still_root(
                 if !(0.0..=1.0).contains(&weight) || !(0.0..=1.0).contains(&density) {
                     return Err("layer weight and density must be in 0..=1".into());
                 }
-                read_layer(
+                read_layer_inner(
                     node,
                     weight,
                     density,
                     allow_solid_focus,
+                    &mut budget,
                     &mut antialias_amount,
                     &mut antialias_radius,
                 )
             })
             .collect::<Result<Vec<_>, String>>()?
     } else {
-        vec![read_layer(
+        vec![read_layer_inner(
             n,
             1.0,
             1.0,
             allow_solid_focus,
+            &mut budget,
             &mut antialias_amount,
             &mut antialias_radius,
         )?]
@@ -1402,7 +1429,7 @@ pub(crate) fn parse_still_root(
         roll_degrees,
         bank_degrees,
         preserve_z: n.attribute("preserve_z") == Some("1"),
-        point_symmetry,
+        post_symmetry,
         shutter,
         pitch_degrees,
         yaw_degrees,
@@ -1446,6 +1473,7 @@ pub(crate) fn parse_still_root(
         oversample,
         solid_supported,
         channel_mixer,
+        mandelbrot_total_max_points: budget.mandelbrot_total_max_points,
         layers,
     })
 }
@@ -1674,12 +1702,18 @@ const MAX_SUBFLAME_XML_BYTES: usize = 512 * 1024;
 const MAX_TOTAL_SUBFLAME_XML_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SUBFLAME_STEP_FANOUT: usize = 100_000;
 const SUBFLAME_ATTRACTOR_FACE_WEIGHT: usize = 50_000;
+pub(super) const MAX_MANDELBROT_INSTANCES: usize = 8;
+pub(super) const MAX_MANDELBROT_TOTAL_POINTS: usize = 100_000;
+pub(super) const MAX_MANDELBROT_TOTAL_ITER: usize = 10_000;
 
 #[derive(Default)]
 struct SubFlameBudget {
     depth: usize,
     nodes: usize,
     total_xml_bytes: usize,
+    mandelbrot_instances: usize,
+    mandelbrot_total_max_points: usize,
+    mandelbrot_total_iter: usize,
 }
 
 fn validate_subflame_root_attrs(root: Element<'_, '_>) -> Result<(), String> {
@@ -1819,6 +1853,10 @@ fn validate_subflame_root_attrs(root: Element<'_, '_>) -> Result<(), String> {
             | "de_filter_amount"
             | "de_filter_curve"
             | "de_filter_adjust"
+            | "gradient_mod_shift"
+            | "shading_blurRadius"
+            | "shading_ambient"
+            | "image_mix_value"
             | "cam_zoom"
             | "cam_pitch"
             | "cam_yaw"
@@ -1938,6 +1976,8 @@ fn parse_subflame_xml(raw_hex: &str, budget: &mut SubFlameBudget) -> Result<SubF
     let layer = parsed?;
     Ok(SubFlamePlan {
         preserve_z,
+        smooth_gradient: layer.smooth_gradient,
+        palette: layer.palette,
         transforms: layer.transforms,
         final_transforms: layer.final_transforms,
     })
@@ -2105,25 +2145,6 @@ fn parse_weighting_field(
     }))
 }
 
-fn read_layer(
-    n: Element<'_, '_>,
-    weight: f64,
-    density: f64,
-    allow_solid_focus: bool,
-    flame_aa_amount: &mut f64,
-    flame_aa_radius: &mut f64,
-) -> Result<Layer, String> {
-    read_layer_inner(
-        n,
-        weight,
-        density,
-        allow_solid_focus,
-        &mut SubFlameBudget::default(),
-        flame_aa_amount,
-        flame_aa_radius,
-    )
-}
-
 fn read_layer_inner(
     n: Element<'_, '_>,
     weight: f64,
@@ -2143,6 +2164,9 @@ fn read_layer_inner(
     let mut finals = Vec::new();
     let mut background_transforms = Vec::new();
     let mut palette = None;
+    let mut color_entries = [[0u8; 3]; 256];
+    let mut has_color_entry = false;
+    let mut prev_color_end: Option<usize> = None;
     let mut xforms = Vec::new();
     for c in child_elements(n)? {
         match c.tag_name().name() {
@@ -2150,8 +2174,20 @@ fn read_layer_inner(
             "finalxform" => finals.push(c),
             "bgxform" if !in_subflame => background_transforms.push(read_background_transform(c)?),
             "palette" if palette.is_none() => palette = Some(read_palette(c)?),
+            "color" => {
+                if prev_color_end == Some(c.range().start) {
+                    return Err("adjacent color elements without separator are unsupported".into());
+                }
+                let (idx, rgb) = read_color_entry(c)?;
+                prev_color_end = Some(c.range().end);
+                color_entries[idx] = rgb;
+                has_color_entry = true;
+            }
             name => return Err(format!("unsupported or duplicate flame child: {name}")),
         }
+    }
+    if palette.is_none() && has_color_entry {
+        palette = Some(color_entries);
     }
     if !(1..=64).contains(&xforms.len()) {
         return Err("expected 1..=64 xforms".into());
@@ -2237,6 +2273,7 @@ fn read_layer_inner(
             variations,
             plot_formulas,
             subflames,
+            glitchy2,
         } = variation_parse::parse_xform_variations(
             c,
             is_final,
@@ -2329,6 +2366,7 @@ fn read_layer_inner(
             plot_formulas,
             color_mods,
             subflames,
+            glitchy2,
         });
     }
     let total = transforms.iter().map(|t| t.weight).sum::<f64>();
@@ -2751,9 +2789,12 @@ fn read_layer_inner(
         }
         if !final_transforms.is_empty()
             || !background_transforms.is_empty()
-            || transforms
-                .iter()
-                .any(|t| !matches!(t.color_type, ColorType::Diffusion | ColorType::Distance))
+            || transforms.iter().any(|t| {
+                !matches!(
+                    t.color_type,
+                    ColorType::Diffusion | ColorType::Distance | ColorType::Cyclic
+                )
+            })
         {
             return Err("unsupported transform layout for fallback gradient map".into());
         }
@@ -2775,14 +2816,10 @@ fn read_layer_inner(
     Ok(Layer {
         weight,
         density,
-        smooth_gradient: if in_subflame {
-            false
-        } else {
-            match n.attribute("smooth_gradient") {
-                None | Some("0") => false,
-                Some("1") => true,
-                Some(_) => return Err("expected smooth_gradient 0 or 1".into()),
-            }
+        smooth_gradient: match n.attribute("smooth_gradient") {
+            None | Some("0") => false,
+            Some("1") => true,
+            Some(_) => return Err("expected smooth_gradient 0 or 1".into()),
         },
         fallback_gradient_map,
         transforms,
@@ -2993,4 +3030,39 @@ fn read_palette(n: Element<'_, '_>) -> Result<[[u8; 3]; 256], String> {
         .map_err(|_| "invalid palette")?;
     }
     Ok(palette)
+}
+
+fn read_color_entry(n: Element<'_, '_>) -> Result<(usize, [u8; 3]), String> {
+    allowed(n, &["index", "rgb"])?;
+    if !canonical_opening_tag(n) || !n.document().input_text()[n.range()].ends_with("/>") {
+        return Err(
+            "color element requires canonical self-closing double-quoted attributes".into(),
+        );
+    }
+    if n.children()
+        .any(|c| c.is_element() || (c.is_text() && !c.text().unwrap_or("").trim().is_empty()))
+    {
+        return Err("color element must be empty".into());
+    }
+    let idx = required(n, "index")?
+        .parse::<i32>()
+        .map_err(|_| "invalid color index")?;
+    if !(0..256).contains(&idx) {
+        return Err("color index out of range 0..256".into());
+    }
+    let rgb_raw = required(n, "rgb")?;
+    let parts: Vec<&str> = rgb_raw.split(' ').collect();
+    if parts.len() != 3 {
+        return Err("expected 3 space-separated values for color rgb".into());
+    }
+    let mut rgb = [0u8; 3];
+    for (dst, raw) in rgb.iter_mut().zip(parts) {
+        let v = finite(raw, "rgb")?;
+        let iv = ftoi(v);
+        if !(0..=255).contains(&iv) {
+            return Err("color rgb channel out of range 0..=255".into());
+        }
+        *dst = iv as u8;
+    }
+    Ok((idx as usize, rgb))
 }

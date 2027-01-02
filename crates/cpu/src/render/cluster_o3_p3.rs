@@ -12,7 +12,7 @@ fn fast_round(val: f64) -> f64 {
     ((val + 0.5).floor() as i64) as f64
 }
 
-fn jacobi_elliptic(uu: f64, emmc: f64) -> [f64; 3] {
+pub(crate) fn jacobi_elliptic(uu: f64, emmc: f64) -> [f64; 3] {
     const CA: f64 = 0.0003;
     let mut sn;
     let mut cn;

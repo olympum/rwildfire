@@ -78,6 +78,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 t.size().try_into()?,
                 t.size().try_into()?,
             ],
+            gradient: None,
             gamma: t.double(),
             opacity: t.double(),
             saturation: t.double(),

@@ -50,9 +50,13 @@ pub(crate) const RESERVED_XFORM_ATTRS: &[&str] = &[
 /// Supported variation base names that contain an underscore and could otherwise
 /// be mistaken for a parameter of a shorter variation (e.g. `waves2_3D` vs `waves2`).
 const KNOWN_UNDERSCORE_VARIATIONS: &[&str] = &[
+    "bi_linear",
     "brownian_js",
     "bubble_wf",
     "cannabiscurve_wf",
+    "checkerboard_wf",
+    "colorscale_wf",
+    "coth2_bs",
     "curl_sp",
     "dc_carpet",
     "dc_carpet3D",
@@ -60,15 +64,22 @@ const KNOWN_UNDERSCORE_VARIATIONS: &[&str] = &[
     "dc_cylinder",
     "dc_cylinder2",
     "dc_dmodulus",
+    "dc_gnarly",
+    "dc_kaleidotile",
+    "dc_linear",
     "dc_perlin",
     "devil_warp",
     "epispiral_wf",
+    "exp2_bs",
+    "exp_multi",
     "flower_db",
     "gaussian_blur",
     "grid3d_wf",
     "inflateZ_1",
     "jac_cn",
+    "jac_sn",
     "layered_spiral",
+    "log_apo",
     "log_db",
     "log_tile2",
     "loonie_3D",
@@ -78,11 +89,14 @@ const KNOWN_UNDERSCORE_VARIATIONS: &[&str] = &[
     "obj_mesh_wf",
     "parplot2d_wf",
     "phoenix_julia",
+    "pixel_flow",
     "plane_wf",
     "pointgrid3d_wf",
     "polarplot3d_wf",
+    "popcorn2_3D",
     "post_affine3D",
     "post_axis_symmetry_wf",
+    "post_bwraps2",
     "post_circlecrop",
     "post_colorscale_wf",
     "post_curl",
@@ -109,7 +123,10 @@ const KNOWN_UNDERSCORE_VARIATIONS: &[&str] = &[
     "pre_bwraps2",
     "pre_circlecrop",
     "pre_curl",
+    "pre_disc3d",
     "pre_recip",
+    "pre_rotate_x",
+    "pre_rotate_y",
     "pre_sinusoidal3d",
     "pre_spherical",
     "pre_spin_z",
@@ -119,10 +136,16 @@ const KNOWN_UNDERSCORE_VARIATIONS: &[&str] = &[
     "prepost_affine",
     "prepost_circlize",
     "prepost_mobius",
+    "primitives_wf",
     "radial_blur",
+    "rose_wf",
     "scry_3D",
+    "sec2_bs",
     "sphere_nja",
     "spherical3D_wf",
+    "sqrt_acosh",
+    "sqrt_asech",
+    "sqrt_asinh",
     "sqrt_atanh",
     "subflame_wf",
     "truchet_ae",
@@ -132,6 +155,7 @@ const KNOWN_UNDERSCORE_VARIATIONS: &[&str] = &[
     "waves2_wf",
     "waves3_wf",
     "waves4_wf",
+    "whitney_umbrella",
     "yin_yang",
     "yplot3d_wf",
 ];
@@ -162,9 +186,19 @@ fn is_known_underscore_variation(name: &str) -> bool {
     variation_base_name(name).is_some_and(|base| KNOWN_UNDERSCORE_VARIATIONS.contains(&base))
 }
 
-fn shared_alias_owner(attr_name: &str, has_cpow: bool) -> Option<&'static str> {
+fn shared_alias_owner(
+    attr_name: &str,
+    has_cpow: bool,
+    has_pixel_flow: bool,
+) -> Option<&'static str> {
     if attr_name.starts_with("nb_") {
         Some("nBlur")
+    } else if matches!(attr_name, "atanMode" | "atanStretch") {
+        Some("atan")
+    } else if has_pixel_flow
+        && matches!(attr_name, "angle" | "len" | "width" | "seed" | "enable_dc")
+    {
+        Some("pixel_flow")
     } else if matches!(
         attr_name,
         "phoenix_power" | "phoenix_dist" | "x_distort" | "y_distort"
@@ -196,11 +230,14 @@ pub(crate) fn resolve_variations(attributes: &[TransformAttr]) -> Vec<VariationE
     let has_cpow = attributes
         .iter()
         .any(|a| variation_base_name(&a.name) == Some("cpow") && a.numeric.is_some());
+    let has_pixel_flow = attributes
+        .iter()
+        .any(|a| variation_base_name(&a.name) == Some("pixel_flow") && a.numeric.is_some());
     let mut numeric_candidates: Vec<(&str, f64)> = Vec::new();
     for attr in attributes {
         if is_reserved_xform_attr(&attr.name)
             || attr.name.ends_with("_fx_priority")
-            || shared_alias_owner(&attr.name, has_cpow).is_some()
+            || shared_alias_owner(&attr.name, has_cpow, has_pixel_flow).is_some()
         {
             continue;
         }
@@ -245,7 +282,7 @@ pub(crate) fn resolve_variations(attributes: &[TransformAttr]) -> Vec<VariationE
         if var_list.iter().any(|&(v, _)| v == attr.name) {
             continue;
         }
-        if let Some(owner_base) = shared_alias_owner(&attr.name, has_cpow) {
+        if let Some(owner_base) = shared_alias_owner(&attr.name, has_cpow, has_pixel_flow) {
             if let Some(idx) = var_list
                 .iter()
                 .position(|&(name, _)| variation_base_name(name) == Some(owner_base))
@@ -860,6 +897,9 @@ impl FlameDocument {
         let has_cpow = resolved
             .iter()
             .any(|v| variation_base_name(&v.name) == Some("cpow"));
+        let has_pixel_flow = resolved
+            .iter()
+            .any(|v| variation_base_name(&v.name) == Some("pixel_flow"));
         let target_base = variation_base_name(variation_name);
         let sibling_same_base_exists = target_base.is_some_and(|base| {
             resolved
@@ -869,7 +909,7 @@ impl FlameDocument {
         let mut owned_names: Vec<&str> = vec![variation_name];
         for (pname, _, _) in &target_entry.params {
             if sibling_same_base_exists
-                && shared_alias_owner(pname, has_cpow)
+                && shared_alias_owner(pname, has_cpow, has_pixel_flow)
                     .is_some_and(|owner| Some(owner) == target_base)
             {
                 continue;
@@ -1218,5 +1258,49 @@ mod alias_tests {
         assert!(doc.remove_xform_variation(id, "cpow3").unwrap());
         assert!(!doc.xml().contains("cpow_r"));
         assert!(!doc.xml().contains("cpow_d"));
+    }
+
+    #[test]
+    fn atan_and_pixel_flow_shared_aliases_survive_until_last_instance_removed() {
+        let xml = r#"<flame size="160 120" scale="50">
+  <xform weight="1" color="0.2" coefs="1 0 0 1 0 0" linear3D="0.5" atan="0.3" atanMode="2" atanStretch="1.5" atan#1#="0.2" pixel_flow="0.4" angle="45" len="0.2" width="100" seed="7" enable_dc="1" pixel_flow#1#="0.1" />
+</flame>"#;
+        let mut doc = FlameDocument::open(xml).expect("open");
+        let id = TransformId::ordinary(0);
+        let names: Vec<String> = doc
+            .transform(id)
+            .unwrap()
+            .variations()
+            .into_iter()
+            .map(|v| v.name)
+            .collect();
+        assert_eq!(
+            names,
+            vec!["linear3D", "atan", "atan#1#", "pixel_flow", "pixel_flow#1#"]
+        );
+        // Removing first atan preserves atanMode/atanStretch while atan#1# remains.
+        assert!(doc.remove_xform_variation(id, "atan").unwrap());
+        assert!(doc.xml().contains("atanMode=\"2\""));
+        assert!(doc.xml().contains("atanStretch=\"1.5\""));
+        // Removing last atan#1# cleans up both shared aliases.
+        assert!(doc.remove_xform_variation(id, "atan#1#").unwrap());
+        assert!(!doc.xml().contains("atanMode"));
+        assert!(!doc.xml().contains("atanStretch"));
+        // Removing first pixel_flow preserves bare aliases while pixel_flow#1# remains.
+        assert!(doc.remove_xform_variation(id, "pixel_flow").unwrap());
+        for alias in [
+            "angle=\"45\"",
+            "len=\"0.2\"",
+            "width=\"100\"",
+            "seed=\"7\"",
+            "enable_dc=\"1\"",
+        ] {
+            assert!(doc.xml().contains(alias), "expected {alias} preserved");
+        }
+        // Removing last pixel_flow#1# cleans up all five bare aliases.
+        assert!(doc.remove_xform_variation(id, "pixel_flow#1#").unwrap());
+        for alias in ["angle=", "len=", "width=", "seed=", "enable_dc="] {
+            assert!(!doc.xml().contains(alias), "expected {alias} removed");
+        }
     }
 }

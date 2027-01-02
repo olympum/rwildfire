@@ -654,8 +654,8 @@ def check_ordinary_generalization(probe_pool, work, capture_bin):
 
     # 4. Fail-closed negative controls for ordinary scenes.
     for tag, bad_xml, diag in (
-        ("sf-cm-flame", sf_direct.replace('subflame_wf_color_mode="0"', 'subflame_wf_color_mode="-2"', 1),
-         b"unsupported subflame_wf_color_mode"),
+        ("sf-cm-nan", sf_direct.replace('subflame_wf_color_mode="0"', 'subflame_wf_color_mode="NaN"', 1),
+         b"invalid subflame_wf_color_mode"),
         ("waves2-pre", lifted_a.replace('waves2_fx_priority="1"', 'waves2_fx_priority="-1"', 1),
          b"unsupported waves2 priority override"),
         ("extrude-wfield", base_tr.replace('linear3D="0.75"', 'wfield_type="IMAGE_MAP" extrude="0.4" linear3D="0.75"', 1),
@@ -2273,6 +2273,238 @@ def check_v2_pr3_parity_2150(probe_pool, work, capture_bin):
 
     print("v2-pr3-parity-2150: inert attrs, gamma=0, tqmirror order invariance, 76 variations + dc_perlin (normal/post) + solid pack match 2x Java and fail closed", flush=True)
     return {"status": "passed", "scenes": ["inert-attrs", "gamma-zero", "pack-a", "tqmirror-order-1", "tqmirror-order-2", "pack-b", "solid-pack-c"], "negative_controls": 8}
+
+
+def check_v3_pr3_parity_2300(probe_pool, work, capture_bin):
+    """Verify PR 3 parity wave: inert attrs, X_AXIS/Y_AXIS, CYCLIC, <color> palettes, solid GRADIENT_2X2, full subflame_wf_color_mode, enforced priorities, and 81 deterministic variations."""
+    args = [str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--corpus"]
+    solid_args = [str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--solid"]
+    base_tr = (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8")
+    base_solid = (oracle.ROOT / "fixtures/solid-waves22.flame").read_text(encoding="utf-8")
+
+    def run_ord(tag, xml):
+        src = work / f"v3p3-{tag}.flame"
+        src.write_text(xml, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"v3p3-{tag}-{rep}"
+            probe_pool.run([str(src), str(pref), *args], slot=rep)
+            j_caps.append(tuple(pref.with_suffix(ext).read_bytes() for ext in (".raster", ".rgb")))
+        if j_caps[0] != j_caps[1]:
+            raise oracle.OracleError(f"v3p3-{tag}: Java repeat differed")
+        rust = work / f"v3p3-{tag}-rust"
+        _run_cmd([str(capture_bin), str(src), str(rust), *args], cwd=oracle.ROOT, check=True, timeout=180)
+        cand = tuple(rust.with_suffix(ext).read_bytes() for ext in (".raster", ".rgb"))
+        if cand != j_caps[0]:
+            raise oracle.OracleError(f"v3p3-{tag}: Rust differed from Java")
+        return j_caps[0]
+
+    def run_solid(tag, xml):
+        src = work / f"v3p3-solid-{tag}.flame"
+        src.write_text(xml, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"v3p3-solid-{tag}-{rep}"
+            probe_pool.run([str(src), str(pref), *solid_args], slot=rep)
+            j_caps.append(tuple(pref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")))
+        if j_caps[0] != j_caps[1]:
+            raise oracle.OracleError(f"v3p3-solid-{tag}: Java repeat differed")
+        rust = work / f"v3p3-solid-{tag}-rust"
+        _run_cmd([str(capture_bin), str(src), str(rust), *args], cwd=oracle.ROOT, check=True, timeout=180)
+        cand = tuple(rust.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb"))
+        if cand != j_caps[0]:
+            raise oracle.OracleError(f"v3p3-solid-{tag}: Rust differed from Java")
+        return j_caps[0]
+
+    tr_base = run_ord("base", base_tr)
+
+    # 1. Inert legacy root attributes must match baseline byte-for-byte.
+    inert_xml = base_tr.replace(
+        'scale="50"',
+        'scale="50" gradient_mod_shift="0.25" shading_blurRadius="2" shading_ambient="0.3" image_mix_value="0.5"',
+        1,
+    )
+    if run_ord("inert-attrs", inert_xml) != tr_base:
+        raise oracle.OracleError("v3p3: inert attrs must match baseline byte-for-byte")
+
+    # 2. X_AXIS + CYCLIC + Apophysis <color> entries (half populated, half unset black) + Y_AXIS.
+    pal_start = base_tr.index("<palette ")
+    pal_end = base_tr.index("</palette>") + len("</palette>")
+    color_tags = "\n  ".join(
+        f'<color index="{i}" rgb="{(i * 3) % 256} {(255 - i) % 256} {(i * 5 + 40) % 256}" />'
+        for i in range(0, 256, 2)
+    )
+    axis_color_xml = (
+        base_tr[:pal_start]
+        + color_tags
+        + base_tr[pal_end:]
+    ).replace(
+        'scale="50"',
+        'scale="50" post_symmetry_type="X_AXIS" post_symmetry_distance="0.9" post_symmetry_rotation="12"',
+        1,
+    ).replace(
+        'color="0.1"',
+        'color="0.2" symmetry="0.35" color_type="CYCLIC"',
+        1,
+    )
+    axis_x = run_ord("xaxis-cyclic-color", axis_color_xml)
+    if axis_x[0] == tr_base[0] or axis_x[1] == tr_base[1]:
+        raise oracle.OracleError("v3p3: X_AXIS + CYCLIC + <color> must change raster and RGB")
+    axis_y = run_ord("yaxis", axis_color_xml.replace('post_symmetry_type="X_AXIS"', 'post_symmetry_type="Y_AXIS"', 1))
+    if axis_y[0] == axis_x[0] or axis_y[1] == axis_x[1]:
+        raise oracle.OracleError("v3p3: Y_AXIS must differ from X_AXIS")
+
+    # 3. Full subflame_wf_color_mode (-2 CM_FLAME, 1 CM_RED, 4 CM_BRIGHTNESS) + inline smooth_gradient="1" on ordinary flame.
+    leaf_xml = (
+        '<flame name="leaf" version="JWildfire 9.20" size="64 64" center="0 0" scale="20" preserve_z="1" '
+        'smooth_gradient="1" oversample="1" filter="0.4" quality="1" background="0 0 0" brightness="4" gamma="4" gamma_threshold="0.01">\n'
+        '  <xform weight="0.6" color="0.15" symmetry="0.2" linear3D="0.7" spherical="0.3" coefs="0.8 -0.2 0.2 0.8 0.1 -0.15" />\n'
+        '  <xform weight="0.4" color="0.85" symmetry="0.1" linear3D="0.9" coefs="0.6 0.1 -0.1 0.6 -0.2 0.2" />\n'
+        '  <palette count="256" format="RGB">' + ("ff4020" * 128 + "20c0ff" * 128) + '</palette>\n'
+        '</flame>'
+    )
+    leaf_hex = leaf_xml.encode("utf-8").hex().upper()
+    sf_cm_flame = run_ord(
+        "sf-cm-flame",
+        base_tr.replace(
+            'linear3D="0.75" bubble="0.25"',
+            f'subflame_wf="0.85" subflame_wf_scale="0.8" subflame_wf_color_mode="-2" subflame_wf_flame="{leaf_hex}"',
+            1,
+        ),
+    )
+    sf_cm_red = run_ord(
+        "sf-cm-red",
+        base_tr.replace(
+            'linear3D="0.75" bubble="0.25"',
+            f'subflame_wf="0.85" subflame_wf_scale="0.8" subflame_wf_color_mode="1" subflame_wf_flame="{leaf_hex}"',
+            1,
+        ),
+    )
+    sf_cm_bright = run_ord(
+        "sf-cm-bright",
+        base_tr.replace(
+            'linear3D="0.75" bubble="0.25"',
+            f'subflame_wf="0.85" subflame_wf_scale="0.8" subflame_wf_color_mode="4" subflame_wf_flame="{leaf_hex}"',
+            1,
+        ),
+    )
+    if sf_cm_flame[1] == sf_cm_bright[1] or sf_cm_red[1] == sf_cm_bright[1]:
+        raise oracle.OracleError("v3p3: subflame_wf_color_mode -2, 1, and 4 must differ in RGB")
+
+    # 4. Pack A (ordinary): Wave A enforced priorities + complex/stateful Wave B/C variations.
+    pack_a_xml = (
+        base_tr
+        .replace(
+            'linear3D="0.75" bubble="0.25"',
+            'spherical="0.2" spherical_fx_priority="-1" '
+            'mandelbrot="0.15" mandelbrot_iter="30" mandelbrot_max_points="500" mandelbrot_seed="9" '
+            'primitives_wf="0.15" primitives_wf_shape="2" primitives_wf_filled="1" '
+            'pixel_flow="0.15" pixel_flow_seed="5" hypertile3Db="0.1" hypertile3D2b="0.1" '
+            'glitchy1="0.1" glitchy2="0.1" pRose3D="0.15" pRose3D_k="4" '
+            'checkerboard_wf="0.15" checkerboard_wf_checker_color1="0.2" checkerboard_wf_checker_color2="0.8" '
+            'checkerboard_wf_side_color="0.5" checkerboard_wf_checker_size="0.25" '
+            'juliascope3Db="0.1" juliascope3Db_power="3" vibration2="0.1" '
+            'dc_gnarly="0.1" dc_gnarly_mode="8" dc_kaleidotile="0.1" ngon="0.1" gridout3D="0.1" '
+            'mobius3D_with_inverse="0.15" mobius3D_with_inverse_fx_priority="-1" '
+            'mobiq="0.2" mobiq_fx_priority="1"',
+            1,
+        )
+        .replace(
+            'linear3D="1"',
+            'linear3D="0.4" rhodonea="0.15" hourglass3D="0.15" hourglass3D_maxheight="2.5" '
+            'jubiQ="0.15" jubiQ_power="3" exp_multi="0.1" curliecue2="0.1" curliecue2_seed="11" '
+            'whitney_umbrella="0.1" cosq="0.1" npolar="0.1" cylinder2="0.1" apollony="0.1" '
+            'panorama2="0.1" coth="0.08" bi_linear="0.1" dc_linear="0.1" julia3Dq="0.1" julia3Dq_power="3" '
+            'rings2="0.1" jac_sn="0.1" fibonacci2="0.1" stwin="0.1" '
+            'post_mandelbox3d_crop="0.9" post_mandelbox3d_crop_fx_priority="0" post_mandelbox3d_crop_iterations="3" '
+            'post_bwraps2="0.8"',
+            1,
+        )
+    )
+    pack_a = run_ord("pack-a", pack_a_xml)
+    if pack_a[0] == tr_base[0] or pack_a[1] == tr_base[1]:
+        raise oracle.OracleError("v3p3: pack-a must change raster and RGB")
+
+    # 5. Pack B (ordinary): remaining Wave C + D deterministic variations (incl. atanMode/atanStretch aliases).
+    pack_b_xml = (
+        base_tr
+        .replace(
+            'linear3D="0.75" bubble="0.25"',
+            'pre_rotate_x="0.2" pre_rotate_y="-0.15" pre_disc3d="0.2" '
+            'tangent3D="0.08" rays3="0.08" sinh="0.1" colorscale_wf="0.1" ennepers="0.1" log_apo="0.1" '
+            'rose_wf="0.1" csch="0.08" atan="0.15" atanMode="1" atanStretch="1.3" '
+            'bent2="0.1" blade="0.1" bulge="0.1" cone="0.1" cosine="0.1" cot="0.08" coshq="0.08" '
+            'edisc="0.1" ex="0.1" exp="0.08" exponential="0.08" fan="0.1" flipy="0.1" idisc="0.1" ovoid="0.1"',
+            1,
+        )
+        .replace(
+            'linear3D="1"',
+            'popcorn2="0.1" popcorn2_3D="0.1" hypertile="0.1" hypertile1="0.1" hypertile2="0.1" '
+            'hypertile3D="0.1" mcarpet="0.1" bsplit="0.1" arcsinh="0.1" arcsech2="0.1" '
+            'coth2_bs="0.08" exp2_bs="0.08" disc3="0.1" disc3d="0.1" '
+            'sqrt_acosh="0.1" sqrt_asinh="0.1" sqrt_asech="0.1" sec2_bs="0.08" twintrian="0.1"',
+            1,
+        )
+    )
+    pack_b = run_ord("pack-b", pack_b_xml)
+    if pack_b[0] == tr_base[0] or pack_b[1] == tr_base[1]:
+        raise oracle.OracleError("v3p3: pack-b must change raster and RGB")
+
+    # 6. Solid Pack C: non-black GRADIENT_2X2 & GRADIENT_2X2_C + CYCLIC + subflame_wf CM_FLAME + enforced pre mobiq / post mobius3D_with_inverse + Wave B/C solid variations.
+    solid_pack_xml = (
+        base_solid
+        .replace(
+            'background="0.2 0.51 0.9" background_type="SINGLE_COLOR"',
+            'background_type="GRADIENT_2X2" background_ul="0.15 0.25 0.45" background_ur="0.4 0.1 0.3" '
+            'background_ll="0.05 0.35 0.2" background_lr="0.5 0.45 0.15"',
+            1,
+        )
+        .replace(
+            'linear3D="1"',
+            f'mobiq="0.15" mobiq_fx_priority="-1" linear3D="0.5" primitives_wf="0.2" primitives_wf_shape="1" '
+            f'pRose3D="0.15" pRose3D_k="4" hourglass3D="0.15" hourglass3D_maxheight="2.0" '
+            f'subflame_wf="0.2" subflame_wf_color_mode="-2" subflame_wf_flame="{leaf_hex}" '
+            f'mobius3D_with_inverse="0.15" mobius3D_with_inverse_fx_priority="1" '
+            f'post_bwraps2="0.9"',
+            1,
+        )
+        .replace('color="0.1"', 'color="0.1" color_type="CYCLIC"', 1)
+    )
+    if 'GRADIENT_2X2' not in solid_pack_xml or 'post_bwraps2="0.9"' not in solid_pack_xml or 'CYCLIC' not in solid_pack_xml:
+        raise oracle.OracleError("v3p3: missing solid fixture anchor")
+    run_solid("pack-c", solid_pack_xml)
+    solid_pack_c2_xml = solid_pack_xml.replace(
+        'background_type="GRADIENT_2X2"',
+        'background_type="GRADIENT_2X2_C" background_cc="0.6 0.2 0.35"',
+        1,
+    )
+    run_solid("pack-c-2x2c", solid_pack_c2_xml)
+
+    # 7. Fail-closed negative controls.
+    for tag, bad_xml, needle in [
+        ("prose3d-no-k", base_tr.replace('linear3D="0.75"', 'pRose3D="0.5"', 1), "pRose3D_k"),
+        ("checkerboard-no-colors", base_tr.replace('linear3D="0.75"', 'checkerboard_wf="0.5"', 1), "checkerboard_wf"),
+        ("checkerboard-tiny-size", base_tr.replace('linear3D="0.75"', 'checkerboard_wf="0.5" checkerboard_wf_checker_color1="0.1" checkerboard_wf_checker_color2="0.2" checkerboard_wf_side_color="0.3" checkerboard_wf_checker_size="1e-12"', 1), "checkerboard_wf_checker_size"),
+        ("juliascope3db-no-power", base_tr.replace('linear3D="0.75"', 'juliascope3Db="0.5"', 1), "juliascope3Db_power"),
+        ("hourglass3d-no-maxh", base_tr.replace('linear3D="0.75"', 'hourglass3D="0.5"', 1), "hourglass3D_maxheight"),
+        ("jubiq-no-power", base_tr.replace('linear3D="0.75"', 'jubiQ="0.5"', 1), "jubiQ_power"),
+        ("julia3dq-no-power", base_tr.replace('linear3D="0.75"', 'julia3Dq="0.5"', 1), "julia3Dq_power"),
+        ("mandelbrot-iter-cap", base_tr.replace('linear3D="0.75"', 'mandelbrot="0.5" mandelbrot_iter="10001"', 1), "mandelbrot_iter"),
+        ("mandelbrot-agg-points", base_tr.replace('linear3D="0.75"', 'mandelbrot="0.5" mandelbrot_max_points="60000" mandelbrot#1#="0.5" mandelbrot#1#_max_points="60000"', 1), "aggregate mandelbrot_max_points"),
+        ("color-oob", axis_color_xml.replace('index="254"', 'index="256"', 1), "color index out of range"),
+        ("color-adjacent", axis_color_xml.replace('<color index="0" rgb="0 255 40" />\n  <color index="2"', '<color index="0" rgb="0 255 40" /><color index="2"', 1), "adjacent color elements"),
+        ("orphan-atan-alias", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" atanMode="1"', 1), "atan parameters require an atan variation"),
+        ("orphan-pflow-alias", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" angle="45"', 1), "pixel_flow parameters require a pixel_flow variation"),
+        ("inert-noncanon", base_tr.replace('scale="50"', "scale='50' gradient_mod_shift='0.2'", 1), "gradient_mod_shift requires canonical double-quoted attributes"),
+    ]:
+        bad = work / f"v3p3-bad-{tag}.flame"
+        bad.write_text(bad_xml, encoding="utf-8")
+        proc = _run_cmd([str(capture_bin), str(bad), str(work / f"v3p3-bad-{tag}-out"), *args], cwd=oracle.ROOT, check=False, capture_output=True, text=True, timeout=60)
+        if proc.returncode != 21 or needle not in (proc.stderr or "") or list(work.glob(f"v3p3-bad-{tag}-out.*")):
+            raise oracle.OracleError(f"v3p3-{tag}: expected rc=21 containing {needle!r}, rc={proc.returncode}, stderr={proc.stderr!r}")
+
+    print("v3-pr3-parity-2300: inert attrs, X_AXIS/Y_AXIS, CYCLIC, <color>, solid GRADIENT_2X2, full subflame_wf_color_mode, enforced priorities, and 81 variations match 2x Java and fail closed", flush=True)
+    return {"status": "passed", "scenes": ["inert-attrs", "xaxis-cyclic-color", "yaxis", "sf-cm-flame", "sf-cm-bright", "pack-a", "pack-b", "solid-pack-c"], "negative_controls": 10}
 
 
 def check_o3_pr3_parity_1800(probe_pool, work, capture_bin):
@@ -5603,10 +5835,10 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"invalid subflame_wf_flame_filename hex"),
             ("seq-mode", sf_explicit_off.replace('subflame_wf_flame_is_sequence="0"', 'subflame_wf_flame_is_sequence="1"', 1),
              b"unsupported subflame_wf_flame_is_sequence mode"),
-            ("color-mode-flame", sf_explicit_off.replace('subflame_wf_color_mode="-1"', 'subflame_wf_color_mode="-2"', 1),
-             b"unsupported subflame_wf_color_mode: -2"),
-            ("color-mode-red", sf_explicit_off.replace('subflame_wf_color_mode="-1"', 'subflame_wf_color_mode="1"', 1),
-             b"unsupported subflame_wf_color_mode: 1"),
+            ("color-mode-nan", sf_explicit_off.replace('subflame_wf_color_mode="-1"', 'subflame_wf_color_mode="NaN"', 1),
+             b"invalid subflame_wf_color_mode"),
+            ("color-mode-inf", sf_explicit_off.replace('subflame_wf_color_mode="-1"', 'subflame_wf_color_mode="Infinity"', 1),
+             b"invalid subflame_wf_color_mode"),
             ("bad-prio", sf_explicit_off.replace('subflame_wf_fx_priority="0"', 'subflame_wf_fx_priority="1"', 1),
              b"unsupported subflame_wf priority override"),
             ("bad-shadow", sf_default_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
@@ -6116,9 +6348,9 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
         for tag, invalid, diagnostic in (
             ("carpet-prio", text.replace('linear3D="1"', 'dc_carpet3D="0.5" dc_carpet3D_fx_priority="1"', 1),
              b"unsupported dc_carpet3D priority override"),
-            ("mobiq-prio", text.replace('linear3D="1"', 'mobiq="0.5" mobiq_fx_priority="1"', 1),
+            ("mobiq-prio", text.replace('linear3D="1"', 'mobiq="0.5" mobiq_fx_priority="2"', 1),
              b"unsupported mobiq priority override"),
-            ("m3d-prio", text.replace('linear3D="1"', 'mobius3D_with_inverse="0.5" mobius3D_with_inverse_fx_priority="1"', 1),
+            ("m3d-prio", text.replace('linear3D="1"', 'mobius3D_with_inverse="0.5" mobius3D_with_inverse_fx_priority="2"', 1),
              b"unsupported mobius3D_with_inverse priority override"),
             ("mobiusn-pre", text.replace('linear3D="1"', 'mobiusN="0.5" mobiusN_fx_priority="-1"', 1),
              b"unsupported mobiusN priority override"),
@@ -7474,6 +7706,7 @@ def _check_scenes_and_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool
             ("o4_pr3_weighting_fields", lambda: check_o4_pr3_weighting_fields(probe_pool, work, capture_bin)),
             ("o3_pr3_parity_1800", lambda: check_o3_pr3_parity_1800(probe_pool, work, capture_bin)),
             ("v2_pr3_parity_2150", lambda: check_v2_pr3_parity_2150(probe_pool, work, capture_bin)),
+            ("v3_pr3_parity_2300", lambda: check_v3_pr3_parity_2300(probe_pool, work, capture_bin)),
         ]
         _aux_results = _run_pool(_aux_tasks, workers, on_abort=probe_pool.close)
         for _k, _ in _aux_tasks:
