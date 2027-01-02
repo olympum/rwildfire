@@ -4833,4 +4833,338 @@ proptest! {
         );
         prop_assert_ne!(render_tiny(&norm_wf_on), render_tiny(&norm_wf_off));
     }
+
+    /// PR 3 (`v3_pr3_parity_2300`) Wave A engine modes + Wave B/C/D analytical, boundary & fail-closed invariants.
+    #[test]
+    fn v3_pr4_parity_wave_2300_modes_and_variations_invariants(
+        ax in prop_oneof![-2.5_f64..-0.25_f64, 0.25_f64..=2.5_f64],
+        ay in prop_oneof![-2.5_f64..-0.25_f64, 0.25_f64..=2.5_f64],
+        az in prop_oneof![-1.5_f64..-0.25_f64, 0.25_f64..=1.5_f64],
+        amt in 0.25_f64..=1.5_f64,
+        cyc_sym in -1.0_f64..=1.0_f64,
+        color_idx in 1usize..255,
+        rgb_ch in any::<[u8; 3]>(),
+        angle_deg in -180.0_f64..=180.0_f64,
+        wf_intensity in prop_oneof![-3.0_f64..-0.5_f64, 0.5_f64..=3.0_f64],
+    ) {
+        use crate::render::{cluster_v3_p3, Antialias, RenderRequest};
+
+        let pal = "204080".repeat(128) + &"E0A030".repeat(128);
+        let mk_ord = |root_extra: &str, xf_attrs: &str| {
+            format!(
+                r#"<flame name="v3p4" size="32 32" center="0 0" scale="12" oversample="1" filter="0.0" quality="2" background="0 0 0" brightness="4" gamma="4" gamma_threshold="0.04" {root_extra}>
+  <xform weight="1" color="0.25" symmetry="0" coefs="0 0 0 0 {ax} {ay}" yzCoefs="1 0 0 0 0 {az}" {xf_attrs} />
+  <palette count="256" format="RGB">{pal}</palette>
+</flame>"#
+            )
+        };
+        let render_ord = |xml: &str| -> Vec<u8> {
+            let sc = scene::parse(xml).expect("parse ordinary");
+            RenderRequest {
+                width: 32,
+                height: 32,
+                quality: 4,
+                seed: 741103597,
+                antialias: Antialias {
+                    amount: 0.0,
+                    radius: 0.5,
+                },
+            }
+            .resolve(&sc)
+            .expect("resolve")
+            .render()
+            .expect("render")
+        };
+
+        // 1. Wave A: X_AXIS vs Y_AXIS post_symmetry differ on single-layer ordinary and fail closed on layered & solid.
+        let base_tr = include_str!("../../../fixtures/translation-only.flame");
+        let x_axis = base_tr.replace(
+            r#"scale="50""#,
+            r#"scale="50" post_symmetry_type="X_AXIS" post_symmetry_distance="0.9" post_symmetry_rotation="12""#,
+        );
+        let y_axis = base_tr.replace(
+            r#"scale="50""#,
+            r#"scale="50" post_symmetry_type="Y_AXIS" post_symmetry_distance="0.9" post_symmetry_rotation="12""#,
+        );
+        prop_assert_ne!(render_ord(&x_axis), render_ord(&y_axis));
+        let layered_axis = format!(
+            r#"<jwf-flame name="l" size="32 32" center="0 0" scale="12" oversample="1" filter="0.0" post_symmetry_type="X_AXIS">
+  <layer weight="1" density="1" visible="1"><xform weight="1" color="0.2" coefs="1 0 0 1 0 0" linear3D="1" /><palette count="256" format="RGB">{pal}</palette></layer>
+</jwf-flame>"#
+        );
+        prop_assert!(scene::parse(&layered_axis).is_err());
+        let solid_axis = format!(
+            r#"<flame name="s" size="32 32" center="0 0" scale="12" oversample="2" filter="1.0" sld_render_enabled="1" sld_render_shadow_type="OFF" post_symmetry_type="Y_AXIS">
+  <xform weight="1" color="0.2" coefs="1 0 0 1 0 0" linear3D="1" /><palette count="256" format="RGB">{pal}</palette>
+</flame>"#
+        );
+        prop_assert!(solid_still::prepare(&solid_axis, StillContract::LINUX_CORPUS).is_err());
+
+        // 2. Wave A: color_type="CYCLIC" matches exact `(prev + symmetry) % 1.0` wrap into [0, 1)
+        //    and explicitly exercises both positive and negative wrap boundaries (distinguishing from Diffusion).
+        let cyc_xml = format!(
+            r#"<flame name="cyc" size="32 32" center="0 0" scale="12" oversample="1" filter="0.0" quality="2" background="0 0 0" brightness="4" gamma="4" gamma_threshold="0.04">
+  <xform weight="1" color="0.73" color_type="CYCLIC" symmetry="{cyc_sym}" coefs="0 0 0 0 {ax} {ay}" yzCoefs="1 0 0 0 0 {az}" linear3D="1" />
+  <palette count="256" format="RGB">{pal}</palette>
+</flame>"#
+        );
+        let cyc_sc = scene::parse(&cyc_xml).expect("parse CYCLIC");
+        let mut cyc_sampler = Sampler::new(&cyc_sc, 32, 32);
+        let mut prev_c = cyc_sampler.step().color;
+        prop_assert!((0.0..1.0).contains(&prev_c), "CYCLIC color {prev_c} outside [0, 1)");
+        for _ in 0..7 {
+            let c = cyc_sampler.step().color;
+            let mut exp_c = (prev_c + cyc_sym) % 1.0;
+            if exp_c < 0.0 {
+                exp_c += 1.0;
+            }
+            prop_assert_eq!(
+                c.to_bits(),
+                exp_c.to_bits(),
+                "CYCLIC step mismatch for sym={}",
+                cyc_sym
+            );
+            prop_assert!((0.0..1.0).contains(&c), "CYCLIC color {c} outside [0, 1)");
+            prev_c = c;
+        }
+        for sym_witness in [0.6_f64, -0.6_f64] {
+            let w_xml = format!(
+                r#"<flame name="cw" size="32 32" center="0 0" scale="12" oversample="1" filter="0.0">
+  <xform weight="1" color="0.73" color_type="CYCLIC" symmetry="{sym_witness}" coefs="0 0 0 0 0.5 0.5" linear3D="1" />
+  <palette count="256" format="RGB">{pal}</palette>
+</flame>"#
+            );
+            let w_sc = scene::parse(&w_xml).unwrap();
+            let mut ws = Sampler::new(&w_sc, 32, 32);
+            let mut p0 = ws.step().color;
+            let mut saw_wrap = false;
+            for _ in 0..5 {
+                let p1 = ws.step().color;
+                if (sym_witness > 0.0 && p0 + sym_witness >= 1.0)
+                    || (sym_witness < 0.0 && p0 + sym_witness < 0.0)
+                {
+                    saw_wrap = true;
+                }
+                let mut exp = (p0 + sym_witness) % 1.0;
+                if exp < 0.0 {
+                    exp += 1.0;
+                }
+                prop_assert_eq!(p1.to_bits(), exp.to_bits());
+                p0 = p1;
+            }
+            prop_assert!(saw_wrap, "CYCLIC witness sym={sym_witness} must cross wrap boundary");
+        }
+
+        // 3. Wave A: Apophysis <color> entries populate the requested slot, default unset slots to [0, 0, 0],
+        //    and fail closed on 0-byte adjacent <color/><color/> siblings.
+        let sparse_xml = format!(
+            r#"<flame name="c" size="32 32" center="0 0" scale="12" oversample="1" filter="0.0">
+  <xform weight="1" color="0.5" coefs="1 0 0 1 0 0" linear3D="1" />
+  <color index="{color_idx}" rgb="{} {} {}" />
+</flame>"#,
+            rgb_ch[0], rgb_ch[1], rgb_ch[2]
+        );
+        let sparse_sc = scene::parse(&sparse_xml).expect("parse sparse <color>");
+        prop_assert_eq!(sparse_sc.layers[0].palette[color_idx], rgb_ch);
+        prop_assert_eq!(sparse_sc.layers[0].palette[0], [0, 0, 0]);
+        let adjacent_xml = sparse_xml.replace(
+            &format!(r#"<color index="{color_idx}" rgb="{} {} {}" />"#, rgb_ch[0], rgb_ch[1], rgb_ch[2]),
+            &format!(
+                r#"<color index="0" rgb="1 2 3" /><color index="{color_idx}" rgb="{} {} {}" />"#,
+                rgb_ch[0], rgb_ch[1], rgb_ch[2]
+            ),
+        );
+        prop_assert!(scene::parse(&adjacent_xml).is_err());
+
+        // 4. Wave A: solid GRADIENT_2X2 / GRADIENT_2X2_C canonical quoting & literal-space split + small-dim safety.
+        let solid_grad = format!(
+            r#"<flame name="sg" size="32 32" center="0 0" scale="12" oversample="2" filter="1.0" sld_render_enabled="1" background_type="GRADIENT_2X2_C" background_ul="0.1 0.2 0.3" background_ur="0.4 0.5 0.6" background_ll="0.2 0.3 0.4" background_lr="0.5 0.6 0.7" background_cc="0.3 0.4 0.5" brightness="4" gamma="4" gamma_threshold="0.01">
+  <xform weight="1" color="0.5" coefs="1 0 0 1 0 0" linear3D="1" />
+  <palette count="256" format="RGB">{pal}</palette>
+</flame>"#
+        );
+        prop_assert!(crate::pixel_xml::resolve(&solid_grad, false).is_ok());
+        prop_assert!(crate::pixel_xml::resolve(
+            &solid_grad.replace(r#"background_cc="0.3 0.4 0.5""#, "background_cc='0.3 0.4 0.5'"),
+            false,
+        )
+        .is_err());
+        prop_assert!(crate::pixel_xml::resolve(
+            &solid_grad.replace(r#"background_cc="0.3 0.4 0.5""#, r#"background_cc="0.3  0.4 0.5""#),
+            false,
+        )
+        .is_err());
+        // Small-dim zero-divisor parity: 1x1 GRADIENT_2X2 and 2x2/3x3 GRADIENT_2X2_C never panic and yield [0,0,0] at (0,0).
+        let corners = [rgb_ch, [10, 20, 30], [40, 50, 60], [70, 80, 90]];
+        prop_assert_eq!(crate::solid_pixels::gradient_color_at(corners, None, 0, 0, 1, 1), [0, 0, 0]);
+        prop_assert_eq!(crate::solid_pixels::gradient_color_at(corners, Some(rgb_ch), 0, 0, 2, 2), [0, 0, 0]);
+        prop_assert_eq!(crate::solid_pixels::gradient_color_at(corners, Some(rgb_ch), 0, 0, 3, 3), [0, 0, 0]);
+
+        // 5. Wave B/C/D: Mandelbrot aggregate budgets (instances, total max_points, total iter) + checkerboard_wf overflow guard.
+        prop_assert!(scene::parse(&mk_ord(
+            "",
+            r#"mandelbrot="0.5" mandelbrot_max_points="60000" mandelbrot#1#="0.5" mandelbrot#1#_max_points="60000""#,
+        ))
+        .is_err());
+        prop_assert!(scene::parse(&mk_ord(
+            "",
+            r#"mandelbrot="0.5" mandelbrot_iter="6000" mandelbrot#1#="0.5" mandelbrot#1#_iter="6000""#,
+        ))
+        .is_err());
+        prop_assert!(scene::parse(&mk_ord(
+            "",
+            r#"checkerboard_wf="0.5" checkerboard_wf_checker_color1="0.1" checkerboard_wf_checker_color2="0.2" checkerboard_wf_side_color="0.3" checkerboard_wf_checker_size="1e-12""#,
+        ))
+        .is_err());
+
+        // 6. dc_gnarly mode 7 vs mode 8 exact analytical formulas (no coincidence risk) + fixed witness separation.
+        {
+            let sc7 = scene::parse(&mk_ord(
+                "",
+                &format!(r#"dc_gnarly="{amt}" dc_gnarly_mode="7" dc_gnarly_blur="0""#),
+            ))
+            .unwrap();
+            let sc8 = scene::parse(&mk_ord(
+                "",
+                &format!(r#"dc_gnarly="{amt}" dc_gnarly_mode="8" dc_gnarly_blur="0""#),
+            ))
+            .unwrap();
+            let p7 = Sampler::new(&sc7, 32, 32).step().point;
+            let p8 = Sampler::new(&sc8, 32, 32).step().point;
+            let (fx1, fx2, fx3, sx) = (3.5_f64, 2.0_f64, 5.0_f64, 0.05_f64);
+            let (fy1, fy2, fy3, sy) = (3.5_f64, 2.0_f64, 5.0_f64, 0.05_f64);
+            let t7x = fx2 * (ay + crate::fast_sin::cos(fx3 * ay));
+            let t7y = fy2 * (ax + crate::fast_sin::cos(fy3 * ax));
+            let x1_7 = crate::fast_sin::sin(fx1 * ay + crate::fast_sin::sin(t7x * t7x)) * sx;
+            let y1_7 = crate::fast_sin::sin(fy1 * ax + crate::fast_sin::sin(t7y * t7y)) * sy;
+            prop_assert_eq!(p7[0].to_bits(), (amt * (ax + x1_7) / 2.0).to_bits());
+            prop_assert_eq!(p7[1].to_bits(), (amt * (ay + y1_7) / 2.0).to_bits());
+
+            let t8x = fx2 * (ax + crate::fast_sin::cos(fx3 * ay));
+            let t8y = fy2 * (ay + crate::fast_sin::cos(fy3 * ax));
+            let x1_8 = crate::fast_sin::sin(fx1 * ay + crate::fast_sin::sin(t8x * t8x)) * sx;
+            let y1_8 = crate::fast_sin::sin(fy1 * ax + crate::fast_sin::sin(t8y * t8y)) * sy;
+            prop_assert_eq!(p8[0].to_bits(), (amt * (ax + x1_8) / 2.0).to_bits());
+            prop_assert_eq!(p8[1].to_bits(), (amt * (ay + y1_8) / 2.0).to_bits());
+
+            let w_xml = |mode: i32| {
+                format!(
+                    r#"<flame name="g" size="32 32" center="0 0" scale="12" oversample="1" filter="0.0">
+  <xform weight="1" color="0.25" symmetry="0" coefs="0 0 0 0 0.7 -0.3" dc_gnarly="1" dc_gnarly_mode="{mode}" dc_gnarly_blur="0" />
+  <palette count="256" format="RGB">{pal}</palette>
+</flame>"#
+                )
+            };
+            let wp7 = Sampler::new(&scene::parse(&w_xml(7)).unwrap(), 32, 32).step().point;
+            let wp8 = Sampler::new(&scene::parse(&w_xml(8)).unwrap(), 32, 32).step().point;
+            prop_assert!(
+                (wp7[0] - wp8[0]).abs() > 1e-4 || (wp7[1] - wp8[1]).abs() > 1e-4,
+                "dc_gnarly mode 7 and mode 8 collapsed on fixed witness: {wp7:?} vs {wp8:?}"
+            );
+        }
+
+        // 7. rings2 32-bit wrapping multiply k.wrapping_mul(2) at dx = SMALL_EPSILON (val = 0) & large radius.
+        let r2 = cluster_v3_p3::rings2([30.0, 0.0], 1.0e-300_f64.max(1.0e-8), 1.0).unwrap();
+        let dx = 1.0e-8_f64;
+        let l = crate::fast_sqrt::sqrt(30.0 * 30.0) + 1.0e-300;
+        let k = ((l / dx + 1.0) / 2.0) as i32; // saturates i32::MAX -> wrapping_mul(2) == -2!
+        let exp_r = 2.0 - dx * (f64::from(k.wrapping_mul(2)) / l + 1.0);
+        prop_assert_eq!(r2[0].to_bits(), (exp_r * 30.0).to_bits());
+
+        // 8. bulge FastMath.sqrt law & glitchy1 (angle / 180.0) * PI deg-to-rad order.
+        let bulge_sc = scene::parse(&mk_ord("", &format!(r#"bulge="{amt}" bulge_N="2""#))).unwrap();
+        let bp = Sampler::new(&bulge_sc, 32, 32).step().point;
+        let br = crate::fast_sqrt::sqrt(ax * ax + ay * ay);
+        let brn = crate::java_half_power::java_pow(br, 2.0);
+        prop_assert_eq!(bp[0].to_bits(), (amt * (brn * ax / br)).to_bits());
+        prop_assert_eq!(bp[1].to_bits(), (amt * (brn * ay / br)).to_bits());
+
+        let g1_sc = scene::parse(&mk_ord("", &format!(r#"glitchy1="{amt}" glitchy1_angle="{angle_deg}""#))).unwrap();
+        let crate::scene::VariationKind::Glitchy1(g1) =
+            g1_sc.layers[0].transforms[0].variations[0].kind
+        else {
+            prop_assert!(false, "expected Glitchy1");
+            unreachable!();
+        };
+        let rad = (angle_deg / 180.0) * std::f64::consts::PI;
+        prop_assert_eq!(g1.h.to_bits(), crate::fast_sin::sin(rad).to_bits());
+        prop_assert_eq!(g1.k.to_bits(), crate::fast_sin::cos(rad).to_bits());
+
+        // 9. Weighting-field init-cached base amount for hourglass3D, idisc, and even-parity npolar
+        //    vs effective weighted amount for idisc/npolar preserve_z.
+        let wf_on = format!(
+            r#"wfield_type="VALUE_NOISE" wfield_input="AFFINE" wfield_var_amount_intensity="{wf_intensity}""#
+        );
+        let hg_plain = Sampler::new(
+            &scene::parse(&mk_ord("", &format!(r#"hourglass3D="{amt}" hourglass3D_maxheight="2.0""#))).unwrap(),
+            32,
+            32,
+        )
+        .step()
+        .point;
+        let hg_wf = Sampler::new(
+            &scene::parse(&mk_ord("", &format!(r#"hourglass3D="{amt}" hourglass3D_maxheight="2.0" {wf_on}"#))).unwrap(),
+            32,
+            32,
+        )
+        .step()
+        .point;
+        prop_assert_eq!(hg_plain[0].to_bits(), hg_wf[0].to_bits());
+        prop_assert_eq!(hg_plain[1].to_bits(), hg_wf[1].to_bits());
+
+        let id_plain = Sampler::new(
+            &scene::parse(&mk_ord(r#"preserve_z="1""#, &format!(r#"idisc="{amt}""#))).unwrap(),
+            32,
+            32,
+        )
+        .step();
+        let id_wf = Sampler::new(
+            &scene::parse(&mk_ord(r#"preserve_z="1""#, &format!(r#"idisc="{amt}" {wf_on}"#))).unwrap(),
+            32,
+            32,
+        )
+        .step();
+        prop_assert_eq!(id_plain.point[0].to_bits(), id_wf.point[0].to_bits());
+        prop_assert_eq!(id_plain.point[1].to_bits(), id_wf.point[1].to_bits());
+        // If wfield actually evaluated nonzero at (ax, ay, az), preserve_z must differ.
+        let wf_sample = crate::weighting_field::sample_noise(
+            crate::weighting_field::NoiseKind::Value,
+            [ax, ay, az],
+            1337,
+            1.0,
+        );
+        if wf_sample.abs() > 1e-4 {
+            prop_assert_ne!(id_plain.z.to_bits(), id_wf.z.to_bits());
+        }
+
+        // 10. pixel_flow bare aliases match prefixed names and fail closed when orphaned;
+        //     all 6 randomized-default variations fail closed when required params are omitted.
+        let pf_pref = Sampler::new(
+            &scene::parse(&mk_ord("", &format!(r#"pixel_flow="{amt}" pixel_flow_angle="{angle_deg}" pixel_flow_seed="9""#))).unwrap(),
+            32,
+            32,
+        )
+        .step()
+        .point;
+        let pf_bare = Sampler::new(
+            &scene::parse(&mk_ord("", &format!(r#"pixel_flow="{amt}" angle="{angle_deg}" seed="9""#))).unwrap(),
+            32,
+            32,
+        )
+        .step()
+        .point;
+        prop_assert_eq!(pf_pref[0].to_bits(), pf_bare[0].to_bits());
+        prop_assert_eq!(pf_pref[1].to_bits(), pf_bare[1].to_bits());
+        prop_assert!(scene::parse(&mk_ord("", r#"linear3D="1" angle="45""#)).is_err());
+        for omitted in [
+            r#"pRose3D="0.5""#,
+            r#"checkerboard_wf="0.5""#,
+            r#"juliascope3Db="0.5""#,
+            r#"hourglass3D="0.5""#,
+            r#"jubiQ="0.5""#,
+            r#"julia3Dq="0.5""#,
+        ] {
+            prop_assert!(scene::parse(&mk_ord("", omitted)).is_err(), "{omitted} must fail closed");
+        }
+    }
 }

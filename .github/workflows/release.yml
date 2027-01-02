@@ -1,0 +1,316 @@
+name: release
+
+# Tag-triggered release workflow (`v*.*.*`) plus manual `workflow_dispatch` dry-run.
+# All actions are pinned to full commit SHAs. No dependency caches are used;
+# every build runs `--locked` on a clean GitHub-hosted runner.
+#
+# Distribution approval policy (matching ci.yml):
+# - Windows distribution bundles are ONLY uploaded/published when
+#   `github.repository == 'olympum/rwildfire'` and
+#   `vars.WINDOWS_TESTER_REVIEWED_SHA == github.sha`.
+# - Tag releases (`push` `v*.*.*`) fail fast in `validate` unless the tag matches
+#   `Cargo.toml` `[workspace.package].version` AND the commit is approved.
+# - Only the tag-only `publish-release` job holds `contents: write`.
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: Dry-run package version label (must start with Cargo workspace version; no GitHub Release is published on workflow_dispatch)
+        type: string
+        default: '0.1.0-dryrun'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate release version and approval gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      cargo_version: ${{ steps.check.outputs.cargo_version }}
+      package_version: ${{ steps.check.outputs.package_version }}
+      windows_approved: ${{ steps.check.outputs.windows_approved }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Validate Cargo version, tag/dispatch label, and approval
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_RELEASE_VERSION: ${{ inputs.release_version }}
+          REVIEWED_SHA: ${{ vars.WINDOWS_TESTER_REVIEWED_SHA }}
+        run: |
+          CARGO_VER="$(python3 -c '
+          import pathlib, re
+          text = pathlib.Path("Cargo.toml").read_text(encoding="utf-8")
+          m = re.search(r"(?ms)^\[workspace\.package\]\s.*?^version\s*=\s*\"([0-9]+\.[0-9]+\.[0-9]+)\"", text)
+          if not m:
+              raise SystemExit("could not determine workspace package version from Cargo.toml")
+          print(m.group(1))
+          ')"
+
+          WIN_APPROVED="false"
+          if [[ "${GITHUB_REPOSITORY}" == "olympum/rwildfire" && -n "${REVIEWED_SHA}" && "${REVIEWED_SHA}" == "${GITHUB_SHA}" ]]; then
+            WIN_APPROVED="true"
+          fi
+
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            if [[ "${GITHUB_REF_NAME}" != "v${CARGO_VER}" ]]; then
+              echo "tag '${GITHUB_REF_NAME}' does not match Cargo.toml workspace version 'v${CARGO_VER}'" >&2
+              exit 1
+            fi
+            if [[ "${WIN_APPROVED}" != "true" ]]; then
+              echo "refusing to publish unapproved release commit ${GITHUB_SHA} (WINDOWS_TESTER_REVIEWED_SHA mismatch)" >&2
+              exit 1
+            fi
+            PKG_VER="${CARGO_VER}"
+          else
+            PKG_VER="${INPUT_RELEASE_VERSION:-${CARGO_VER}-dryrun}"
+            if [[ ! "${PKG_VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
+              echo "invalid release_version input: ${PKG_VER}" >&2
+              exit 1
+            fi
+            if [[ "${PKG_VER%%-*}" != "${CARGO_VER}" ]]; then
+              echo "dry-run release_version '${PKG_VER}' base does not match Cargo.toml version '${CARGO_VER}'" >&2
+              exit 1
+            fi
+          fi
+
+          echo "cargo_version=${CARGO_VER}" >> "$GITHUB_OUTPUT"
+          echo "package_version=${PKG_VER}" >> "$GITHUB_OUTPUT"
+          echo "windows_approved=${WIN_APPROVED}" >> "$GITHUB_OUTPUT"
+
+  package-linux:
+    name: Package Linux x86_64 portable tarball
+    needs: [validate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Build, package, and smoke-test Linux x86_64 tarball
+        env:
+          PKG_VER: ${{ needs.validate.outputs.package_version }}
+        run: |
+          ./scripts/package-linux-portable.sh --version "${PKG_VER}" --out-dir artifacts/release-linux
+
+      - name: Upload Linux release bundle
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: release-linux-x86_64
+          path: |
+            artifacts/release-linux/rwildfire-linux-x86_64.tar.gz
+            artifacts/release-linux/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  package-windows:
+    name: Package Windows x64 portable ZIP
+    needs: [validate]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust 1.100.1
+        shell: bash
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          rustup default 1.100.1
+          rustup target add x86_64-pc-windows-msvc
+          rustc --version
+          cargo --version
+
+      - name: Build, package, and smoke-test Windows x64 portable ZIP
+        shell: pwsh
+        run: ./scripts/package-windows-portable.ps1
+
+      - name: Verify Windows binary versions match Cargo version
+        env:
+          CARGO_VER: ${{ needs.validate.outputs.cargo_version }}
+        shell: pwsh
+        run: |
+          $path = 'artifacts/windows-portable/download/provenance.json'
+          $record = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+          if ($record.commit -cne $env:GITHUB_SHA) { throw 'Windows provenance commit mismatch' }
+          if ($record.version -cne "rwildfire-desktop $($env:CARGO_VER)") { throw "Unexpected desktop version: $($record.version)" }
+          if ($record.cli_version -cne "rwildfire $($env:CARGO_VER)") { throw "Unexpected CLI version: $($record.cli_version)" }
+
+      - name: Record approved Windows distribution provenance
+        if: needs.validate.outputs.windows_approved == 'true'
+        shell: pwsh
+        run: |
+          $path = 'artifacts/windows-portable/download/provenance.json'
+          $record = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+          if ($record.commit -cne $env:GITHUB_SHA) { throw 'Unexpected Windows provenance commit' }
+          $record.distribution_reviewed = $true
+          $record | ConvertTo-Json | Set-Content -LiteralPath $path -Encoding utf8
+
+      - name: Upload Windows release bundle (approved commits only)
+        if: needs.validate.outputs.windows_approved == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: release-windows-x64
+          path: |
+            artifacts/windows-portable/download/rwildfire-desktop-windows-x64.zip
+            artifacts/windows-portable/download/rwildfire-source.tar.gz
+            artifacts/windows-portable/download/SHA256SUMS
+            artifacts/windows-portable/download/provenance.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  assemble:
+    name: Verify producer checksums and assemble release bundle
+    needs: [validate, package-linux, package-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Download Linux bundle
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: release-linux-x86_64
+          path: dist/linux
+
+      - name: Download Windows bundle (approved commits only)
+        if: needs.validate.outputs.windows_approved == 'true'
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: release-windows-x64
+          path: dist/windows
+
+      - name: Verify producer manifests, provenance, and write combined SHA256SUMS.txt
+        env:
+          CARGO_VER: ${{ needs.validate.outputs.cargo_version }}
+          WIN_APPROVED: ${{ needs.validate.outputs.windows_approved }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/final
+
+          # Verify Linux producer manifest before copying.
+          (cd dist/linux && sha256sum -c SHA256SUMS.txt)
+          cp dist/linux/rwildfire-linux-x86_64.tar.gz dist/final/
+
+          if [[ "${WIN_APPROVED}" == "true" ]]; then
+            # Verify Windows producer manifest + provenance hashes & commit.
+            (cd dist/windows && sha256sum -c SHA256SUMS)
+            python3 - <<'PY'
+          import hashlib, json, os, pathlib
+
+          win = pathlib.Path("dist/windows")
+          prov = json.loads((win / "provenance.json").read_text(encoding="utf-8-sig"))
+          sha = os.environ["GITHUB_SHA"]
+          ver = os.environ["CARGO_VER"]
+          assert prov.get("commit") == sha, f"commit mismatch: {prov.get('commit')} != {sha}"
+          assert prov.get("distribution_reviewed") is True, "Windows provenance not marked distribution_reviewed"
+          assert prov.get("version") == f"rwildfire-desktop {ver}", f"desktop version mismatch: {prov.get('version')}"
+          assert prov.get("cli_version") == f"rwildfire {ver}", f"cli version mismatch: {prov.get('cli_version')}"
+
+          for key, fname in [
+              ("zip_sha256", "rwildfire-desktop-windows-x64.zip"),
+              ("source_archive_sha256", "rwildfire-source.tar.gz"),
+          ]:
+              actual = hashlib.sha256((win / fname).read_bytes()).hexdigest()
+              assert prov.get(key) == actual, f"{fname} sha256 mismatch: {prov.get(key)} != {actual}"
+          PY
+            cp dist/windows/rwildfire-desktop-windows-x64.zip dist/final/
+            cp dist/windows/rwildfire-source.tar.gz dist/final/
+            cp dist/windows/provenance.json dist/final/
+          fi
+
+          (
+            cd dist/final
+            if [[ "${WIN_APPROVED}" == "true" ]]; then
+              sha256sum rwildfire-linux-x86_64.tar.gz rwildfire-desktop-windows-x64.zip rwildfire-source.tar.gz provenance.json > SHA256SUMS.txt
+            else
+              sha256sum rwildfire-linux-x86_64.tar.gz > SHA256SUMS.txt
+            fi
+            sha256sum -c SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+      - name: Upload verified release bundle
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: rwildfire-release-bundle
+          path: dist/final/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  publish-release:
+    name: Publish GitHub Release for approved tag
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.validate.outputs.windows_approved == 'true'
+    needs: [validate, assemble]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified release bundle
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: rwildfire-release-bundle
+          path: dist
+
+      - name: Verify bundle checksums and remote tag target
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          for f in rwildfire-linux-x86_64.tar.gz rwildfire-desktop-windows-x64.zip rwildfire-source.tar.gz provenance.json SHA256SUMS.txt; do
+            test -s "dist/$f"
+          done
+
+          # Confirm the remote tag still resolves to GITHUB_SHA (handles lightweight & annotated tags).
+          TAG_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${GITHUB_REF_NAME}")"
+          OBJ_TYPE="$(printf '%s' "$TAG_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["type"])')"
+          OBJ_SHA="$(printf '%s' "$TAG_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["sha"])')"
+          if [[ "$OBJ_TYPE" == "tag" ]]; then
+            TARGET_SHA="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${OBJ_SHA}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["sha"])')"
+          else
+            TARGET_SHA="$OBJ_SHA"
+          fi
+          if [[ "$TARGET_SHA" != "$GITHUB_SHA" ]]; then
+            echo "remote tag ${GITHUB_REF_NAME} resolves to ${TARGET_SHA}, expected ${GITHUB_SHA}" >&2
+            exit 1
+          fi
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --verify-tag \
+            dist/rwildfire-linux-x86_64.tar.gz \
+            dist/rwildfire-desktop-windows-x64.zip \
+            dist/rwildfire-source.tar.gz \
+            dist/provenance.json \
+            dist/SHA256SUMS.txt \
+            --title "rwildfire ${GITHUB_REF_NAME}" \
+            --generate-notes
