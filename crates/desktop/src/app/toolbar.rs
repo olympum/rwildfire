@@ -9,12 +9,15 @@ impl Editor {
         }
         self.escape_this_frame = false;
         self.saw_active_root_widget_frame = false;
-        if ctx.input(|i| i.viewport().close_requested()) && self.dirty() && !self.close_allowed {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.abort_drag();
-            self.notice = None;
-            self.dialog = Some(Dialog::Close);
-            return;
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if self.dirty() && !self.close_allowed {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.abort_drag();
+                self.notice = None;
+                self.dialog = Some(Dialog::Close);
+                return;
+            }
+            self.begin_shutdown();
         }
         if self.dialog.is_some() {
             return;
@@ -324,6 +327,17 @@ impl Editor {
             }
             if self.texture.is_some() && !matches!(self.status, PreviewStatus::Ready) {
                 ui.small("Showing last completed preview");
+            }
+            let active_queue_count = self
+                .render_queue
+                .jobs()
+                .iter()
+                .filter(|j| j.status.is_active())
+                .count();
+            if active_queue_count > 0 {
+                ui.separator();
+                ui.spinner();
+                ui.colored_label(ACCENT, format!("Queue: {active_queue_count} active"));
             }
             if let Some((message, is_error)) = &self.notice {
                 ui.separator();

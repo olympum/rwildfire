@@ -8,13 +8,13 @@ use rwildfire_cpu::BackdropImage;
 use rwildfire_cpu::SOLID_PREVIEW_SIZE;
 use rwildfire_cpu::{default_render_threads, scene, RenderRequest, PREVIEW_SEED};
 use rwildfire_flame_document::FlameDocument;
+#[cfg(target_os = "linux")]
+use std::io::BufReader;
 #[cfg(any(target_os = "linux", test))]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-#[cfg(target_os = "linux")]
-use std::{fs::File, io::BufReader};
 use std::{io, path::Path};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -88,6 +88,34 @@ impl Snapshot {
         }
     }
 
+    pub(crate) fn from_flame_xml(xml: String, _path: &Path, solid: bool) -> Self {
+        Self {
+            xml,
+            mode: if solid {
+                Mode::ExperimentalSolid
+            } else {
+                Mode::Ordinary
+            },
+            #[cfg(any(target_os = "linux", test))]
+            path: _path.to_owned(),
+            cpu_no_denoising: false,
+            threads: default_render_threads(),
+            stage: PreviewStage::Final,
+        }
+    }
+
+    pub(crate) fn clone_snapshot(&self) -> Self {
+        Self {
+            xml: self.xml.clone(),
+            #[cfg(any(target_os = "linux", test))]
+            path: self.path.clone(),
+            mode: self.mode,
+            cpu_no_denoising: self.cpu_no_denoising,
+            threads: self.threads,
+            stage: self.stage,
+        }
+    }
+
     /// Carries a per-job CPU no-denoising choice with the document bytes.
     /// The choice is request metadata only: it is never written to the flame
     /// document, and a new job must be submitted when it changes.
@@ -127,6 +155,24 @@ pub(crate) struct Frame {
     pub(crate) rgb: Vec<u8>,
     pub(crate) stage: PreviewStage,
 }
+
+pub(crate) struct RgbaFrame {
+    pub(crate) size: [usize; 2],
+    pub(crate) rgba: Vec<u8>,
+}
+
+const THUMBNAIL_LONGEST_SIDE: usize = 96;
+const THUMBNAIL_QUALITY: usize = 3;
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
+const SOLID_THUMBNAIL_SIZE: [usize; 2] = [80, 60];
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    target_arch = "x86_64"
+))]
+const SOLID_THUMBNAIL_QUALITY: usize = 2;
 
 // Two-stage progressive preview bounds: fast interactive draft while dragging,
 // automatically refining to the full 320px/q=12 (ordinary) or 160x120 (solid) preview.
@@ -229,7 +275,243 @@ pub(crate) fn render_hires(
     }
 }
 
-fn parse_ordinary_scene(snapshot: &Snapshot) -> Result<scene::Scene, String> {
+/// Renders a custom `(width, height, quality)` RGBA8 still (ordinary flames only).
+/// Fails closed on solid flames matching the `rwildfire` CLI `--rgba` contract.
+pub(crate) fn render_hires_rgba(
+    snapshot: &Snapshot,
+    width: usize,
+    height: usize,
+    quality: usize,
+    cancelled: &AtomicBool,
+) -> Result<RgbaFrame, String> {
+    let cancelled = || cancelled.load(Relaxed);
+    if cancelled() {
+        return Err("render cancelled".into());
+    }
+    match snapshot.mode {
+        Mode::Ordinary => {
+            let scene = parse_ordinary_scene(snapshot)?;
+            let rgba = RenderRequest::from_scene(&scene, width, height, quality, PREVIEW_SEED)
+                .resolve(&scene)?
+                .render_rgba_cancellable_threads(snapshot.threads(), &cancelled)?;
+            Ok(RgbaFrame {
+                size: [width, height],
+                rgba,
+            })
+        }
+        Mode::ExperimentalSolid => {
+            Err("RGBA transparent export is only supported for ordinary flames (solid output is RGB8 only)".into())
+        }
+    }
+}
+
+/// Renders a fast, bounded low-quality thumbnail for the Flame Pack Gallery.
+pub(crate) fn render_thumbnail(
+    snapshot: &Snapshot,
+    cancelled: &AtomicBool,
+) -> Result<Frame, String> {
+    let cancelled = || cancelled.load(Relaxed);
+    if cancelled() {
+        return Err("render cancelled".into());
+    }
+    let thumb_threads = snapshot.threads().clamp(1, 2);
+    match snapshot.mode {
+        Mode::Ordinary => {
+            let scene = parse_ordinary_scene(snapshot)?;
+            let longest = scene.width.max(scene.height);
+            let scale = |side: usize| (THUMBNAIL_LONGEST_SIDE * side / longest).max(1);
+            let size = [scale(scene.width), scale(scene.height)];
+            let rgb = RenderRequest::from_scene(
+                &scene,
+                size[0],
+                size[1],
+                THUMBNAIL_QUALITY,
+                PREVIEW_SEED,
+            )
+            .resolve(&scene)?
+            .render_cancellable_threads(thumb_threads, &cancelled)?;
+            Ok(Frame {
+                size,
+                rgb,
+                stage: PreviewStage::Draft,
+            })
+        }
+        Mode::ExperimentalSolid => {
+            #[cfg(all(
+                any(target_os = "linux", target_os = "windows"),
+                target_arch = "x86_64"
+            ))]
+            {
+                let explicit_no_denoising =
+                    cfg!(target_os = "windows") || snapshot.cpu_no_denoising();
+                let pixels = rwildfire_cpu::render_solid_still_threads(
+                    &snapshot.xml,
+                    SOLID_THUMBNAIL_SIZE[0],
+                    SOLID_THUMBNAIL_SIZE[1],
+                    SOLID_THUMBNAIL_QUALITY,
+                    PREVIEW_SEED,
+                    thumb_threads,
+                    snapshot.cpu_no_denoising(),
+                    explicit_no_denoising,
+                    &cancelled,
+                )?;
+                Ok(Frame {
+                    size: SOLID_THUMBNAIL_SIZE,
+                    rgb: pixels.into_iter().flatten().collect(),
+                    stage: PreviewStage::Draft,
+                })
+            }
+            #[cfg(not(all(
+                any(target_os = "linux", target_os = "windows"),
+                target_arch = "x86_64"
+            )))]
+            {
+                Err(SOLID_UNAVAILABLE_REASON.into())
+            }
+        }
+    }
+}
+
+/// Fast, in-memory validation for render-queue jobs without opening external backdrop
+/// files on the UI thread. Validates syntax, mode, RGBA-on-solid contract, dimensions,
+/// quality, oversample, and the 200M sample cap.
+pub(crate) fn validate_queue_request_fast(
+    snapshot: &Snapshot,
+    width: usize,
+    height: usize,
+    quality: usize,
+    rgba: bool,
+) -> Result<(), String> {
+    if !snapshot.mode.supported() {
+        return Err(snapshot.mode.unavailable_reason().into());
+    }
+    if width == 0 || height == 0 || quality == 0 {
+        return Err("render width, height, and quality must be positive".into());
+    }
+    match snapshot.mode {
+        Mode::Ordinary => {
+            let scene = parse_ordinary_scene_without_backdrop(snapshot)?;
+            RenderRequest::from_scene(&scene, width, height, quality, PREVIEW_SEED)
+                .resolve(&scene)
+                .map(|_| ())
+        }
+        Mode::ExperimentalSolid => {
+            if rgba {
+                return Err(
+                    "RGBA transparent export is only supported for ordinary flames; uncheck RGBA for solid flames."
+                        .into(),
+                );
+            }
+            #[cfg(all(
+                any(target_os = "linux", target_os = "windows"),
+                target_arch = "x86_64"
+            ))]
+            {
+                let explicit_no_denoising =
+                    cfg!(target_os = "windows") || snapshot.cpu_no_denoising();
+                rwildfire_cpu::validate_solid_still(
+                    &snapshot.xml,
+                    width,
+                    height,
+                    quality,
+                    PREVIEW_SEED,
+                    snapshot.threads(),
+                    snapshot.cpu_no_denoising(),
+                    explicit_no_denoising,
+                )
+                .map(|_| ())
+            }
+            #[cfg(not(all(
+                any(target_os = "linux", target_os = "windows"),
+                target_arch = "x86_64"
+            )))]
+            {
+                Err(SOLID_UNAVAILABLE_REASON.into())
+            }
+        }
+    }
+}
+
+/// Resolves a relative backdrop filename inside the flame document's directory,
+/// rejecting absolute paths, root/prefix components, and `..` parent traversal.
+#[cfg(target_os = "linux")]
+pub(crate) fn resolve_safe_backdrop_path(
+    doc_path: &Path,
+    reference: &str,
+) -> Result<PathBuf, String> {
+    use std::path::Component;
+    let rel = Path::new(reference);
+    if rel.as_os_str().is_empty() || rel.is_absolute() {
+        return Err(format!(
+            "background image reference {reference:?} must be a relative path inside the flame directory"
+        ));
+    }
+    let mut clean = PathBuf::new();
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(part) => clean.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!(
+                    "background image reference {reference:?} cannot traverse outside the flame directory"
+                ));
+            }
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        return Err("background image reference is empty".into());
+    }
+    let parent = doc_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    Ok(parent.join(clean))
+}
+
+/// Lightweight, non-blocking backdrop freshness stamp for Linux thumbnail cache keys.
+/// Returns `None` with zero syscalls unless the flame XML references a background image.
+#[cfg(target_os = "linux")]
+pub(crate) fn backdrop_cache_stamp(doc_path: &Path, raw_xml: &str) -> Option<(u64, i64, u32)> {
+    if !raw_xml.contains("background_image") && !raw_xml.contains("bg_image_filename") {
+        return None;
+    }
+    // Extract the attribute value without full scene parsing when scanning for staleness.
+    let attr_val = extract_simple_attr(raw_xml, "background_image")
+        .or_else(|| extract_simple_attr(raw_xml, "bg_image_filename"))?;
+    let path = match resolve_safe_backdrop_path(doc_path, attr_val) {
+        Ok(p) => p,
+        Err(_) => return Some((u64::MAX, 0, 0)),
+    };
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(m) if m.file_type().is_file() => m,
+        _ => return Some((0, 0, 0)),
+    };
+    let (secs, nanos) = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or((0i64, 0u32), |d| (d.as_secs() as i64, d.subsec_nanos()));
+    Some((meta.len(), secs, nanos))
+}
+
+#[cfg(target_os = "linux")]
+fn extract_simple_attr<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
+    let bytes = xml.as_bytes();
+    let tag_end = bytes.iter().position(|&b| b == b'>')?;
+    let opening = &xml[..tag_end];
+    let pat = format!("{name}=\"");
+    let pos = opening.find(&pat)?;
+    let rest = &opening[pos + pat.len()..];
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn backdrop_cache_stamp(_doc_path: &Path, _raw_xml: &str) -> Option<(u64, i64, u32)> {
+    None
+}
+
+fn parse_ordinary_scene_without_backdrop(snapshot: &Snapshot) -> Result<scene::Scene, String> {
     // Linux keeps the pinned corpus contract, including its denoiser
     // fallback. Windows uses the explicit no-denoising contract: it rejects
     // active or legacy denoiser requests instead of silently resolving them.
@@ -237,7 +519,7 @@ fn parse_ordinary_scene(snapshot: &Snapshot) -> Result<scene::Scene, String> {
     // still rejecting unknown or malformed active settings. No path rewrites
     // the document XML.
     #[cfg(target_os = "linux")]
-    let mut scene = if snapshot.cpu_no_denoising() {
+    let scene = if snapshot.cpu_no_denoising() {
         scene::parse_cpu_no_denoising_still(&snapshot.xml)?
     } else {
         scene::parse_linux_corpus_still(&snapshot.xml)?
@@ -253,6 +535,20 @@ fn parse_ordinary_scene(snapshot: &Snapshot) -> Result<scene::Scene, String> {
         let _ = snapshot;
         return Err(UNAVAILABLE_ORDINARY_REASON.into());
     }
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    Ok(scene)
+}
+
+fn parse_ordinary_scene(snapshot: &Snapshot) -> Result<scene::Scene, String> {
+    #[cfg(target_os = "linux")]
+    let mut scene = parse_ordinary_scene_without_backdrop(snapshot)?;
+    #[cfg(target_os = "windows")]
+    let scene = parse_ordinary_scene_without_backdrop(snapshot)?;
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = snapshot;
+        return Err(UNAVAILABLE_ORDINARY_REASON.into());
+    }
     #[cfg(target_os = "windows")]
     if scene.background_image_path().is_some() {
         return Err(
@@ -262,11 +558,25 @@ fn parse_ordinary_scene(snapshot: &Snapshot) -> Result<scene::Scene, String> {
     }
     #[cfg(target_os = "linux")]
     if let Some(reference) = scene.background_image_path() {
-        let path = snapshot.path.with_file_name(reference);
-        let image = File::open(&path)
-            .map(BufReader::new)
-            .map_err(Box::<dyn std::error::Error>::from)
-            .and_then(BackdropImage::read_png)
+        use std::os::unix::fs::OpenOptionsExt;
+        const O_NONBLOCK: i32 = 0x0800;
+        const O_NOFOLLOW: i32 = 0x0002_0000;
+        let path = resolve_safe_backdrop_path(&snapshot.path, reference)?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NONBLOCK | O_NOFOLLOW)
+            .open(&path)
+            .map_err(|error| format!("background image {}: {error}", path.display()))?;
+        let meta = file
+            .metadata()
+            .map_err(|error| format!("background image {}: {error}", path.display()))?;
+        if !meta.is_file() {
+            return Err(format!(
+                "background image {}: not a regular file",
+                path.display()
+            ));
+        }
+        let image = BackdropImage::read_png(BufReader::new(file))
             .map_err(|error| format!("background image {}: {error}", path.display()))?;
         scene.bind_background_image(image);
     }

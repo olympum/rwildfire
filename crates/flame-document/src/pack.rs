@@ -31,6 +31,8 @@ pub(crate) struct PackState {
     pub(crate) full_xml: String,
     pub(crate) active_index: usize,
     pub(crate) active_range: Range<usize>,
+    pub(crate) flame_ranges: Vec<Range<usize>>,
+    pub(crate) pack_namespaces: Vec<(String, String)>,
     /// Byte offset inside the active element where `inherited_xmlns` was synthetically
     /// inserted into `FlameDocument::source` (right after `<flame` or `<jwf-flame`).
     pub(crate) synthetic_xmlns_offset: usize,
@@ -96,60 +98,89 @@ fn escape_xml_attr(uri: &str) -> String {
     out
 }
 
-/// Checks whether the opening tag of `element_xml` already declares `xmlns:<prefix>=`.
+/// Checks whether the opening tag of `element_xml` already declares `xmlns:<prefix>=`
+/// as an actual attribute name (ignoring anything inside quoted attribute values).
 fn opening_tag_declares_xmlns(element_xml: &str, prefix: &str) -> bool {
     let bytes = element_xml.as_bytes();
-    let mut i = 1usize;
-    let mut quote: Option<u8> = None;
-    let mut tag_end = bytes.len();
+    let Some(mut i) = opening_tag_name_end(element_xml) else {
+        return false;
+    };
+    let target = format!("xmlns:{prefix}");
     while i < bytes.len() {
-        let b = bytes[i];
-        if let Some(q) = quote {
-            if b == q {
-                quote = None;
-            }
-        } else if b == b'"' || b == b'\'' {
-            quote = Some(b);
-        } else if b == b'>' {
-            tag_end = i;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] == b'>' || bytes[i] == b'/' {
             break;
         }
-        i += 1;
-    }
-    let opening = &element_xml[..tag_end];
-    let needle = format!("xmlns:{prefix}");
-    let mut pos = 0;
-    while let Some(rel) = opening[pos..].find(&needle) {
-        let abs = pos + rel;
-        let before_ok = abs > 0 && opening.as_bytes()[abs - 1].is_ascii_whitespace();
-        let after = &opening[abs + needle.len()..];
-        let after_ok = after.trim_start().starts_with('=');
-        if before_ok && after_ok {
-            return true;
+        let name_start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'>'
+            && bytes[i] != b'/'
+        {
+            i += 1;
         }
-        pos = abs + needle.len();
+        let attr_name = &element_xml[name_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let has_eq = i < bytes.len() && bytes[i] == b'=';
+        if has_eq {
+            if attr_name == target {
+                return true;
+            }
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                let q = bytes[i];
+                i += 1;
+                while i < bytes.len() && bytes[i] != q {
+                    i += 1;
+                }
+                if i < bytes.len() {
+                    i += 1;
+                }
+            }
+        }
     }
     false
 }
 
 /// Builds the synthetic ` xmlns:prefix="uri"` attribute string inherited from `<flames>`
 /// that is not already declared on `child_xml`'s own opening tag.
-fn build_inherited_xmlns(pack_root: Node<'_, '_>, child_xml: &str) -> String {
+fn build_inherited_xmlns_from_pairs(namespaces: &[(String, String)], child_xml: &str) -> String {
     let mut out = String::new();
-    for ns in pack_root.namespaces() {
-        let Some(prefix) = ns.name() else {
-            continue;
-        };
+    for (prefix, uri) in namespaces {
         if prefix == "xml" || opening_tag_declares_xmlns(child_xml, prefix) {
             continue;
         }
         out.push_str(" xmlns:");
         out.push_str(prefix);
         out.push_str("=\"");
-        out.push_str(&escape_xml_attr(ns.uri()));
+        out.push_str(&escape_xml_attr(uri));
         out.push('"');
     }
     out
+}
+
+fn inject_inherited_xmlns(
+    raw: &str,
+    namespaces: &[(String, String)],
+) -> Result<(String, usize, String), DocumentError> {
+    let inherited = build_inherited_xmlns_from_pairs(namespaces, raw);
+    if inherited.is_empty() {
+        return Ok((raw.to_owned(), 0, inherited));
+    }
+    let offset = opening_tag_name_end(raw).ok_or(DocumentError::InvalidRootSpan)?;
+    let mut injected = String::with_capacity(raw.len() + inherited.len());
+    injected.push_str(&raw[..offset]);
+    injected.push_str(&inherited);
+    injected.push_str(&raw[offset..]);
+    Ok((injected, offset, inherited))
 }
 
 /// Returns the byte offset immediately after the opening tag name (`<flame` -> 6, `<jwf-flame` -> 10).
@@ -267,20 +298,17 @@ pub(crate) fn parse_full_document(
                     count: flames.len(),
                 });
             }
+            let pack_namespaces: Vec<(String, String)> = root
+                .namespaces()
+                .filter_map(|ns| {
+                    let prefix = ns.name()?;
+                    (prefix != "xml").then(|| (prefix.to_owned(), ns.uri().to_owned()))
+                })
+                .collect();
             let active_range = ranges[active_index].clone();
             let raw_active = &xml[active_range.clone()];
-            let inherited_xmlns = build_inherited_xmlns(root, raw_active);
-            let (active_source, synthetic_xmlns_offset) = if inherited_xmlns.is_empty() {
-                (raw_active.to_owned(), 0)
-            } else {
-                let offset =
-                    opening_tag_name_end(raw_active).ok_or(DocumentError::InvalidRootSpan)?;
-                let mut injected = String::with_capacity(raw_active.len() + inherited_xmlns.len());
-                injected.push_str(&raw_active[..offset]);
-                injected.push_str(&inherited_xmlns);
-                injected.push_str(&raw_active[offset..]);
-                (injected, offset)
-            };
+            let (active_source, synthetic_xmlns_offset, inherited_xmlns) =
+                inject_inherited_xmlns(raw_active, &pack_namespaces)?;
             let mut analysis = analyze(&active_source)?;
             if !pack_diags.is_empty() {
                 let mut combined =
@@ -303,6 +331,8 @@ pub(crate) fn parse_full_document(
                 full_xml: xml.to_owned(),
                 active_index,
                 active_range,
+                flame_ranges: ranges,
+                pack_namespaces,
                 synthetic_xmlns_offset,
                 inherited_xmlns,
                 flames,
@@ -411,6 +441,47 @@ impl FlameDocument {
     #[must_use]
     pub fn active_flame_xml(&self) -> &str {
         &self.source
+    }
+
+    /// Zero-allocation slice of the raw `<flame>` / `<jwf-flame>` element at `index` inside
+    /// the document (before inherited `<flames xmlns:...>` injection), or `None` if out of bounds.
+    /// Pair with [`Self::pack_namespaces`] when hashing entries without materializing full XML.
+    #[must_use]
+    pub fn pack_flame_raw_xml(&self, index: usize) -> Option<&str> {
+        let Some(pack) = &self.pack else {
+            return (index == 0).then_some(self.source.as_str());
+        };
+        let range = pack.flame_ranges.get(index)?.clone();
+        pack.full_xml.get(range)
+    }
+
+    /// Prefixed `xmlns` declarations defined on the outer `<flames>` wrapper (empty for
+    /// standalone documents).
+    #[must_use]
+    pub fn pack_namespaces(&self) -> &[(String, String)] {
+        match &self.pack {
+            Some(pack) => &pack.pack_namespaces,
+            None => &[],
+        }
+    }
+
+    /// Returns self-contained XML for the flame entry at `index` (carrying any inherited
+    /// `<flames xmlns:...>` declarations), or `None` if `index` is out of bounds.
+    /// Useful for rendering background pack thumbnails or enqueuing all pack flames
+    /// without switching the active editable entry.
+    #[must_use]
+    pub fn pack_flame_xml(&self, index: usize) -> Option<String> {
+        let Some(pack) = &self.pack else {
+            return (index == 0).then(|| self.source.clone());
+        };
+        if index == pack.active_index {
+            return Some(self.source.clone());
+        }
+        let range = pack.flame_ranges.get(index)?.clone();
+        let raw = pack.full_xml.get(range)?;
+        inject_inherited_xmlns(raw, &pack.pack_namespaces)
+            .ok()
+            .map(|(injected, _, _)| injected)
     }
 
     /// Switches the active editable flame in a `<flames>` pack without modifying XML,

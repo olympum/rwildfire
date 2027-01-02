@@ -11,6 +11,7 @@ impl Editor {
     }
 
     pub(super) fn inspector_body(&mut self, ui: &mut Ui) {
+        let pack_thumb_keys = self.sync_pack_thumbnails();
         ui.add_space(8.0);
         ui.heading("Document");
         let Some(file) = &self.file else {
@@ -97,9 +98,9 @@ impl Editor {
             });
             egui::ScrollArea::vertical()
                 .id_salt("pack_flame_list_scroll")
-                .max_height(130.0)
+                .max_height(180.0)
                 .show(ui, |ui| {
-                    for info in &pack_flames {
+                    for (slot_idx, info) in pack_flames.iter().enumerate() {
                         let selected = info.index == active_flame_idx;
                         let title = info.name.as_deref().unwrap_or("Untitled");
                         let tag = match (info.solid, info.layout) {
@@ -108,13 +109,66 @@ impl Editor {
                             (false, Layout::Ordinary) => "",
                         };
                         let label = format!("#{} · {title}{tag}", info.index + 1);
-                        if ui
-                            .add_enabled(not_dragging, egui::Button::selectable(selected, label))
-                            .clicked()
-                            && !selected
-                        {
-                            pack_action = Some(PackAction::Select(info.index));
-                        }
+                        let thumb_key = pack_thumb_keys.get(slot_idx).copied();
+                        ui.horizontal(|ui| {
+                            let thumb_size = vec2(44.0, 33.0);
+                            let (rect, thumb_resp) =
+                                ui.allocate_exact_size(thumb_size, egui::Sense::click());
+                            let border_color = if selected {
+                                ACCENT
+                            } else {
+                                Color32::from_rgb(60, 72, 88)
+                            };
+                            ui.painter()
+                                .rect_filled(rect, 3.0, Color32::from_rgb(16, 20, 27));
+                            if let Some(key) = thumb_key {
+                                if let Some(tex) = self.thumbnail_textures.get(&key) {
+                                    ui.painter().image(
+                                        tex.id(),
+                                        rect.shrink(1.0),
+                                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                                        Color32::WHITE,
+                                    );
+                                } else if let Some(ThumbnailEntry::Failed(err)) =
+                                    self.thumbnail_cache.peek(key)
+                                {
+                                    ui.painter().text(
+                                        rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        "!",
+                                        egui::FontId::monospace(12.0),
+                                        WARN,
+                                    );
+                                    thumb_resp
+                                        .clone()
+                                        .on_hover_text(format!("Thumbnail unavailable: {err}"));
+                                } else {
+                                    ui.painter().text(
+                                        rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        "…",
+                                        egui::FontId::monospace(11.0),
+                                        PALE,
+                                    );
+                                }
+                            }
+                            ui.painter().rect_stroke(
+                                rect,
+                                3.0,
+                                Stroke::new(if selected { 1.5 } else { 1.0 }, border_color),
+                                egui::StrokeKind::Inside,
+                            );
+                            let row_clicked = (thumb_resp.clicked() && not_dragging)
+                                || ui
+                                    .add_enabled(
+                                        not_dragging,
+                                        egui::Button::selectable(selected, label),
+                                    )
+                                    .clicked();
+                            if row_clicked && !selected {
+                                pack_action = Some(PackAction::Select(info.index));
+                            }
+                        });
                     }
                 });
         } else {
