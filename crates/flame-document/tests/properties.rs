@@ -2609,3 +2609,199 @@ fn v3_pr2_codex_regressions_pack_ns_history_ugr_nibble_case_and_ties() {
         })
     );
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+
+    /// PR 2 (Palette Studio transforms, `.map`/`.ugr` parser/serializer bounds & round-trips,
+    /// and multi-flame `<flames>` pack lossless sibling preservation & undo/redo).
+    #[test]
+    fn v3_pr4_palette_transforms_formats_and_pack_properties(
+        seed in any::<u64>(),
+        hue in -180.0_f64..=180.0_f64,
+        sat in -1.0_f64..=1.0_f64,
+        bright in -1.0_f64..=1.0_f64,
+        contrast in -1.0_f64..=1.0_f64,
+        c0 in any::<[u8; 3]>(),
+        c1 in any::<[u8; 3]>(),
+        c2 in any::<[u8; 3]>(),
+        mid_pos in 0.05_f64..=0.95_f64,
+        tx in -4.0_f64..=4.0_f64,
+        ty in -4.0_f64..=4.0_f64,
+        move_from in 0usize..3,
+        move_to in 0usize..3,
+    ) {
+        use rwildfire_flame_document::{
+            format_map_palette, format_ugr_palette, gradient_from_stops, parse_map_palette,
+            parse_ugr_palette, GradientStop, PalettePreset, MAX_PALETTE_FILE_BYTES,
+        };
+
+        // Deterministically synthesize a 256-entry RGB palette from `seed` via SplitMix64.
+        let mut st = seed;
+        let mut next_u8 = || -> u8 {
+            st = st.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = st;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((z ^ (z >> 31)) & 0xFF) as u8
+        };
+        let pal: [[u8; 3]; 256] = std::array::from_fn(|_| [next_u8(), next_u8(), next_u8()]);
+        let pal_hex: String = pal
+            .iter()
+            .map(|[r, g, b]| format!("{r:02X}{g:02X}{b:02X}"))
+            .collect();
+
+        // 1. `.map` and `.ugr` format -> parse round-trip bit-exactness + fail-closed bounds.
+        let map_text = format_map_palette(&pal);
+        prop_assert_eq!(parse_map_palette(&map_text).unwrap(), pal);
+        let ugr_text = format_ugr_palette("PropGrad", &pal);
+        let (title, ugr_back) = parse_ugr_palette(&ugr_text).unwrap();
+        prop_assert_eq!(title.as_deref(), Some("PropGrad"));
+        prop_assert_eq!(ugr_back, pal);
+        // Fail-closed `.map`/`.ugr` guards: out-of-range channel, truncated, oversized.
+        let bad_channel_map = format!("256 0 0\n{}", "0 0 0\n".repeat(255));
+        prop_assert!(parse_map_palette(&bad_channel_map).is_err());
+        let short_map = "1 2 3\n".repeat(255);
+        prop_assert!(parse_map_palette(&short_map).is_err());
+        let oversized = "0 0 0\n".repeat(MAX_PALETTE_FILE_BYTES / 6 + 2);
+        prop_assert!(parse_map_palette(&oversized).is_err());
+        prop_assert!(parse_ugr_palette(&oversized).is_err());
+
+        // 2. Palette transforms: reverse & invert involutions, smooth constant fixed-point & local bounds,
+        //    HSBC identity at (0,0,0,0) and non-finite rejection, gradient_from_stops endpoints & monotonicity.
+        let flame_xml = format!(
+            "<flame name=\"P\" size=\"100 100\"><xform weight=\"1\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /><palette count=\"256\" format=\"RGB\">{pal_hex}</palette></flame>"
+        );
+        let mut pdoc = FlameDocument::open(&flame_xml).unwrap();
+        prop_assert!(pdoc.reverse_palette(None).unwrap());
+        let rev1 = pdoc.palette_rgb(None).unwrap();
+        for i in 0..256 {
+            prop_assert_eq!(rev1[i], pal[255 - i]);
+        }
+        prop_assert!(pdoc.reverse_palette(None).unwrap());
+        prop_assert_eq!(pdoc.palette_rgb(None).unwrap(), pal);
+
+        prop_assert!(pdoc.invert_palette(None).unwrap());
+        let inv1 = pdoc.palette_rgb(None).unwrap();
+        for i in 0..256 {
+            prop_assert_eq!(inv1[i], [255 - pal[i][0], 255 - pal[i][1], 255 - pal[i][2]]);
+        }
+        prop_assert!(pdoc.invert_palette(None).unwrap());
+        prop_assert_eq!(pdoc.palette_rgb(None).unwrap(), pal);
+
+        // Smooth: each output channel must stay within the [min, max] of its 3 circular neighbors,
+        // and a constant palette is an exact fixed point.
+        prop_assert!(pdoc.smooth_palette(None, 1).unwrap());
+        let sm = pdoc.palette_rgb(None).unwrap();
+        for i in 0..256 {
+            let prev = pal[(i + 255) % 256];
+            let cur = pal[i];
+            let next = pal[(i + 1) % 256];
+            for ch in 0..3 {
+                let lo = prev[ch].min(cur[ch]).min(next[ch]);
+                let hi = prev[ch].max(cur[ch]).max(next[ch]);
+                prop_assert!(
+                    (lo..=hi).contains(&sm[i][ch]),
+                    "smooth_palette[{i}][{ch}]={} outside neighbor bounds [{lo},{hi}]",
+                    sm[i][ch]
+                );
+            }
+        }
+        let const_hex = format!("{:02X}{:02X}{:02X}", c0[0], c0[1], c0[2]).repeat(256);
+        let const_xml = format!(
+            "<flame name=\"C\" size=\"100 100\"><xform weight=\"1\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /><palette count=\"256\" format=\"RGB\">{const_hex}</palette></flame>"
+        );
+        let mut cdoc = FlameDocument::open(&const_xml).unwrap();
+        prop_assert!(!cdoc.smooth_palette(None, 1).unwrap());
+        prop_assert_eq!(cdoc.palette_rgb(None).unwrap(), [c0; 256]);
+
+        // HSBC: (0,0,0,0) is exact identity (no-op); arbitrary finite HSBC succeeds; NaN fails closed.
+        prop_assert!(!pdoc.adjust_palette_hsbc(None, 0.0, 0.0, 0.0, 0.0).unwrap());
+        let _ = pdoc.adjust_palette_hsbc(None, hue, sat, bright, contrast).unwrap();
+        prop_assert!(pdoc.adjust_palette_hsbc(None, f64::NAN, 0.0, 0.0, 0.0).is_err());
+
+        // gradient_from_stops: exact endpoint colors at 0 and 255, and monotonic ramps between stops.
+        let grad = gradient_from_stops(&[
+            GradientStop::new(0.0, c0),
+            GradientStop::new(mid_pos, c1),
+            GradientStop::new(1.0, c2),
+        ])
+        .unwrap();
+        prop_assert_eq!(grad[0], c0);
+        prop_assert_eq!(grad[255], c2);
+        // Pure monochrome ramp 0..255 must be non-decreasing across every slot.
+        let mono = gradient_from_stops(&[
+            GradientStop::new(0.0, [0, 0, 0]),
+            GradientStop::new(1.0, [255, 255, 255]),
+        ])
+        .unwrap();
+        for i in 1..256 {
+            prop_assert!(mono[i][0] >= mono[i - 1][0]);
+        }
+        prop_assert!(gradient_from_stops(&[GradientStop::new(0.5, c0)]).is_err());
+
+        // 3. Multi-flame pack lossless sibling preservation across edits, moves, dup/delete, and full undo/redo.
+        let sibling_a = format!(
+            "<flame name=\"SibA\" size=\"100 100\"><xform weight=\"1\" coefs=\"1 0 0 1 0 0\" linear3D=\"1\" /><palette count=\"256\" format=\"RGB\">{pal_hex}</palette></flame>"
+        );
+        let sibling_b = "<flame name=\"SibB\" size=\"100 100\"><xform weight=\"2\" coefs=\"0.5 0 0 0.5 0.2 0\" linear3D=\"1\" /><palette count=\"256\" format=\"RGB\">"
+            .to_owned()
+            + &"123456".repeat(256)
+            + "</palette></flame>";
+        let sibling_c = "<flame name=\"SibC\" size=\"100 100\"><xform weight=\"3\" coefs=\"0.8 0 0 0.8 -0.2 0\" linear3D=\"1\" /><palette count=\"256\" format=\"RGB\">"
+            .to_owned()
+            + &"ABCDEF".repeat(256)
+            + "</palette></flame>";
+        let pack_xml = format!(
+            "<?xml version=\"1.0\"?>\n<!-- hdr -->\n<flames>\n  {sibling_a}\n  <!-- sep -->\n  {sibling_b}\n  {sibling_c}\n</flames>\n"
+        );
+        let mut pack = FlameDocument::open(&pack_xml).unwrap();
+        prop_assert!(pack.select_flame(1).unwrap());
+        let _ = pack.translate(TransformId::ordinary(0), tx, ty).unwrap();
+        let _ = pack.apply_palette_preset(None, PalettePreset::Sunset).unwrap();
+        // Siblings 0 and 2 plus comments MUST remain byte-for-byte intact!
+        prop_assert!(pack.xml().contains(&sibling_a));
+        prop_assert!(pack.xml().contains(&sibling_c));
+        prop_assert!(pack.xml().contains("<!-- hdr -->"));
+        prop_assert!(pack.xml().contains("<!-- sep -->"));
+        // Move + duplicate + delete + undo back to exact original pack bytes.
+        let mut expected_names = vec!["SibA".to_owned(), "SibB".to_owned(), "SibC".to_owned()];
+        let moved_name = expected_names.remove(move_from);
+        expected_names.insert(move_to, moved_name);
+        let moved = pack.move_flame(move_from, move_to).unwrap();
+        prop_assert_eq!(moved, move_from != move_to);
+        let actual_names: Vec<String> = pack
+            .pack_flames()
+            .iter()
+            .map(|f| f.name.clone().unwrap_or_default())
+            .collect();
+        prop_assert_eq!(&actual_names, &expected_names);
+        prop_assert_eq!(pack.pack_flames().len(), 3);
+        let expected_active = if move_from == 1 {
+            move_to
+        } else if move_from < 1 && move_to >= 1 {
+            0
+        } else if move_from > 1 && move_to <= 1 {
+            2
+        } else {
+            1
+        };
+        prop_assert_eq!(pack.active_flame_index(), expected_active);
+        let dup_idx = pack.duplicate_active_flame().unwrap();
+        prop_assert_eq!(pack.pack_flames().len(), 4);
+        prop_assert_eq!(pack.active_flame_index(), dup_idx);
+        pack.delete_flame(dup_idx).unwrap();
+        prop_assert_eq!(pack.pack_flames().len(), 3);
+        let after_del_names: Vec<String> = pack
+            .pack_flames()
+            .iter()
+            .map(|f| f.name.clone().unwrap_or_default())
+            .collect();
+        prop_assert_eq!(&after_del_names, &expected_names);
+        let final_xml = pack.xml().to_owned();
+        while pack.undo() {}
+        prop_assert_eq!(pack.xml(), pack_xml);
+        while pack.redo() {}
+        prop_assert_eq!(pack.xml(), final_xml);
+    }
+}

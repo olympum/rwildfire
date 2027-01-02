@@ -1207,3 +1207,418 @@ fn headless_new_random_mutate_finalxform_post_canvas_chaos_layers_and_dirty_guar
     assert_eq!(lui.doc().layer_count(), 1);
     assert_eq!(lui.doc().xml(), layered_xml);
 }
+
+#[test]
+fn headless_palette_studio_presets_transforms_hsbc_stops_and_undo_redo() {
+    use rwildfire_flame_document::{gradient_from_stops, GradientStop, PalettePreset};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (_, open) = HeadlessUi::open_temp_flame(tmp.path(), "pal_studio.flame", ORDINARY_XML);
+    let mut ui = HeadlessUi::new(Some(open));
+
+    let orig_xml = ui.doc().xml().to_owned();
+    let orig_rgb = ui.doc().palette_rgb(None).expect("palette rgb");
+    let right_panel =
+        Rect::from_min_max(pos2(VIEWPORT_W - 295.0, 0.0), pos2(VIEWPORT_W, VIEWPORT_H));
+
+    // Collapse Transform & Variations and Camera so Palette Studio sits cleanly at the top of the right panel.
+    ui.click_text_in("Transform & Variations", right_panel);
+    ui.click_text_in("Camera", right_panel);
+    ui.idle();
+
+    let scroll_right_until = |ui: &mut HeadlessUi, needle: &str| {
+        for _ in 0..18 {
+            if ui.find_text_rect_in(needle, Some(right_panel)).is_some() {
+                return;
+            }
+            let rp_pos = pos2(VIEWPORT_W - 24.0, VIEWPORT_H - 40.0);
+            ui.step(
+                vec![
+                    Event::PointerMoved(rp_pos),
+                    Event::MouseWheel {
+                        unit: MouseWheelUnit::Point,
+                        delta: vec2(0.0, -160.0),
+                        phase: egui::TouchPhase::Move,
+                        source: MouseWheelSource::Unknown,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                Modifiers::NONE,
+                Vec::new(),
+                true,
+            );
+        }
+        panic!("could not scroll right panel to find {needle:?}");
+    };
+
+    // 1. Reverse -> Invert -> Smooth -> Plasma preset, each as 1 undoable step.
+    scroll_right_until(&mut ui, "Reverse");
+    let rev0 = ui.doc().revision();
+    ui.click_text_in("Reverse", right_panel);
+    assert_eq!(ui.doc().revision(), rev0 + 1);
+    let after_rev = ui.doc().palette_rgb(None).unwrap();
+    for i in 0..256 {
+        assert_eq!(
+            after_rev[i],
+            orig_rgb[255 - i],
+            "Reverse must reverse palette entry {i}"
+        );
+    }
+
+    ui.click_text_in("Invert", right_panel);
+    assert_eq!(ui.doc().revision(), rev0 + 2);
+    let after_inv = ui.doc().palette_rgb(None).unwrap();
+    for i in 0..256 {
+        assert_eq!(
+            after_inv[i],
+            [
+                255 - after_rev[i][0],
+                255 - after_rev[i][1],
+                255 - after_rev[i][2],
+            ],
+            "Invert must complement RGB at entry {i}"
+        );
+    }
+
+    ui.click_text_in("Smooth", right_panel);
+    assert_eq!(ui.doc().revision(), rev0 + 3);
+    let after_smooth = ui.doc().palette_rgb(None).unwrap();
+    assert_ne!(
+        after_smooth, after_inv,
+        "Smooth must modify non-constant palette"
+    );
+
+    scroll_right_until(&mut ui, "Plasma");
+    ui.click_text_in("Plasma", right_panel);
+    assert_eq!(ui.doc().revision(), rev0 + 4);
+    let after_plasma = ui.doc().palette_rgb(None).unwrap();
+    assert_eq!(after_plasma, PalettePreset::Plasma.rgb());
+
+    // 2. HSBC Adjust: open header, type Hue=90, click Apply HSBC -> modifies palette in 1 undo step.
+    scroll_right_until(&mut ui, "HSBC Adjust");
+    ui.click_text_in("HSBC Adjust", right_panel);
+    scroll_right_until(&mut ui, "Apply HSBC");
+    let hue_lbl = ui
+        .find_text_rect_in("Hue (°)", Some(right_panel))
+        .expect("Hue label visible");
+    let hue_pos = pos2(hue_lbl.right() + 45.0, hue_lbl.center().y);
+    ui.click_at(hue_pos, PointerButton::Primary, Modifiers::NONE);
+    ui.send_text("90");
+    ui.press_key(Key::Enter, Modifiers::NONE);
+    ui.idle();
+    let rev_before_hsbc = ui.doc().revision();
+    ui.click_text_in("Apply HSBC", right_panel);
+    assert_eq!(ui.doc().revision(), rev_before_hsbc + 1);
+    let after_hsbc = ui.doc().palette_rgb(None).unwrap();
+    assert_ne!(
+        after_hsbc, after_plasma,
+        "Hue +90 HSBC must alter Plasma palette"
+    );
+
+    // Collapse HSBC Adjust so Gradient Stops fits completely inside the panel without scrolling.
+    ui.click_text_in("HSBC Adjust", right_panel);
+    ui.settle();
+
+    // 3. Gradient Stops: open header, add a 5th stop via "+ Stop", click "Apply gradient".
+    scroll_right_until(&mut ui, "Gradient Stops");
+    ui.click_text_in("Gradient Stops", right_panel);
+    ui.settle();
+    scroll_right_until(&mut ui, "Apply gradient");
+    let draft_key = (0usize, None);
+    let stops_before = ui
+        .editor
+        .palette_drafts
+        .get(&draft_key)
+        .unwrap()
+        .stops
+        .len();
+    assert_eq!(stops_before, 4);
+    ui.click_text_in("+ Stop", right_panel);
+    let stops_after = ui
+        .editor
+        .palette_drafts
+        .get(&draft_key)
+        .unwrap()
+        .stops
+        .clone();
+    assert_eq!(
+        stops_after.len(),
+        5,
+        "+ Stop must append a 5th gradient stop"
+    );
+    // Mutate stop 0 to pure red and stop 1 to pure blue so Apply gradient produces an unmistakable ramp.
+    ui.editor.palette_drafts.get_mut(&draft_key).unwrap().stops = vec![
+        GradientStop::new(0.0, [255, 0, 0]),
+        GradientStop::new(1.0, [0, 0, 255]),
+    ];
+    ui.settle();
+    scroll_right_until(&mut ui, "Apply gradient");
+    let expected_grad = gradient_from_stops(&[
+        GradientStop::new(0.0, [255, 0, 0]),
+        GradientStop::new(1.0, [0, 0, 255]),
+    ])
+    .unwrap();
+    let rev_before_grad = ui.doc().revision();
+    ui.click_text_in("Apply gradient", right_panel);
+    assert_eq!(ui.doc().revision(), rev_before_grad + 1);
+    assert_eq!(ui.doc().palette_rgb(None).unwrap(), expected_grad);
+
+    // 4. Undo all 6 palette edits cleanly back to exact orig_xml, then redo 1 step.
+    for _ in 0..6 {
+        ui.press_key(Key::Z, Modifiers::COMMAND);
+    }
+    assert_eq!(ui.doc().xml(), orig_xml);
+    assert!(!ui.editor.dirty());
+    ui.press_key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert_eq!(ui.doc().palette_rgb(None).unwrap(), after_rev);
+}
+
+#[test]
+fn headless_multi_flame_pack_switch_dup_reorder_delete_and_focus_isolation() {
+    let pal_a = "FF2020".repeat(256);
+    let pal_b = "20FF20".repeat(256);
+    let pal_c = "2020FF".repeat(256);
+    let flame0 = format!(
+        "<flame name=\"Alpha\" size=\"120 120\" center=\"0 0\" scale=\"40\" quality=\"5\" oversample=\"1\" filter=\"0.0\" brightness=\"4\" gamma=\"4\" gamma_threshold=\"0.04\" vibrancy=\"1\" background=\"0 0 0\" background_type=\"SINGLE_COLOR\" bg_transparency=\"0\"><xform weight=\"1\" color=\"0.1\" coefs=\"0.5 0 0 0.5 0 0\" linear3D=\"1\" /><palette count=\"256\" format=\"RGB\">{pal_a}</palette></flame>"
+    );
+    let flame1 = format!(
+        "<flame name=\"Beta\" size=\"120 120\" center=\"0 0\" scale=\"40\" quality=\"5\" oversample=\"1\" filter=\"0.0\" brightness=\"4\" gamma=\"4\" gamma_threshold=\"0.04\" vibrancy=\"1\" background=\"0 0 0\" background_type=\"SINGLE_COLOR\" bg_transparency=\"0\"><xform weight=\"2\" color=\"0.5\" coefs=\"0.6 0 0 0.6 0.1 0\" linear3D=\"1\" /><palette count=\"256\" format=\"RGB\">{pal_b}</palette></flame>"
+    );
+    let flame2 = format!(
+        "<flame name=\"Gamma\" size=\"120 120\" center=\"0 0\" scale=\"40\" quality=\"5\" oversample=\"1\" filter=\"0.0\" brightness=\"4\" gamma=\"4\" gamma_threshold=\"0.04\" vibrancy=\"1\" background=\"0 0 0\" background_type=\"SINGLE_COLOR\" bg_transparency=\"0\"><xform weight=\"3\" color=\"0.9\" coefs=\"0.7 0 0 0.7 -0.1 0\" linear3D=\"1\" /><palette count=\"256\" format=\"RGB\">{pal_c}</palette></flame>"
+    );
+    let pack_xml = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- pack header -->\n<flames>\n  {flame0}\n  <!-- mid comment -->\n  {flame1}\n  {flame2}\n</flames>\n"
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (_, open_pack) = HeadlessUi::open_temp_flame(tmp.path(), "pack.flame", &pack_xml);
+    let mut ui = HeadlessUi::new(Some(open_pack));
+    let left_panel = Rect::from_min_max(Pos2::ZERO, pos2(225.0, VIEWPORT_H));
+    let right_panel =
+        Rect::from_min_max(pos2(VIEWPORT_W - 295.0, 0.0), pos2(VIEWPORT_W, VIEWPORT_H));
+
+    assert!(ui.doc().is_pack());
+    assert_eq!(ui.doc().pack_flames().len(), 3);
+    assert_eq!(ui.doc().active_flame_index(), 0);
+
+    // 1. Focus isolation: type into Alpha's Weight DragValue without pressing Enter,
+    //    then click "#2 · Beta" in Flame Pack Browser -> the typed edit must commit to Alpha
+    //    (NOT leak into Beta), and Beta must keep weight=2 verbatim!
+    let w_lbl = ui
+        .find_text_rect_in("Weight", Some(right_panel))
+        .expect("Weight label in right panel");
+    let w_pos = pos2(w_lbl.right() + 45.0, w_lbl.center().y);
+    ui.click_at(w_pos, PointerButton::Primary, Modifiers::NONE);
+    ui.send_text("4.25");
+    ui.idle();
+    ui.click_text_in("#2 · Beta", left_panel);
+    ui.idle();
+    assert_eq!(ui.doc().active_flame_index(), 1);
+    assert_eq!(
+        ui.doc()
+            .transform(TransformId::ordinary(0))
+            .unwrap()
+            .weight(),
+        Some(2.0),
+        "Alpha's in-progress weight edit must NEVER leak onto Beta"
+    );
+    assert!(ui.doc().xml().contains(&flame1), "Beta bytes intact");
+    assert!(ui.doc().xml().contains(&flame2), "Gamma bytes intact");
+    assert!(ui.doc().xml().contains("<!-- mid comment -->"));
+    // Switch back to Alpha and verify the typed weight edit actually committed to Alpha (was not discarded!).
+    ui.click_text_in("#1 · Alpha", left_panel);
+    ui.idle();
+    assert_eq!(ui.doc().active_flame_index(), 0);
+    assert_eq!(
+        ui.doc()
+            .transform(TransformId::ordinary(0))
+            .unwrap()
+            .weight(),
+        Some(4.25),
+        "Alpha's typed weight edit must commit to Alpha rather than being silently discarded"
+    );
+    // Undo Alpha's committed weight edit so we start clean on original pack_xml, then return to Beta.
+    ui.press_key(Key::Z, Modifiers::COMMAND);
+    ui.idle();
+    assert_eq!(
+        ui.doc()
+            .transform(TransformId::ordinary(0))
+            .unwrap()
+            .weight(),
+        Some(1.0)
+    );
+    ui.click_text_in("#2 · Beta", left_panel);
+    assert_eq!(ui.doc().xml(), pack_xml);
+
+    // 2. Switching flames via Pack Browser does NOT dirty document or bump revision.
+    let rev0 = ui.doc().revision();
+    ui.click_text_in("#3 · Gamma", left_panel);
+    ui.idle();
+    assert_eq!(ui.doc().active_flame_index(), 2);
+    assert_eq!(ui.doc().revision(), rev0);
+    assert!(!ui.editor.dirty());
+
+    // 3. Reorder via "Up" (Gamma 2 -> 1), then "Down" (1 -> 2), preserving sibling bytes.
+    let pack_btn_rect = Rect::from_min_max(pos2(0.0, 120.0), pos2(225.0, 260.0));
+    ui.click_text_in("Up", pack_btn_rect);
+    ui.idle();
+    assert_eq!(ui.doc().active_flame_index(), 1);
+    assert_eq!(ui.doc().pack_flames()[1].name.as_deref(), Some("Gamma"));
+    assert!(ui.doc().xml().contains(&flame0));
+    assert!(ui.doc().xml().contains(&flame1));
+    assert!(ui.doc().xml().contains(&flame2));
+
+    // 4. Duplicate via "Dup" (3 -> 4 flames) and Delete via "Del" (4 -> 3 -> 2 -> 1, then refused).
+    ui.click_text_in("Dup", pack_btn_rect);
+    ui.idle();
+    assert_eq!(ui.doc().pack_flames().len(), 4);
+    ui.click_text_in("Del", pack_btn_rect);
+    ui.idle();
+    assert_eq!(ui.doc().pack_flames().len(), 3);
+    ui.click_text_in("Del", pack_btn_rect);
+    ui.idle();
+    ui.click_text_in("Del", pack_btn_rect);
+    ui.idle();
+    assert_eq!(ui.doc().pack_flames().len(), 1);
+    let rev_at_one = ui.doc().revision();
+    // Disabled "Del" on the last remaining flame must be a no-op.
+    ui.click_text_in("Del", pack_btn_rect);
+    ui.idle();
+    assert_eq!(ui.doc().pack_flames().len(), 1);
+    assert_eq!(ui.doc().revision(), rev_at_one);
+
+    // 5. Undo all 5 pack mutations restores exact original pack_xml and 3 entries.
+    for _ in 0..5 {
+        ui.press_key(Key::Z, Modifiers::COMMAND);
+    }
+    assert_eq!(ui.doc().pack_flames().len(), 3);
+    assert_eq!(ui.doc().xml(), pack_xml);
+
+    // 6. Standalone flame "+ Duplicate Flame" promotes to a 2-flame pack and undoes cleanly.
+    let (_, open_solo) = HeadlessUi::open_temp_flame(tmp.path(), "solo.flame", ORDINARY_XML);
+    let mut sui = HeadlessUi::new(Some(open_solo));
+    assert!(!sui.doc().is_pack());
+    sui.click_text_in("+ Duplicate Flame", left_panel);
+    sui.idle();
+    assert!(sui.doc().is_pack());
+    assert_eq!(sui.doc().pack_flames().len(), 2);
+    assert_eq!(sui.doc().active_flame_index(), 1);
+    sui.press_key(Key::Z, Modifiers::COMMAND);
+    assert!(!sui.doc().is_pack());
+    assert_eq!(sui.doc().xml(), ORDINARY_XML);
+}
+
+#[test]
+fn headless_virtual_clock_wheel_stall_and_preview_draft_debounce() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_, open) = HeadlessUi::open_temp_flame(tmp.path(), "clock.flame", ORDINARY_XML);
+    let mut ui = HeadlessUi::new(Some(open));
+    let hover = ui.canvas_rect().center();
+    let orig_scale = ui.doc().camera().scale;
+
+    // 1. Single wheel tick followed by a huge virtual-clock stall (dt = 0.6s > WHEEL_COMMIT_DELAY_SECS)
+    //    must commit deterministically using egui input.time with zero wall-clock sleeping.
+    ui.step(
+        vec![
+            Event::PointerMoved(hover),
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: vec2(0.0, 120.0),
+                phase: egui::TouchPhase::Move,
+                source: MouseWheelSource::Unknown,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+        Modifiers::NONE,
+        Vec::new(),
+        true,
+    );
+    ui.drain_smooth_scroll();
+    assert!(matches!(
+        ui.editor.root_drag,
+        Some((RootDragSource::Wheel, _))
+    ));
+    assert_eq!(ui.doc().revision(), 0);
+
+    // Advance virtual clock below threshold: MUST NOT commit yet.
+    ui.advance_time(WHEEL_COMMIT_DELAY_SECS * 0.4);
+    assert!(
+        matches!(ui.editor.root_drag, Some((RootDragSource::Wheel, _))),
+        "wheel drag must stay staged before WHEEL_COMMIT_DELAY_SECS elapses on virtual clock"
+    );
+    assert_eq!(ui.doc().revision(), 0);
+
+    // Stall frame (dt = 0.6s) pushes virtual clock past wheel_commit_due -> commits as rev 1.
+    ui.advance_time(0.6);
+    assert!(ui.editor.root_drag.is_none());
+    assert_eq!(ui.doc().revision(), 1);
+    let scale_after_1 = ui.doc().camera().scale;
+    assert!(scale_after_1 > orig_scale * 1.15);
+
+    // 2. A fresh wheel tick arriving AFTER the stall must open a brand-new undo step (rev 2),
+    //    not overwrite rev 1.
+    ui.step(
+        vec![
+            Event::PointerMoved(hover),
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: vec2(0.0, 120.0),
+                phase: egui::TouchPhase::Move,
+                source: MouseWheelSource::Unknown,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+        Modifiers::NONE,
+        Vec::new(),
+        true,
+    );
+    ui.drain_smooth_scroll();
+    ui.advance_time(WHEEL_COMMIT_DELAY_SECS + 0.05);
+    assert_eq!(ui.doc().revision(), 2);
+    assert!(ui.doc().camera().scale > scale_after_1 * 1.15);
+
+    // 3. Virtual-clock draft_due debounce: dragging a triangle handle schedules a draft render
+    //    deadline on egui's virtual clock and clears it once virtual time passes the deadline.
+    let x0 = TransformId::ordinary(0);
+    let [_, xh, _, _] = ui.triangle_handles(x0, false);
+    ui.step(
+        vec![
+            Event::PointerMoved(xh),
+            Event::PointerButton {
+                pos: xh,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+        Modifiers::NONE,
+        Vec::new(),
+        true,
+    );
+    ui.step(
+        vec![Event::PointerMoved(xh + vec2(18.0, 0.0))],
+        Modifiers::NONE,
+        Vec::new(),
+        true,
+    );
+    assert!(ui.editor.drag.is_some());
+    assert!(
+        ui.editor.draft_due.is_some(),
+        "mid-drag edit must arm virtual-clock draft_due timer"
+    );
+    let due = ui.editor.draft_due.unwrap();
+    assert!(
+        due >= ui.time && due <= ui.time + 0.2,
+        "draft_due ({due}) must be anchored to egui virtual time ({})",
+        ui.time
+    );
+    ui.advance_time(0.2);
+    assert!(
+        ui.editor.draft_due.is_none(),
+        "advancing virtual clock past draft_due must fire and clear the draft timer"
+    );
+    // Cleanly cancel the drag with Escape.
+    ui.press_key(Key::Escape, Modifiers::NONE);
+    assert!(ui.editor.drag.is_none());
+}
