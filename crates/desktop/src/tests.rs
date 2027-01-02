@@ -852,7 +852,7 @@ mod proptest_specs {
     #[test]
     fn root_camera_tone_palette_and_solid_lighting_edits_validate_and_render_in_cpu_preview() {
         use crate::document::{
-            apply_root_scalar, viewport_pan_mapping, wheel_zoom_factor, RootDrag, RootScalarTarget,
+            apply_root_scalar, viewport_pan_mapping, wheel_zoom_log2, RootDrag, RootScalarTarget,
         };
         use rwildfire_flame_document::SolidShadowType;
 
@@ -879,7 +879,7 @@ mod proptest_specs {
 
         // Reciprocal wheel zoom: +100 then -100 cancels back to exact starting scale,
         // and multi-step wheel gesture coalesces into a single Undo step.
-        assert!((wheel_zoom_factor(100.0) * wheel_zoom_factor(-100.0) - 1.0).abs() < 1e-12);
+        assert!((wheel_zoom_log2(100.0) + wheel_zoom_log2(-100.0)).abs() < 1e-12);
         let mut wheel_doc = FlameDocument::open(ORDINARY).unwrap();
         let start_scale = wheel_doc.camera().scale;
         let mut z_drag = RootDrag::new_zoom(start_scale);
@@ -1165,7 +1165,7 @@ mod proptest_specs {
             wheel_mag in 10.0_f32..=350.0,
             wheel_neg in any::<bool>(),
         ) {
-            use crate::document::{viewport_pan_mapping, wheel_zoom_factor, RootDrag};
+            use crate::document::{viewport_pan_mapping, wheel_zoom_log2, RootDrag};
 
             // 1. Exact inverse-roll projection identity with UNEQUAL W/H ratios:
             //    doc 160x100 -> preview 320x240 gives w_ratio=2.0, h_ratio=2.4, avg=2.2.
@@ -1203,8 +1203,8 @@ mod proptest_specs {
             //    opposing (+d, -d) through RootDrag cancels back to exact starting scale!
             let wheel_delta = if wheel_neg { -wheel_mag } else { wheel_mag };
             let independent_factor = 2.0_f64.powf(f64::from(wheel_delta) / 400.0);
-            let f_pos = wheel_zoom_factor(wheel_delta);
-            let f_neg = wheel_zoom_factor(-wheel_delta);
+            let f_pos = 2.0_f64.powf(wheel_zoom_log2(wheel_delta));
+            let f_neg = 2.0_f64.powf(wheel_zoom_log2(-wheel_delta));
             prop_assert!((f_pos - independent_factor).abs() < 1e-12);
             prop_assert!((f_pos * f_neg - 1.0).abs() < 1e-12);
 
@@ -1218,6 +1218,31 @@ mod proptest_specs {
             prop_assert!((zdoc.camera().scale - expected_scale).abs() <= expected_scale * 1e-9);
             prop_assert!(zdoc.undo());
             prop_assert_eq!(zdoc.xml(), xml.as_str());
+
+            // Extreme-scale and NaN/Inf/large-burst invariants on RootDrag::Zoom:
+            // - NaN / Inf deltas are ignored without corrupting subsequent valid deltas;
+            // - Subnormal start (1e-310) scaled by +1024 log2 stays finite (~0.0179);
+            // - Near-f64::MAX zoom-in rejects overflow cleanly without mutating state;
+            // - Large opposing bursts (+1600, -1600) cancel to exact start_scale.
+            let mut ext_drag = RootDrag::new_zoom(1.0e-310);
+            prop_assert!(!ext_drag.apply_wheel_delta(f32::NAN));
+            prop_assert!(!ext_drag.apply_wheel_delta(f32::INFINITY));
+            prop_assert!(ext_drag.apply_wheel_delta(400.0 * 1024.0));
+            let RootDrag::Zoom { current_scale, .. } = ext_drag else {
+                unreachable!();
+            };
+            prop_assert!(current_scale.is_finite() && (current_scale - (1.0e-310_f64.log2() + 1024.0).exp2()).abs() <= 1e-12);
+
+            let mut max_drag = RootDrag::new_zoom(f64::MAX / 1.5);
+            prop_assert!(!max_drag.apply_wheel_delta(400.0));
+            prop_assert_eq!(max_drag, RootDrag::new_zoom(f64::MAX / 1.5));
+
+            let mut burst_drag = RootDrag::new_zoom(scale);
+            prop_assert!(burst_drag.apply_wheel_delta(1600.0));
+            prop_assert!(burst_drag.apply_wheel_delta(-1600.0));
+            let mut burst_doc = FlameDocument::open(&xml).unwrap();
+            prop_assert!(!burst_drag.apply(&mut burst_doc).unwrap());
+            prop_assert_eq!(burst_doc.revision(), 0);
 
             // Opposite-direction pair (+d then -d) cancels cleanly within floating-point tolerance.
             let mut cancel_doc = FlameDocument::open(&xml).unwrap();

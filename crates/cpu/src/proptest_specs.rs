@@ -4511,4 +4511,324 @@ proptest! {
             );
         }
     }
+
+    /// Desktop Studio v2 PR 3 property invariants: inert/inactive root attributes, gamma==0 parity,
+    /// tqmirror_preset attribute-order invariance, cpow#1#/cpow3 alias isolation, lazysensen
+    /// mixed-normal rejection, Wave 3A/3B/3C analytical laws (spin_z, prepost_affine invertibility,
+    /// devil_warp integer negative-base pow, loonie_3D radial/atan2, sph3D, sinusoidal, bent,
+    /// flipcircle, splits3D), and enforced-post dc_perlin unmodulated amount under active wfield.
+    #[test]
+    fn v2_pr4_cluster_v2_p3_analytical_parity_and_guard_invariants(
+        ax in (-40i32..=40i32).prop_filter("nonzero ax", |&n| n != 0).prop_map(|n| f64::from(n) / 16.0),
+        ay in (-40i32..=40i32).prop_filter("nonzero ay", |&n| n != 0).prop_map(|n| f64::from(n) / 16.0),
+        az in (-40i32..=40i32).prop_map(|n| f64::from(n) / 16.0),
+        amt in (1i32..=24i32).prop_map(|n| f64::from(n) / 8.0),
+        yaw in (-180i32..=180i32).prop_map(f64::from),
+        pitch in (-80i32..=80i32).prop_map(f64::from),
+        roll in (-180i32..=180i32).prop_map(f64::from),
+        sx in (4i32..=20i32).prop_map(|n| f64::from(n) / 8.0),
+        sy in (4i32..=20i32).prop_map(|n| f64::from(n) / 8.0),
+        sz in (4i32..=20i32).prop_map(|n| f64::from(n) / 8.0),
+        mx in (-16i32..=16i32).prop_map(|n| f64::from(n) / 8.0),
+        my in (-16i32..=16i32).prop_map(|n| f64::from(n) / 8.0),
+        mz in (-16i32..=16i32).prop_map(|n| f64::from(n) / 8.0),
+        loop_frames in 0u32..=1000u32,
+        dof_p6 in (-20i32..=20i32).prop_map(|n| f64::from(n) / 10.0),
+        tq_preset in 1i32..=3i32,
+        tq_a in (-16i32..=16i32).prop_map(|n| f64::from(n) / 8.0),
+        tq_b in (-16i32..=16i32).prop_map(|n| f64::from(n) / 8.0),
+        wf_intensity in (5i32..=30i32).prop_map(|n| f64::from(n) / 10.0),
+    ) {
+        use crate::render::cluster_v2_p3;
+        use crate::scene::VariationKind;
+
+        let base = ORDINARY_BASE;
+        let render_tiny = |xml: &str| -> Vec<u8> {
+            let sc = scene::parse(xml).expect("parse tiny v2-pr3 scene");
+            let req = RenderRequest::from_scene(&sc, 16, 12, 1, crate::PREVIEW_SEED);
+            req.resolve(&sc).expect("resolve").render().expect("render")
+        };
+        let render_tiny_with_raster = |xml: &str| -> (Vec<(u32, [u32; 3])>, Vec<u8>) {
+            let sc = scene::parse(xml).expect("parse tiny v2-pr3 scene");
+            let req = RenderRequest::from_scene(&sc, 16, 12, 1, crate::PREVIEW_SEED);
+            let mut raster = Vec::new();
+            let rgb = req
+                .resolve(&sc)
+                .expect("resolve")
+                .render_with_raster(|bins| {
+                    raster = bins
+                        .iter()
+                        .map(|b| (b.count, b.rgb.map(f32::to_bits)))
+                        .collect();
+                    Ok(())
+                })
+                .expect("render with raster");
+            (raster, rgb)
+        };
+
+        // 1. Inert/inactive root attributes match omitted byte-for-byte; active forms fail closed.
+        let (base_raster, base_rgb) = render_tiny_with_raster(base);
+        let inert_xml = base.replace(
+            r#"scale="50""#,
+            &format!(
+                r#"scale="50" loop_frames="{loop_frames}" grad_edit_color_curves="" cam_zdimish="0" cam_dof_param6="{dof_p6}""#
+            ),
+        );
+        prop_assert_eq!(render_tiny(&inert_xml), base_rgb.clone());
+        prop_assert!(scene::parse(&base.replace(r#"scale="50""#, r#"scale="50" cam_zdimish="0.25""#)).is_err());
+        prop_assert!(scene::parse(&base.replace(r#"scale="50""#, r#"scale="50" cam_dof="0.2" cam_dof_param6="0.5""#)).is_err());
+        prop_assert!(scene::parse(&base.replace(r#"scale="50""#, "scale='50' loop_frames='100'")).is_err());
+
+        // 2. Changing ONLY gamma="4.0" -> gamma="0" (keeping threshold fixed) preserves exact raster
+        //    bytes while producing distinct finite RGB.
+        let g0_xml = base.replace(r#"gamma="4.0""#, r#"gamma="0""#);
+        let (g0_raster, g0_rgb) = render_tiny_with_raster(&g0_xml);
+        prop_assert_eq!(g0_raster, base_raster);
+        prop_assert_ne!(g0_rgb, base_rgb);
+
+        // 3. tqmirror_preset applies independent preset table before explicit params regardless of XML order.
+        let tq_first = scene::parse(&base.replace(
+            r#"linear3D="0.75""#,
+            &format!(r#"tqmirror="0.5" tqmirror_preset="{tq_preset}" tqmirror_a="{tq_a}" tqmirror_b="{tq_b}""#),
+        ))
+        .expect("tqmirror preset first");
+        let tq_last = scene::parse(&base.replace(
+            r#"linear3D="0.75""#,
+            &format!(r#"tqmirror="0.5" tqmirror_a="{tq_a}" tqmirror_b="{tq_b}" tqmirror_preset="{tq_preset}""#),
+        ))
+        .expect("tqmirror preset last");
+        let (VariationKind::TqMirror(pa), VariationKind::TqMirror(pb)) = (
+            tq_first.layers[0].transforms[0].variations[0].kind,
+            tq_last.layers[0].transforms[0].variations[0].kind,
+        ) else {
+            prop_assert!(false, "expected TqMirror");
+            unreachable!();
+        };
+        let (exp_f, exp_g, exp_h, exp_i, exp_o) = match tq_preset {
+            1 => (0.0_f64, 1.0_f64, -1.0_f64, 1.0_f64, 0.0_f64),
+            2 => (0.0_f64, 0.0_f64, -1.0_f64, -1.0_f64, 0.0_f64),
+            _ => (1.0_f64, 0.0_f64, 1.0_f64, 1.0_f64, -1.0_f64),
+        };
+        prop_assert_eq!(pa.a.to_bits(), tq_a.to_bits());
+        prop_assert_eq!(pa.b.to_bits(), tq_b.to_bits());
+        prop_assert_eq!(pa.f.to_bits(), exp_f.to_bits());
+        prop_assert_eq!(pa.g.to_bits(), exp_g.to_bits());
+        prop_assert_eq!(pa.h.to_bits(), exp_h.to_bits());
+        prop_assert_eq!(pa.i.to_bits(), exp_i.to_bits());
+        prop_assert_eq!(pa.o.to_bits(), exp_o.to_bits());
+        prop_assert_eq!(pa.a.to_bits(), pb.a.to_bits());
+        prop_assert_eq!(pa.b.to_bits(), pb.b.to_bits());
+        prop_assert_eq!(pa.f.to_bits(), pb.f.to_bits());
+        prop_assert_eq!(pa.h.to_bits(), pb.h.to_bits());
+        let tq_override = scene::parse(&base.replace(
+            r#"linear3D="0.75""#,
+            &format!(r#"tqmirror="0.5" tqmirror_f="{tq_a}" tqmirror_preset="{tq_preset}""#),
+        ))
+        .expect("tqmirror explicit f override");
+        let VariationKind::TqMirror(po) = tq_override.layers[0].transforms[0].variations[0].kind
+        else {
+            prop_assert!(false, "expected TqMirror");
+            unreachable!();
+        };
+        prop_assert_eq!(po.f.to_bits(), tq_a.to_bits());
+
+        // 4. cpow#1# / cpow3 alias isolation and lazysensen mixed-normal rejection.
+        prop_assert!(scene::parse(&base.replace(
+            r#"linear3D="0.75""#,
+            r#"cpow#1#="0.3" cpow#1#_r="1.1" cpow3="0.4""#,
+        ))
+        .is_ok());
+        prop_assert!(scene::parse(&base.replace(
+            r#"linear3D="0.75""#,
+            r#"cpow="0.3" cpow3="0.4" cpow_r="1.1""#,
+        ))
+        .is_err());
+        prop_assert!(scene::parse(&base.replace(
+            r#"linear3D="0.75""#,
+            r#"cpow#1#="0.3" cpow#1#_d="0.9" cpow3="0.4""#,
+        ))
+        .is_err());
+        prop_assert!(scene::parse(&base.replace(
+            r#"linear3D="0.75" bubble="0.25""#,
+            r#"polar="0.4" lazysensen="0.5""#,
+        ))
+        .is_err());
+        prop_assert!(scene::parse(&base.replace(
+            r#"linear3D="0.75" bubble="0.25""#,
+            r#"pre_blur="0.1" lazysensen="0.5" post_spin_z="0.2""#,
+        ))
+        .is_ok());
+
+        // 5. spin_z matches independent clockwise rotation by amt * pi/2, preserves norm, and inverts via -amt.
+        let spun = cluster_v2_p3::spin_z([ax, ay], amt);
+        let theta = amt * std::f64::consts::FRAC_PI_2;
+        let (st, ct) = theta.sin_cos();
+        let exp_sx = ct * ax + st * ay;
+        let exp_sy = ct * ay - st * ax;
+        prop_assert!(
+            (spun[0] - exp_sx).abs() <= 1e-11 && (spun[1] - exp_sy).abs() <= 1e-11,
+            "spin_z mismatch: got={spun:?}, exp=[{exp_sx}, {exp_sy}]"
+        );
+        let unspun = cluster_v2_p3::spin_z(spun, -amt);
+        prop_assert!((unspun[0] - ax).abs() <= 1e-11 && (unspun[1] - ay).abs() <= 1e-11);
+
+        // 6. prepost_affine_inv matches independent shift/inverse-matrix/scale contract AND
+        //    prepost_affine_post(prepost_affine_inv(p, params, amt), params, amt) == p.
+        let ppa_xml = base.replace(
+            r#"linear3D="0.75""#,
+            &format!(
+                r#"prepost_affine="{amt}" prepost_affine_scale_x="{sx}" prepost_affine_scale_y="{sy}" prepost_affine_scale_z="{sz}" prepost_affine_yaw="{yaw}" prepost_affine_pitch="{pitch}" prepost_affine_roll="{roll}" prepost_affine_move_x="{mx}" prepost_affine_move_y="{my}" prepost_affine_move_z="{mz}""#
+            ),
+        );
+        let ppa_sc = scene::parse(&ppa_xml).expect("parse prepost_affine");
+        let VariationKind::PrePostAffine(ppa) = ppa_sc.layers[0].transforms[0].variations[0].kind
+        else {
+            prop_assert!(false, "expected PrePostAffine");
+            unreachable!();
+        };
+        // Check pure translation + scale (zero rotation) against exact closed-form inverse
+        // so identity stubs cannot satisfy the round-trip test.
+        let ppa_tr_xml = base.replace(
+            r#"linear3D="0.75""#,
+            &format!(
+                r#"prepost_affine="{amt}" prepost_affine_scale_x="{sx}" prepost_affine_scale_y="{sy}" prepost_affine_scale_z="{sz}" prepost_affine_move_x="{mx}" prepost_affine_move_y="{my}" prepost_affine_move_z="{mz}""#
+            ),
+        );
+        let ppa_tr_sc = scene::parse(&ppa_tr_xml).expect("parse prepost_affine tr");
+        let VariationKind::PrePostAffine(ppa_tr) =
+            ppa_tr_sc.layers[0].transforms[0].variations[0].kind
+        else {
+            prop_assert!(false, "expected PrePostAffine");
+            unreachable!();
+        };
+        let inv_tr = cluster_v2_p3::prepost_affine_inv([ax, ay, az], ppa_tr, amt);
+        prop_assert!((inv_tr[0] - (ax - mx) / (amt * sx)).abs() <= 1e-11);
+        prop_assert!((inv_tr[1] - (ay - my) / (amt * sy)).abs() <= 1e-11);
+        prop_assert!((inv_tr[2] - (az - mz) / (amt * sz)).abs() <= 1e-11);
+
+        let inv = cluster_v2_p3::prepost_affine_inv([ax, ay, az], ppa, amt);
+        let back = cluster_v2_p3::prepost_affine_post(inv, ppa, amt);
+        let tol = 1e-9 * (1.0 + ax.abs() + ay.abs() + az.abs() + mx.abs() + my.abs() + mz.abs());
+        prop_assert!(
+            (back[0] - ax).abs() <= tol
+                && (back[1] - ay).abs() <= tol
+                && (back[2] - az).abs() <= tol,
+            "prepost_affine invertibility violated: in={:?}, back={:?}",
+            [ax, ay, az],
+            back
+        );
+
+        // 7. devil_warp negative-base integer exponents stay finite with exact parity (even > 0, odd < 0).
+        let dw_even = cluster_v2_p3::devil_warp(
+            [1.0, 1.0],
+            crate::scene::DevilWarp {
+                a: 0.0,
+                b: -6.0,
+                effect: 1.0,
+                warp: 2.0,
+                rmin: -100.0,
+                rmax: 100.0,
+            },
+        );
+        prop_assert_eq!(dw_even, [4.0, 4.0]);
+        let dw_odd = cluster_v2_p3::devil_warp(
+            [1.0, 1.0],
+            crate::scene::DevilWarp {
+                a: 0.0,
+                b: -6.0,
+                effect: 1.0,
+                warp: 3.0,
+                rmin: -100.0,
+                rmax: 100.0,
+            },
+        );
+        prop_assert!(dw_odd[0].is_finite() && dw_odd[0] < 0.0);
+
+        // 8. loonie_3D inner & outer radial formulas for all 3 coordinates (including nonzero Z)
+        //    plus zero-Z FDLIBM atan2 bit-exactness.
+        let ef_tez = if az == 0.0 { libm::atan2(ay, ax) } else { az };
+        let r2 = ax * ax + ay * ay + ef_tez * ef_tez;
+        let l3d = cluster_v2_p3::loonie_3d([ax, ay, az], amt).expect("nonzero r2");
+        let factor = if r2 < amt * amt {
+            amt * ((amt * amt) / r2 - 1.0).sqrt()
+        } else {
+            amt
+        };
+        let ltol = 1e-11 * (1.0 + factor.abs());
+        prop_assert!((l3d[0] - factor * ax).abs() <= ltol);
+        prop_assert!((l3d[1] - factor * ay).abs() <= ltol);
+        prop_assert!((l3d[2] - factor * ef_tez * 0.5).abs() <= ltol);
+        let l3d_z0 = cluster_v2_p3::loonie_3d([ax, ay, 0.0], amt).expect("nonzero 2d r2");
+        let z0_k = libm::atan2(ay, ax);
+        let r2_z0 = ax * ax + ay * ay + z0_k * z0_k;
+        if r2_z0 >= amt * amt {
+            prop_assert_eq!(l3d_z0[2].to_bits(), (amt * z0_k * 0.5).to_bits());
+        } else {
+            let f_in = amt * ((amt * amt) / r2_z0 - 1.0).sqrt();
+            prop_assert!((l3d_z0[2] - f_in * z0_k * 0.5).abs() <= 1e-11 * (1.0 + f_in.abs()));
+        }
+
+        // 9. sph3D inversion law, sinusoidal exact sin law, bent quadrant law, flipcircle sign law, splits3D sign law.
+        let s3 = cluster_v2_p3::sph3d([ax, ay, az], 1.0, 1.0, amt);
+        let sph_denom = ax * ax + ay * ay + az * az + 10.0e-30;
+        prop_assert!((s3[0] - amt * ax / sph_denom).abs() <= 1e-12 * (1.0 + s3[0].abs()));
+        prop_assert!((s3[1] - amt * ay / sph_denom).abs() <= 1e-12 * (1.0 + s3[1].abs()));
+        prop_assert!((s3[2] - amt * az / sph_denom).abs() <= 1e-12 * (1.0 + s3[2].abs()));
+
+        let sinu = cluster_v2_p3::sinusoidal([ax, ay], amt);
+        prop_assert!((sinu[0] - amt * ax.sin()).abs() <= 1e-12);
+        prop_assert!((sinu[1] - amt * ay.sin()).abs() <= 1e-12);
+
+        let b = cluster_v2_p3::bent([ax, ay], amt);
+        let exp_bx = if ax >= 0.0 { amt * ax } else { amt * 2.0 * ax };
+        let exp_by = if ay >= 0.0 { amt * ay } else { amt * ay * 0.5 };
+        prop_assert!((b[0] - exp_bx).abs() <= 1e-12 && (b[1] - exp_by).abs() <= 1e-12);
+
+        let fc = cluster_v2_p3::flipcircle([ax, ay], amt);
+        let exp_fcy = if ax * ax + ay * ay > amt * amt {
+            amt * ay
+        } else {
+            -amt * ay
+        };
+        prop_assert!((fc[0] - amt * ax).abs() <= 1e-12 && (fc[1] - exp_fcy).abs() <= 1e-12);
+
+        let sp = cluster_v2_p3::splits3d([ax, ay, az], [0.3, 0.4, 0.5], amt);
+        prop_assert_eq!(sp[0] > amt * ax, ax >= 0.0);
+        prop_assert_eq!(sp[1] > amt * ay, ay >= 0.0);
+        prop_assert_eq!(sp[2] > amt * az, az >= 0.0);
+
+        // 10. Enforced-post dc_perlin uses unmodulated v.amount under active weighting field
+        //     (paired with amount-invariant ordinary `devil_warp` so wfield_var_amount_intensity
+        //     has zero effect on post dc_perlin, while a positive control proves post dc_perlin
+        //     is actively rendered and normal-stage dc_perlin IS modulated).
+        let post_wf_on = base.replace(
+            r#"linear3D="0.75" bubble="0.25""#,
+            &format!(
+                r#"wfield_type="PERLIN_NOISE" wfield_input="POSITION" wfield_var_amount_intensity="{wf_intensity}" devil_warp="1.0" dc_perlin="{amt}" dc_perlin_fx_priority="1""#
+            ),
+        );
+        let post_wf_off = base.replace(
+            r#"linear3D="0.75" bubble="0.25""#,
+            &format!(
+                r#"wfield_type="PERLIN_NOISE" wfield_input="POSITION" wfield_var_amount_intensity="0" devil_warp="1.0" dc_perlin="{amt}" dc_perlin_fx_priority="1""#
+            ),
+        );
+        let devil_only = base.replace(r#"linear3D="0.75" bubble="0.25""#, r#"devil_warp="1.0""#);
+        let post_off_rgb = render_tiny(&post_wf_off);
+        prop_assert_ne!(&post_off_rgb, &render_tiny(&devil_only));
+        prop_assert_eq!(render_tiny(&post_wf_on), post_off_rgb);
+        let norm_wf_on = base.replace(
+            r#"linear3D="0.75" bubble="0.25""#,
+            &format!(
+                r#"wfield_type="PERLIN_NOISE" wfield_input="POSITION" wfield_var_amount_intensity="{wf_intensity}" devil_warp="1.0" dc_perlin="{amt}""#
+            ),
+        );
+        let norm_wf_off = base.replace(
+            r#"linear3D="0.75" bubble="0.25""#,
+            &format!(
+                r#"wfield_type="PERLIN_NOISE" wfield_input="POSITION" wfield_var_amount_intensity="0" devil_warp="1.0" dc_perlin="{amt}""#
+            ),
+        );
+        prop_assert_ne!(render_tiny(&norm_wf_on), render_tiny(&norm_wf_off));
+    }
 }

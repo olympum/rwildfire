@@ -515,13 +515,21 @@ pub(crate) fn viewport_pan_mapping(
     (units_per_point, roll_rad)
 }
 
-/// Reciprocal exponential zoom factor for mouse-wheel deltas:
-/// `wheel_zoom_factor(d) * wheel_zoom_factor(-d) == 1.0`.
-pub(crate) fn wheel_zoom_factor(scroll_y: f32) -> f64 {
+/// Unclamped log2 zoom delta for a mouse-wheel scroll delta (`scroll_y / 400.0`):
+/// `wheel_zoom_log2(d) + wheel_zoom_log2(-d) == 0.0` across any smooth-scroll split.
+pub(crate) fn wheel_zoom_log2(scroll_y: f32) -> f64 {
     if !scroll_y.is_finite() {
-        return 1.0;
+        return 0.0;
     }
-    2.0_f64.powf((f64::from(scroll_y) / 400.0).clamp(-1.0, 1.0))
+    f64::from(scroll_y) / 400.0
+}
+
+fn scale_by_pow2(start_scale: f64, log2_delta: f64) -> Option<f64> {
+    if !start_scale.is_finite() || start_scale <= 0.0 || !log2_delta.is_finite() {
+        return None;
+    }
+    let next = (start_scale.log2() + log2_delta).exp2();
+    (next.is_finite() && next > 0.0).then_some(next)
 }
 
 /// Staged root-level edit gesture (viewport pan/orbit/wheel-zoom or Scene inspector slider drag).
@@ -545,6 +553,7 @@ pub(crate) enum RootDrag {
     },
     Zoom {
         start_scale: f64,
+        total_log2: f64,
         current_scale: f64,
     },
     Scalar {
@@ -584,6 +593,7 @@ impl RootDrag {
     pub(crate) fn new_zoom(start_scale: f64) -> Self {
         Self::Zoom {
             start_scale,
+            total_log2: 0.0,
             current_scale: start_scale,
         }
     }
@@ -593,12 +603,31 @@ impl RootDrag {
     }
 
     pub(crate) fn apply_wheel_delta(&mut self, scroll_y: f32) -> bool {
-        let Self::Zoom { current_scale, .. } = self else {
+        let Self::Zoom {
+            start_scale,
+            total_log2,
+            current_scale,
+        } = self
+        else {
             return false;
         };
-        let factor = wheel_zoom_factor(scroll_y);
-        let next = *current_scale * factor;
-        if !next.is_finite() || next <= 0.0 || next == *current_scale {
+        let step = wheel_zoom_log2(scroll_y);
+        if step == 0.0 {
+            return false;
+        }
+        let next_log2 = *total_log2 + step;
+        // Tolerance (~2e-3 scroll points) absorbs f32 smooth-scroll decay drift on opposing
+        // bursts without zeroing `total_log2`, so subsequent small increments still accumulate.
+        let next = if next_log2.abs() <= 5.0e-6 {
+            *start_scale
+        } else {
+            let Some(scaled) = scale_by_pow2(*start_scale, next_log2) else {
+                return false;
+            };
+            scaled
+        };
+        *total_log2 = next_log2;
+        if next == *current_scale {
             return false;
         }
         *current_scale = next;
@@ -673,6 +702,7 @@ impl RootDrag {
             Self::Zoom {
                 start_scale,
                 current_scale,
+                ..
             } => {
                 if current_scale == start_scale {
                     Ok(false)
