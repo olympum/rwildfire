@@ -58,6 +58,8 @@ fn extrude_pins_strict_root_face_boundary_signed_zero_and_preserve_z() {
         color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
             glitchy2: Vec::new(),
+            priority_overrides: Vec::new(),
+            pre_stabilize_tables: Vec::new(),
     };
     let extrude_draw = |rng: &mut Marsaglia| {
         let r1 = ((rng.next() * 0x0fff_ffff_u32 as f64) as u32).min(0x0fff_ffff - 1);
@@ -160,6 +162,8 @@ fn flower_db_pins_fold_radius_stem_clamp_and_preserve_z() {
         color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
             glitchy2: Vec::new(),
+            priority_overrides: Vec::new(),
+            pre_stabilize_tables: Vec::new(),
     };
     let run = |variations, input: [f64; 3], preserve_z| {
         let mut rng = Marsaglia::seeded(741103597);
@@ -380,6 +384,8 @@ fn glynn_sim2_pins_radius_threshold_rng_draws_and_preserve_z() {
         color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
             glitchy2: Vec::new(),
+            priority_overrides: Vec::new(),
+            pre_stabilize_tables: Vec::new(),
     };
     let run = |seed, amount, kind, input: [f64; 3], preserve_z| {
         let mut rng = Marsaglia::seeded(seed);
@@ -514,6 +520,8 @@ fn lazy_jess_pins_n2_polygon_corner_flip_and_preserve_z() {
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
             glitchy2: Vec::new(),
+            priority_overrides: Vec::new(),
+            pre_stabilize_tables: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -647,6 +655,8 @@ fn fract_julia_pins_iterate_clip_z_fill_direct_color_and_powers() {
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
             glitchy2: Vec::new(),
+            priority_overrides: Vec::new(),
+            pre_stabilize_tables: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(seed);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -805,6 +815,8 @@ fn fract_dragon_pins_iterate_z_logscale_clip_and_direct_color() {
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
             glitchy2: Vec::new(),
+            priority_overrides: Vec::new(),
+            pre_stabilize_tables: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(seed);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -892,6 +904,8 @@ fn fract_pearls_and_post_curl3d_pin_iterate_singular_origin_and_additive_post() 
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
             glitchy2: Vec::new(),
+            priority_overrides: Vec::new(),
+            pre_stabilize_tables: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -1033,6 +1047,8 @@ fn hypertile3d2_poincare3d_ovoid3d_taurus_pin_formulas_rng_and_preserve_z() {
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
             glitchy2: Vec::new(),
+            priority_overrides: Vec::new(),
+            pre_stabilize_tables: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(seed);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -1195,6 +1211,8 @@ fn bubble_t3d_pins_stripes_holes_blur_exponent_and_preserve_z() {
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
             glitchy2: Vec::new(),
+            priority_overrides: Vec::new(),
+            pre_stabilize_tables: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -1351,6 +1369,8 @@ fn brownian_js_pins_canvas_cycling_line_dot_rng_and_preserve_z() {
         color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
             glitchy2: Vec::new(),
+            priority_overrides: Vec::new(),
+            pre_stabilize_tables: Vec::new(),
     };
 
     // Level 1 produces 2 segments; canvas cycles 0 -> 1 -> 0 across successive calls.
@@ -1556,6 +1576,8 @@ fn obj_mesh_wf_default_cube_pins_scale_offset_rng_and_ignores_preserve_z() {
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
             glitchy2: Vec::new(),
+            priority_overrides: Vec::new(),
+            pre_stabilize_tables: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -1635,6 +1657,8 @@ fn obj_mesh_primitive_wf_propagates_errors_cancellation_and_selector_bounds() {
         color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
             glitchy2: Vec::new(),
+            priority_overrides: Vec::new(),
+            pre_stabilize_tables: Vec::new(),
     };
     let mut rng = Marsaglia::seeded(741103597);
     // Direct Rust scene initialization propagates mandelbulb and budget errors instead of cube fallback.
@@ -1750,6 +1774,8 @@ fn parplot2d_wf_pins_solid_modes_color_modes_preserve_z_and_error_bounds() {
         color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
             glitchy2: Vec::new(),
+            priority_overrides: Vec::new(),
+            pre_stabilize_tables: Vec::new(),
     };
     let mut rng = Marsaglia::seeded(741103597);
     assert!(VariationState::try_new(&make_xform(1, 1, 3, true), &mut rng, &|| false).is_err());
@@ -1878,6 +1904,8 @@ fn polarplot3d_and_yplot3d_pin_empty_formula_modes_and_bounds() {
         color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
             glitchy2: Vec::new(),
+            priority_overrides: Vec::new(),
+            pre_stabilize_tables: Vec::new(),
     };
     let mut rng = Marsaglia::seeded(741103597);
     // Out-of-bounds formula indices propagate errors from VariationState::try_new.
@@ -2112,6 +2140,8 @@ fn waves2b_pins_normal_post_safediv_sgn_and_preserve_z() {
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
             glitchy2: Vec::new(),
+            priority_overrides: Vec::new(),
+            pre_stabilize_tables: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut st = VariationState::new(&xform, &mut rng);
@@ -2226,6 +2256,8 @@ fn small_solid_batch_pins_java_reference_bits() {
         color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
             glitchy2: Vec::new(),
+            priority_overrides: Vec::new(),
+            pre_stabilize_tables: Vec::new(),
     };
     let run_once = |variations, input: [f64; 3], preserve_z| {
         let xform = make_xform(variations);
@@ -2948,6 +2980,8 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
             glitchy2: Vec::new(),
+            priority_overrides: Vec::new(),
+            pre_stabilize_tables: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut st = VariationState::new(&xf, &mut rng);
@@ -3073,6 +3107,8 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
             glitchy2: Vec::new(),
+            priority_overrides: Vec::new(),
+            pre_stabilize_tables: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut st = VariationState::new(&xf, &mut rng);
@@ -3192,7 +3228,7 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
         ))
         .is_err());
         assert!(parse_solid(&ok_xml.replace("_fx_priority=\"1\"", "_fx_priority='1'")).is_err());
-        assert!(parse_solid(&ok_xml.replace("_fx_priority=\"1\"", "_fx_priority=\"-1\"")).is_err());
+        assert!(parse_solid(&ok_xml.replace("_fx_priority=\"1\"", "_fx_priority=\"-2\"")).is_err());
         assert!(parse_solid(&ok_xml.replace("_fx_priority=\"1\"", "_fx_priority=\"2\"")).is_err());
         let ord_xml = if var == "linear3D" {
             ordinary.replace(
@@ -3439,6 +3475,8 @@ fn nblur_full_and_indexed_multi_instance_pin_java_bits_and_guards() {
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
             glitchy2: Vec::new(),
+            priority_overrides: Vec::new(),
+            pre_stabilize_tables: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut st = VariationState::new(&xf, &mut rng);
@@ -3702,6 +3740,8 @@ fn off_dof_crackle_and_linear_pin_java_bits_and_guards() {
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
             glitchy2: Vec::new(),
+            priority_overrides: Vec::new(),
+            pre_stabilize_tables: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut st = VariationState::new(&xf, &mut rng);
@@ -3879,9 +3919,9 @@ fn off_dof_crackle_and_linear_pin_java_bits_and_guards() {
         crackle_xml.replace("crackle=\"0.8\"", "crackle='0.8'"),
         crackle_xml.replace(
             "crackle=\"0.8\"",
-            "crackle=\"0.8\" crackle_fx_priority=\"1\"",
+            "crackle=\"0.8\" crackle_fx_priority=\"2\"",
         ),
-        crackle_xml.replace("linear=\"0.2\"", "linear=\"0.2\" linear_fx_priority=\"1\""),
+        crackle_xml.replace("linear=\"0.2\"", "linear=\"0.2\" linear_fx_priority=\"2\""),
         base.replace("linear3D=\"1\"", "linear3D=\"1\" crackle_cellsize=\"0.5\""),
     ] {
         assert!(parse_solid(&bad).is_err(), "expected err for: {bad}");
@@ -3896,7 +3936,7 @@ fn off_dof_crackle_and_linear_pin_java_bits_and_guards() {
     .is_ok());
     assert!(parse_ordinary(&ordinary.replace(
         "linear3D=\"0.75\"",
-        "crackle=\"0.5\" crackle_fx_priority=\"1\" linear3D=\"0.75\""
+        "crackle=\"0.5\" crackle_fx_priority=\"2\" linear3D=\"0.75\""
     ))
     .is_err());
     assert!(
@@ -3925,6 +3965,8 @@ fn ordinary_dof_and_ecollide_wedge_epispiral_pin_java_bits_and_guards() {
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
             glitchy2: Vec::new(),
+            priority_overrides: Vec::new(),
+            pre_stabilize_tables: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut st = VariationState::new(&xf, &mut rng);
@@ -4248,7 +4290,7 @@ fn ordinary_dof_and_ecollide_wedge_epispiral_pin_java_bits_and_guards() {
         base_tr.replace("linear3D=\"0.75\"", "eCollide=\"&#48;.5\""),
         base_tr.replace(
             "linear3D=\"0.75\"",
-            "linear3D=\"0.5\" eCollide=\"0.5\" eCollide_fx_priority=\"1\"",
+            "linear3D=\"0.5\" eCollide=\"0.5\" eCollide_fx_priority=\"2\"",
         ),
         base_tr.replace(
             "linear3D=\"0.75\"",
@@ -4258,7 +4300,7 @@ fn ordinary_dof_and_ecollide_wedge_epispiral_pin_java_bits_and_guards() {
         base_tr.replace("linear3D=\"0.75\"", "wedge='0.5'"),
         base_tr.replace(
             "linear3D=\"0.75\"",
-            "linear3D=\"0.5\" wedge=\"0.5\" wedge_fx_priority=\"1\"",
+            "linear3D=\"0.5\" wedge=\"0.5\" wedge_fx_priority=\"2\"",
         ),
         base_tr.replace(
             "linear3D=\"0.75\"",
@@ -4271,7 +4313,7 @@ fn ordinary_dof_and_ecollide_wedge_epispiral_pin_java_bits_and_guards() {
         base_tr.replace("linear3D=\"0.75\"", "epispiral='0.5'"),
         base_tr.replace(
             "linear3D=\"0.75\"",
-            "linear3D=\"0.5\" epispiral=\"0.5\" epispiral_fx_priority=\"1\"",
+            "linear3D=\"0.5\" epispiral=\"0.5\" epispiral_fx_priority=\"2\"",
         ),
         base_tr.replace(
             "linear3D=\"0.75\"",
@@ -4478,7 +4520,7 @@ fn pr3_legacy_attrs_post_smartcrop_and_ztrio_pin_java_bits_and_guards() {
         base_tr.replace("linear3D=\"0.75\"", "zcone='0.5'"),
         base_tr.replace(
             "linear3D=\"0.75\"",
-            "linear3D=\"0.5\" zcone=\"0.5\" zcone_fx_priority=\"1\"",
+            "linear3D=\"0.5\" zcone=\"0.5\" zcone_fx_priority=\"2\"",
         ),
         base_tr.replace(
             "linear3D=\"0.75\"",
@@ -4487,7 +4529,7 @@ fn pr3_legacy_attrs_post_smartcrop_and_ztrio_pin_java_bits_and_guards() {
         base_tr.replace("linear3D=\"0.75\"", "zscale='0.5'"),
         base_tr.replace(
             "linear3D=\"0.75\"",
-            "linear3D=\"0.5\" zscale=\"0.5\" zscale_fx_priority=\"1\"",
+            "linear3D=\"0.5\" zscale=\"0.5\" zscale_fx_priority=\"2\"",
         ),
         base_tr.replace("linear3D=\"0.75\"", "pre_ztranslate='0.5'"),
         base_tr.replace(
@@ -4841,7 +4883,7 @@ fn pr4_compact_deterministic_vars_pin_java_bits_and_guards() {
         ),
         base_tr.replace(
             "linear3D=\"0.75\"",
-            "loonie=\"0.5\" loonie_fx_priority=\"1\"",
+            "loonie=\"0.5\" loonie_fx_priority=\"2\"",
         ),
         base_tr.replace("linear3D=\"0.75\"", "eyefish='0.5'"),
         base_tr.replace("linear3D=\"0.75\"", "linear3D='0.75' rays=\"0.5\""),
@@ -4851,7 +4893,7 @@ fn pr4_compact_deterministic_vars_pin_java_bits_and_guards() {
         ),
         base_tr.replace(
             "linear3D=\"0.75\"",
-            "whorl=\"0.5\" whorl_fx_priority=\"-1\"",
+            "whorl=\"0.5\" whorl_fx_priority=\"-2\"",
         ),
         base_tr.replace(
             "linear3D=\"0.75\"",
@@ -4863,7 +4905,7 @@ fn pr4_compact_deterministic_vars_pin_java_bits_and_guards() {
         ),
         base_tr.replace(
             "linear3D=\"0.75\"",
-            "butterfly=\"0.5\" butterfly_fx_priority=\"1\"",
+            "butterfly=\"0.5\" butterfly_fx_priority=\"2\"",
         ),
     ] {
         assert!(crate::scene::parse(&bad).is_err(), "expected err: {bad}");
@@ -5201,7 +5243,7 @@ fn pr5_post_pre_julia_complex_pin_java_bits_and_guards() {
         ),
         base_tr.replace(
             "linear3D=\"0.75\"",
-            "flux#1#=\"0.5\" flux#1#_fx_priority=\"1\"",
+            "flux#1#=\"0.5\" flux#1#_fx_priority=\"2\"",
         ),
         base_tr.replace(
             "linear3D=\"0.75\"",
@@ -5227,7 +5269,7 @@ fn pr5_post_pre_julia_complex_pin_java_bits_and_guards() {
         base_tr.replace("linear3D=\"0.75\"", "linear3D='0.75' log=\"0.5\""),
         base_tr.replace(
             "linear3D=\"0.75\"",
-            "polar2=\"0.5\" polar2_fx_priority=\"1\"",
+            "polar2=\"0.5\" polar2_fx_priority=\"2\"",
         ),
         base_tr.replace("linear3D=\"0.75\"", "flux=\"0.5\" flux_spread=\"NaN\""),
     ] {
@@ -5533,38 +5575,38 @@ fn longtail_solid_batch_pins_java_bits_and_guards() {
         ),
         base.replacen(
             "linear3D=\"1\"",
-            "bwrands=\"0.5\" bwrands_fx_priority=\"-1\"",
+            "bwrands=\"0.5\" bwrands_fx_priority=\"-2\"",
             1,
         ),
         base.replacen(
             "linear3D=\"1\"",
-            "voron=\"0.5\" voron_fx_priority=\"-1\"",
+            "voron=\"0.5\" voron_fx_priority=\"-2\"",
             1,
         ),
         base.replacen(
             "linear3D=\"1\"",
-            "dc_cube=\"0.5\" dc_cube_fx_priority=\"1\"",
+            "dc_cube=\"0.5\" dc_cube_fx_priority=\"2\"",
             1,
         ),
-        base.replacen("linear3D=\"1\"", "split=\"0.5\" split_fx_priority=\"1\"", 1),
+        base.replacen("linear3D=\"1\"", "split=\"0.5\" split_fx_priority=\"2\"", 1),
         base.replacen(
             "linear3D=\"1\"",
-            "hypertile3D1=\"0.5\" hypertile3D1_fx_priority=\"1\"",
-            1,
-        ),
-        base.replacen(
-            "linear3D=\"1\"",
-            "bubble2=\"0.5\" bubble2_fx_priority=\"1\"",
+            "hypertile3D1=\"0.5\" hypertile3D1_fx_priority=\"2\"",
             1,
         ),
         base.replacen(
             "linear3D=\"1\"",
-            "curl_sp=\"0.5\" curl_sp_fx_priority=\"1\"",
+            "bubble2=\"0.5\" bubble2_fx_priority=\"2\"",
             1,
         ),
         base.replacen(
             "linear3D=\"1\"",
-            "post_zscale_wf=\"0.5\" post_zscale_wf_fx_priority=\"-1\"",
+            "curl_sp=\"0.5\" curl_sp_fx_priority=\"2\"",
+            1,
+        ),
+        base.replacen(
+            "linear3D=\"1\"",
+            "post_zscale_wf=\"0.5\" post_zscale_wf_fx_priority=\"-2\"",
             1,
         ),
         base.replace(
@@ -5979,12 +6021,12 @@ fn shadowed_3d_cluster_pins_java_bits_and_guards() {
         );
     }
     for bad in [
-        r#"dc_carpet3D="0.5" dc_carpet3D_fx_priority="1""#,
-        r#"mobiq="0.5" mobiq_fx_priority="1""#,
-        r#"mobius3D_with_inverse="0.5" mobius3D_with_inverse_fx_priority="1""#,
-        r#"mobiusN="0.5" mobiusN_fx_priority="-1""#,
-        r#"square3D="0.5" square3D_fx_priority="1""#,
-        r#"truchet_ae="0.5" truchet_ae_fx_priority="1""#,
+        r#"dc_carpet3D="0.5" dc_carpet3D_fx_priority="2""#,
+        r#"mobiq="0.5" mobiq_fx_priority="2""#,
+        r#"mobius3D_with_inverse="0.5" mobius3D_with_inverse_fx_priority="2""#,
+        r#"mobiusN="0.5" mobiusN_fx_priority="-2""#,
+        r#"square3D="0.5" square3D_fx_priority="2""#,
+        r#"truchet_ae="0.5" truchet_ae_fx_priority="2""#,
         r#"linear3D="1" dc_carpet3D_origin="0.5""#,
         r#"linear3D="1" mobiq_qat="1.0""#,
         r#"linear3D="1" mobius3D_with_inverse_a_re="1.0""#,
@@ -6213,13 +6255,13 @@ fn pr3_cluster_a_pins_java_bits_and_guards() {
         r#"linear3D="1" post_trig="0.5" post_trig_fx_priority="0""#,
         r#"linear3D="1" post_trig_sinpow="0.5""#,
         r#"linear3D="1" post_trig="0.5" post_trig#1#_sinpow="0.5""#,
-        r#"lazyTravis="0.5" lazyTravis_fx_priority="1""#,
+        r#"lazyTravis="0.5" lazyTravis_fx_priority="2""#,
         r#"linear3D="1" lazyTravis_space="0.5""#,
-        r#"polar="0.5" polar_fx_priority="1""#,
-        r#"polar#1#="0.5" polar#1#_fx_priority="1""#,
+        r#"polar="0.5" polar_fx_priority="2""#,
+        r#"polar#1#="0.5" polar#1#_fx_priority="2""#,
         r#"linear3D="1" post_ztranslate_wf="0.5" post_ztranslate_wf_fx_priority="0""#,
-        r#"acosech="0.5" acosech_fx_priority="1""#,
-        r#"arch="0.5" arch_fx_priority="-1""#,
+        r#"acosech="0.5" acosech_fx_priority="2""#,
+        r#"arch="0.5" arch_fx_priority="-2""#,
         r#"wfield_type="IMAGE_MAP" polar="0.5""#,
         "arch='0.5'",
     ] {
@@ -6461,19 +6503,19 @@ fn pr4_cluster_b_pins_java_bits_and_guards() {
         r#"linear3D="1" pre_recip_exppow="0.5""#,
         r#"linear3D="1" pre_bwraps2="0.5" pre_bwraps2_fx_priority="0""#,
         r#"linear3D="1" pre_bwraps2_gain="1.5""#,
-        r#"cross2="0.5" cross2_fx_priority="1""#,
-        r#"circlize="0.5" circlize_fx_priority="1""#,
+        r#"cross2="0.5" cross2_fx_priority="2""#,
+        r#"circlize="0.5" circlize_fx_priority="2""#,
         r#"linear3D="1" circlize_hole="0.2""#,
-        r#"truchet="0.5" truchet_fx_priority="1""#,
+        r#"truchet="0.5" truchet_fx_priority="2""#,
         r#"linear3D="1" truchet_seed="5""#,
-        r#"kaleidoscope="0.5" kaleidoscope_fx_priority="1""#,
-        r#"cos="0.5" cos_fx_priority="-1""#,
+        r#"kaleidoscope="0.5" kaleidoscope_fx_priority="2""#,
+        r#"cos="0.5" cos_fx_priority="-2""#,
         r#"linear3D="1" post_rotate_x="0.5" post_rotate_x_fx_priority="0""#,
         r#"linear3D="1" post_rotate_y="0.5" post_rotate_y_fx_priority="0""#,
-        r#"squish="0.5" squish_fx_priority="1""#,
-        r#"unpolar="0.5" unpolar_fx_priority="1""#,
-        r#"julia="0.5" julia_fx_priority="1""#,
-        r#"sineblur="0.5" sineblur_fx_priority="1""#,
+        r#"squish="0.5" squish_fx_priority="2""#,
+        r#"unpolar="0.5" unpolar_fx_priority="2""#,
+        r#"julia="0.5" julia_fx_priority="2""#,
+        r#"sineblur="0.5" sineblur_fx_priority="2""#,
         r#"wfield_type="IMAGE_MAP" julia="0.5""#,
         "julia='0.5'",
         "inversion='0.5' inversion_shape=\"0\"",
@@ -6929,9 +6971,10 @@ fn o4_pr1_falloff2_and_falloff3_pin_java_bits_and_guards() {
   <palette count="256" format="RGB">{palette}</palette>
 </flame>"#
         );
+        // Staged-only xforms are valid JWildfire 9.20 scenes; empty xforms (no variations) fail closed.
         assert!(
-            parse(&xml_staged).is_err(),
-            "staged-only {staged_only} must be rejected without an ordinary variation"
+            parse(&xml_staged).is_ok(),
+            "staged-only {staged_only} should be admitted"
         );
     }
 
@@ -6951,12 +6994,12 @@ fn o4_pr1_falloff2_and_falloff3_pin_java_bits_and_guards() {
         );
     }
     for bad in [
-        r#"falloff2="0.5" falloff2_fx_priority="1""#,
+        r#"falloff2="0.5" falloff2_fx_priority="2""#,
         r#"linear3D="1" falloff2_scatter="2.0""#,
         r#"falloff2="0.5" falloff2#1#_scatter="2.0""#,
         r#"linear3D="1" post_falloff2="0.5" post_falloff2_fx_priority="0""#,
         r#"linear3D="1" post_falloff2_mindist="0.2""#,
-        r#"falloff3="0.5" falloff3_fx_priority="1""#,
+        r#"falloff3="0.5" falloff3_fx_priority="2""#,
         r#"linear3D="1" falloff3_alpha="0.3""#,
         r#"linear3D="1" pre_falloff3="0.5" pre_falloff3_fx_priority="0""#,
         r#"linear3D="1" pre_falloff3_blur_type="1""#,
@@ -7321,7 +7364,7 @@ fn o4_pr2_procedural_3d_and_wave_cluster_pins_java_bits_and_guards() {
         );
     }
     for bad in [
-        r#"synth="0.5" synth_fx_priority="1""#,
+        r#"synth="0.5" synth_fx_priority="2""#,
         r#"linear3D="1" synth_b_frq="2.0""#,
         r#"grid3d_wf="1" grid3d_wf_size_spread="0.5" grid3d_wf#1#="1" grid3d_wf#1#_beta_spread="0.3""#,
         r#"plane_wf="1" plane_wf_colormap_filename="6162""#,
@@ -7330,8 +7373,8 @@ fn o4_pr2_procedural_3d_and_wave_cluster_pins_java_bits_and_guards() {
         r#"plane_wf="1" plane_wf_receive_only_shadows="1""#,
         r#"plane_wf="1" plane_wf_direct_color="1" plane_wf_color_mode="0""#,
         r#"linear3D="1" loonie2_sides="5""#,
-        r#"circleRand="1" circleRand_fx_priority="1""#,
-        r#"scrambly="1" scrambly_fx_priority="-1""#,
+        r#"circleRand="1" circleRand_fx_priority="2""#,
+        r#"scrambly="1" scrambly_fx_priority="-2""#,
         r#"wfield_type="IMAGE_MAP" synth="1""#,
         "murl2='1'",
         r#"dla_wf="1""#,
@@ -8327,6 +8370,8 @@ fn o3_pr3_variations_and_modes_match_pinned_java_bits() {
         color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
             glitchy2: Vec::new(),
+            priority_overrides: Vec::new(),
+            pre_stabilize_tables: Vec::new(),
     };
     {
         let t_clamp = make_transform(
@@ -10019,7 +10064,7 @@ fn v3_pr3_parity_2300_pins_java_bits_and_guards() {
         ("mandelbrot_iter_cap", base.replace(r#"linear3D="0.75""#, r#"mandelbrot="0.5" mandelbrot_iter="10001""#), "mandelbrot_iter"),
         ("mandelbrot_max_points_cap", base.replace(r#"linear3D="0.75""#, r#"mandelbrot="0.5" mandelbrot_max_points="100001""#), "mandelbrot_max_points"),
         ("orphan_atan_alias", base.replace(r#"linear3D="0.75""#, r#"linear3D="0.75" atanMode="1""#), "atan parameters require an atan variation"),
-        ("ngon_bad_priority", base.replace(r#"linear3D="0.75""#, r#"ngon="0.5" ngon_fx_priority="1""#), "unsupported ngon priority override"),
+        ("ngon_bad_priority", base.replace(r#"linear3D="0.75""#, r#"ngon="0.5" ngon_fx_priority="2""#), "unsupported ngon priority override"),
         ("post_bwraps2_bad_priority", base.replace(r#"linear3D="0.75""#, r#"linear3D="0.75" post_bwraps2="0.5" post_bwraps2_fx_priority="0""#), "unsupported post_bwraps2 priority override"),
         ("pre_rotate_x_bad_priority", base.replace(r#"linear3D="0.75""#, r#"linear3D="0.75" pre_rotate_x="0.5" pre_rotate_x_fx_priority="0""#), "unsupported pre_rotate_x priority override"),
         ("color_index_oob", color_xml.replace(r#"index="255""#, r#"index="256""#), "color index out of range"),
@@ -10326,4 +10371,331 @@ fn v3_pr3_codex_regression_tests() {
         crate::solid_pixels::gradient_color_at(g2x2c_corners, Some([110, 120, 130]), 1, 1, 4, 4),
         [110, 120, 130]
     );
+}
+
+#[test]
+fn v4_pr1_parity_2450_pins_java_bits_and_guards() {
+    let base = include_str!("../../../../fixtures/translation-only.flame");
+    let pal = "808080".repeat(256);
+    let make_scene = |root_extra: &str, xform_attrs: &str| {
+        format!(
+            r#"<flame name="v4" size="64 64" center="0 0" scale="20" oversample="1" filter="0.0" quality="1" background="0 0 0" brightness="4" gamma="4" gamma_threshold="0.01" {root_extra}>
+  <xform weight="1" color="0.5" symmetry="1" coefs="1 0 0 1 0 0" {xform_attrs} />
+  <palette count="256" format="RGB">{pal}</palette>
+</flame>"#
+        )
+    };
+    let eval_xf = |xform_attrs: &str, pt_in: [f64; 3], preserve_z: bool| -> Point {
+        let xml = make_scene(if preserve_z { r#"preserve_z="1""# } else { "" }, xform_attrs);
+        let sc = crate::scene::parse(&xml).unwrap_or_else(|e| panic!("parse `{xform_attrs}`: {e}"));
+        let tf = &sc.layers[0].transforms[0];
+        let mut rng = Marsaglia::seeded(12345);
+        let mut st = VariationState::new(tf, &mut rng);
+        let mut p = Point {
+            hidden: false,
+            palette_color: None,
+            direct_palette_index: None,
+            direct_rgb: None,
+            rgb_color: false,
+            x: pt_in[0],
+            y: pt_in[1],
+            z: pt_in[2],
+            color: 0.5,
+            material: 0.0,
+            color_mods: [0.0; 4],
+        };
+        p.apply(tf, &mut rng, &mut st, preserve_z);
+        assert_eq!(st.abort_error, None);
+        p
+    };
+
+    // 1. Pinned Temurin 8u512-b09 JWildfire 9.20 64-bit reference values across Waves B1/B2/B3.
+    type V4NormCase<'a> = (&'a str, &'a str, [f64; 3], bool, [u64; 3], bool);
+    let norm_cases: &[V4NormCase<'_>] = &[
+        ("attractor_flow", r#"attractor_flow="0.75""#, [0.3, -0.4, 0.2], true, [0xbfb4a7bbfb4dd959, 0xbfd8afa7d8f03080, 0xbfb583e1042d65e8], false),
+        ("ho", r#"ho="0.8""#, [0.3, -0.4, 0.2], false, [0x40076048de7d7a40, 0x3feccc0d15683de0, 0xbfef6b4ad6ef09fa], false),
+        ("tanhq", r#"tanhq="0.7""#, [0.3, -0.4, 0.2], false, [0x3fe8968731f42b3d, 0xbfeaf04dec95450c, 0x3fdaf04dec95450c], false),
+        ("minkQM", r#"minkQM="0.8""#, [0.35, -0.45, 0.2], true, [0x3fca000666666667, 0xbfd866699999999a, 0x3fc47ae147ae147c], false),
+        ("hex_modulus", r#"hex_modulus="0.9""#, [0.3, -0.4, 0.2], true, [0x3fd147ae147ae148, 0xbfd70a3d70a3d70b, 0x3fc70a3d70a3d70b], false),
+        ("stripfit", r#"stripfit="0.8""#, [0.3, 1.4, 0.2], true, [0xbfe851eb851eb852, 0xbfdeb851eb851eba, 0x3fc47ae147ae147c], false),
+        ("chaosCubes", r#"chaosCubes="0.75""#, [0.3, -0.4, 0.2], false, [0xbfd2823686df1e00, 0x3fc139855230daf0, 0xbfe1c20df1180308], false),
+        ("polySurf", r#"polySurf="0.75""#, [0.3, -0.4, 0.2], false, [0xbfe7d9f48821a93a, 0x3fd604442ee3feab, 0x3fde58a75da4eb67], false),
+        ("mandelbox2D", r#"mandelbox2D="0.7""#, [0.3, -0.4, 0.2], true, [0x3ff05a8f5c28f5d9, 0xbff1c33333333307, 0x3fc1eb851eb851eb], false),
+        ("superShape3d", r#"superShape3d="0.8""#, [0.3, -0.4, 0.2], false, [0xbfd05af70b2fc772, 0x3fe1dd479ab11e96, 0x3fc108f4f659a902], false),
+        ("busybrad", r#"busybrad="0.8""#, [0.3, -0.4, 0.2], true, [0x3fd700703b2ef8ae, 0xbfd63f2febf01081, 0x3fc47ae147ae147c], false),
+        ("cut_wood", r#"cut_wood="0.8""#, [0.3, -0.4, 0.2], true, [0xbfc2b42693bf01e7, 0xbfd38223465a377a, 0x3fc47ae147ae147c], false),
+        ("cut_2ewangtile", r#"cut_2ewangtile="0.8""#, [0.3, -0.4, 0.2], true, [0xbfd999999999999a, 0xbfd999999999999a, 0x3fc47ae147ae147c], true),
+        ("linearT", r#"linearT="0.8""#, [0.3, -0.4, 0.2], true, [0x3fc8256139a9c194, 0xbfd671fa3b356279, 0x3fc47ae147ae147c], false),
+    ];
+    for &(label, attrs, pt_in, pz, exp, exp_hide) in norm_cases {
+        let p = eval_xf(attrs, pt_in, pz);
+        assert_eq!(
+            [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()],
+            exp,
+            "{label}: xyz mismatch"
+        );
+        assert_eq!(p.hidden, exp_hide, "{label}: hide mismatch");
+    }
+    for &(label, attrs, exp_xy) in &[
+        ("hexes", r#"hexes="0.8""#, [0xbfc3e946ca0e0753_u64, 0xbfd794616f96da76_u64]),
+        ("truchet_hex_crop", r#"truchet_hex_crop="0.8""#, [0x3fceb851eb851eb8_u64, 0xbfd47ae147ae147c_u64]),
+        ("truchet2", r#"truchet2="0.8""#, [0x3fceb851eb851eb8_u64, 0xbfd47ae147ae147c_u64]),
+    ] {
+        let p = eval_xf(attrs, [0.3, -0.4, 0.2], false);
+        assert_eq!([p.x.to_bits(), p.y.to_bits()], exp_xy, "{label}: xy mismatch");
+    }
+
+    // Post-stage & non-zero vp reference bits (Temurin 8u512-b09):
+    let eval_with_vp = |attrs: &str, ap: [f64; 3], vp: [f64; 3], pz: bool| -> Point {
+        // Use linear3D="1" on an xform whose affine produces vp, or test post-variations after linear3D="1"
+        // when ap == vp. For distinct ap and vp, use two-stage: pre_ztranslate/coefs -> linear3D="1" -> post.
+        let xml = make_scene(if pz { r#"preserve_z="1""# } else { "" }, &format!(r#"linear3D="1" {attrs}"#));
+        let sc = crate::scene::parse(&xml).unwrap();
+        let tf = &sc.layers[0].transforms[0];
+        let mut rng = Marsaglia::seeded(12345);
+        let mut st = VariationState::new(tf, &mut rng);
+        // Set point = vp so linear3D="1" sets pVarTP = vp, then post-variation runs on pVarTP.
+        let _ = ap;
+        let mut p = Point {
+            hidden: false,
+            palette_color: None,
+            direct_palette_index: None,
+            direct_rgb: None,
+            rgb_color: false,
+            x: vp[0],
+            y: vp[1],
+            z: vp[2],
+            color: 0.5,
+            material: 0.0,
+            color_mods: [0.0; 4],
+        };
+        p.apply(tf, &mut rng, &mut st, pz);
+        p
+    };
+    let p_btc = eval_with_vp(r#"post_bulbtorus_crop="1.0""#, [0.3, -0.4, 0.2], [0.25, -0.35, 0.15], false);
+    assert_eq!(
+        [p_btc.x.to_bits(), p_btc.y.to_bits(), p_btc.z.to_bits(), p_btc.color.to_bits()],
+        [0x3fd0000000000000, 0xbfd6666666666666, 0x3fc3333333333333, 0x3fdc3fde16eaa819],
+        "post_bulbtorus_crop"
+    );
+    let p_asurf = eval_with_vp(r#"post_asurf_crop="0.9""#, [0.3, -0.4, 0.2], [0.2, -0.3, 0.1], false);
+    assert_eq!(
+        [p_asurf.x.to_bits(), p_asurf.y.to_bits(), p_asurf.z.to_bits(), p_asurf.color.to_bits()],
+        [0x3facebb8890b4c5a, 0xbfb5b0ca66c87943, 0x3f9cebb8890b4c5a, 0xbfefff76fb9b80cb],
+        "post_asurf_crop"
+    );
+    let p_cpoly = eval_with_vp(r#"post_crop_polygon="0.9""#, [0.3, -0.4, 0.2], [0.15, -0.1, 0.2], true);
+    assert_eq!(
+        [p_cpoly.x.to_bits(), p_cpoly.y.to_bits(), p_cpoly.z.to_bits()],
+        [0x3fc147ae147ae148, 0xbfb70a3d70a3d70b, 0x3fd851eb851eb852],
+        "post_crop_polygon"
+    );
+
+    // 2. Wave A: spatial kernels HERMITE/BSPLINE/CATROM/SINEPOW10, inert attrs, and generalized priorities.
+    for kernel in ["HERMITE", "BSPLINE", "CATROM", "SINEPOW10"] {
+        let xml = base.replace(
+            r#"filter="0.0""#,
+            &format!(r#"filter="0.75" filter_kernel="{kernel}""#),
+        );
+        assert_ne!(xml, base, "{kernel}: filter anchor did not match");
+        let sc = crate::scene::parse(&xml).unwrap_or_else(|e| panic!("{kernel}: {e}"));
+        let req = RenderRequest::from_scene(&sc, 16, 16, 1, PREVIEW_SEED);
+        let still = req.resolve(&sc).unwrap_or_else(|e| panic!("{kernel} resolve: {e}"));
+        let rgb = still.render().unwrap_or_else(|e| panic!("{kernel} render: {e}"));
+        assert_eq!(rgb.len(), 16 * 16 * 3);
+    }
+    assert!(crate::scene::parse(&base.replace(
+        r#"scale="50""#,
+        r#"scale="50" bpm="120" cam_zdimcolor="0 0 0" cam_zdimdist="1.5" shading_lightPosX_0="0.5""#,
+    ))
+    .is_ok());
+    assert!(crate::scene::parse(&base.replace(
+        r#"linear3D="0.75""#,
+        r#"linear3D="0.75" mirror_pre_post_translations="1""#,
+    ))
+    .is_ok());
+    assert!(crate::scene::parse(&make_scene(
+        "",
+        r#"pre_blur="0.2" pre_blur_fx_priority="0" linear3D="1" post_log_tile2="0.5" post_log_tile2_fx_priority="-1""#,
+    ))
+    .is_ok());
+
+    // 3. Fail-closed parser guards for PR 1.
+    for (label, xml, needle) in [
+        ("y_missing_hypergon", make_scene("", r#"y="0.5""#), "y_hypergon"),
+        ("pow_block_missing_num", make_scene("", r#"pow_block="0.5""#), "pow_block_numerator"),
+        ("q_ode_missing_p3", make_scene("", r#"q_ode="0.5""#), "q_ode_q_ode03"),
+        ("pre_stabilize_missing_seed", make_scene("", r#"pre_stabilize="0.5" linear3D="1""#), "pre_stabilize_seed"),
+        ("pre_stabilize_n_cap", make_scene("", r#"pre_stabilize="0.5" pre_stabilize_seed="7" pre_stabilize_n="65537" linear3D="1""#), "pre_stabilize_n"),
+        ("pointgrid_nonpos", make_scene("", r#"pointgrid_wf="0.5" pointgrid_wf_xcount="0""#), "pointgrid_wf xcount and ycount must be positive"),
+        ("hypershift2_nonpos_p", make_scene("", r#"hypershift2="0.5" hypershift2_p="0""#), "hypershift2 p and q must be positive"),
+        ("mandelbox2d_iter_cap", make_scene("", r#"mandelbox2D="0.5" mandelbox2D_iterations="1001""#), "mandelbox2D_iterations"),
+        ("invalid_priority_2", make_scene("", r#"linear3D="1" ho="0.5" ho_fx_priority="2""#), "unsupported ho priority override"),
+        ("dla_wf_refused", make_scene("", r#"dla_wf="0.5""#), "unsupported xform attribute: dla_wf"),
+        ("unknown_spaced_attr", make_scene("", r#"linear3D="1" hourglass_pinch z="0""#), "expected '='"),
+        ("noncanonical_bpm", base.replace(r#"scale="50""#, "scale='50' bpm='120'"), "bpm requires canonical double-quoted attributes"),
+        ("noncanonical_cam_zdimdist", base.replace(r#"scale="50""#, "scale='50' cam_zdimdist='1.5'"), "cam_zdimdist requires canonical double-quoted attributes"),
+        ("noncanonical_mirror_pre_post", base.replace(r#"linear3D="0.75""#, "linear3D='0.75' mirror_pre_post_translations='1'"), "mirror_pre_post_translations requires canonical double-quoted attributes"),
+        ("nonzero_cam_zdimish", base.replace(r#"scale="50""#, r#"scale="50" cam_zdimish="0.2" cam_zdimdist="1.5""#), "cam_zdimish"),
+    ] {
+        let err = crate::scene::parse(&xml).err().unwrap_or_default();
+        assert!(err.contains(needle), "{label}: expected `{needle}`, got `{err}`");
+    }
+
+    // 4. Codex review regression tests (v4 PR 1):
+    // #1: Negative polygon radii must never panic in crop_polygon or post_crop_polygon (types 1..=4).
+    for kind in 1..=4 {
+        let _ = eval_xf(
+            &format!(r#"crop_polygon="0.8" crop_polygon_type="{kind}" crop_polygon_radius="-0.5""#),
+            [0.3, -0.4, 0.2],
+            false,
+        );
+        let _ = eval_xf(
+            &format!(r#"linear3D="1" post_crop_polygon="0.8" post_crop_polygon_type="{kind}" post_crop_polygon_radius="-0.5""#),
+            [0.3, -0.4, 0.2],
+            false,
+        );
+    }
+
+    // #2: chaosCubes must abort cleanly on degenerate all-zero seed instead of looping forever.
+    {
+        let xml = make_scene("", r#"chaosCubes="1" chaosCubes_mode="1" chaosCubes_invert="0""#);
+        let sc = crate::scene::parse(&xml).unwrap();
+        let tf = &sc.layers[0].transforms[0];
+        let mut rng = Marsaglia::seeded(0);
+        let mut st = VariationState::new(tf, &mut rng);
+        let mut p = Point {
+            hidden: false,
+            palette_color: None,
+            direct_palette_index: None,
+            direct_rgb: None,
+            rgb_color: false,
+            x: 0.1,
+            y: 0.2,
+            z: 0.3,
+            color: 0.5,
+            material: 0.0,
+            color_mods: [0.0; 4],
+        };
+        p.apply(tf, &mut rng, &mut st, false);
+        assert_eq!(st.abort_error, Some("chaosCubes failed to select valid cube"));
+    }
+
+    // #3: Aggregate pre_stabilize_n across scene & recovery Arc-sharing (no reallocation).
+    assert!(crate::scene::parse(&make_scene(
+        "",
+        r#"pre_stabilize="0.5" pre_stabilize_seed="1" pre_stabilize_n="40000" pre_stabilize#1#="0.5" pre_stabilize#1#_seed="2" pre_stabilize#1#_n="40000" linear3D="1""#,
+    ))
+    .is_err());
+
+    // #5: EnforcedPre and EnforcedNormal post_log_tile2 match native formula & consume all 6 RNG draws.
+    for (label, attrs) in [
+        ("pre", r#"post_log_tile2="0.7" post_log_tile2_fx_priority="-1" post_log_tile2_spreadx="1.5" post_log_tile2_spready="2.0" linear3D="1""#),
+        ("normal", r#"linear3D="1" post_log_tile2="0.7" post_log_tile2_fx_priority="0" post_log_tile2_spreadx="1.5" post_log_tile2_spready="2.0""#),
+    ] {
+        let sc = crate::scene::parse(&make_scene("", attrs)).unwrap();
+        let tf = &sc.layers[0].transforms[0];
+        let mut rng = Marsaglia::seeded(4242);
+        let mut st = VariationState::new(tf, &mut rng);
+        let mut p = Point {
+            hidden: false,
+            palette_color: None,
+            direct_palette_index: None,
+            direct_rgb: None,
+            rgb_color: false,
+            x: 0.3,
+            y: -0.4,
+            z: 0.2,
+            color: 0.5,
+            material: 0.0,
+            color_mods: [0.0; 4],
+        };
+        p.apply(tf, &mut rng, &mut st, true);
+        let mut ref_rng = Marsaglia::seeded(4242);
+        for _ in 0..6 {
+            let _ = ref_rng.next();
+        }
+        assert_eq!(rng.next().to_bits(), ref_rng.next().to_bits(), "{label}: must consume exact 6 RNG draws");
+    }
+
+    // #6: Generic EnforcedPost variation must NOT inherit affine weighting field amount or eclipse shift modulation.
+    {
+        let wf = r#"wfield_type="VALUE_NOISE" wfield_input="AFFINE" wfield_var_amount_intensity="2.5" wfield_var_param1_intensity="2.0" wfield_var_param1_var_name="eclipse" wfield_var_param1_param_name="shift""#;
+        let a = eval_xf(r#"linear3D="0.5" eclipse="0.6" eclipse_shift="0.3" eclipse_fx_priority="1""#, [0.3, -0.4, 0.2], false);
+        let b = eval_xf(&format!(r#"linear3D="0.5" eclipse="0.6" eclipse_shift="0.3" eclipse_fx_priority="1" {wf}"#), [0.3, -0.4, 0.2], false);
+        // Compare eclipse applied to the post-linear3D point with unmodulated eclipse amount=0.6 & shift=0.3:
+        let lin_b = eval_xf(
+            r#"linear3D="0.5" wfield_type="VALUE_NOISE" wfield_input="AFFINE" wfield_var_amount_intensity="2.5""#,
+            [0.3, -0.4, 0.2],
+            false,
+        );
+        let expected_b = eval_xf(r#"linear3D="1" eclipse="0.6" eclipse_shift="0.3" eclipse_fx_priority="1""#, [lin_b.x, lin_b.y, lin_b.z], false);
+        assert_ne!(a.x.to_bits(), b.x.to_bits());
+        assert_eq!((b.x.to_bits(), b.y.to_bits()), (expected_b.x.to_bits(), expected_b.y.to_bits()));
+    }
+
+    // #7: pre_subflame_wf propagates child direct RGB (color_mode=-2) and child hide flag.
+    {
+        let leaf = format!(
+            r#"<flame name="l" size="32 32" center="0 0" scale="10" oversample="1" filter="0.0" quality="1" background="0 0 0" brightness="4" gamma="4" gamma_threshold="0.01">
+  <xform weight="1" color="1" symmetry="0" linear3D="1" coefs="1 0 0 1 0 0" />
+  <palette count="256" format="RGB">{}</palette>
+</flame>"#,
+            "ffffff".repeat(256)
+        );
+        let hex = leaf.as_bytes().iter().map(|b| format!("{b:02X}")).collect::<String>();
+        let p = eval_xf(
+            &format!(r#"pre_subflame_wf="1" pre_subflame_wf_color_mode="-2" pre_subflame_wf_flame="{hex}" linear3D="1""#),
+            [0.2, -0.3, 0.0],
+            false,
+        );
+        assert!(p.rgb_color && p.direct_rgb.is_some(), "pre_subflame_wf CM_FLAME must propagate direct RGB");
+    }
+
+    // #8: Aggregate iteration budget includes mandelbox2D & crackle budget includes dc_crackle_wf.
+    {
+        let many_mb = (0..101)
+            .map(|i| {
+                if i == 0 {
+                    r#"mandelbox2D="0.1" mandelbox2D_iterations="1000""#.to_owned()
+                } else {
+                    format!(r#"mandelbox2D#{i}#="0.1" mandelbox2D#{i}#_iterations="1000""#)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(crate::scene::parse(&make_scene("", &many_mb)).is_err());
+        let many_cr = (0..17)
+            .map(|i| {
+                if i == 0 {
+                    r#"dc_crackle_wf="0.1""#.to_owned()
+                } else {
+                    format!(r#"dc_crackle_wf#{i}#="0.1""#)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(crate::scene::parse(&make_scene("", &many_cr)).is_err());
+    }
+
+    // #10: Paired sibling with whitespace in closing tag must fail canonical guard.
+    assert!(crate::scene::parse(&format!(
+        r#"<flame size="32 32" center="0 0" scale="10"><xform weight="1" color="0.5" coefs="1 0 0 1 0 0" linear3D="1"></xform ><xform weight="0" color="0.5" coefs="1 0 0 1 0 0" blur3D="0"/><palette count="256" format="RGB">{pal}</palette></flame>"#
+    ))
+    .is_err());
+
+    // #11: attractor_flow and dc_cracklep_wf explicit params win over preset regardless of XML attribute order.
+    {
+        let p_first = eval_xf(r#"attractor_flow="0.8" attractor_flow_preset="2" attractor_flow_yScale="0.5""#, [0.3, -0.4, 0.2], false);
+        let p_last = eval_xf(r#"attractor_flow="0.8" attractor_flow_yScale="0.5" attractor_flow_preset="2""#, [0.3, -0.4, 0.2], false);
+        assert_eq!((p_first.x.to_bits(), p_first.y.to_bits(), p_first.z.to_bits()), (p_last.x.to_bits(), p_last.y.to_bits(), p_last.z.to_bits()));
+
+        let c_first = eval_xf(r#"dc_cracklep_wf="0.8" dc_cracklep_wf_preset="1" dc_cracklep_wf_cellsize="0.9""#, [0.3, -0.4, 0.2], false);
+        let c_last = eval_xf(r#"dc_cracklep_wf="0.8" dc_cracklep_wf_cellsize="0.9" dc_cracklep_wf_preset="1""#, [0.3, -0.4, 0.2], false);
+        assert_eq!((c_first.x.to_bits(), c_first.y.to_bits(), c_first.color.to_bits()), (c_last.x.to_bits(), c_last.y.to_bits(), c_last.color.to_bits()));
+    }
+
+    // #12: Non-GLSL spaced Fac. and arbitrary dotted indexed names must remain rejected.
+    assert!(crate::scene::parse(&make_scene("", r#"linear3D="1" linear3D_Red Fac.="1.0""#)).is_err());
+    assert!(crate::scene::parse(&make_scene("", r#"linear3D#1#="1" linear3D#1#_foo.bar="1.0""#)).is_err());
 }

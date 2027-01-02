@@ -735,7 +735,7 @@ proptest! {
     fn solid_extrude_accepts_shadow_free_and_rejects_fast_or_bad_priority(
         amount in (-200i32..=200i32).prop_filter("nonzero", |&n| n != 0).prop_map(|n| f64::from(n) / 16.0),
         root_face in finite_param(),
-        bad_priority in prop_oneof![Just(-1i32), Just(1i32), -10i32..=-1i32, 1i32..=10i32],
+        bad_priority in prop_oneof![Just(-2i32), Just(2i32), -10i32..=-2i32, 2i32..=10i32],
     ) {
         let base = solid_off_base();
         let valid = base.replacen(

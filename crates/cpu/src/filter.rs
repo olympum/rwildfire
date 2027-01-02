@@ -7,15 +7,14 @@ pub(crate) enum PrimaryKernel {
     Mitchell,
     Gaussian,
     SinePow10,
+    Hermite,
+    BSpline,
+    CatRom,
 }
 
 impl PrimaryKernel {
     pub(crate) fn supports_radius(self, radius: f64) -> bool {
-        match self {
-            Self::MitchellSmooth => matches!(radius, 0.0 | 0.75 | 1.0),
-            Self::SinePow10 => radius == 0.0,
-            Self::Mitchell | Self::Gaussian => (0.0..=1.0).contains(&radius),
-        }
+        (0.0..=1.0).contains(&radius)
     }
 
     pub(crate) fn build(self, radius: f64, oversample: usize) -> Kernel {
@@ -26,11 +25,49 @@ impl PrimaryKernel {
             }),
             Self::Gaussian => Kernel::gaussian(radius, oversample),
             Self::SinePow10 => Kernel::sine_pow10(radius, oversample),
+            Self::Hermite => Kernel::new(radius, oversample, 1.0, |t| {
+                let t = t.abs();
+                if t < 1.0 {
+                    (2.0 * t - 3.0) * t * t + 1.0
+                } else {
+                    0.0
+                }
+            }),
+            Self::BSpline => Kernel::new(radius, oversample, 2.0, |t| {
+                let t = t.abs();
+                if t < 1.0 {
+                    let tt = t * t;
+                    (0.5 * tt * t) - tt + (2.0 / 3.0)
+                } else if t < 2.0 {
+                    let s = 2.0 - t;
+                    (1.0 / 6.0) * (s * s * s)
+                } else {
+                    0.0
+                }
+            }),
+            Self::CatRom => Kernel::new(radius, oversample, 2.0, |x| {
+                if x < -2.0 {
+                    0.0
+                } else if x < -1.0 {
+                    0.5 * (4.0 + x * (8.0 + x * (5.0 + x)))
+                } else if x < 0.0 {
+                    0.5 * (2.0 + x * x * (-5.0 - 3.0 * x))
+                } else if x < 1.0 {
+                    0.5 * (2.0 + x * x * (-5.0 + 3.0 * x))
+                } else if x < 2.0 {
+                    0.5 * (4.0 + x * (-8.0 + x * (5.0 - x)))
+                } else {
+                    0.0
+                }
+            }),
         }
     }
 
     pub(crate) fn sharpens(self) -> bool {
-        !matches!(self, Self::Gaussian | Self::SinePow10)
+        !matches!(
+            self,
+            Self::Gaussian | Self::SinePow10 | Self::Hermite | Self::BSpline
+        )
     }
 }
 
@@ -46,7 +83,9 @@ impl Kernel {
 
     pub(crate) fn sine_pow10(radius: f64, oversample: usize) -> Self {
         Self::new(radius, oversample, 1.0, |x| {
-            let v = (2.0 * (10.0 * x.log10()).exp() * 2.0 - 1.0).acos() / std::f64::consts::PI;
+            let v = crate::fast_ejulia::acos(
+                2.0 * crate::fast_ejulia::exp(10.0 * crate::java_log::log10(x)) * 2.0 - 1.0,
+            ) / std::f64::consts::PI;
             if v.is_finite() {
                 v
             } else {

@@ -38,6 +38,7 @@ pub(super) fn validate_xform_variation_attrs(
             "color_type",
             "material",
             "material_speed",
+            "mirror_pre_post_translations",
             "opacity",
             "mod_gamma",
             "mod_gamma_speed",
@@ -3473,6 +3474,699 @@ pub(super) fn validate_xform_variation_attrs(
                 ),
                 ("disc3d", &["fx_priority", "pi"][..]),
                 ("pre_disc3d", &["fx_priority", "pi"][..]),
+                (
+                    "attractor_flow",
+                    &[
+                        "fx_priority",
+                        "preset",
+                        "attractorMode",
+                        "waveMode",
+                        "zMode",
+                        "yScale",
+                        "xScale",
+                        "zScale",
+                        "xAmplitude",
+                        "yAmplitude",
+                        "zAmplitude",
+                        "freqX",
+                        "freqY",
+                        "phaseX",
+                        "phaseY",
+                    ][..],
+                ),
+                ("ho", &["fx_priority", "xpow", "ypow", "zpow"][..]),
+                (
+                    "xheart",
+                    &["fx_priority", "angle", "ratio", "description"][..],
+                ),
+                ("stripes", &["fx_priority", "space", "warp"][..]),
+                (
+                    "post_dcztransl",
+                    &["fx_priority", "x0", "x1", "factor", "overwrite", "clamp"][..],
+                ),
+                ("roundspher3D", &["fx_priority"][..]),
+                (
+                    "oscilloscope",
+                    &[
+                        "fx_priority",
+                        "separation",
+                        "frequency",
+                        "amplitude",
+                        "damping",
+                    ][..],
+                ),
+                (
+                    "oscilloscope2",
+                    &[
+                        "fx_priority",
+                        "separation",
+                        "frequencyx",
+                        "frequencyy",
+                        "amplitude",
+                        "perturbation",
+                        "damping",
+                    ][..],
+                ),
+                (
+                    "post_bulbtorus_crop",
+                    &[
+                        "fx_priority",
+                        "power1",
+                        "power2",
+                        "iterations",
+                        "bailout",
+                        "scaleX",
+                        "scaleY",
+                        "ScaleZ",
+                        "color",
+                    ][..],
+                ),
+                (
+                    "minkQM",
+                    &["fx_priority", "a", "b", "c", "dd", "e", "f"][..],
+                ),
+                ("invpolar", &["fx_priority"][..]),
+                (
+                    "crop_triangle",
+                    &["fx_priority", "x1", "y1", "x2", "y2", "x3", "y3"][..],
+                ),
+                (
+                    "crop_vesica",
+                    &["fx_priority", "width", "height", "invert"][..],
+                ),
+                (
+                    "circleLinear",
+                    &[
+                        "fx_priority",
+                        "Sc",
+                        "K",
+                        "Dens1",
+                        "Dens2",
+                        "Reverse",
+                        "Seed",
+                    ][..],
+                ),
+                (
+                    "y",
+                    &[
+                        "fx_priority",
+                        "hypergon",
+                        "hypergon_n",
+                        "hypergon_r",
+                        "star",
+                        "star_n",
+                        "star_slope",
+                        "lituus",
+                        "lituus_a",
+                        "super",
+                        "super_m",
+                        "super_n1",
+                        "super_n2",
+                        "super_n3",
+                    ][..],
+                ),
+                (
+                    "z",
+                    &[
+                        "fx_priority",
+                        "hypergon",
+                        "hypergon_n",
+                        "hypergon_r",
+                        "star",
+                        "star_n",
+                        "star_slope",
+                        "lituus",
+                        "lituus_a",
+                        "super",
+                        "super_m",
+                        "super_n1",
+                        "super_n2",
+                        "super_n3",
+                    ][..],
+                ),
+                ("svf", &["fx_priority", "n"][..]),
+                (
+                    "gdoffs",
+                    &[
+                        "fx_priority",
+                        "delta_x",
+                        "delta_y",
+                        "area_x",
+                        "area_y",
+                        "center_x",
+                        "center_y",
+                        "gamma",
+                        "square",
+                    ][..],
+                ),
+                (
+                    "dc_bubble",
+                    &["fx_priority", "centerx", "centery", "scale", "invert"][..],
+                ),
+                ("ePush", &["fx_priority", "push", "dist", "rotate"][..]),
+                ("eMod", &["fx_priority", "radius", "distance"][..]),
+                ("inflateZ_6", &["fx_priority"][..]),
+                (
+                    "barycentroid",
+                    &["fx_priority", "a", "b", "c", "d", "description"][..],
+                ),
+                (
+                    "heart_wf",
+                    &[
+                        "fx_priority",
+                        "scale_x",
+                        "shift_t",
+                        "scale_r_left",
+                        "scale_r_right",
+                    ][..],
+                ),
+                ("tancos", &["fx_priority"][..]),
+                ("squirrel", &["fx_priority", "a", "b"][..]),
+                (
+                    "pow_block",
+                    &[
+                        "fx_priority",
+                        "numerator",
+                        "denominator",
+                        "root",
+                        "correctn",
+                        "correctd",
+                    ][..],
+                ),
+                (
+                    "wedge_julia",
+                    &["fx_priority", "power", "dist", "count", "angle"][..],
+                ),
+                (
+                    "wedge_sph",
+                    &["fx_priority", "angle", "hole", "count", "swirl"][..],
+                ),
+                (
+                    "tile_reverse",
+                    &["fx_priority", "space", "reversal", "vertical"][..],
+                ),
+                (
+                    "pointgrid_wf",
+                    &[
+                        "fx_priority",
+                        "xmin",
+                        "xmax",
+                        "xcount",
+                        "ymin",
+                        "ymax",
+                        "ycount",
+                        "distortion",
+                        "seed",
+                    ][..],
+                ),
+                ("wallpaper_js", &["fx_priority", "a", "b", "c"][..]),
+                ("tanhq", &["fx_priority"][..]),
+                ("hypershift2", &["fx_priority", "p", "q"][..]),
+                ("ztwister", &["fx_priority", "twist", "base"][..]),
+                (
+                    "combimirror",
+                    &[
+                        "fx_priority",
+                        "vmirror",
+                        "vmove",
+                        "hmirror",
+                        "hmove",
+                        "zmirror",
+                        "zmove",
+                        "pmirror",
+                        "pmovex",
+                        "pmovey",
+                        "vcolorshift",
+                        "hcolorshift",
+                        "zcolorshift",
+                        "pcolorshift",
+                    ][..],
+                ),
+                (
+                    "super_shape",
+                    &["fx_priority", "rnd", "m", "n1", "n2", "n3", "holes"][..],
+                ),
+                (
+                    "projective",
+                    &[
+                        "fx_priority",
+                        "A",
+                        "B",
+                        "C",
+                        "A1",
+                        "B1",
+                        "C1",
+                        "A2",
+                        "B2",
+                        "C2",
+                    ][..],
+                ),
+                ("sqrt_acosech", &["fx_priority"][..]),
+                ("sqrt_acoth", &["fx_priority"][..]),
+                ("lace_js", &["fx_priority"][..]),
+                ("hex_modulus", &["fx_priority", "size"][..]),
+                ("lozi", &["fx_priority", "a", "b", "c"][..]),
+                ("dinis_surface_wf", &["fx_priority", "a", "b"][..]),
+                ("deltaA", &["fx_priority"][..]),
+                (
+                    "waves42",
+                    &[
+                        "fx_priority",
+                        "scalex",
+                        "scaley",
+                        "freqx",
+                        "freqy",
+                        "cont",
+                        "yfact",
+                        "freqx2",
+                    ][..],
+                ),
+                (
+                    "q_ode",
+                    &[
+                        "fx_priority",
+                        "q_ode01",
+                        "q_ode02",
+                        "q_ode03",
+                        "q_ode04",
+                        "q_ode05",
+                        "q_ode06",
+                        "q_ode07",
+                        "q_ode08",
+                        "q_ode09",
+                        "q_ode10",
+                        "q_ode11",
+                        "q_ode12",
+                    ][..],
+                ),
+                ("anamorphcyl", &["fx_priority", "a", "b", "k"][..]),
+                ("stripfit", &["fx_priority", "dx"][..]),
+                ("blur_zoom", &["fx_priority", "length", "x", "y"][..]),
+                (
+                    "hexnix3D",
+                    &[
+                        "fx_priority",
+                        "majp",
+                        "scale",
+                        "zlift",
+                        "3side",
+                        "description",
+                    ][..],
+                ),
+                (
+                    "pre_stabilize",
+                    &["fx_priority", "n", "seed", "p", "dc"][..],
+                ),
+                (
+                    "post_asurf_crop",
+                    &[
+                        "fx_priority",
+                        "iterations",
+                        "bailout",
+                        "scaleX",
+                        "scaleY",
+                        "scaleZ",
+                        "color",
+                        "mode",
+                        "angle",
+                        "rot_x",
+                        "rot_y",
+                        "rot_z",
+                        "minR",
+                        "maxR",
+                    ][..],
+                ),
+                (
+                    "dc_crackle_wf",
+                    &[
+                        "fx_priority",
+                        "cellsize",
+                        "power",
+                        "distort",
+                        "scale",
+                        "z",
+                        "color_scale",
+                        "color_offset",
+                    ][..],
+                ),
+                (
+                    "dc_cracklep_wf",
+                    &[
+                        "fx_priority",
+                        "preset",
+                        "cellsize",
+                        "power",
+                        "distort",
+                        "scale",
+                        "z",
+                        "color_scale",
+                        "color_offset",
+                    ][..],
+                ),
+                (
+                    "post_crop_polygon",
+                    &["fx_priority", "type", "radius", "invert"][..],
+                ),
+                (
+                    "chaosCubes",
+                    &[
+                        "fx_priority",
+                        "mode",
+                        "mode7_A",
+                        "mode7_B",
+                        "depth",
+                        "twistX",
+                        "twistY",
+                        "twistZ",
+                        "scaleX",
+                        "scaleY",
+                        "scaleZ",
+                        "offset",
+                        "rotX",
+                        "rotY",
+                        "rotZ",
+                        "invert",
+                        "julia",
+                        "colorMode",
+                        "colorSpeed",
+                        "sphereInvert",
+                        "sphereRadius",
+                        "description",
+                    ][..],
+                ),
+                (
+                    "polySurf",
+                    &[
+                        "fx_priority",
+                        "c",
+                        "mirrorX",
+                        "mirrorY",
+                        "mirrorZ",
+                        "julia",
+                        "juliaX",
+                        "juliaY",
+                        "juliaZ",
+                        "enableFold",
+                        "foldX",
+                        "foldY",
+                        "rotX",
+                        "rotY",
+                        "rotZ",
+                        "enableOffset",
+                        "offsetX",
+                        "offsetY",
+                        "offsetZ",
+                        "enableInvert",
+                        "invertRadius",
+                        "colorMode",
+                        "colorSpeed",
+                        "description",
+                    ][..],
+                ),
+                (
+                    "hexes",
+                    &["fx_priority", "cellsize", "power", "rotate", "scale"][..],
+                ),
+                (
+                    "truchet_fill",
+                    &["fx_priority", "exponent", "arc_width", "seed"][..],
+                ),
+                (
+                    "truchet_hex_fill",
+                    &[
+                        "fx_priority",
+                        "n",
+                        "flipx",
+                        "flipy",
+                        "spreadx",
+                        "spready",
+                        "seed",
+                    ][..],
+                ),
+                (
+                    "mandelbox2D",
+                    &[
+                        "fx_priority",
+                        "mandelboxMode",
+                        "iterations",
+                        "scale",
+                        "foldLimit",
+                        "minRadius",
+                        "fixedRadius",
+                        "rotation",
+                        "juliaMode",
+                        "juliaX",
+                        "juliaY",
+                        "coloringMode",
+                        "colorSpeed",
+                    ][..],
+                ),
+                ("hypercrop", &["fx_priority", "n", "rad", "zero"][..]),
+                (
+                    "minkowskope",
+                    &[
+                        "fx_priority",
+                        "separation",
+                        "frequencyx",
+                        "frequencyy",
+                        "amplitude",
+                        "perturbation",
+                        "damping",
+                    ][..],
+                ),
+                ("blur_circle", &["fx_priority"][..]),
+                (
+                    "glynnSim1",
+                    &[
+                        "fx_priority",
+                        "radius",
+                        "radius1",
+                        "phi1",
+                        "thickness",
+                        "pow",
+                        "contrast",
+                    ][..],
+                ),
+                (
+                    "glynnSim2B",
+                    &[
+                        "fx_priority",
+                        "radius",
+                        "thickness",
+                        "contrast",
+                        "pow",
+                        "phi1",
+                        "phi2",
+                        "rotX",
+                        "rotY",
+                        "rotZ",
+                        "offsetZ",
+                        "scaleX",
+                        "scaleY",
+                        "scaleZ",
+                        "shearXY",
+                        "shearXZ",
+                        "shearYX",
+                        "shearYZ",
+                        "shearZX",
+                        "shearZY",
+                        "circleRotX",
+                        "circleRotY",
+                        "circleThicknessZ",
+                        "colorMode",
+                        "fixedHue",
+                        "zHueScale",
+                        "randomHueAmount",
+                    ][..],
+                ),
+                (
+                    "superShape3d",
+                    &[
+                        "fx_priority",
+                        "rho",
+                        "phi",
+                        "m1",
+                        "m2",
+                        "a1",
+                        "a2",
+                        "b1",
+                        "b2",
+                        "n1_1",
+                        "n1_2",
+                        "n2_1",
+                        "n2_2",
+                        "n3_1",
+                        "n3_2",
+                        "spiral",
+                        "toroidmap",
+                    ][..],
+                ),
+                (
+                    "cubic3D",
+                    &["fx_priority", "xpand", "style", "description"][..],
+                ),
+                (
+                    "cubicLattice_3D",
+                    &["fx_priority", "xpand", "style", "description"][..],
+                ),
+                ("cloverleaf_wf", &["fx_priority", "filled"][..]),
+                ("whirligig", &["fx_priority", "Mode"][..]),
+                (
+                    "busybrad",
+                    &[
+                        "fx_priority",
+                        "mode",
+                        "gridSize",
+                        "xOffset",
+                        "yOffset",
+                        "spin",
+                        "twist",
+                        "space",
+                        "n",
+                        "corner",
+                        "mod_spin_strength",
+                        "mod_twist_strength",
+                        "sensen_post_effect",
+                        "sensen_fold",
+                    ][..],
+                ),
+                (
+                    "cut_hexdots",
+                    &["fx_priority", "mode", "size", "zoom", "invert"][..],
+                ),
+                (
+                    "cut_wood",
+                    &[
+                        "fx_priority",
+                        "shiftX",
+                        "shiftY",
+                        "freq",
+                        "smooth",
+                        "LineCount",
+                        "LineWidth",
+                        "mode",
+                        "zoom",
+                        "invert",
+                    ][..],
+                ),
+                (
+                    "cut_tileillusion",
+                    &["fx_priority", "time", "mode", "zoom", "invert"][..],
+                ),
+                (
+                    "fract_salamander_wf",
+                    &[
+                        "fx_priority",
+                        "xseed",
+                        "yseed",
+                        "max_iter",
+                        "xmin",
+                        "xmax",
+                        "ymin",
+                        "ymax",
+                        "buddhabrot_mode",
+                        "buddhabrot_min_iter",
+                        "direct_color",
+                        "scalez",
+                        "clip_iter_min",
+                        "clip_iter_max",
+                        "max_clip_iter",
+                        "scale",
+                        "offsetx",
+                        "offsety",
+                        "offsetz",
+                        "z_fill",
+                        "z_logscale",
+                        "color_only",
+                    ][..],
+                ),
+                (
+                    "pre_subflame_wf",
+                    &[
+                        "fx_priority",
+                        "scale",
+                        "angle",
+                        "offset_x",
+                        "offset_y",
+                        "offset_z",
+                        "colorscale_z",
+                        "color_mode",
+                        "use_colors",
+                        "flame_is_sequence",
+                        "flame_sequence_start",
+                        "flame_sequence_end",
+                        "flame_sequence_repeat",
+                        "flame_sequence_digits",
+                        "flame",
+                        "flame_filename",
+                    ][..],
+                ),
+                (
+                    "ringsubflame",
+                    &[
+                        "fx_priority",
+                        "hide_inner",
+                        "innerradius",
+                        "outerradius",
+                        "thickness",
+                        "contrast",
+                        "pow",
+                        "scatter_area",
+                        "hide_outer",
+                        "scale",
+                        "angle",
+                        "offset_x",
+                        "offset_y",
+                        "offset_z",
+                        "colorscale_z",
+                        "color_mode",
+                        "use_colors",
+                        "flame_is_sequence",
+                        "flame_sequence_start",
+                        "flame_sequence_end",
+                        "flame_sequence_repeat",
+                        "flame_sequence_digits",
+                        "flame",
+                        "flame_filename",
+                    ][..],
+                ),
+                (
+                    "crop_polygon",
+                    &["fx_priority", "type", "radius", "invert"][..],
+                ),
+                ("linearT", &["fx_priority", "powX", "powY"][..]),
+                (
+                    "cut_2ewangtile",
+                    &["fx_priority", "seed", "mode", "zoom", "invert"][..],
+                ),
+                (
+                    "cut_alientext",
+                    &[
+                        "fx_priority",
+                        "seed",
+                        "mode",
+                        "subdivisions",
+                        "zoom",
+                        "invert",
+                    ][..],
+                ),
+                (
+                    "truchet_hex_crop",
+                    &["fx_priority", "wd", "mode", "inv", "seed"][..],
+                ),
+                (
+                    "truchet2",
+                    &[
+                        "fx_priority",
+                        "exponent1",
+                        "exponent2",
+                        "width1",
+                        "width2",
+                        "scale",
+                        "seed",
+                        "inverse",
+                    ][..],
+                ),
             ] {
                 if key == var_name
                     || key
@@ -3508,6 +4202,159 @@ pub(super) fn validate_xform_variation_attrs(
                 }
                 return Ok(true);
             }
+            if c.inst.is_none() && key == "whirligigMode" {
+                if !c.has_any_variation("whirligig") {
+                    return Err("whirligig parameters require a whirligig variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("whirligig requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("whirligig requires canonical double-quoted attributes".into());
+                }
+                return Ok(true);
+            }
+            if c.inst.is_none()
+                && matches!(
+                    key,
+                    "mskope_separation"
+                        | "mskope_frequencyx"
+                        | "mskope_frequencyy"
+                        | "mskope_amplitude"
+                        | "mskope_perturbation"
+                        | "mskope_damping"
+                )
+            {
+                if !c.has_any_variation("minkowskope") {
+                    return Err("minkowskope parameters require a minkowskope variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("minkowskope requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("minkowskope requires canonical double-quoted attributes".into());
+                }
+                return Ok(true);
+            }
+            if c.inst.is_none()
+                && matches!(
+                    key,
+                    "GlynnSim1_radius"
+                        | "GlynnSim1_radius1"
+                        | "GlynnSim1_Phi1"
+                        | "GlynnSim1_thickness"
+                        | "GlynnSim1_pow"
+                        | "GlynnSim1_contrast"
+                )
+            {
+                if !c.has_any_variation("glynnSim1") {
+                    return Err("glynnSim1 parameters require a glynnSim1 variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("glynnSim1 requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("glynnSim1 requires canonical double-quoted attributes".into());
+                }
+                return Ok(true);
+            }
+            if c.inst.is_none()
+                && matches!(
+                    key,
+                    "oscope_separation"
+                        | "oscope_frequency"
+                        | "oscope_amplitude"
+                        | "oscope_damping"
+                )
+            {
+                if !c.has_any_variation("oscilloscope") {
+                    return Err("oscilloscope parameters require an oscilloscope variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("oscilloscope requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("oscilloscope requires canonical double-quoted attributes".into());
+                }
+                return Ok(true);
+            }
+            if c.inst.is_none()
+                && matches!(
+                    key,
+                    "osco2_separation"
+                        | "osco2_frequencyx"
+                        | "osco2_frequencyy"
+                        | "osco2_amplitude"
+                        | "osco2_perturbation"
+                        | "osco2_damping"
+                )
+            {
+                if !c.has_any_variation("oscilloscope2") {
+                    return Err(
+                        "oscilloscope2 parameters require an oscilloscope2 variation".into(),
+                    );
+                }
+                if !shadow_free_solid {
+                    return Err("oscilloscope2 requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("oscilloscope2 requires canonical double-quoted attributes".into());
+                }
+                return Ok(true);
+            }
+            if c.inst.is_none()
+                && matches!(
+                    key,
+                    "pr_A"
+                        | "pr_B"
+                        | "pr_C"
+                        | "pr_A1"
+                        | "pr_B1"
+                        | "pr_C1"
+                        | "pr_A2"
+                        | "pr_B2"
+                        | "pr_C2"
+                )
+            {
+                if !c.has_any_variation("projective") {
+                    return Err("projective parameters require a projective variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("projective requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("projective requires canonical double-quoted attributes".into());
+                }
+                return Ok(true);
+            }
+            if c.inst.is_none()
+                && matches!(
+                    key,
+                    "q_ode01"
+                        | "q_ode02"
+                        | "q_ode03"
+                        | "q_ode04"
+                        | "q_ode05"
+                        | "q_ode06"
+                        | "q_ode07"
+                        | "q_ode08"
+                        | "q_ode09"
+                        | "q_ode10"
+                        | "q_ode11"
+                        | "q_ode12"
+                )
+            {
+                if !c.has_any_variation("q_ode") {
+                    return Err("q_ode parameters require a q_ode variation".into());
+                }
+                if !shadow_free_solid {
+                    return Err("q_ode requires a supported solid xform".into());
+                }
+                if !is_canonical_tag() {
+                    return Err("q_ode requires canonical double-quoted attributes".into());
+                }
+                return Ok(true);
+            }
             if c.inst.is_none() && matches!(key, "angle" | "len" | "width" | "seed" | "enable_dc") {
                 if !c.has_any_variation("pixel_flow") {
                     return Err("pixel_flow parameters require a pixel_flow variation".into());
@@ -3521,7 +4368,9 @@ pub(super) fn validate_xform_variation_attrs(
                 return Ok(true);
             }
             if matches!(key, "lT_powX" | "lT_powY" | "lT_powZ") {
-                if !c.has_any_variation("linearT3D") {
+                if !c.has_any_variation("linearT3D")
+                    && !(key != "lT_powZ" && c.has_any_variation("linearT"))
+                {
                     return Err("linearT3D parameters require a linearT3D variation".into());
                 }
                 if !shadow_free_solid {
@@ -3806,6 +4655,14 @@ pub(super) fn validate_xform_variation_attrs(
         if number(c, key, 0.0)? != 0.0 {
             return Err(format!("unsupported nonzero {key}"));
         }
+    }
+    if c.attribute("mirror_pre_post_translations").is_some() {
+        if !in_subflame && !is_canonical_tag() {
+            return Err(
+                "mirror_pre_post_translations requires canonical double-quoted attributes".into(),
+            );
+        }
+        let _ = number(c, "mirror_pre_post_translations", 0.0)?;
     }
     let symmetry = number(c, "symmetry", 0.)?;
     let color_type = match c.attribute("color_type") {

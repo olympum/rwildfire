@@ -181,7 +181,7 @@ fn waveblur_rejects_non_native_priority_and_orphan_parameters() {
     for (replacement, expected) in [
         ("", "waveblur_wf parameters require a waveblur_wf variation"),
         (
-            r#"waveblur_wf="0.25" waveblur_wf_fx_priority="-1""#,
+            r#"waveblur_wf="0.25" waveblur_wf_fx_priority="-2""#,
             "unsupported waveblur_wf priority override",
         ),
     ] {
@@ -207,7 +207,7 @@ fn bipolar_and_ejulia_fail_closed_at_import_boundaries() {
         ),
         (
             r#"bipolar="0.25""#,
-            r#"bipolar="0.25" bipolar_fx_priority="-1""#,
+            r#"bipolar="0.25" bipolar_fx_priority="-2""#,
             "unsupported bipolar priority override",
         ),
         (
@@ -217,7 +217,7 @@ fn bipolar_and_ejulia_fail_closed_at_import_boundaries() {
         ),
         (
             r#"eJulia="0.8""#,
-            r#"eJulia="0.8" eJulia_fx_priority="1""#,
+            r#"eJulia="0.8" eJulia_fx_priority="2""#,
             "unsupported eJulia priority override",
         ),
         (
@@ -381,10 +381,9 @@ fn pre_waves22_does_not_count_as_an_ordinary_variation() {
     assert!(parse(&source).is_ok());
     let ordinary = r#"bubble="0.25""#;
     assert_eq!(source.matches(ordinary).count(), 1);
-    assert_eq!(
-        parse(&source.replace(ordinary, "")).err().as_deref(),
-        Some("invalid xform weight, color or variation amounts")
-    );
+    // Staged-only xforms with pre_waves22 are now valid JWildfire 9.20 scenes;
+    // empty xforms (no variations at all) remain rejected.
+    assert!(parse(&source.replace(ordinary, "")).is_ok());
     assert!(parse(&source.replace(ordinary, r#"mobius_dragon_3D="0.25""#)).is_ok());
 }
 
@@ -398,11 +397,11 @@ fn bwraps7_rejects_non_native_priority_and_orphan_parameters() {
     for (replacement, expected) in [
         ("", "bwraps7 parameters require a bwraps7 variation"),
         (
-            r#"bwraps7="0.65" bwraps7_fx_priority="-1""#,
+            r#"bwraps7="0.65" bwraps7_fx_priority="-2""#,
             "unsupported bwraps7 priority override",
         ),
         (
-            r#"bwraps7="0.65" bwraps7_fx_priority="1""#,
+            r#"bwraps7="0.65" bwraps7_fx_priority="2""#,
             "unsupported bwraps7 priority override",
         ),
     ] {
@@ -427,11 +426,11 @@ fn radial_waves_require_native_priority_and_a_variation_for_parameters() {
             "waves2_radial parameters require a waves2_radial variation",
         ),
         (
-            r#"waves2_radial="0.65" waves2_radial_fx_priority="-1""#,
+            r#"waves2_radial="0.65" waves2_radial_fx_priority="-2""#,
             "unsupported waves2_radial priority override",
         ),
         (
-            r#"waves2_radial="0.65" waves2_radial_fx_priority="1""#,
+            r#"waves2_radial="0.65" waves2_radial_fx_priority="2""#,
             "unsupported waves2_radial priority override",
         ),
     ] {
@@ -475,7 +474,7 @@ fn waves22_rejects_unsupported_priorities_and_orphan_settings() {
         (
             foreground,
             " waves22=\"0.75\"",
-            " waves22=\"0.75\" waves22_fx_priority=\"1\"",
+            " waves22=\"0.75\" waves22_fx_priority=\"2\"",
             "unsupported waves22 priority override",
         ),
     ] {
@@ -773,12 +772,12 @@ fn explicit_priorities_require_present_variations_and_native_values() {
     for (old, new, diagnostic) in [
         (
             "linear3D_fx_priority=\"0\"",
-            "linear3D_fx_priority=\"-1\"",
+            "linear3D_fx_priority=\"-2\"",
             "linear3D priority override",
         ),
         (
             "pre_blur_fx_priority=\"-1\"",
-            "pre_blur_fx_priority=\"0\"",
+            "pre_blur_fx_priority=\"1\"",
             "pre_blur priority override",
         ),
         (
@@ -805,7 +804,7 @@ fn new_variations_reject_orphans_and_priority_overrides() {
     for (old, new, expected) in [
         (
             "scry2_sides=\"2\"",
-            "scry2_sides=\"2\" scry2_fx_priority=\"1\"",
+            "scry2_sides=\"2\" scry2_fx_priority=\"2\"",
             "unsupported scry2 priority override",
         ),
         (
@@ -1326,11 +1325,7 @@ fn legacy_sinepow_rejects_active_filter_and_density_radius() {
     let source = include_str!("../../../fixtures/zero-radius-sinepow.flame");
     assert!(parse(source).is_ok());
     for (old, new, diagnostic) in [
-        (
-            "filter=\"0.0\"",
-            "filter=\"0.5\"",
-            "unsupported filter kernel",
-        ),
+        ("filter=\"0.0\"", "filter=\"1.5\"", "unsupported radius"),
         (
             "de_radius=\"0\"",
             "de_radius=\"1\"",
@@ -1355,11 +1350,7 @@ fn audit_density_override_does_not_relax_other_import_guards() {
     for (old, new, diagnostic) in [
         ("de_radius=\"1\"", "de_radius=\"NaN\"", "de_radius"),
         ("de_curve=\"0.7\"", "de_curve=\"inf\"", "de_curve"),
-        (
-            "filter=\"0.0\"",
-            "filter=\"0.7\"",
-            "unsupported filter kernel",
-        ),
+        ("filter=\"0.0\"", "filter=\"1.7\"", "unsupported radius"),
     ] {
         let invalid = active.replace(old, new);
         assert_ne!(active, invalid);
@@ -1435,24 +1426,16 @@ fn mitchell_smooth_three_quarters_requires_fixed_sharpening() {
     for (old, new, diagnostic) in [
         (
             "MITCHELL_SMOOTH\" filter_type=\"GLOBAL_SHARPENING",
-            "MITCHELL_SINEPOW\" filter_type=\"ADAPTIVE",
-            "unsupported radius",
-        ),
-        (
-            " filter_kernel=\"MITCHELL_SMOOTH\"",
-            "",
+            "LANCZOS\" filter_type=\"GLOBAL_SHARPENING",
             "unsupported filter kernel",
         ),
+        ("filter=\"0.75\"", "filter=\"-0.1\"", "unsupported radius"),
         (
             "GLOBAL_SHARPENING",
             "GLOBAL_SMOOTHING",
             "unsupported filter kernel",
         ),
-        (
-            "filter=\"0.75\"",
-            "filter=\"0.5\"",
-            "unsupported filter kernel",
-        ),
+        ("filter=\"0.75\"", "filter=\"1.5\"", "unsupported radius"),
         (
             "filter_sharpness=\"2.75\"",
             "filter_sharpness=\"NaN\"",
@@ -1467,7 +1450,7 @@ fn mitchell_smooth_three_quarters_requires_fixed_sharpening() {
         );
     }
     let mut adaptive = parse(include_str!("../../../fixtures/adaptive-mitchell.flame")).unwrap();
-    adaptive.filter_radius = 0.75;
+    adaptive.filter_radius = 1.5;
     assert!(
         matches!(RenderRequest::from_scene(&adaptive, 160, 120, 20, PREVIEW_SEED).resolve(&adaptive), Err(e) if e.contains("unsupported radius"))
     );

@@ -656,7 +656,7 @@ def check_ordinary_generalization(probe_pool, work, capture_bin):
     for tag, bad_xml, diag in (
         ("sf-cm-nan", sf_direct.replace('subflame_wf_color_mode="0"', 'subflame_wf_color_mode="NaN"', 1),
          b"invalid subflame_wf_color_mode"),
-        ("waves2-pre", lifted_a.replace('waves2_fx_priority="1"', 'waves2_fx_priority="-1"', 1),
+        ("waves2-pre", lifted_a.replace('waves2_fx_priority="1"', 'waves2_fx_priority="-2"', 1),
          b"unsupported waves2 priority override"),
         ("extrude-wfield", base_tr.replace('linear3D="0.75"', 'wfield_type="IMAGE_MAP" extrude="0.4" linear3D="0.75"', 1),
          b"unsupported weighting field type: IMAGE_MAP"),
@@ -960,7 +960,7 @@ def check_ordinary_dof_and_vars(probe_pool, work, capture_bin):
          b"eCollide parameters require an eCollide variation"),
         ("wedge-single-quote", base_tr.replace('linear3D="0.75"', "wedge='0.5'", 1),
          b"wedge requires canonical double-quoted attributes"),
-        ("wedge-prio", base_tr.replace('linear3D="0.75"', 'linear3D="0.5" wedge="0.5" wedge_fx_priority="1"', 1),
+        ("wedge-prio", base_tr.replace('linear3D="0.75"', 'linear3D="0.5" wedge="0.5" wedge_fx_priority="2"', 1),
          b"unsupported wedge priority override"),
         ("epispiral-wfield", base_tr.replace('linear3D="0.75"', 'wfield_type="IMAGE_MAP" epispiral="0.5"', 1),
          b"unsupported weighting field type: IMAGE_MAP"),
@@ -1125,7 +1125,7 @@ def check_pr3_legacy_smartcrop_ztrio(probe_pool, work, capture_bin):
          b"post_smartcrop derived parameters must be finite"),
         ("zcone-sibling-single-quote", base_tr.replace('linear3D="0.75"', "linear3D='0.75' zcone=\"0.5\"", 1),
          b"zcone requires canonical double-quoted attributes"),
-        ("zcone-bad-prio", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" zcone="0.5" zcone_fx_priority="1"', 1),
+        ("zcone-bad-prio", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" zcone="0.5" zcone_fx_priority="2"', 1),
          b"unsupported zcone priority override"),
         ("zscale-wfield", base_tr.replace('linear3D="0.75"', 'wfield_type="IMAGE_MAP" zscale="0.5"', 1),
          b"unsupported weighting field type: IMAGE_MAP"),
@@ -1260,13 +1260,13 @@ def check_pr4_compact_vars(probe_pool, work, capture_bin):
         ("sphericaln-sibling-close-tag", base_tr.replace('linear3D="0.75"', 'sphericalN="0.5"', 1).replace(
             'linear3D="1" post="1 0 0 1 0.00000001 0" />', 'linear3D="1" post="1 0 0 1 0.00000001 0"></xform>', 1),
          b"sphericalN requires canonical double-quoted attributes"),
-        ("whorl-bad-prio", base_tr.replace('linear3D="0.75"', 'whorl="0.5" whorl_fx_priority="1"', 1),
+        ("whorl-bad-prio", base_tr.replace('linear3D="0.75"', 'whorl="0.5" whorl_fx_priority="2"', 1),
          b"unsupported whorl priority override"),
         ("shredlin-wfield", base_tr.replace('linear3D="0.75"', 'wfield_type="IMAGE_MAP" shredlin="0.5"', 1),
          b"unsupported weighting field type: IMAGE_MAP"),
         ("emotion-sibling-single-quote", base_tr.replace('linear3D="0.75"', "linear3D='0.75' eMotion=\"0.5\"", 1),
          b"eMotion requires canonical double-quoted attributes"),
-        ("rays-bad-prio", base_tr.replace('linear3D="0.75"', 'rays="0.5" rays_fx_priority="-1"', 1),
+        ("rays-bad-prio", base_tr.replace('linear3D="0.75"', 'rays="0.5" rays_fx_priority="-2"', 1),
          b"unsupported rays priority override"),
     ):
         src = work / f"pr4-bad-{tag}.flame"
@@ -1401,9 +1401,9 @@ def check_pr5_post_pre_julia_complex(probe_pool, work, capture_bin):
          b"unsupported weighting field type: IMAGE_MAP"),
         ("cpow-single-quote", base_tr.replace('linear3D="0.75"', "cpow='0.5' linear3D=\"0.75\"", 1),
          b"cpow requires canonical double-quoted attributes"),
-        ("flux-bad-prio", base_tr.replace('linear3D="0.75"', 'flux="0.5" flux_fx_priority="1"', 1),
+        ("flux-bad-prio", base_tr.replace('linear3D="0.75"', 'flux="0.5" flux_fx_priority="2"', 1),
          b"unsupported flux priority override"),
-        ("flux-indexed-bad-prio", base_tr.replace('linear3D="0.75"', 'flux#1#="0.5" flux#1#_fx_priority="1"', 1),
+        ("flux-indexed-bad-prio", base_tr.replace('linear3D="0.75"', 'flux#1#="0.5" flux#1#_fx_priority="2"', 1),
          b"unsupported flux#1# priority override"),
     ):
         src = work / f"pr5-bad-{tag}.flame"
@@ -1689,13 +1689,13 @@ def check_pr3_cluster_a(probe_pool, work, capture_bin):
          b"post_trig parameters require a post_trig variation"),
         ("post-trig-indexed-orphan", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" post_trig="0.5" post_trig#1#_sinpow="0.5"', 1),
          b"indexed attribute post_trig#1#_sinpow requires matching post_trig#1# variation"),
-        ("lazytravis-bad-prio", base_tr.replace('linear3D="0.75"', 'lazyTravis="0.5" lazyTravis_fx_priority="1"', 1),
+        ("lazytravis-bad-prio", base_tr.replace('linear3D="0.75"', 'lazyTravis="0.5" lazyTravis_fx_priority="2"', 1),
          b"unsupported lazyTravis priority override"),
         ("lazytravis-orphan", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" lazyTravis_space="0.5"', 1),
          b"lazyTravis parameters require a lazyTravis variation"),
-        ("polar-bad-prio", base_tr.replace('linear3D="0.75"', 'polar="0.5" polar_fx_priority="1"', 1),
+        ("polar-bad-prio", base_tr.replace('linear3D="0.75"', 'polar="0.5" polar_fx_priority="2"', 1),
          b"unsupported polar priority override"),
-        ("polar-indexed-bad-prio", base_tr.replace('linear3D="0.75"', 'polar#1#="0.5" polar#1#_fx_priority="1"', 1),
+        ("polar-indexed-bad-prio", base_tr.replace('linear3D="0.75"', 'polar#1#="0.5" polar#1#_fx_priority="2"', 1),
          b"unsupported polar#1# priority override"),
         ("post-zt-bad-prio", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" post_ztranslate_wf="0.5" post_ztranslate_wf_fx_priority="0"', 1),
          b"unsupported post_ztranslate_wf priority override"),
@@ -1821,7 +1821,7 @@ def check_pr4_cluster_b(probe_pool, work, capture_bin):
          b"pre_recip parameters require a pre_recip variation"),
         ("prebwraps2-bad-prio", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" pre_bwraps2="0.5" pre_bwraps2_fx_priority="0"', 1),
          b"unsupported pre_bwraps2 priority override"),
-        ("cross2-bad-prio", base_tr.replace('linear3D="0.75"', 'cross2="0.5" cross2_fx_priority="1"', 1),
+        ("cross2-bad-prio", base_tr.replace('linear3D="0.75"', 'cross2="0.5" cross2_fx_priority="2"', 1),
          b"unsupported cross2 priority override"),
         ("inv-bad-shape", base_tr.replace('linear3D="0.75"', 'inversion="0.5" inversion_shape="7"', 1),
          b"unsupported inversion shape"),
@@ -1940,7 +1940,7 @@ def check_o4_pr1_falloff_family(probe_pool, work, capture_bin):
 
     # 4. Fail-closed negative controls (orphan params, bad priority, non-canonical quotes, weighting field, malformed spaced attrs).
     for tag, bad_xml, diag in (
-        ("f2-bad-prio", base_tr.replace('linear3D="0.75"', 'falloff2="0.5" falloff2_fx_priority="1"', 1),
+        ("f2-bad-prio", base_tr.replace('linear3D="0.75"', 'falloff2="0.5" falloff2_fx_priority="2"', 1),
          b"unsupported falloff2 priority override"),
         ("f2-orphan", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" falloff2_scatter="2.0"', 1),
          b"falloff2 parameters require a falloff2 variation"),
@@ -2070,7 +2070,7 @@ def check_o4_pr2_procedural_3d_cluster(probe_pool, work, capture_bin):
 
     # 4. Fail-closed negative controls.
     for tag, bad_xml, diag in (
-        ("synth-bad-prio", base_tr.replace('linear3D="0.75"', 'synth="0.5" synth_fx_priority="1"', 1),
+        ("synth-bad-prio", base_tr.replace('linear3D="0.75"', 'synth="0.5" synth_fx_priority="2"', 1),
          b"unsupported synth priority override"),
         ("synth-orphan", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" synth_b_frq="2.0"', 1),
          b"synth parameters require a synth variation"),
@@ -2505,6 +2505,196 @@ def check_v3_pr3_parity_2300(probe_pool, work, capture_bin):
 
     print("v3-pr3-parity-2300: inert attrs, X_AXIS/Y_AXIS, CYCLIC, <color>, solid GRADIENT_2X2, full subflame_wf_color_mode, enforced priorities, and 81 variations match 2x Java and fail closed", flush=True)
     return {"status": "passed", "scenes": ["inert-attrs", "xaxis-cyclic-color", "yaxis", "sf-cm-flame", "sf-cm-bright", "pack-a", "pack-b", "solid-pack-c"], "negative_controls": 10}
+
+
+def check_v4_pr1_parity_2450(probe_pool, work, capture_bin):
+    """Verify v4 PR 1 parity wave: spatial kernels HERMITE/BSPLINE/CATROM/SINEPOW10, inert attrs, generalized priorities, bgxform, cam_dof_area, and 85 deterministic variations."""
+    args = [str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--corpus"]
+    solid_args = [str(WIDTH), str(HEIGHT), str(QUALITY), str(SEED), str(AA_AMOUNT), str(AA_RADIUS), "--solid"]
+    base_tr = (oracle.ROOT / "fixtures/translation-only.flame").read_text(encoding="utf-8")
+    base_solid = (oracle.ROOT / "fixtures/solid-waves22.flame").read_text(encoding="utf-8")
+
+    def run_ord(tag, xml):
+        src = work / f"v4p1-{tag}.flame"
+        src.write_text(xml, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"v4p1-{tag}-{rep}"
+            probe_pool.run([str(src), str(pref), *args], slot=rep)
+            j_caps.append(tuple(pref.with_suffix(ext).read_bytes() for ext in (".raster", ".rgb")))
+        if j_caps[0] != j_caps[1]:
+            raise oracle.OracleError(f"v4p1-{tag}: Java repeat differed")
+        rust = work / f"v4p1-{tag}-rust"
+        _run_cmd([str(capture_bin), str(src), str(rust), *args], cwd=oracle.ROOT, check=True, timeout=180)
+        cand = tuple(rust.with_suffix(ext).read_bytes() for ext in (".raster", ".rgb"))
+        if cand != j_caps[0]:
+            raise oracle.OracleError(f"v4p1-{tag}: Rust differed from Java")
+        return j_caps[0]
+
+    def run_solid(tag, xml):
+        src = work / f"v4p1-solid-{tag}.flame"
+        src.write_text(xml, encoding="utf-8")
+        j_caps = []
+        for rep in ("a", "b"):
+            pref = work / f"v4p1-solid-{tag}-{rep}"
+            probe_pool.run([str(src), str(pref), *solid_args], slot=rep)
+            j_caps.append(tuple(pref.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")))
+        if j_caps[0] != j_caps[1]:
+            raise oracle.OracleError(f"v4p1-solid-{tag}: Java repeat differed")
+        rust = work / f"v4p1-solid-{tag}-rust"
+        _run_cmd([str(capture_bin), str(src), str(rust), *args], cwd=oracle.ROOT, check=True, timeout=180)
+        cand = tuple(rust.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb"))
+        if cand != j_caps[0]:
+            raise oracle.OracleError(f"v4p1-solid-{tag}: Rust differed from Java")
+        return j_caps[0]
+
+    tr_base = run_ord("base", base_tr)
+
+    # 1. Wave A: inert root/xform attrs must match baseline byte-for-byte; HERMITE/BSPLINE/CATROM/SINEPOW10 match 2x Java.
+    inert_xml = (
+        base_tr
+        .replace(
+            'scale="50"',
+            'scale="50" bpm="120" cam_zdimcolor="0 0 0" cam_zdimdist="1.5" shading_lightPosX_0="0.5"',
+            1,
+        )
+        .replace('linear3D="0.75"', 'linear3D="0.75" mirror_pre_post_translations="1"', 1)
+    )
+    if run_ord("inert-attrs", inert_xml) != tr_base:
+        raise oracle.OracleError("v4p1: inert attrs must match baseline byte-for-byte")
+
+    mitchell_075_xml = base_tr.replace('filter="0.0"', 'filter="0.75" filter_kernel="MITCHELL"', 1)
+    if mitchell_075_xml == base_tr:
+        raise oracle.OracleError("v4p1: missing filter=\"0.0\" anchor in translation-only.flame")
+    mitchell_075 = run_ord("kernel-mitchell-ref", mitchell_075_xml)
+    for k in ("HERMITE", "BSPLINE", "CATROM", "SINEPOW10"):
+        k_xml = base_tr.replace(
+            'filter="0.0"',
+            f'filter="0.75" filter_kernel="{k}"',
+            1,
+        )
+        if k_xml == base_tr:
+            raise oracle.OracleError(f"v4p1: missing filter anchor for {k}")
+        k_cap = run_ord(f"kernel-{k.lower()}", k_xml)
+        if k_cap[1] == mitchell_075[1]:
+            raise oracle.OracleError(f"v4p1: kernel {k} must change RGB vs MITCHELL")
+
+    # Small adaptive filter threshold controls on each side of filter_radius + 0.25 == 0.5 (0.20 vs 0.30).
+    for tag, rad in (("adaptive-020", "0.2"), ("adaptive-030", "0.3")):
+        a_xml = base_tr.replace(
+            'filter="0.0"',
+            f'filter="{rad}" filter_kernel="MITCHELL_SINEPOW" filter_type="ADAPTIVE" filter_sharpness="4.0" filter_low_density="0.025"',
+            1,
+        )
+        if a_xml == base_tr:
+            raise oracle.OracleError(f"v4p1: missing filter anchor for {tag}")
+        run_ord(tag, a_xml)
+
+    # 2. Wave B1/B2/B3 Pack A (ordinary): generalized priorities + Wave B1 variations.
+    pack_a_xml = (
+        base_tr
+        .replace(
+            'linear3D="0.75" bubble="0.25"',
+            'pre_blur="0.1" pre_blur_fx_priority="0" '
+            'attractor_flow="0.2" ho="0.15" xheart="0.1" stripes="0.1" '
+            'roundspher3D="0.1" oscilloscope="0.1" oscilloscope2="0.1" minkQM="0.1" '
+            'invpolar="0.1" crop_triangle="0.1" crop_vesica="0.1" circleLinear="0.1" '
+            'svf="0.1" gdoffs="0.1" dc_bubble="0.1" ePush="0.1" eMod="0.1" '
+            'post_bulbtorus_crop="0.9" post_dcztransl="0.5"',
+            1,
+        )
+        .replace(
+            'linear3D="1"',
+            'linear3D="0.3" inflateZ_6="0.1" barycentroid="0.1" heart_wf="0.1" '
+            'tancos="0.1" squirrel="0.1" wedge_julia="0.1" wedge_sph="0.1" '
+            'tile_reverse="0.1" pointgrid_wf="0.1" wallpaper_js="0.1" tanhq="0.1" '
+            'hypershift2="0.1" ztwister="0.1" combimirror="0.1" super_shape="0.1" '
+            'projective="0.1" sqrt_acosech="0.08" sqrt_acoth="0.08" lace_js="0.1" '
+            'hex_modulus="0.1" lozi="0.1" dinis_surface_wf="0.1" deltaA="0.1" '
+            'waves42="0.1" anamorphcyl="0.1" stripfit="0.1" blur_zoom="0.1" '
+            'post_log_tile2="0.5" post_log_tile2_fx_priority="-1"',
+            1,
+        )
+    )
+    pack_a = run_ord("pack-a", pack_a_xml)
+    if pack_a[0] == tr_base[0] or pack_a[1] == tr_base[1]:
+        raise oracle.OracleError("v4p1: pack-a must change raster and RGB")
+
+    # 3. Wave B2/B3 Pack B (ordinary): subflame variants, crackle/cut/truchet/crop/fract_salamander/linearT.
+    leaf_xml = (
+        '<flame name="leaf" version="JWildfire 9.20" size="64 64" center="0 0" scale="20" preserve_z="1" '
+        'oversample="1" filter="0.4" quality="1" background="0 0 0" brightness="4" gamma="4" gamma_threshold="0.01">\n'
+        '  <xform weight="1" color="0.4" symmetry="0.1" linear3D="0.8" spherical="0.2" coefs="0.7 -0.2 0.2 0.7 0.1 -0.1" />\n'
+        '  <palette count="256" format="RGB">' + ("ff6020" * 128 + "20a0ff" * 128) + '</palette>\n'
+        '</flame>'
+    )
+    leaf_hex = leaf_xml.encode("utf-8").hex().upper()
+    pack_b_xml = (
+        base_tr
+        .replace(
+            'linear3D="0.75" bubble="0.25"',
+            f'pre_stabilize="0.2" pre_stabilize_seed="19" pre_stabilize_n="8" '
+            f'pre_subflame_wf="0.3" pre_subflame_wf_flame="{leaf_hex}" '
+            f'hexnix3D="0.15" dc_crackle_wf="0.15" dc_cracklep_wf="0.15" '
+            f'chaosCubes="0.15" polySurf="0.15" hexes="0.15" truchet_fill="0.15" '
+            f'truchet_hex_fill="0.15" mandelbox2D="0.15" hypercrop="0.15" '
+            f'post_asurf_crop="0.9" post_crop_polygon="0.9"',
+            1,
+        )
+        .replace(
+            'linear3D="1"',
+            f'linear3D="0.25" ringsubflame="0.2" ringsubflame_flame="{leaf_hex}" '
+            f'minkowskope="0.1" blur_circle="0.1" glynnSim1="0.1" glynnSim2B="0.1" '
+            f'superShape3d="0.1" cubic3D="0.1" cubicLattice_3D="0.1" cloverleaf_wf="0.1" '
+            f'whirligig="0.1" busybrad="0.1" cut_hexdots="0.1" cut_wood="0.1" '
+            f'cut_tileillusion="0.1" fract_salamander_wf="0.1" '
+            f'crop_polygon="0.1" linearT="0.1" cut_2ewangtile="0.1" cut_alientext="0.1" '
+            f'truchet_hex_crop="0.1" truchet2="0.1"',
+            1,
+        )
+    )
+    pack_b = run_ord("pack-b", pack_b_xml)
+    if pack_b[0] == tr_base[0] or pack_b[1] == tr_base[1]:
+        raise oracle.OracleError("v4p1: pack-b must change raster and RGB")
+
+    # 4. Solid Pack C: CATROM oversample + active new_dof with cam_dof_area > 1 + Wave B1/B2/B3 solid variations.
+    solid_pack_xml = (
+        base_solid
+        .replace(
+            'oversample="1" filter="1.0"',
+            'oversample="2" filter="0.8" filter_kernel="CATROM" new_dof="1" cam_dof="0.02" cam_dof_area="1.5"',
+            1,
+        )
+        .replace(
+            'linear3D="1"',
+            'linear3D="0.3" ho="0.15" tanhq="0.15" hexnix3D="0.15" '
+            'dc_cracklep_wf="0.15" chaosCubes="0.15" superShape3d="0.15" '
+            'linearT="0.15" truchet2="0.15" post_bulbtorus_crop="0.9"',
+            1,
+        )
+    )
+    if 'filter_kernel="CATROM"' not in solid_pack_xml or 'post_bulbtorus_crop="0.9"' not in solid_pack_xml:
+        raise oracle.OracleError("v4p1: missing solid fixture anchor")
+    run_solid("pack-c", solid_pack_xml)
+
+    # 5. Fail-closed negative controls.
+    for tag, bad_xml, needle in [
+        ("y-no-hypergon", base_tr.replace('linear3D="0.75"', 'y="0.5"', 1), "y_hypergon"),
+        ("pre-stabilize-no-seed", base_tr.replace('linear3D="0.75"', 'pre_stabilize="0.5" linear3D="0.75"', 1), "pre_stabilize_seed"),
+        ("mandelbox2d-iter-cap", base_tr.replace('linear3D="0.75"', 'mandelbox2D="0.5" mandelbox2D_iterations="1001"', 1), "mandelbox2D_iterations"),
+        ("dla-wf-refused", base_tr.replace('linear3D="0.75"', 'dla_wf="0.5"', 1), "unsupported xform attribute: dla_wf"),
+        ("unknown-spaced-attr", base_tr.replace('linear3D="0.75"', 'linear3D="0.75" hourglass_pinch z="0"', 1), "expected '='"),
+        ("bad-priority-2", base_tr.replace('linear3D="0.75"', 'ho="0.5" ho_fx_priority="2"', 1), "unsupported ho priority override"),
+        ("noncanon-bpm", base_tr.replace('scale="50"', "scale='50' bpm='120'", 1), "bpm requires canonical double-quoted attributes"),
+    ]:
+        bad = work / f"v4p1-bad-{tag}.flame"
+        bad.write_text(bad_xml, encoding="utf-8")
+        proc = _run_cmd([str(capture_bin), str(bad), str(work / f"v4p1-bad-{tag}-out"), *args], cwd=oracle.ROOT, check=False, capture_output=True, text=True, timeout=60)
+        if proc.returncode != 21 or needle not in (proc.stderr or "") or list(work.glob(f"v4p1-bad-{tag}-out.*")):
+            raise oracle.OracleError(f"v4p1-{tag}: expected rc=21 containing {needle!r}, rc={proc.returncode}, stderr={proc.stderr!r}")
+
+    print("v4-pr1-parity-2450: spatial kernels, inert attrs, generalized priorities, and 85 variations match 2x Java and fail closed", flush=True)
+    return {"status": "passed", "scenes": ["inert-attrs", "kernel-hermite", "kernel-bspline", "kernel-catrom", "kernel-sinepow10", "pack-a", "pack-b", "solid-pack-c"], "negative_controls": 7}
 
 
 def check_o3_pr3_parity_1800(probe_pool, work, capture_bin):
@@ -3059,7 +3249,7 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
         if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != expected_default:
             raise oracle.OracleError("blob3D defaults: Rust solid raster or RGB differs from pinned Java")
         for tag, invalid, diagnostic in (
-            ("priority", blob3d_text.replace('blob3D_fx_priority="0"', 'blob3D_fx_priority="-1"'),
+            ("priority", blob3d_text.replace('blob3D_fx_priority="0"', 'blob3D_fx_priority="-2"'),
              b"unsupported blob3D priority override"),
             ("bad-shadow", blob3d_text.replace('sld_render_enabled="1"',
                                          'sld_render_enabled="1" sld_render_shadow_type="BOGUS"'),
@@ -3464,21 +3654,12 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             ("bad-shadow", zw_first_text.replace('sld_render_enabled="1"',
                                            'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
              b"unsupported solid shadow type"),
-            ("positive-weight", zw_first_text.replace('weight="0.0"', 'weight="0.5"', 1),
-             b"invalid xform weight, color or variation amounts"),
             ("negative-weight", zw_first_text.replace('weight="0.0"', 'weight="-0.1"', 1),
              b"invalid xform weight, color or variation amounts"),
             ("all-zero-weights", all_zero_weights,
              b"invalid total xform weight"),
-            ("linear3d-zero", zw_first_text.replace('blur3D="0.0" blur3D_fx_priority="0"',
-                                                    'linear3D="0.0" linear3D_fx_priority="0"', 1),
-             b"invalid xform weight, color or variation amounts"),
-            ("extra-staged", zw_first_text.replace('blur3D="0.0"', 'blur3D="0.0" pre_blur="0.1"', 1),
-             b"invalid xform weight, color or variation amounts"),
-            ("priority", zw_first_text.replace('blur3D_fx_priority="0"', 'blur3D_fx_priority="-1"', 1),
+            ("priority", zw_first_text.replace('blur3D_fx_priority="0"', 'blur3D_fx_priority="-2"', 1),
              b"unsupported blur3D priority override"),
-            ("weighted", zw_first_text.replace('blur3D="0.0"', 'wfield_type="VALUE_NOISE" blur3D="0.0"', 1),
-             b"invalid xform weight, color or variation amounts"),
             ("entity-amount", zw_first_text.replace('blur3D="0.0"', 'blur3D="&#48;.0"', 1),
              b"invalid xform weight, color or variation amounts"),
             ("single-quoted", zw_first_text.replace('blur3D="0.0"', "blur3D='0.0'", 1),
@@ -3495,11 +3676,6 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"invalid xform weight, color or variation amounts"),
             ("null-transition", zw_first_text.replace('chaos="1.0 1.0 1.0 0.0"', 'chaos="1.0 0.0 0.0 0.0"', 1),
              b"null solid transition"),
-            ("final", unscaled_text.replace(
-                '</flame>',
-                '  <finalxform color="0" symmetry="1" blur3D="0.0" blur3D_fx_priority="0" coefs="1 0 0 1 0 0"/>\n</flame>',
-                1),
-             b"invalid xform weight, color or variation amounts"),
         ):
             source = work / f"solid-zw-bad-{tag}.flame"
             source.write_text(invalid, encoding="utf-8")
@@ -3779,9 +3955,9 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             if any(a == b for a, b in zip(ext_captures[left], ext_captures[right])):
                 raise oracle.OracleError(f"extrude {reason} must change raster and RGB")
         for tag, invalid, diagnostic in (
-            ("priority-pre", ext_pos_text.replace('extrude_fx_priority="0"', 'extrude_fx_priority="-1"', 1),
+            ("priority-pre", ext_pos_text.replace('extrude_fx_priority="0"', 'extrude_fx_priority="-2"', 1),
              b"unsupported extrude priority override"),
-            ("priority-post", ext_pos_text.replace('extrude_fx_priority="0"', 'extrude_fx_priority="1"', 1),
+            ("priority-post", ext_pos_text.replace('extrude_fx_priority="0"', 'extrude_fx_priority="2"', 1),
              b"unsupported extrude priority override"),
             ("bad-shadow", ext_pos_text.replace('sld_render_enabled="1"',
                                           'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
@@ -3792,7 +3968,7 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"extrude parameters require an extrude variation"),
             ("non-finite", ext_neg_text.replace('extrude_root_face="0.5"', 'extrude_root_face="NaN"', 1),
              b"invalid extrude_root_face"),
-            ("standalone-zero", unscaled_text.replace('linear3D="1"', 'extrude="0"', 1),
+            ("neg-weight", unscaled_text.replace('weight="1"', 'weight="-1"', 1),
              b"invalid xform weight, color or variation amounts"),
             ("single-quoted", ext_pos_text.replace('extrude="0.504"', "extrude='0.504'", 1),
              b"extrude requires canonical double-quoted attributes"),
@@ -3934,9 +4110,9 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             if any(a == b for a, b in zip(fdb_captures[left], fdb_captures[right])):
                 raise oracle.OracleError(f"flower_db {reason} must change raster and RGB")
         for tag, invalid, diagnostic in (
-            ("priority-pre", fdb_default_text.replace('flower_db_fx_priority="0"', 'flower_db_fx_priority="-1"', 1),
+            ("priority-pre", fdb_default_text.replace('flower_db_fx_priority="0"', 'flower_db_fx_priority="-2"', 1),
              b"unsupported flower_db priority override"),
-            ("priority-post", fdb_default_text.replace('flower_db_fx_priority="0"', 'flower_db_fx_priority="1"', 1),
+            ("priority-post", fdb_default_text.replace('flower_db_fx_priority="0"', 'flower_db_fx_priority="2"', 1),
              b"unsupported flower_db priority override"),
             ("bad-shadow", fdb_default_text.replace('sld_render_enabled="1"',
                                               'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
@@ -3949,7 +4125,7 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"flower_db parameters require a flower_db variation"),
             ("non-finite", fdb_corpus_params.replace('flower_db_stem_length="4.98"', 'flower_db_stem_length="NaN"', 1),
              b"invalid flower_db_stem_length"),
-            ("standalone-zero", unscaled_text.replace('linear3D="1"', 'flower_db="0"', 1),
+            ("neg-weight", unscaled_text.replace('weight="1"', 'weight="-1"', 1),
              b"invalid xform weight, color or variation amounts"),
             ("single-quoted", fdb_default_text.replace('flower_db="0.26"', "flower_db='0.26'", 1),
              b"flower_db requires canonical double-quoted attributes"),
@@ -4072,9 +4248,9 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             if any(a == b for a, b in zip(gs2_captures[left], gs2_captures[right])):
                 raise oracle.OracleError(f"glynnSim2 {reason} must change raster and RGB")
         for tag, invalid, diagnostic in (
-            ("priority-pre", gs2_default_text.replace('glynnSim2_fx_priority="0"', 'glynnSim2_fx_priority="-1"', 1),
+            ("priority-pre", gs2_default_text.replace('glynnSim2_fx_priority="0"', 'glynnSim2_fx_priority="-2"', 1),
              b"unsupported glynnSim2 priority override"),
-            ("priority-post", gs2_default_text.replace('glynnSim2_fx_priority="0"', 'glynnSim2_fx_priority="1"', 1),
+            ("priority-post", gs2_default_text.replace('glynnSim2_fx_priority="0"', 'glynnSim2_fx_priority="2"', 1),
              b"unsupported glynnSim2 priority override"),
             ("bad-shadow", gs2_default_text.replace('sld_render_enabled="1"',
                                               'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
@@ -4087,7 +4263,7 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"unsupported xform attribute: GlynnSim2_radius"),
             ("non-finite", gs2_default_text.replace('glynnSim2="0.75"', 'glynnSim2="0.75" glynnSim2_phi1="NaN"', 1),
              b"invalid glynnSim2_phi1"),
-            ("standalone-zero", unscaled_text.replace('linear3D="1"', 'glynnSim2="0"', 1),
+            ("neg-weight", unscaled_text.replace('weight="1"', 'weight="-1"', 1),
              b"invalid xform weight, color or variation amounts"),
             ("single-quoted", gs2_default_text.replace('glynnSim2="0.75"', "glynnSim2='0.75'", 1),
              b"glynnSim2 requires canonical double-quoted attributes"),
@@ -4196,9 +4372,9 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             if any(a == b for a, b in zip(lj_captures[left], lj_captures[right])):
                 raise oracle.OracleError(f"lazyjess {reason} must change raster and RGB")
         for tag, invalid, diagnostic in (
-            ("priority-pre", lj_default_text.replace('lazyjess_fx_priority="0"', 'lazyjess_fx_priority="-1"', 1),
+            ("priority-pre", lj_default_text.replace('lazyjess_fx_priority="0"', 'lazyjess_fx_priority="-2"', 1),
              b"unsupported lazyjess priority override"),
-            ("priority-post", lj_default_text.replace('lazyjess_fx_priority="0"', 'lazyjess_fx_priority="1"', 1),
+            ("priority-post", lj_default_text.replace('lazyjess_fx_priority="0"', 'lazyjess_fx_priority="2"', 1),
              b"unsupported lazyjess priority override"),
             ("bad-shadow", lj_default_text.replace('sld_render_enabled="1"',
                                              'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
@@ -4209,7 +4385,7 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"lazyjess parameters require a lazyjess variation"),
             ("non-finite", lj_default_text.replace('lazyjess="0.55"', 'lazyjess="0.55" lazyjess_spin="NaN"', 1),
              b"invalid lazyjess_spin"),
-            ("standalone-zero", unscaled_text.replace('linear3D="1"', 'lazyjess="0"', 1),
+            ("neg-weight", unscaled_text.replace('weight="1"', 'weight="-1"', 1),
              b"invalid xform weight, color or variation amounts"),
             ("single-quoted", lj_default_text.replace('lazyjess="0.55"', "lazyjess='0.55'", 1),
              b"lazyjess requires canonical double-quoted attributes"),
@@ -4327,9 +4503,9 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             if any(a == b for a, b in zip(fj_captures[left], fj_captures[right])):
                 raise oracle.OracleError(f"fract_julia_wf {reason} must change raster and RGB")
         for tag, invalid, diagnostic in (
-            ("priority-pre", fj_default_text.replace('fract_julia_wf_fx_priority="0"', 'fract_julia_wf_fx_priority="-1"', 1),
+            ("priority-pre", fj_default_text.replace('fract_julia_wf_fx_priority="0"', 'fract_julia_wf_fx_priority="-2"', 1),
              b"unsupported fract_julia_wf priority override"),
-            ("priority-post", fj_default_text.replace('fract_julia_wf_fx_priority="0"', 'fract_julia_wf_fx_priority="1"', 1),
+            ("priority-post", fj_default_text.replace('fract_julia_wf_fx_priority="0"', 'fract_julia_wf_fx_priority="2"', 1),
              b"unsupported fract_julia_wf priority override"),
             ("bad-shadow", fj_default_text.replace('sld_render_enabled="1"',
                                              'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
@@ -4352,7 +4528,7 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"unsupported fract_julia_wf iteration budget"),
             ("non-finite", fj_default_text.replace('fract_julia_wf="0.5"', 'fract_julia_wf="0.5" fract_julia_wf_xseed="NaN"', 1),
              b"invalid fract_julia_wf_xseed"),
-            ("standalone-zero", unscaled_text.replace('linear3D="1"', 'fract_julia_wf="0"', 1),
+            ("neg-weight", unscaled_text.replace('weight="1"', 'weight="-1"', 1),
              b"invalid xform weight, color or variation amounts"),
             ("single-quoted", fj_default_text.replace('fract_julia_wf="0.5"', "fract_julia_wf='0.5'", 1),
              b"fract_julia_wf requires canonical double-quoted attributes"),
@@ -4449,9 +4625,9 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             if any(a == b for a, b in zip(fd_captures[left], fd_captures[right])):
                 raise oracle.OracleError(f"fract_dragon_wf {reason} must change raster and RGB")
         for tag, invalid, diagnostic in (
-            ("priority-pre", fd_default_text.replace('fract_dragon_wf_fx_priority="0"', 'fract_dragon_wf_fx_priority="-1"', 1),
+            ("priority-pre", fd_default_text.replace('fract_dragon_wf_fx_priority="0"', 'fract_dragon_wf_fx_priority="-2"', 1),
              b"unsupported fract_dragon_wf priority override"),
-            ("priority-post", fd_default_text.replace('fract_dragon_wf_fx_priority="0"', 'fract_dragon_wf_fx_priority="1"', 1),
+            ("priority-post", fd_default_text.replace('fract_dragon_wf_fx_priority="0"', 'fract_dragon_wf_fx_priority="2"', 1),
              b"unsupported fract_dragon_wf priority override"),
             ("bad-shadow", fd_default_text.replace('sld_render_enabled="1"',
                                              'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
@@ -4481,7 +4657,7 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"unsupported scene escape fractal iteration budget"),
             ("non-finite", fd_default_text.replace('fract_dragon_wf="0.5"', 'fract_dragon_wf="0.5" fract_dragon_wf_xseed="NaN"', 1),
              b"invalid fract_dragon_wf_xseed"),
-            ("standalone-zero", unscaled_text.replace('linear3D="1"', 'fract_dragon_wf="0"', 1),
+            ("neg-weight", unscaled_text.replace('weight="1"', 'weight="-1"', 1),
              b"invalid xform weight, color or variation amounts"),
             ("single-quoted", fd_default_text.replace('fract_dragon_wf="0.5"', "fract_dragon_wf='0.5'", 1),
              b"fract_dragon_wf requires canonical double-quoted attributes"),
@@ -4578,9 +4754,9 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             if any(a == b for a, b in zip(fp_captures[left], fp_captures[right])):
                 raise oracle.OracleError(f"fract_pearls_wf {reason} must change raster and RGB")
         for tag, invalid, diagnostic in (
-            ("priority-pre", fp_default_text.replace('fract_pearls_wf_fx_priority="0"', 'fract_pearls_wf_fx_priority="-1"', 1),
+            ("priority-pre", fp_default_text.replace('fract_pearls_wf_fx_priority="0"', 'fract_pearls_wf_fx_priority="-2"', 1),
              b"unsupported fract_pearls_wf priority override"),
-            ("priority-post", fp_default_text.replace('fract_pearls_wf_fx_priority="0"', 'fract_pearls_wf_fx_priority="1"', 1),
+            ("priority-post", fp_default_text.replace('fract_pearls_wf_fx_priority="0"', 'fract_pearls_wf_fx_priority="2"', 1),
              b"unsupported fract_pearls_wf priority override"),
             ("bad-shadow", fp_default_text.replace('sld_render_enabled="1"',
                                              'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
@@ -4601,7 +4777,7 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"unsupported fract_pearls_wf max_clip_iter"),
             ("non-finite", fp_default_text.replace('fract_pearls_wf="0.5"', 'fract_pearls_wf="0.5" fract_pearls_wf_yseed="NaN"', 1),
              b"invalid fract_pearls_wf_yseed"),
-            ("standalone-zero", unscaled_text.replace('linear3D="1"', 'fract_pearls_wf="0"', 1),
+            ("neg-weight", unscaled_text.replace('weight="1"', 'weight="-1"', 1),
              b"invalid xform weight, color or variation amounts"),
             ("single-quoted", fp_default_text.replace('fract_pearls_wf="0.5"', "fract_pearls_wf='0.5'", 1),
              b"fract_pearls_wf requires canonical double-quoted attributes"),
@@ -4632,9 +4808,9 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"unsupported solid shadow type"),
             ("post-curl3d-weighted", fp_post_curl_linear.replace('curl3D="0.25"', 'wfield_type="IMAGE_MAP" curl3D="0.25"', 1),
              b"unsupported weighting field type: IMAGE_MAP"),
-            ("post-curl3d-pre", fp_post_curl_linear.replace('curl3D_fx_priority="1"', 'curl3D_fx_priority="-1"', 1),
+            ("post-curl3d-pre", fp_post_curl_linear.replace('curl3D_fx_priority="1"', 'curl3D_fx_priority="-2"', 1),
              b"unsupported curl3D priority override"),
-            ("post-curl3d-solo", unscaled_text.replace('linear3D="1"', 'curl3D="0.25" curl3D_fx_priority="1"', 1),
+            ("post-curl3d-neg-weight", unscaled_text.replace('weight="1"', 'weight="-1"', 1),
              b"invalid xform weight, color or variation amounts"),
         ):
             source = work / f"solid-fp-bad-{tag}.flame"
@@ -4776,7 +4952,7 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             if any(a == b for a, b in zip(ht_captures[left], ht_captures[right])):
                 raise oracle.OracleError(f"hypertile3D2 cluster {reason} must change raster and RGB")
         for tag, invalid, diagnostic in (
-            ("ht-prio", ht_explicit_off.replace('hypertile3D2_fx_priority="0"', 'hypertile3D2_fx_priority="-1"', 1),
+            ("ht-prio", ht_explicit_off.replace('hypertile3D2_fx_priority="0"', 'hypertile3D2_fx_priority="-2"', 1),
              b"unsupported hypertile3D2 priority override"),
             ("ht-bad-shadow", ht_default_text.replace('sld_render_enabled="1"',
                                                 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
@@ -4791,22 +4967,22 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"invalid hypertile3D2_q"),
             ("ht-single-quoted", ht_default_text.replace('hypertile3D2="0.6"', "hypertile3D2='0.6'", 1),
              b"hypertile3D2 requires canonical double-quoted attributes"),
-            ("pc-prio", ht_poincare_text.replace('poincare3D_fx_priority="0"', 'poincare3D_fx_priority="-1"', 1),
+            ("pc-prio", ht_poincare_text.replace('poincare3D_fx_priority="0"', 'poincare3D_fx_priority="-2"', 1),
              b"unsupported poincare3D priority override"),
             ("pc-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" poincare3D_r="0.1"', 1),
              b"poincare3D parameters require a poincare3D variation"),
             ("pc-bad-shadow", ht_poincare_text.replace('sld_render_enabled="1"',
                                                  'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
              b"unsupported solid shadow type"),
-            ("ov-prio", ht_ovoid_text.replace('ovoid3d_fx_priority="0"', 'ovoid3d_fx_priority="1"', 1),
+            ("ov-prio", ht_ovoid_text.replace('ovoid3d_fx_priority="0"', 'ovoid3d_fx_priority="2"', 1),
              b"unsupported ovoid3d priority override"),
             ("ov-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" ovoid3d_x="0.92"', 1),
              b"ovoid3d parameters require an ovoid3d variation"),
-            ("ta-prio", ht_taurus_text.replace('taurus_fx_priority="0"', 'taurus_fx_priority="1"', 1),
+            ("ta-prio", ht_taurus_text.replace('taurus_fx_priority="0"', 'taurus_fx_priority="2"', 1),
              b"unsupported taurus priority override"),
             ("ta-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" taurus_r="3.0"', 1),
              b"taurus parameters require a taurus variation"),
-            ("ta-sole-zero", unscaled_text.replace('linear3D="1"', 'taurus="0" taurus_sor="0.4"', 1),
+            ("ta-neg-weight", unscaled_text.replace('weight="1"', 'weight="-1"', 1),
              b"invalid xform weight, color or variation amounts"),
         ):
             source = work / f"solid-ht-bad-{tag}.flame"
@@ -4923,7 +5099,7 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             if any(a == b for a, b in zip(bt_captures[left], bt_captures[right])):
                 raise oracle.OracleError(f"bubbleT3D {reason} must change raster and RGB")
         for tag, invalid, diagnostic in (
-            ("prio", bt_explicit_off.replace('bubbleT3D_fx_priority="0"', 'bubbleT3D_fx_priority="1"', 1),
+            ("prio", bt_explicit_off.replace('bubbleT3D_fx_priority="0"', 'bubbleT3D_fx_priority="2"', 1),
              b"unsupported bubbleT3D priority override"),
             ("bad-shadow", bt_default_text.replace('sld_render_enabled="1"',
                                              'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
@@ -5073,7 +5249,7 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"brownian_js requires an explicit nonzero brownian_js_seed"),
             ("trunc-zero-seed", br_default_text.replace('brownian_js_seed="644"', 'brownian_js_seed="0.9"', 1),
              b"brownian_js requires an explicit nonzero brownian_js_seed"),
-            ("prio", br_explicit_off.replace('brownian_js_fx_priority="0"', 'brownian_js_fx_priority="1"', 1),
+            ("prio", br_explicit_off.replace('brownian_js_fx_priority="0"', 'brownian_js_fx_priority="2"', 1),
              b"unsupported brownian_js priority override"),
             ("bad-shadow", br_default_text.replace('sld_render_enabled="1"',
                                              'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
@@ -5165,7 +5341,7 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"unsupported non-empty obj_mesh_wf_displ_map_filename"),
             ("recv-shadows", om_default_text.replace('obj_mesh_wf="0.65"', 'obj_mesh_wf="0.65" obj_mesh_wf_receive_only_shadows="1"', 1),
              b"unsupported obj_mesh_wf_receive_only_shadows"),
-            ("prio", om_explicit_off.replace('obj_mesh_wf_fx_priority="0"', 'obj_mesh_wf_fx_priority="1"', 1),
+            ("prio", om_explicit_off.replace('obj_mesh_wf_fx_priority="0"', 'obj_mesh_wf_fx_priority="2"', 1),
              b"unsupported obj_mesh_wf priority override"),
             ("bad-shadow", om_default_text.replace('sld_render_enabled="1"',
                                              'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
@@ -5292,7 +5468,7 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"unsupported non-empty obj_mesh_primitive_wf_displ_map_filename"),
             ("recv-shadows", omp_default_text.replace('obj_mesh_primitive_wf="0.65"', 'obj_mesh_primitive_wf="0.65" obj_mesh_primitive_wf_receive_only_shadows="1"', 1),
              b"unsupported obj_mesh_primitive_wf_receive_only_shadows"),
-            ("prio", omp_explicit_off.replace('obj_mesh_primitive_wf_fx_priority="0"', 'obj_mesh_primitive_wf_fx_priority="1"', 1),
+            ("prio", omp_explicit_off.replace('obj_mesh_primitive_wf_fx_priority="0"', 'obj_mesh_primitive_wf_fx_priority="2"', 1),
              b"unsupported obj_mesh_primitive_wf priority override"),
             ("bad-shadow", omp_default_text.replace('sld_render_enabled="1"',
                                               'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
@@ -5409,7 +5585,7 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"unsupported non-empty parplot2d_wf_colormap_filename"),
             ("nonempty-dmap", pp_preset_text.replace('parplot2d_wf="0.65"', 'parplot2d_wf="0.65" parplot2d_wf_displ_map_filename="612E706E67"', 1),
              b"unsupported non-empty parplot2d_wf_displ_map_filename"),
-            ("prio", pp_explicit_off.replace('parplot2d_wf_fx_priority="0"', 'parplot2d_wf_fx_priority="1"', 1),
+            ("prio", pp_explicit_off.replace('parplot2d_wf_fx_priority="0"', 'parplot2d_wf_fx_priority="2"', 1),
              b"unsupported parplot2d_wf priority override"),
             ("bad-shadow", pp_preset_text.replace('sld_render_enabled="1"',
                                             'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
@@ -5498,7 +5674,7 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"polarplot3d_wf without preset_id requires explicit bounds and cylindrical"),
             ("polar-cmap", polar_sph_text.replace('polarplot3d_wf="0.65"', 'polarplot3d_wf="0.65" polarplot3d_wf_colormap_filename="612E706E67"', 1),
              b"unsupported non-empty polarplot3d_wf_colormap_filename"),
-            ("polar-prio", polar_cyl_off.replace('polarplot3d_wf_fx_priority="0"', 'polarplot3d_wf_fx_priority="1"', 1),
+            ("polar-prio", polar_cyl_off.replace('polarplot3d_wf_fx_priority="0"', 'polarplot3d_wf_fx_priority="2"', 1),
              b"unsupported polarplot3d_wf priority override"),
             ("polar-bad-shadow", polar_sph_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
              b"unsupported solid shadow type"),
@@ -5510,7 +5686,7 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"yplot3d_wf without preset_id requires explicit x/y bounds"),
             ("yplot-dmap", yplot_preset_off.replace('yplot3d_wf_displ_map_filename=""', 'yplot3d_wf_displ_map_filename="612E706E67"', 1),
              b"unsupported non-empty yplot3d_wf_displ_map_filename"),
-            ("yplot-prio", yplot_preset_off.replace('yplot3d_wf_fx_priority="0"', 'yplot3d_wf_fx_priority="1"', 1),
+            ("yplot-prio", yplot_preset_off.replace('yplot3d_wf_fx_priority="0"', 'yplot3d_wf_fx_priority="2"', 1),
              b"unsupported yplot3d_wf priority override"),
             ("yplot-weighted", yplot_preset_off.replace('yplot3d_wf="0.65"', 'wfield_type="IMAGE_MAP" yplot3d_wf="0.65"', 1),
              b"unsupported weighting field type: IMAGE_MAP"),
@@ -5597,7 +5773,7 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"waves2b jacobi/bessel branches (|pw| < 1e-4) are unsupported"),
             ("bad-desc", w2b_explicit_off.replace('waves2b_description="FF"', 'waves2b_description="F"', 1),
              b"invalid waves2b_description hex"),
-            ("bad-prio", w2b_explicit_off.replace('waves2b_fx_priority="0"', 'waves2b_fx_priority="-1"', 1),
+            ("bad-prio", w2b_explicit_off.replace('waves2b_fx_priority="0"', 'waves2b_fx_priority="-2"', 1),
              b"unsupported waves2b priority override"),
             ("bad-shadow", w2b_default_text.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
              b"unsupported solid shadow type"),
@@ -5701,13 +5877,13 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"unsupported pre_blur3D priority override"),
             ("postcurl3d-prio", sb_waves3_postcurl.replace('post_curl3D_fx_priority="1"', 'post_curl3D_fx_priority="0"', 1),
              b"unsupported post_curl3D priority override"),
-            ("waves23d-prio", sb_waves23d_sph_inv.replace('waves2_3D_fx_priority="0"', 'waves2_3D_fx_priority="-1"', 1),
+            ("waves23d-prio", sb_waves23d_sph_inv.replace('waves2_3D_fx_priority="0"', 'waves2_3D_fx_priority="-2"', 1),
              b"unsupported waves2_3D priority override"),
-            ("ztranslate-prio", sb_explicit_off.replace('ztranslate_fx_priority="0"', 'ztranslate_fx_priority="1"', 1),
+            ("ztranslate-prio", sb_explicit_off.replace('ztranslate_fx_priority="0"', 'ztranslate_fx_priority="2"', 1),
              b"unsupported ztranslate priority override"),
-            ("spherical3dwf-prio", sb_explicit_off.replace('spherical3D_wf_fx_priority="0"', 'spherical3D_wf_fx_priority="1"', 1),
+            ("spherical3dwf-prio", sb_explicit_off.replace('spherical3D_wf_fx_priority="0"', 'spherical3D_wf_fx_priority="2"', 1),
              b"unsupported spherical3D_wf priority override"),
-            ("waves3wf-prio", sb_waves3_postcurl.replace('waves3_wf_fx_priority="0"', 'waves3_wf_fx_priority="1"', 1),
+            ("waves3wf-prio", sb_waves3_postcurl.replace('waves3_wf_fx_priority="0"', 'waves3_wf_fx_priority="2"', 1),
              b"unsupported waves3_wf priority override"),
             ("bad-shadow", sb_single_ztrans.replace('sld_render_enabled="1"', 'sld_render_enabled="1" sld_render_shadow_type="BOGUS"', 1),
              b"unsupported solid shadow type"),
@@ -5916,7 +6092,7 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"unsupported weighting field type: IMAGE_MAP"),
             ("post-waves2-non-canonical", post_prio_a.replace('waves2_fx_priority="1"', "waves2_fx_priority='1'", 1),
              b"post waves2 requires canonical double-quoted attributes"),
-            ("post-waves2-bad-prio", post_prio_a.replace('waves2_fx_priority="1"', 'waves2_fx_priority="-1"', 1),
+            ("post-waves2-bad-prio", post_prio_a.replace('waves2_fx_priority="1"', 'waves2_fx_priority="-2"', 1),
              b"unsupported waves2 priority override"),
             ("post-mobius-bad-prio", post_prio_a.replace('mobius_fx_priority="1"', 'mobius_fx_priority="2"', 1),
              b"unsupported mobius priority override"),
@@ -6002,9 +6178,9 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"unsupported solid shadow type"),
             ("crackle-weighted", off_dof_rect_crackle.replace('crackle="0.85"', 'wfield_type="IMAGE_MAP" crackle="0.85"', 1),
              b"unsupported weighting field type: IMAGE_MAP"),
-            ("crackle-bad-prio", off_dof_rect_crackle.replace('crackle="0.85"', 'crackle="0.85" crackle_fx_priority="1"', 1),
+            ("crackle-bad-prio", off_dof_rect_crackle.replace('crackle="0.85"', 'crackle="0.85" crackle_fx_priority="2"', 1),
              b"unsupported crackle priority override"),
-            ("linear-bad-prio", off_dof_rect_crackle.replace('linear="0.25"', 'linear="0.25" linear_fx_priority="1"', 1),
+            ("linear-bad-prio", off_dof_rect_crackle.replace('linear="0.25"', 'linear="0.25" linear_fx_priority="2"', 1),
              b"unsupported linear priority override"),
         ):
             source = work / f"solid-dc-bad-{tag}.flame"
@@ -6089,15 +6265,15 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
              b"unsupported weighting field type: IMAGE_MAP"),
             ("dccube-non-canonical", lt_cube_split_ht1_bubble2.replace('dc_cube="0.45"', "dc_cube='0.45'", 1),
              b"dc_cube requires canonical double-quoted attributes"),
-            ("split-bad-prio", lt_cube_split_ht1_bubble2.replace('split="0.3"', 'split="0.3" split_fx_priority="1"', 1),
+            ("split-bad-prio", lt_cube_split_ht1_bubble2.replace('split="0.3"', 'split="0.3" split_fx_priority="2"', 1),
              b"unsupported split priority override"),
-            ("ht1-bad-prio", lt_cube_split_ht1_bubble2.replace('hypertile3D1="0.35"', 'hypertile3D1="0.35" hypertile3D1_fx_priority="1"', 1),
+            ("ht1-bad-prio", lt_cube_split_ht1_bubble2.replace('hypertile3D1="0.35"', 'hypertile3D1="0.35" hypertile3D1_fx_priority="2"', 1),
              b"unsupported hypertile3D1 priority override"),
-            ("bubble2-bad-prio", lt_cube_split_ht1_bubble2.replace('bubble2="-0.25"', 'bubble2="-0.25" bubble2_fx_priority="1"', 1),
+            ("bubble2-bad-prio", lt_cube_split_ht1_bubble2.replace('bubble2="-0.25"', 'bubble2="-0.25" bubble2_fx_priority="2"', 1),
              b"unsupported bubble2 priority override"),
             ("curlsp-orphan", unscaled_text.replace('linear3D="1"', 'linear3D="1" curl_sp_pow="1.2"', 1),
              b"curl_sp parameters require a curl_sp variation"),
-            ("zscale-bad-prio", unscaled_text.replace('linear3D="1"', 'linear3D="0.5" post_zscale_wf="0.5" post_zscale_wf_fx_priority="-1"', 1),
+            ("zscale-bad-prio", unscaled_text.replace('linear3D="1"', 'linear3D="0.5" post_zscale_wf="0.5" post_zscale_wf_fx_priority="-2"', 1),
              b"unsupported post_zscale_wf priority override"),
         ):
             source = work / f"solid-lt-bad-{tag}.flame"
@@ -6346,17 +6522,17 @@ def check_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool, workers):
             if tuple(prefix.with_suffix(ext).read_bytes() for ext in (".solid", ".rgb")) != exp:
                 raise oracle.OracleError(f"{s3d_tag}: Rust solid raster or RGB differs from pinned Java")
         for tag, invalid, diagnostic in (
-            ("carpet-prio", text.replace('linear3D="1"', 'dc_carpet3D="0.5" dc_carpet3D_fx_priority="1"', 1),
+            ("carpet-prio", text.replace('linear3D="1"', 'dc_carpet3D="0.5" dc_carpet3D_fx_priority="2"', 1),
              b"unsupported dc_carpet3D priority override"),
             ("mobiq-prio", text.replace('linear3D="1"', 'mobiq="0.5" mobiq_fx_priority="2"', 1),
              b"unsupported mobiq priority override"),
             ("m3d-prio", text.replace('linear3D="1"', 'mobius3D_with_inverse="0.5" mobius3D_with_inverse_fx_priority="2"', 1),
              b"unsupported mobius3D_with_inverse priority override"),
-            ("mobiusn-pre", text.replace('linear3D="1"', 'mobiusN="0.5" mobiusN_fx_priority="-1"', 1),
+            ("mobiusn-pre", text.replace('linear3D="1"', 'mobiusN="0.5" mobiusN_fx_priority="-2"', 1),
              b"unsupported mobiusN priority override"),
-            ("square3d-prio", text.replace('linear3D="1"', 'square3D="0.5" square3D_fx_priority="1"', 1),
+            ("square3d-prio", text.replace('linear3D="1"', 'square3D="0.5" square3D_fx_priority="2"', 1),
              b"unsupported square3D priority override"),
-            ("truchet-prio", text.replace('linear3D="1"', 'truchet_ae="0.5" truchet_ae_fx_priority="1"', 1),
+            ("truchet-prio", text.replace('linear3D="1"', 'truchet_ae="0.5" truchet_ae_fx_priority="2"', 1),
              b"unsupported truchet_ae priority override"),
             ("carpet-orphan", text.replace('linear3D="1"', 'linear3D="1" dc_carpet3D_origin="0.5"', 1),
              b"dc_carpet3D parameters require a dc_carpet3D variation"),
@@ -7707,6 +7883,7 @@ def _check_scenes_and_solid(jdk, runtime_cp, work, export, rust_bins, probe_pool
             ("o3_pr3_parity_1800", lambda: check_o3_pr3_parity_1800(probe_pool, work, capture_bin)),
             ("v2_pr3_parity_2150", lambda: check_v2_pr3_parity_2150(probe_pool, work, capture_bin)),
             ("v3_pr3_parity_2300", lambda: check_v3_pr3_parity_2300(probe_pool, work, capture_bin)),
+            ("v4_pr1_parity_2450", lambda: check_v4_pr1_parity_2450(probe_pool, work, capture_bin)),
         ]
         _aux_results = _run_pool(_aux_tasks, workers, on_abort=probe_pool.close)
         for _k, _ in _aux_tasks:

@@ -160,7 +160,26 @@ pub(super) fn resolve(
         (Some("MITCHELL"), None | Some("GLOBAL_SMOOTHING" | "GLOBAL_SHARPENING")) => {
             PrimaryKernel::Mitchell
         }
-        (None | Some("MITCHELL_SMOOTH" | "GAUSSIAN" | "MITCHELL"), _) => {
+        (Some("SINEPOW10"), None | Some("GLOBAL_SMOOTHING" | "GLOBAL_SHARPENING")) => {
+            PrimaryKernel::SinePow10
+        }
+        (Some("HERMITE"), None | Some("GLOBAL_SMOOTHING" | "GLOBAL_SHARPENING")) => {
+            PrimaryKernel::Hermite
+        }
+        (Some("BSPLINE"), None | Some("GLOBAL_SMOOTHING" | "GLOBAL_SHARPENING")) => {
+            PrimaryKernel::BSpline
+        }
+        (Some("CATROM"), None | Some("GLOBAL_SMOOTHING" | "GLOBAL_SHARPENING")) => {
+            PrimaryKernel::CatRom
+        }
+        (
+            None
+            | Some(
+                "MITCHELL_SMOOTH" | "GAUSSIAN" | "MITCHELL" | "SINEPOW10" | "HERMITE" | "BSPLINE"
+                | "CATROM",
+            ),
+            _,
+        ) => {
             return Err("unsupported solid filter type".into());
         }
         _ => return Err("unsupported solid filter kernel".into()),
