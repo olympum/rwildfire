@@ -326,3 +326,23 @@ pub(super) fn resolve(
         tone,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_rounds_background_channels_and_gates_unvalidated_dof() {
+        let base = include_str!("../../../fixtures/solid-waves22.flame");
+        let resolved = resolve(base, false).unwrap();
+        // solid-waves22.flame sets background="0.2 0.51 0.9" -> rounded [51, 130, 230].
+        assert_eq!(resolved.tone.background, [51, 130, 230]);
+
+        let with_dof = base.replace(
+            r#"sld_render_enabled="1""#,
+            r#"sld_render_enabled="1" cam_dof="0.12""#,
+        );
+        assert!(resolve(&with_dof, false).is_err());
+        assert!(resolve(&with_dof, true).is_ok());
+    }
+}

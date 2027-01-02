@@ -407,4 +407,29 @@ mod tests {
             "asymmetric stride=3 grid must sample (+2, +2) with +k/+l and exact weight"
         );
     }
+
+    #[test]
+    fn fast_shadow_map_accelerated_visibility_subtracts_bias() {
+        let proj = LightProjection::new(0.0, 0.0);
+        let bias = 0.25;
+        let mut map = FastShadowMap::new(64, 1.0, bias, 1.0);
+        for i in 0..WARMUP {
+            let p = match i % 5 {
+                0 => [-1.0, -1.0, 0.0],
+                1 => [1.0, -1.0, 0.0],
+                2 => [-1.0, 1.0, 0.0],
+                3 => [1.0, 1.0, 0.0],
+                _ => [0.0, 0.0, 0.0],
+            };
+            map.plot(p);
+        }
+        // Trigger initialization from Warming -> Ready.
+        map.plot([0.0, 0.0, 0.0]);
+        assert!(map.is_ready());
+        // With depth at (0, 0) equal to 0.0 and bias = 0.25:
+        // z = -0.1 is between depth - bias (-0.25) and depth + bias (+0.25) -> unshadowed (1.0).
+        // z = -0.3 is strictly below depth - bias (-0.25) -> shadowed (0.0).
+        assert_eq!(map.accelerated_visibility(&proj, [0.0, 0.0, -0.1]), 1.0);
+        assert_eq!(map.accelerated_visibility(&proj, [0.0, 0.0, -0.3]), 0.0);
+    }
 }

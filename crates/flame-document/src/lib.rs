@@ -1830,4 +1830,160 @@ mod tests {
             }
         }
     }
+
+    mod core_doc_proptest {
+        use super::super::{AffineVertex, Diagnostic, FlameDocument, TransformId};
+        use proptest::prelude::*;
+
+        fn config() -> ProptestConfig {
+            ProptestConfig {
+                cases: 64,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            }
+        }
+
+        proptest! {
+            #![proptest_config(config())]
+
+            #[test]
+            fn post_triangle_and_centroid_match_affine_definition(
+                a in -20i32..=20i32,
+                b in -20i32..=20i32,
+                c in -20i32..=20i32,
+                d in -20i32..=20i32,
+                e in -20i32..=20i32,
+                f in -20i32..=20i32,
+            ) {
+                let [a, b, c, d, e, f] = [a, b, c, d, e, f].map(|n| f64::from(n) / 4.0);
+                let xml = format!(
+                    "<flame><xform coefs=\"{a} {b} {c} {d} {e} {f}\" post=\"{a} {b} {c} {d} {e} {f}\"/></flame>"
+                );
+                let doc = FlameDocument::open(&xml).unwrap();
+                let xf = &doc.transforms()[0];
+                let expected = [[e, f], [e + a, f + b], [e + c, f + d]];
+                prop_assert_eq!(xf.post_triangle(), Some(expected));
+                let cx = (expected[0][0] + expected[1][0] + expected[2][0]) / 3.0;
+                let cy = (expected[0][1] + expected[1][1] + expected[2][1]) / 3.0;
+                let got_c = xf.triangle_centroid().unwrap();
+                prop_assert!((got_c[0] - cx).abs() <= 1e-12);
+                prop_assert!((got_c[1] - cy).abs() <= 1e-12);
+
+                let no_post = FlameDocument::open("<flame><xform coefs=\"1 0 0 1 0 0\"/></flame>").unwrap();
+                prop_assert_eq!(no_post.transforms()[0].post_triangle(), None);
+            }
+
+            #[test]
+            fn move_affine_vertex_handles_noop_partial_match_and_preserves_other_vertices(
+                a in -8i32..=8i32,
+                b in -8i32..=8i32,
+                c in -8i32..=8i32,
+                d in -8i32..=8i32,
+                e in -8i32..=8i32,
+                f in -8i32..=8i32,
+                dx in -8i32..=8i32,
+                dy in -8i32..=8i32,
+                vidx in 0usize..3usize,
+            ) {
+                let [a, b, c, d, e, f] = [a, b, c, d, e, f].map(|n| f64::from(n) / 2.0);
+                let dx = f64::from(dx) / 2.0;
+                let dy = f64::from(dy) / 2.0;
+                let xml = format!("<flame><xform coefs=\"{a} {b} {c} {d} {e} {f}\"/></flame>");
+                let id = TransformId::ordinary(0);
+                let verts = [[e, f], [e + a, f + b], [e + c, f + d]];
+                let vertex = [AffineVertex::Origin, AffineVertex::XAxis, AffineVertex::YAxis][vidx];
+                let orig = verts[vidx];
+
+                // Exact vertex position is a strict no-op.
+                let mut noop_doc = FlameDocument::open(&xml).unwrap();
+                prop_assert!(!noop_doc.move_affine_vertex(id, vertex, orig).unwrap());
+                prop_assert_eq!(noop_doc.xml(), xml.as_str());
+
+                // Moving only X or only Y must mutate the document and keep the other two vertices fixed.
+                let targets = [
+                    [orig[0] + dx, orig[1]],
+                    [orig[0], orig[1] + dy],
+                    [orig[0] + dx, orig[1] + dy],
+                ];
+                for target in targets {
+                    let mut doc = FlameDocument::open(&xml).unwrap();
+                    let changed = doc.move_affine_vertex(id, vertex, target).unwrap();
+                    prop_assert_eq!(changed, target != orig);
+                    let next = doc.transforms()[0].triangle().unwrap();
+                    prop_assert_eq!(next[vidx], target);
+                    for i in 0..3 {
+                        if i != vidx {
+                            prop_assert_eq!(next[i], verts[i]);
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn final_transform_set_coefs_affine_guards_weight_and_layered_analysis() {
+            // Ordinary final_transform lookup and set_coefs on finalxform missing coefs vs ordinary xform missing coefs.
+            let ord_xml = "<flame><xform linear3D=\"1\"/><finalxform linear3D=\"1\"/></flame>";
+            let mut ord = FlameDocument::open(ord_xml).unwrap();
+            assert!(ord.final_transform(None).is_some());
+            assert!(ord.final_transform(Some(0)).is_none());
+            assert!(ord
+                .set_coefs(TransformId::ordinary(0), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+                .is_err());
+            assert!(ord
+                .set_coefs(
+                    TransformId::ordinary_final(),
+                    [1.0, 0.0, 0.0, 1.0, 2.0, 3.0]
+                )
+                .unwrap());
+            assert_eq!(
+                ord.final_transform(None).and_then(|t| t.coefs()),
+                Some([1.0, 0.0, 0.0, 1.0, 2.0, 3.0])
+            );
+
+            // Finite/non-finite pairwise guards on scale_affine and shear_affine, and weight == 0 boundary.
+            let mut edit =
+                FlameDocument::open("<flame><xform weight=\"1\" coefs=\"1 0 0 1 0 0\"/></flame>")
+                    .unwrap();
+            let id = TransformId::ordinary(0);
+            assert!(edit.scale_affine(id, f64::NAN, 1.0).is_err());
+            assert!(edit.scale_affine(id, 1.0, f64::NAN).is_err());
+            assert!(edit.shear_affine(id, f64::NAN, 1.0).is_err());
+            assert!(edit.shear_affine(id, 1.0, f64::NAN).is_err());
+            assert!(edit.set_weight(id, -0.01).is_err());
+            assert!(edit.set_weight(id, 0.0).unwrap());
+            assert_eq!(edit.transforms()[0].weight(), Some(0.0));
+
+            // Layered final_transform lookup, visible="0" vs visible, has_final_xform, and finalxform[N] diagnostic path.
+            let layered_xml = "<jwf-flame>\
+<layer visible=\"0\"><xform coefs=\"1 0 0 1 0 0\"/></layer>\
+<layer visible=\"1\"><xform coefs=\"1 0 0 1 0 0\"/><finalxform coefs=\"1 0 0 1 0 0\"><bogus/></finalxform><finalxform coefs=\"1 0 0 1 1 0\"><bogus/></finalxform></layer>\
+</jwf-flame>";
+            let layered = FlameDocument::open(layered_xml).unwrap();
+            assert!(!layered.layers()[0].visible);
+            assert!(!layered.layers()[0].has_final_xform);
+            assert!(layered.final_transform(Some(0)).is_none());
+            assert!(layered.layers()[1].visible);
+            assert!(layered.layers()[1].has_final_xform);
+            assert_eq!(
+                layered.final_transform(Some(1)).and_then(|t| t.coefs()),
+                Some([1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+            );
+            let paths: Vec<&str> = layered
+                .diagnostics()
+                .iter()
+                .filter_map(|d| match d {
+                    Diagnostic::UnsupportedElement { path, .. } => Some(path.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                paths,
+                vec![
+                    "jwf-flame/layer[1]/finalxform",
+                    "jwf-flame/layer[1]/finalxform[1]"
+                ]
+            );
+        }
+    }
 }

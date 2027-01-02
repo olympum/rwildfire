@@ -149,3 +149,85 @@ impl CrackleCache {
         Some([amount * dx, amount * dy])
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_position_requires_both_axes_in_bounds_and_evaluate_uses_offset_zero() {
+        let (cellsize, distort, z) = (0.5, 10.0, 0.7);
+        let s = cellsize / 2.0;
+        let cache = CrackleCache::new(cellsize, distort, z);
+
+        // One axis in range and the other out of range must compute fresh position (not panic/read cache).
+        assert_eq!(
+            cache.cached_position(0, CACHE_NUM + 1, z, s, distort),
+            position(0, CACHE_NUM + 1, z, s, distort)
+        );
+        assert_eq!(
+            cache.cached_position(CACHE_NUM + 1, 0, z, s, distort),
+            position(CACHE_NUM + 1, 0, z, s, distort)
+        );
+
+        // Find a deterministic seed where the first 3x3 nearest cell is index 0 (OFFSET[0] = [-1, -1]).
+        let mut hit_q0 = false;
+        for seed in 1_i64..20_000 {
+            let mut probe = Marsaglia::seeded(seed);
+            let blurr = (probe.next() + probe.next()) / 2.0 + (probe.next() - 0.5) / 4.0;
+            let theta = 2.0 * std::f64::consts::PI * probe.next();
+            let u = [
+                blurr * crate::fast_sin::sin(theta),
+                blurr * crate::fast_sin::cos(theta),
+            ];
+            let mut xcv = (u[0] / s).floor() as i32;
+            let mut ycv = (u[1] / s).floor() as i32;
+            let mut pts = [[0.0; 2]; 9];
+            let mut idx = 0;
+            for di in -1..=1 {
+                for dj in -1..=1 {
+                    pts[idx] = cache.cached_position(
+                        xcv.wrapping_add(di),
+                        ycv.wrapping_add(dj),
+                        z,
+                        s,
+                        distort,
+                    );
+                    idx += 1;
+                }
+            }
+            if closest(&pts, u) == 0 {
+                xcv = xcv.wrapping_add(-1);
+                ycv = ycv.wrapping_add(-1);
+                idx = 0;
+                for di in -1..=1 {
+                    for dj in -1..=1 {
+                        pts[idx] = cache.cached_position(
+                            xcv.wrapping_add(di),
+                            ycv.wrapping_add(dj),
+                            z,
+                            s,
+                            distort,
+                        );
+                        idx += 1;
+                    }
+                }
+                let l = voronoi(&pts, 4, u);
+                let trg_l = crate::formula::fast_math_pow(l + 1e-100, 1.5) * 0.75;
+                let r = trg_l / (l + 1e-100);
+                let expected = [
+                    (u[0] - pts[4][0]) * r + pts[4][0],
+                    (u[1] - pts[4][1]) * r + pts[4][1],
+                ];
+                let mut rng = Marsaglia::seeded(seed);
+                let got = cache
+                    .evaluate(cellsize, 1.5, distort, 0.75, z, 0.0, 0.0, 1.0, &mut rng)
+                    .unwrap();
+                assert_eq!(got.map(f64::to_bits), expected.map(f64::to_bits));
+                hit_q0 = true;
+                break;
+            }
+        }
+        assert!(hit_q0, "expected a seed that selects OFFSET[0] = [-1, -1]");
+    }
+}

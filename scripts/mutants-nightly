@@ -186,7 +186,10 @@ if crate_selected "rwildfire-flame-document"; then
     run_lane "rwildfire-flame-document" -p rwildfire-flame-document
 fi
 if crate_selected "rwildfire-desktop"; then
+    # The desktop test binary includes headless egui UI tests and can exceed the
+    # 30s floor under parallel cargo-mutants CPU contention.
     run_lane "rwildfire-desktop" -p rwildfire-desktop \
+        --minimum-test-timeout 120 \
         -C --config -C 'profile.test.package.rwildfire-cpu.opt-level=2'
 fi
 if crate_selected "rwildfire-cpu"; then

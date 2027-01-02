@@ -1504,4 +1504,46 @@ mod proptest_specs {
         ldoc.delete_layer(l2).unwrap();
         preview::validate_snapshot(&Snapshot::new(&ldoc, lpath)).unwrap();
     }
+
+    #[test]
+    fn variation_spec_is_available_respects_mode_flags() {
+        use crate::catalog::VariationSpec;
+
+        let ordinary_only = VariationSpec {
+            name: "ordinary_only",
+            default_amount: 0.5,
+            extra_params: &[],
+            windows_supported: true,
+            ordinary_supported: true,
+            solid_supported: false,
+        };
+        let solid_only = VariationSpec {
+            name: "solid_only",
+            default_amount: 0.5,
+            extra_params: &[],
+            windows_supported: true,
+            ordinary_supported: false,
+            solid_supported: true,
+        };
+        assert!(ordinary_only.is_available(false));
+        assert!(!ordinary_only.is_available(true));
+        assert!(!solid_only.is_available(false));
+        assert!(solid_only.is_available(true));
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn validate_solid_snapshot_honors_cpu_no_denoising_flag() {
+        // LINUX_CORPUS has denoiser_fallback=true (accepts OIDN), while CPU_NO_DENOISING
+        // has denoiser_fallback=false (must fail closed on OIDN).
+        let xml = SOLID.replacen("<flame ", r#"<flame ai_post_denoiser="OIDN" "#, 1);
+        assert_ne!(SOLID, xml);
+        let document = FlameDocument::open(&xml).unwrap();
+        let path = Path::new("solid-oidn.flame");
+        assert!(preview::validate_snapshot(&Snapshot::new(&document, path)).is_ok());
+        assert!(preview::validate_snapshot(
+            &Snapshot::new(&document, path).with_cpu_no_denoising(true)
+        )
+        .is_err());
+    }
 }
