@@ -458,4 +458,106 @@ mod tests {
         assert_ne!(k_dir1, k_mtime);
         assert_ne!(k_dir1, k_ns);
     }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(48))]
+
+        #[test]
+        fn v4_pr4_thumbnail_key_and_lru_cache_invariants(
+            cap in 1usize..=6,
+            ops in proptest::collection::vec((0u8..3, 0u8..12), 1..40),
+            xml_a in "[a-zA-Z0-9 =\"/_-]{1,24}",
+            xml_b in "[a-zA-Z0-9 =\"/_-]{1,24}",
+            stamp_secs in 0i64..1000,
+        ) {
+            // 1. Key invalidation across distinct XML, denoising flag, dir, and backdrop stamp.
+            let ka = ThumbnailKey::from_flame_parts(&xml_a, &[], Path::new("/dir1"), false, Some((10, stamp_secs, 0)));
+            let ka_nd = ThumbnailKey::from_flame_parts(&xml_a, &[], Path::new("/dir1"), true, Some((10, stamp_secs, 0)));
+            let ka_dir2 = ThumbnailKey::from_flame_parts(&xml_a, &[], Path::new("/dir2"), false, Some((10, stamp_secs, 0)));
+            let ka_stamp2 = ThumbnailKey::from_flame_parts(&xml_a, &[], Path::new("/dir1"), false, Some((10, stamp_secs + 1, 0)));
+            proptest::prop_assert_ne!(ka, ka_nd);
+            proptest::prop_assert_ne!(ka, ka_dir2);
+            proptest::prop_assert_ne!(ka, ka_stamp2);
+            if xml_a != xml_b {
+                let kb = ThumbnailKey::from_flame_parts(&xml_b, &[], Path::new("/dir1"), false, Some((10, stamp_secs, 0)));
+                proptest::prop_assert_ne!(ka, kb);
+            }
+
+            // 2. Independent reference-model LRU + in-flight tracker (never reads cache state to
+            //    define expectations), plus a guaranteed mark -> duplicate mark -> complete sequence.
+            let mut cache = ThumbnailCache::with_capacity(cap);
+            let mut model_order: VecDeque<ThumbnailKey> = VecDeque::new();
+            let mut model_in_flight: HashSet<ThumbnailKey> = HashSet::new();
+
+            // Guaranteed mark -> duplicate mark -> insert completion sequence on an uncached key.
+            let seq_key = ThumbnailKey::from_xml("<flame id=\"seq_guard\"/>", false);
+            proptest::prop_assert!(!cache.is_in_flight(seq_key));
+            proptest::prop_assert!(cache.mark_in_flight(seq_key));
+            proptest::prop_assert!(cache.is_in_flight(seq_key));
+            proptest::prop_assert!(!cache.mark_in_flight(seq_key));
+            proptest::prop_assert_eq!(cache.insert(seq_key, ThumbnailEntry::Ready), None);
+            proptest::prop_assert!(!cache.is_in_flight(seq_key));
+            model_order.push_back(seq_key);
+
+            for (op, idx) in ops {
+                let key = ThumbnailKey::from_xml(&format!("<flame id=\"{idx}\"/>"), false);
+                match op {
+                    0 => {
+                        let expected_evicted = if let Some(pos) = model_order.iter().position(|&k| k == key) {
+                            model_order.remove(pos);
+                            model_order.push_back(key);
+                            None
+                        } else {
+                            let ev = if model_order.len() >= cap {
+                                model_order.pop_front()
+                            } else {
+                                None
+                            };
+                            model_order.push_back(key);
+                            ev
+                        };
+                        model_in_flight.remove(&key);
+                        let actual_evicted = cache.insert(key, ThumbnailEntry::Ready);
+                        proptest::prop_assert_eq!(actual_evicted, expected_evicted);
+                        proptest::prop_assert!(!cache.is_in_flight(key));
+                    }
+                    1 => {
+                        let expected_hit = if let Some(pos) = model_order.iter().position(|&k| k == key) {
+                            model_order.remove(pos);
+                            model_order.push_back(key);
+                            true
+                        } else {
+                            false
+                        };
+                        proptest::prop_assert_eq!(cache.get(key).is_some(), expected_hit);
+                    }
+                    _ => {
+                        let is_cached = model_order.contains(&key);
+                        let expected_inserted = if is_cached {
+                            let pos = model_order.iter().position(|&k| k == key).unwrap();
+                            model_order.remove(pos);
+                            model_order.push_back(key);
+                            false
+                        } else {
+                            model_in_flight.insert(key)
+                        };
+                        let inserted = cache.mark_in_flight(key);
+                        proptest::prop_assert_eq!(inserted, expected_inserted);
+                    }
+                }
+                proptest::prop_assert_eq!(cache.is_in_flight(key), model_in_flight.contains(&key));
+                proptest::prop_assert!(cache.len() <= cap);
+                proptest::prop_assert_eq!(cache.len(), model_order.len());
+                for &k in &model_order {
+                    proptest::prop_assert!(cache.peek(k).is_some());
+                }
+            }
+            // Verify retain_in_flight trims non-retained keys accurately.
+            let keep: HashSet<ThumbnailKey> = model_in_flight.iter().take(1).copied().collect();
+            cache.retain_in_flight(&keep);
+            for &k in &model_in_flight {
+                proptest::prop_assert_eq!(cache.is_in_flight(k), keep.contains(&k));
+            }
+        }
+    }
 }

@@ -2804,4 +2804,92 @@ proptest! {
         while pack.redo() {}
         prop_assert_eq!(pack.xml(), final_xml);
     }
+
+    #[test]
+    fn v4_pr4_pack_extraction_and_quoted_xmlns_properties(
+        count in 2usize..=4,
+        select_idx in 0usize..4,
+        move_from in 0usize..4,
+        move_to in 0usize..4,
+        tx in -1.5f64..=1.5,
+        ty in -1.5f64..=1.5,
+        override_child_zero in any::<bool>(),
+    ) {
+        prop_assume!(tx.abs() > 1e-4 || ty.abs() > 1e-4);
+        let pal = "4080C0".repeat(256);
+        let mut original_raw = Vec::with_capacity(count);
+        let mut entries = String::new();
+        for i in 0..count {
+            let own_decl = if i == 0 && override_child_zero {
+                r#" xmlns:ext="https://example.invalid/own""#
+            } else {
+                ""
+            };
+            let entry = format!(
+                "<flame name=\"E{i}\"{own_decl} note=\" xmlns:ext='decoy'\" ext:id=\"{i}\" size=\"64 64\" scale=\"20\"><xform weight=\"1\" color=\"0.2\" coefs=\"0.5 0 0 0.5 0 0\" linear3D=\"1\"/><palette count=\"256\" format=\"RGB\">{pal}</palette></flame>"
+            );
+            entries.push_str("  ");
+            entries.push_str(&entry);
+            entries.push('\n');
+            original_raw.push(entry);
+        }
+        let xml = format!(
+            "<flames xmlns:ext=\"https://example.invalid/outer\">\n{entries}</flames>\n"
+        );
+        let mut doc = FlameDocument::open(&xml).unwrap();
+        prop_assert_eq!(doc.pack_namespaces().len(), 1);
+        prop_assert!(doc.pack_flame_xml(count).is_none());
+        prop_assert!(doc.pack_flame_raw_xml(count).is_none());
+
+        // Independent model of entry original IDs and which original ID was translated.
+        let sel = select_idx % count;
+        let _ = doc.select_flame(sel).unwrap();
+        let x0 = doc.transforms()[0].id();
+        prop_assert!(doc.translate(x0, tx, ty).unwrap());
+        let mf = move_from % count;
+        let mt = move_to % count;
+        let _ = doc.move_flame(mf, mt).unwrap();
+        let mut model_ids: Vec<usize> = (0..count).collect();
+        let moved_id = model_ids.remove(mf);
+        model_ids.insert(mt, moved_id);
+
+        for (slot, &orig_id) in model_ids.iter().enumerate() {
+            let extracted = doc.pack_flame_xml(slot).expect("valid pack entry XML");
+            let raw = doc.pack_flame_raw_xml(slot).expect("valid pack raw XML");
+
+            // Parse standalone extracted XML and verify independent entry identity, namespaced
+            // `ext:id`, namespace URI, and exact expected affine coefficients.
+            let reopened = FlameDocument::open(&extracted).expect("extracted entry must parse");
+            let exp_name = format!("E{orig_id}");
+            prop_assert_eq!(
+                reopened.pack_flames()[0].name.as_deref(),
+                Some(exp_name.as_str()),
+                "slot {} extracted wrong flame entry",
+                slot
+            );
+            let exp_ext_id = format!("ext:id=\"{orig_id}\"");
+            prop_assert!(extracted.contains(&exp_ext_id));
+
+            if orig_id == 0 && override_child_zero {
+                prop_assert!(extracted.contains("xmlns:ext=\"https://example.invalid/own\""));
+                prop_assert!(!extracted.contains("https://example.invalid/outer"));
+            } else {
+                // Quoted decoy ` xmlns:ext='decoy'` MUST NOT suppress inheriting the real outer xmlns!
+                prop_assert!(
+                    extracted.contains("xmlns:ext=\"https://example.invalid/outer\""),
+                    "slot {slot} (orig {orig_id}) missing inherited outer xmlns: {extracted}"
+                );
+            }
+
+            let coefs = reopened.transforms()[0].coefs().unwrap();
+            if orig_id == sel {
+                prop_assert!((coefs[4] - tx).abs() <= 1e-9);
+                prop_assert!((coefs[5] - ty).abs() <= 1e-9);
+            } else {
+                prop_assert_eq!(coefs, [0.5, 0.0, 0.0, 0.5, 0.0, 0.0]);
+                // Untouched sibling raw XML must remain byte-for-byte identical to the original fixture!
+                prop_assert_eq!(raw, original_raw[orig_id].as_str());
+            }
+        }
+    }
 }

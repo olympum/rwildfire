@@ -5167,4 +5167,407 @@ proptest! {
             prop_assert!(scene::parse(&mk_ord("", omitted)).is_err(), "{omitted} must fail closed");
         }
     }
+
+    #[test]
+    fn v4_pr4_parity_wave_2450_and_hot_path_invariants(
+        ax in -1.2f64..=1.2,
+        ay in -1.2f64..=1.2,
+        az in -0.8f64..=0.8,
+        amt in 0.25f64..=1.5,
+        pow_x in 0.5f64..=2.5,
+        pow_y in 0.5f64..=2.5,
+        radius in 0.35f64..=0.95,
+        oversample in 1usize..=2,
+        seed in 1i64..=5000,
+    ) {
+        prop_assume!(
+            ax.abs() > 0.12
+                && ay.abs() > 0.12
+                && az.abs() > 0.12
+                && (crate::fast_sin::sin(2.0 * ax) - crate::fast_sin::sin(ax)).abs() > 0.05
+        );
+        let pal = (0..256)
+            .map(|i| format!("{:02X}{:02X}{:02X}", i, (i * 3) & 255, (255 - i) & 255))
+            .collect::<String>();
+        let mk_ord = |root_extra: &str, xattrs: &str| {
+            format!(
+                r#"<flame name="v4p4" size="32 32" center="0 0" scale="10" oversample="1" filter="0.0" {root_extra}>
+  <xform weight="1" color="0.5" symmetry="0" coefs="0 0 0 0 {ax} {ay}" yzCoefs="1 0 0 0 0 {az}" {xattrs} />
+  <palette count="256" format="RGB">{pal}</palette>
+</flame>"#
+            )
+        };
+
+        // 1. Wave A filter kernels (`Hermite`, `BSpline`, `CatRom`, `SinePow10`): exact
+        //    symmetry, normalization to `oversample^2`, sharpens() contract, non-negative weights
+        //    for smoothing kernels, plus discriminating center-peak & CatRom negative side-lobe checks.
+        for (kernel, expect_sharpens) in [
+            (crate::filter::PrimaryKernel::Hermite, false),
+            (crate::filter::PrimaryKernel::BSpline, false),
+            (crate::filter::PrimaryKernel::CatRom, true),
+            (crate::filter::PrimaryKernel::SinePow10, false),
+        ] {
+            prop_assert_eq!(kernel.sharpens(), expect_sharpens);
+            let k = kernel.build(radius, oversample);
+            prop_assert!(k.size >= 1 && k.size % 2 == 1);
+            prop_assert_eq!(k.weights.len(), k.size * k.size);
+            let sum: f64 = k.weights.iter().sum();
+            let expected_sum = (oversample * oversample) as f64;
+            prop_assert!(
+                (sum - expected_sum).abs() <= 1e-12,
+                "kernel weights sum={sum} != {expected_sum} for radius={radius} os={oversample}"
+            );
+            let mid = k.size / 2;
+            let center_w = k.weights[mid * k.size + mid];
+            let corner_w = k.weights[0];
+            if k.size > 1 {
+                prop_assert!(
+                    center_w > corner_w,
+                    "filter kernel must peak at center ({center_w} <= corner {corner_w})"
+                );
+            }
+            for y in 0..k.size {
+                for x in 0..k.size {
+                    let w = k.weights[y * k.size + x];
+                    let w_mx = k.weights[y * k.size + (k.size - 1 - x)];
+                    let w_my = k.weights[(k.size - 1 - y) * k.size + x];
+                    prop_assert!((w - w_mx).abs() <= 1e-14);
+                    prop_assert!((w - w_my).abs() <= 1e-14);
+                    if !expect_sharpens {
+                        prop_assert!(w >= -1e-15, "smoothing kernel had negative weight {w}");
+                    }
+                }
+            }
+        }
+        // CatRom at radius=0.8, oversample=1 MUST exhibit a strictly negative sharpening side lobe.
+        let catrom_k = crate::filter::PrimaryKernel::CatRom.build(0.8, 1);
+        prop_assert!(
+            catrom_k.weights.iter().any(|&w| w < -1e-4),
+            "CatRom sharpening kernel must have negative side lobes"
+        );
+
+        // 2. Wave A `cam_dof_area >= 0` exact boundary (`0.0` and `2.5` accepted; `-1e-6` rejected),
+        //    `<bgxform>` visible background rendering difference vs omitted control + parser
+        //    negatives, and scoped 4-class GLSL spaced-attr normalization across Red/Green/Blue
+        //    + indexed `#1#` parsed back through `roxmltree`.
+        let solid_dof = |area_str: &str| {
+            SOLID_BASE.replacen(
+                "sld_render_enabled=\"1\"",
+                &format!(
+                    "sld_render_enabled=\"1\" cam_dof=\"0.1\" new_dof=\"1\" cam_dof_area=\"{area_str}\" cam_dof_exponent=\"2.0\""
+                ),
+                1,
+            )
+        };
+        prop_assert!(crate::validate_solid_still(&solid_dof("0.0"), 32, 32, 1, 1, 1, true, true).is_ok());
+        prop_assert!(crate::validate_solid_still(&solid_dof("2.5"), 32, 32, 1, 1, 1, true, true).is_ok());
+        let neg_dof = crate::validate_solid_still(&solid_dof("-0.000001"), 32, 32, 1, 1, 1, true, true);
+        prop_assert!(
+            matches!(&neg_dof, Err(e) if e.contains("unsupported focus area")),
+            "negative cam_dof_area must fail closed with focus area error, got {neg_dof:?}"
+        );
+
+        let bgx_xml = format!(
+            r#"<jwf-flame name="bgx" size="16 16" center="0 0" scale="10" oversample="1" filter="0.0" background="0 0 0" background_type="SINGLE_COLOR" shading_blurFade="0.5" shading_lightPosX_0="1.5" bpm="120">
+  <layer weight="1" density="1">
+    <xform weight="1" color="0.5" symmetry="0" coefs="0 0 0 0 {ax} {ay}" linear3D="1" />
+    <bgxform weight="1" color_type="NONE" coefs="1 0 0 1 0 0" swirl3D_wf="1" />
+    <palette count="256" format="RGB">{pal}</palette>
+  </layer>
+</jwf-flame>"#
+        );
+        let bgx_no_bg_xml = bgx_xml.replace(
+            r#"<bgxform weight="1" color_type="NONE" coefs="1 0 0 1 0 0" swirl3D_wf="1" />"#,
+            "",
+        );
+        let bgx_sc = scene::parse(&bgx_xml).unwrap();
+        let no_bgx_sc = scene::parse(&bgx_no_bg_xml).unwrap();
+        let rgb_with_bgx = crate::render(&bgx_sc, 16, 16, 1).unwrap();
+        let rgb_without_bgx = crate::render(&no_bgx_sc, 16, 16, 1).unwrap();
+        prop_assert_ne!(
+            rgb_with_bgx,
+            rgb_without_bgx,
+            "<bgxform> must visibly alter rendered background pixels vs omitted control"
+        );
+        let bgx_bad = bgx_xml.replace(r#"swirl3D_wf="1""#, r#"linear3D="1""#);
+        prop_assert!(scene::parse(&bgx_bad).is_err());
+        let non_canon_shading = bgx_xml.replace(
+            r#"shading_lightPosX_0="1.5""#,
+            "shading_lightPosX_0='1.5'",
+        );
+        prop_assert!(scene::parse(&non_canon_shading).is_err());
+
+        for glsl in [
+            "glsl_kaleidocomplex",
+            "glsl_kaliset2",
+            "glsl_squares",
+            "glsl_acrilic",
+        ] {
+            let raw_glsl = format!(
+                r#"<xform {glsl}="1" {glsl}_Red Fac.="1.25" {glsl}_Green Fac.="0.5" {glsl}_Blue Fac.="0.75" {glsl}#1#="0.5" {glsl}#1#_Green Fac.="0.25"/>"#
+            );
+            let norm = crate::indexed_xml::normalize_indexed_attrs(&raw_glsl).unwrap();
+            let doc = roxmltree::Document::parse(&norm).unwrap();
+            let elem = doc.root_element();
+            prop_assert_eq!(elem.attribute(format!("{glsl}_Red_Fac.").as_str()), Some("1.25"));
+            prop_assert_eq!(elem.attribute(format!("{glsl}_Green_Fac.").as_str()), Some("0.5"));
+            prop_assert_eq!(elem.attribute(format!("{glsl}_Blue_Fac.").as_str()), Some("0.75"));
+            let has_indexed_green = elem.attributes().any(|a| {
+                a.name().ends_with("_Green_Fac.")
+                    && a.value() == "0.25"
+                    && a.name() != format!("{glsl}_Green_Fac.")
+            });
+            prop_assert!(
+                has_indexed_green,
+                "indexed GLSL Green Fac. missing from normalized XML: {norm}"
+            );
+        }
+        prop_assert!(
+            scene::parse(&mk_ord("", r#"linear3D="1" linear3D_Red Fac.="1.0""#)).is_err()
+        );
+        prop_assert!(
+            scene::parse(&mk_ord("", r#"linear3D#1#="1" linear3D#1#_foo.bar="1.0""#)).is_err()
+        );
+
+        // 3. Wave A generalized `fx_priority` overrides: pre (-1) vs normal (0) vs post (1)
+        //    produce distinct exact analytical formulas with `linear3D="2"`, plus explicit
+        //    `post_log_tile2_fx_priority="0"` overrides a post-default variation into normal stage,
+        //    and invalid priorities fail closed.
+        let p_pre = Sampler::new(
+            &scene::parse(&mk_ord("", &format!(r#"sinusoidal="{amt}" sinusoidal_fx_priority="-1" linear3D="2""#))).unwrap(),
+            32,
+            32,
+        )
+        .step()
+        .point;
+        let p_norm = Sampler::new(
+            &scene::parse(&mk_ord("", &format!(r#"sinusoidal="{amt}" sinusoidal_fx_priority="0" linear3D="2""#))).unwrap(),
+            32,
+            32,
+        )
+        .step()
+        .point;
+        let p_post = Sampler::new(
+            &scene::parse(&mk_ord("", &format!(r#"linear3D="2" sinusoidal="{amt}" sinusoidal_fx_priority="1""#))).unwrap(),
+            32,
+            32,
+        )
+        .step()
+        .point;
+        let exp_pre_x = 2.0 * (ax + amt * crate::fast_sin::sin(ax));
+        let exp_norm_x = 2.0 * ax + amt * crate::fast_sin::sin(ax);
+        let exp_post_x = 2.0 * ax + amt * crate::fast_sin::sin(2.0 * ax);
+        prop_assert!((p_pre[0] - exp_pre_x).abs() <= 1e-11 * (1.0 + exp_pre_x.abs()));
+        prop_assert!((p_norm[0] - exp_norm_x).abs() <= 1e-11 * (1.0 + exp_norm_x.abs()));
+        prop_assert!((p_post[0] - exp_post_x).abs() <= 1e-11 * (1.0 + exp_post_x.abs()));
+        prop_assert!((p_pre[0] - p_norm[0]).abs() > 1e-3);
+        prop_assert!((p_post[0] - p_norm[0]).abs() > 1e-4);
+
+        let pb_pre = Sampler::new(
+            &scene::parse(&mk_ord("", r#"pre_blur="0.5" linear3D="2""#)).unwrap(),
+            32,
+            32,
+        )
+        .step()
+        .point;
+        let pb_norm = Sampler::new(
+            &scene::parse(&mk_ord("", r#"pre_blur="0.5" pre_blur_fx_priority="0" linear3D="2""#)).unwrap(),
+            32,
+            32,
+        )
+        .step()
+        .point;
+        prop_assert_ne!(
+            [pb_pre[0].to_bits(), pb_pre[1].to_bits()],
+            [pb_norm[0].to_bits(), pb_norm[1].to_bits()],
+            "explicit fx_priority=\"0\" on pre_blur must differ from default pre stage"
+        );
+        for bad_prio in ["-2", "2", "abc"] {
+            let bad_xml = mk_ord("", &format!(r#"sinusoidal="1" sinusoidal_fx_priority="{bad_prio}""#));
+            prop_assert!(scene::parse(&bad_xml).is_err());
+        }
+
+        // 4. PR 1 Wave B non-trivial analytical & symmetry laws (`linearT`, `stripfit` inside &
+        //    outside strip, `hex_modulus` oddness + wrapping, `tanhq` oddness + real-axis tanh).
+        let lt_s = Sampler::new(
+            &scene::parse(&mk_ord(
+                r#"preserve_z="1""#,
+                &format!(r#"linearT="{amt}" linearT_powX="{pow_x}" linearT_powY="{pow_y}""#),
+            ))
+            .unwrap(),
+            32,
+            32,
+        )
+        .step();
+        let exp_ltx = amt * ax.signum() * ax.abs().powf(pow_x);
+        let exp_lty = amt * ay.signum() * ay.abs().powf(pow_y);
+        prop_assert!((lt_s.point[0] - exp_ltx).abs() <= 1e-11 * (1.0 + exp_ltx.abs()));
+        prop_assert!((lt_s.point[1] - exp_lty).abs() <= 1e-11 * (1.0 + exp_lty.abs()));
+        prop_assert_eq!(lt_s.z.to_bits(), (amt * az).to_bits());
+
+        let mk_sign = |sx: f64, sy: f64, sz: f64, xattrs: &str| {
+            format!(
+                r#"<flame name="sym" size="32 32" center="0 0" scale="10" oversample="1" filter="0.0" preserve_z="1">
+  <xform weight="1" color="0.5" symmetry="0" coefs="0 0 0 0 {sx} {sy}" yzCoefs="1 0 0 0 0 {sz}" {xattrs} />
+  <palette count="256" format="RGB">{pal}</palette>
+</flame>"#
+            )
+        };
+        let ay_in = ay * 0.5;
+        let sf_in = Sampler::new(
+            &scene::parse(&mk_sign(ax, ay_in, az, &format!(r#"stripfit="{amt}" stripfit_dx="1.0""#))).unwrap(),
+            32,
+            32,
+        )
+        .step();
+        prop_assert!((sf_in.point[0] - amt * ax).abs() <= 1e-12);
+        prop_assert!((sf_in.point[1] - amt * ay_in).abs() <= 1e-12);
+        prop_assert_eq!(sf_in.z.to_bits(), (amt * az).to_bits());
+
+        let ay_out = ay.abs() + 1.5;
+        let sf_out = Sampler::new(
+            &scene::parse(&mk_sign(ax, ay_out, az, &format!(r#"stripfit="{amt}" stripfit_dx="1.0""#))).unwrap(),
+            32,
+            32,
+        )
+        .step();
+        let fity = (ay_out + 1.0) % 2.0;
+        let exp_sfox = amt * ax + (ay_out - fity + 1.0) * -0.5;
+        let exp_sfoy = amt * (-1.0 + fity);
+        prop_assert!((sf_out.point[0] - exp_sfox).abs() <= 1e-11 * (1.0 + exp_sfox.abs()));
+        prop_assert!((sf_out.point[1] - exp_sfoy).abs() <= 1e-11 * (1.0 + exp_sfoy.abs()));
+
+        let hm_pos = Sampler::new(&scene::parse(&mk_sign(ax, ay, az, &format!(r#"hex_modulus="{amt}""#))).unwrap(), 32, 32).step().point;
+        let hm_neg = Sampler::new(&scene::parse(&mk_sign(-ax, -ay, az, &format!(r#"hex_modulus="{amt}""#))).unwrap(), 32, 32).step().point;
+        prop_assert!((hm_pos[0] + hm_neg[0]).abs() <= 1e-11);
+        prop_assert!((hm_pos[1] + hm_neg[1]).abs() <= 1e-11);
+        let hm_wrap = Sampler::new(&scene::parse(&mk_sign(2.5, 1.5, 0.0, &format!(r#"hex_modulus="{amt}""#))).unwrap(), 32, 32).step().point;
+        let wrap_r = hm_wrap[0].hypot(hm_wrap[1]);
+        prop_assert!(
+            wrap_r < amt * 1.1 && wrap_r > 1e-4,
+            "hex_modulus(2.5, 1.5) must wrap into bounded non-zero hex cell, got {hm_wrap:?}"
+        );
+
+        let tq_pos = Sampler::new(&scene::parse(&mk_sign(ax, ay, az, &format!(r#"tanhq="{amt}""#))).unwrap(), 32, 32).step();
+        let tq_neg = Sampler::new(&scene::parse(&mk_sign(-ax, -ay, -az, &format!(r#"tanhq="{amt}""#))).unwrap(), 32, 32).step();
+        prop_assert!((tq_pos.point[0] + tq_neg.point[0]).abs() <= 1e-11);
+        prop_assert!((tq_pos.point[1] + tq_neg.point[1]).abs() <= 1e-11);
+        prop_assert!((tq_pos.z + tq_neg.z).abs() <= 1e-11);
+        let tq_cplx = Sampler::new(&scene::parse(&mk_sign(ax, ay, 0.0, &format!(r#"tanhq="{amt}""#))).unwrap(), 32, 32).step();
+        let inv_q2 = amt / (ax * ax + ay * ay);
+        let exp_tx = 0.5 * (2.0 * ax).sinh() * inv_q2;
+        let exp_ty = 0.5 * (2.0 * ay).sin() * inv_q2;
+        prop_assert!(
+            (tq_cplx.point[0] - exp_tx).abs() <= 1e-9 * (1.0 + exp_tx.abs())
+                && (tq_cplx.point[1] - exp_ty).abs() <= 1e-9 * (1.0 + exp_ty.abs())
+                && tq_cplx.z.abs() <= 1e-12,
+            "tanhq on complex plane (ax, ay, 0) must match 0.5*(sinh(2a), sin(2b))*amt/(a^2+b^2): got=({:?}, {}) exp=({exp_tx}, {exp_ty}, 0)",
+            tq_cplx.point,
+            tq_cplx.z
+        );
+
+        // 5. PR 3 CPU hot-loop inline variations (ALL 8: `linear3D`, `linear`, `bubble`, `spherical`,
+        //    `spherical3D`, `swirl`, `sinusoidal`, `waves22`) match independent analytical
+        //    formulas with BOTH `preserve_z="0"` and `preserve_z="1"`.
+        let r2 = ax * ax + ay * ay;
+        let r3_2 = r2 + az * az;
+        let b_rad = r2 / 4.0 + 1.0;
+        let b_z = amt * (2.0 / b_rad - 1.0);
+        let (sin_r2, cos_r2) = (crate::fast_sin::sin(r2), crate::fast_sin::cos(r2));
+        let w22_x = amt * (ax + crate::fast_sin::sin(ay * 2.0).powi(2) * 0.2);
+        let w22_y = amt * (ay + crate::fast_sin::sin(ax * 3.0).powi(2) * 0.3);
+        let inline_checks: [(String, [f64; 2], f64, f64); 8] = [
+            (format!(r#"linear3D="{amt}""#), [amt * ax, amt * ay], amt * az, amt * az),
+            (format!(r#"linear="{amt}""#), [amt * ax, amt * ay], 0.0, amt * az),
+            (format!(r#"bubble="{amt}""#), [amt * ax / b_rad, amt * ay / b_rad], b_z, b_z),
+            (
+                format!(r#"spherical="{amt}""#),
+                [amt * ax / (r2 + 1.0e-300), amt * ay / (r2 + 1.0e-300)],
+                0.0,
+                amt * az,
+            ),
+            (
+                format!(r#"spherical3D="{amt}""#),
+                [amt * ax / (r3_2 + 1.0e-300), amt * ay / (r3_2 + 1.0e-300)],
+                amt * az / (r3_2 + 1.0e-300),
+                amt * az / (r3_2 + 1.0e-300),
+            ),
+            (
+                format!(r#"swirl="{amt}""#),
+                [amt * (ax * sin_r2 - ay * cos_r2), amt * (ax * cos_r2 + ay * sin_r2)],
+                0.0,
+                amt * az,
+            ),
+            (
+                format!(r#"sinusoidal="{amt}""#),
+                [amt * crate::fast_sin::sin(ax), amt * crate::fast_sin::sin(ay)],
+                0.0,
+                amt * az,
+            ),
+            (
+                format!(r#"waves22="{amt}" waves22_scalex="0.2" waves22_scaley="0.3" waves22_freqx="2" waves22_freqy="3" waves22_modex="0" waves22_modey="0" waves22_powerx="2" waves22_powery="2""#),
+                [w22_x, w22_y],
+                0.0,
+                amt * az,
+            ),
+        ];
+        for (xattrs, exp_xy, exp_z0, exp_z1) in inline_checks {
+            let s0 = Sampler::new(&scene::parse(&mk_ord(r#"preserve_z="0""#, &xattrs)).unwrap(), 32, 32).step();
+            let s1 = Sampler::new(&scene::parse(&mk_ord(r#"preserve_z="1""#, &xattrs)).unwrap(), 32, 32).step();
+            prop_assert!((s0.point[0] - exp_xy[0]).abs() <= 1e-11 * (1.0 + exp_xy[0].abs()));
+            prop_assert!((s0.point[1] - exp_xy[1]).abs() <= 1e-11 * (1.0 + exp_xy[1].abs()));
+            prop_assert!((s0.z - exp_z0).abs() <= 1e-11 * (1.0 + exp_z0.abs()));
+            prop_assert!((s1.point[0] - exp_xy[0]).abs() <= 1e-11 * (1.0 + exp_xy[0].abs()));
+            prop_assert!((s1.point[1] - exp_xy[1]).abs() <= 1e-11 * (1.0 + exp_xy[1].abs()));
+            prop_assert!((s1.z - exp_z1).abs() <= 1e-11 * (1.0 + exp_z1.abs()));
+        }
+
+        // 6. PR 3 `has_pre`/`has_post` stage-skip equivalence & NON-COMMUTING stage placement:
+        //    identity `pre_zscale="1"` + `post_zscale_wf="1"` matches omitted stages bit-for-bit,
+        //    while non-commuting `spherical3D="1"` distinguishes `pre_zscale="2"` (changes r3^2!)
+        //    from `post_zscale_wf="2"` (scales z only after spherical3D!).
+        let s_plain = Sampler::new(&scene::parse(&mk_ord(r#"preserve_z="1""#, r#"spherical3D="1""#)).unwrap(), 32, 32).step();
+        let s_ident = Sampler::new(
+            &scene::parse(&mk_ord(r#"preserve_z="1""#, r#"pre_zscale="1" spherical3D="1" post_zscale_wf="1""#)).unwrap(),
+            32,
+            32,
+        )
+        .step();
+        prop_assert_eq!(s_plain.point[0].to_bits(), s_ident.point[0].to_bits());
+        prop_assert_eq!(s_plain.point[1].to_bits(), s_ident.point[1].to_bits());
+        prop_assert_eq!(s_plain.z.to_bits(), s_ident.z.to_bits());
+
+        let s_pre2 = Sampler::new(&scene::parse(&mk_ord(r#"preserve_z="1""#, r#"pre_zscale="2" spherical3D="1""#)).unwrap(), 32, 32).step();
+        let s_post2 = Sampler::new(&scene::parse(&mk_ord(r#"preserve_z="1""#, r#"spherical3D="1" post_zscale_wf="2""#)).unwrap(), 32, 32).step();
+        let r3_pre2 = ax * ax + ay * ay + (2.0 * az) * (2.0 * az) + 1.0e-300;
+        prop_assert!((s_pre2.point[0] - ax / r3_pre2).abs() <= 1e-11 * (1.0 + (ax / r3_pre2).abs()));
+        prop_assert!((s_post2.point[0] - ax / (r3_2 + 1.0e-300)).abs() <= 1e-11 * (1.0 + (ax / r3_2).abs()));
+        prop_assert!((s_post2.z - 2.0 * az / (r3_2 + 1.0e-300)).abs() <= 1e-11 * (1.0 + (2.0 * az / r3_2).abs()));
+        prop_assert!((s_pre2.point[0] - s_post2.point[0]).abs() > 1e-4);
+
+        // 7. PR 3 single-orbit fast path + fused non-sharpen `shade_row`: non-empty repeatable 1T
+        //    and 4T renders with distinct per-thread streams (`r1a != r4a`, proving `threads=4`
+        //    actually spawns distinct multi-thread worker streams).
+        let hot_xml = format!(
+            r#"<flame name="hot" size="24 18" center="0 0" scale="8" quality="2" oversample="1" filter="0.6" filter_kernel="GAUSSIAN" brightness="4" gamma="4" gamma_threshold="0.04" vibrancy="1" preserve_z="1" background="0 0 0" background_type="SINGLE_COLOR" bg_transparency="0">
+  <xform weight="1" color="0.2" coefs="0.5 0.1 -0.1 0.5 -0.2 0.1" linear3D="0.5" swirl="0.3" waves22="0.2" waves22_scalex="0.2" waves22_scaley="0.2" waves22_freqx="2" waves22_freqy="2" waves22_modex="0" waves22_modey="0" waves22_powerx="2" waves22_powery="2"/>
+  <xform weight="1" color="0.8" coefs="0.5 -0.1 0.1 0.5 0.2 -0.1" linear3D="0.8"/>
+  <palette count="256" format="RGB">{pal}</palette>
+</flame>"#
+        );
+        let hot_sc = scene::parse(&hot_xml).unwrap();
+        let req = crate::RenderRequest::from_scene(&hot_sc, 24, 18, 2, seed)
+            .resolve(&hot_sc)
+            .unwrap();
+        let r1a = req.render_threads(1).unwrap();
+        let r1b = req.render_threads(1).unwrap();
+        let r4a = req.render_threads(4).unwrap();
+        let r4b = req.render_threads(4).unwrap();
+        prop_assert_eq!(r1a.len(), 24 * 18 * 3);
+        prop_assert_eq!(&r1a, &r1b);
+        prop_assert_eq!(&r4a, &r4b);
+        prop_assert!(r1a.iter().any(|&b| b > 0), "1T hot-path render must be non-empty");
+        prop_assert!(r4a.iter().any(|&b| b > 0), "4T hot-path render must be non-empty");
+        prop_assert_ne!(&r1a, &r4a, "4T worker streams must not silently collapse to 1T");
+    }
 }
