@@ -606,6 +606,7 @@ pub(crate) fn vogel(
     amount: f64,
     rng: &mut Marsaglia,
 ) -> [f64; 2] {
+    #[allow(clippy::approx_constant)]
     const M_PHI: f64 = 1.618_033_988_749_895;
     const M_2PI_PHI2: f64 = TAU / (M_PHI * M_PHI);
     let i = rng.random_int(n) + 1;
