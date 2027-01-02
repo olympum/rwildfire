@@ -9,15 +9,81 @@ use crate::{
     solid_shading::{Lighting, Surface},
 };
 
+#[derive(Clone, Copy)]
+pub(crate) struct SolidGradient {
+    pub(crate) corners: [[u8; 3]; 4],
+    pub(crate) center: Option<[u8; 3]>,
+}
+
+// JWildfire LogDensityFilter.calculateBGColor, evaluated in output-pixel coordinates.
+pub(crate) fn gradient_color_at(
+    corners: [[u8; 3]; 4],
+    center: Option<[u8; 3]>,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+) -> [u8; 3] {
+    let lerp = |s: f64, e, t| s + (e - s) * t;
+    let bilerp = |[ul, ur, ll, lr]: [f64; 4], x, y| lerp(lerp(ul, ur, x), lerp(ll, lr, x), y);
+    if let Some(center) = center {
+        // Java splits at floor(size / 2) - 1; the far edge may extrapolate.
+        let split_x = (width / 2) as f64 - 1.0;
+        let split_y = (height / 2) as f64 - 1.0;
+        let (x, y) = (x as f64, y as f64);
+        let left = x <= split_x;
+        let top = y <= split_y;
+        let tx = if left { x } else { x - split_x } / split_x;
+        let ty = if top { y } else { y - split_y } / split_y;
+        std::array::from_fn(|i| {
+            let [ul, ur, ll, lr] = corners.map(|c| f64::from(c[i]));
+            let cc = f64::from(center[i]);
+            let quad = match (left, top) {
+                (true, true) => [ul, lerp(ul, ur, 0.5), lerp(ll, ul, 0.5), cc],
+                (true, false) => [lerp(ul, ll, 0.5), cc, ll, lerp(ll, lr, 0.5)],
+                (false, true) => [lerp(ul, ur, 0.5), ur, cc, lerp(ur, lr, 0.5)],
+                (false, false) => [cc, lerp(ur, lr, 0.5), lerp(ll, lr, 0.5), lr],
+            };
+            (bilerp(quad, tx, ty) + 0.5) as u8
+        })
+    } else {
+        let tx = x as f64 / (width - 1) as f64;
+        let ty = y as f64 / (height - 1) as f64;
+        std::array::from_fn(|i| (bilerp(corners.map(|c| f64::from(c[i])), tx, ty) + 0.5) as u8)
+    }
+}
+
 pub(crate) struct Tone {
     pub(crate) gamma: f64,
     pub(crate) opacity: f64,
     pub(crate) saturation: f64,
     pub(crate) background: [u8; 3],
+    pub(crate) gradient: Option<SolidGradient>,
 }
 
 impl Tone {
+    #[cfg(test)]
     pub(crate) fn pixel(&self, solid: Option<([f64; 3], f64)>) -> [u8; 3] {
+        self.pixel_with_bg(solid, self.background)
+    }
+
+    pub(crate) fn pixel_at(
+        &self,
+        solid: Option<([f64; 3], f64)>,
+        x: usize,
+        y: usize,
+        [width, height]: [usize; 2],
+    ) -> [u8; 3] {
+        let bg = match self.gradient {
+            Some(gradient) => {
+                gradient_color_at(gradient.corners, gradient.center, x, y, width, height)
+            }
+            None => self.background,
+        };
+        self.pixel_with_bg(solid, bg)
+    }
+
+    fn pixel_with_bg(&self, solid: Option<([f64; 3], f64)>, background: [u8; 3]) -> [u8; 3] {
         let rgb = if let Some((rgb, coverage)) = solid {
             let gamma = if self.gamma == 0.0 {
                 self.gamma
@@ -28,11 +94,11 @@ impl Tone {
             let alpha = (pow(coverage.max(0.0), 1.0 + gamma) * 255.0 * alpha_scale + 0.5) as u8;
             std::array::from_fn(|i| {
                 let fg = (rgb[i] + 0.5) as i32;
-                let bg = (i32::from(255 - alpha) * i32::from(self.background[i])) >> 8;
+                let bg = (i32::from(255 - alpha) * i32::from(background[i])) >> 8;
                 fg.wrapping_add(bg).clamp(0, 255) as u8
             })
         } else {
-            self.background
+            background
         };
         saturate(rgb, (self.saturation - 1.0).max(-1.0))
     }
@@ -59,7 +125,7 @@ impl SolidPixels<'_, '_> {
         for y in 0..height {
             for x in 0..width {
                 let (solid, distance) = self.shade(x, y);
-                pixels.push(tone.pixel(solid));
+                pixels.push(tone.pixel_at(solid, x, y, [width, height]));
                 if bokeh.is_some() {
                     distances.push(distance);
                 }
@@ -95,7 +161,7 @@ impl SolidPixels<'_, '_> {
                 }
                 for x in 0..width {
                     let (solid, distance) = self.shade(x, y);
-                    pixels.push(tone.pixel(solid));
+                    pixels.push(tone.pixel_at(solid, x, y, [width, height]));
                     if bokeh.is_some() {
                         distances.push(distance);
                     }
@@ -167,7 +233,7 @@ impl SolidPixels<'_, '_> {
                                 let y = y_start + local_y;
                                 for x in 0..width {
                                     let (solid, distance) = self.shade(x, y);
-                                    px_row[x] = tone.pixel(solid);
+                                    px_row[x] = tone.pixel_at(solid, x, y, [width, height]);
                                     dist_row[x] = distance;
                                 }
                             }
@@ -204,7 +270,7 @@ impl SolidPixels<'_, '_> {
                                 let y = y_start + local_y;
                                 for (x, dst) in px_row.iter_mut().enumerate() {
                                     let (solid, _) = self.shade(x, y);
-                                    *dst = tone.pixel(solid);
+                                    *dst = tone.pixel_at(solid, x, y, [width, height]);
                                 }
                             }
                             guard.armed = false;

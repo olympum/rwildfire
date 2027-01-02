@@ -8,7 +8,7 @@ pub struct Scene {
     pub roll_degrees: f64,
     pub(crate) bank_degrees: f64,
     pub(crate) preserve_z: bool,
-    pub(crate) point_symmetry: Option<([f64; 2], usize)>,
+    pub(crate) post_symmetry: Option<PostSymmetry>,
     pub(crate) shutter: Vec<MotionPacket>,
     pub pitch_degrees: f64,
     pub yaw_degrees: f64,
@@ -38,7 +38,22 @@ pub struct Scene {
     pub oversample: usize,
     pub(crate) solid_supported: bool,
     pub(crate) channel_mixer: crate::channel_mixer::ChannelMixer,
+    pub(crate) mandelbrot_total_max_points: usize,
     pub layers: Vec<Layer>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PostSymmetry {
+    Point {
+        center: [f64; 2],
+        order: usize,
+    },
+    Axis {
+        y_axis: bool,
+        center: [f64; 2],
+        distance: f64,
+        rotation: f64,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -94,6 +109,7 @@ pub(crate) struct AdaptiveFilter {
     pub(crate) low_density: f64,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Gradient {
     pub(crate) corners: [[u8; 3]; 4],
     pub(crate) center: Option<[u8; 3]>,
@@ -470,6 +486,8 @@ pub(crate) enum DrawMode {
 
 pub(crate) struct SubFlamePlan {
     pub(crate) preserve_z: bool,
+    pub(crate) smooth_gradient: bool,
+    pub(crate) palette: [[u8; 3]; 256],
     pub(crate) transforms: Vec<Transform>,
     pub(crate) final_transforms: Vec<Transform>,
 }
@@ -479,6 +497,7 @@ pub(crate) enum ColorType {
     None,
     Diffusion,
     Distance,
+    Cyclic,
 }
 
 pub struct Transform {
@@ -497,6 +516,7 @@ pub struct Transform {
     pub(crate) plot_formulas: Vec<crate::formula::CompiledFormula>,
     pub(crate) color_mods: [[f64; 2]; 4],
     pub(crate) subflames: Vec<SubFlamePlan>,
+    pub(crate) glitchy2: Vec<Glitchy2>,
 }
 
 pub struct Variation {
@@ -1050,6 +1070,363 @@ pub struct PostSmartCrop {
 }
 
 #[derive(Clone, Copy)]
+pub struct MandelbrotVar {
+    pub(crate) iter: i32,
+    pub(crate) xmin: f64,
+    pub(crate) xmax: f64,
+    pub(crate) ymin: f64,
+    pub(crate) ymax: f64,
+    pub(crate) invert: i32,
+    pub(crate) skin: f64,
+    pub(crate) cx: f64,
+    pub(crate) cy: f64,
+    pub(crate) max_points: i32,
+    pub(crate) seed: i32,
+    pub(crate) rnd_z_range: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct PrimitivesWf {
+    pub(crate) shape: i32,
+    pub(crate) a: f64,
+    pub(crate) b: f64,
+    pub(crate) filled: i32,
+}
+
+#[derive(Clone, Copy)]
+pub struct PixelFlow {
+    pub(crate) angle: f64,
+    pub(crate) len: f64,
+    pub(crate) width: f64,
+    pub(crate) seed: i32,
+    pub(crate) enable_dc: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct Hypertile3Db {
+    pub(crate) c2x: f64,
+    pub(crate) c2y: f64,
+    pub(crate) c2: f64,
+    pub(crate) s2x: f64,
+    pub(crate) s2y: f64,
+    pub(crate) s2z: f64,
+    pub(crate) cx: f64,
+    pub(crate) cy: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Hypertile3D2b {
+    pub(crate) pa: f64,
+    pub(crate) cx: f64,
+    pub(crate) c2: f64,
+    pub(crate) c2x: f64,
+    pub(crate) s2x: f64,
+    pub(crate) s2y: f64,
+    pub(crate) s2z: f64,
+    pub(crate) h: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Glitchy1 {
+    pub(crate) scale: [f64; 3],
+    pub(crate) shift: [f64; 3],
+    pub(crate) n: [i32; 3],
+    pub(crate) width: f64,
+    pub(crate) seed: i32,
+    pub(crate) u: f64,
+    pub(crate) v: f64,
+    pub(crate) w: f64,
+    pub(crate) h: f64,
+    pub(crate) k: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Glitchy2Quad {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) shiftx: f64,
+    pub(crate) shifty: f64,
+    pub(crate) re: [f64; 4],
+    pub(crate) im: [f64; 4],
+    pub(crate) pz_sin: f64,
+    pub(crate) pz_cos: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Glitchy2 {
+    pub(crate) mode: i32,
+    pub(crate) quads: [Glitchy2Quad; 4],
+}
+
+#[derive(Clone, Copy)]
+pub struct PRose3D {
+    pub(crate) l: f64,
+    pub(crate) k: f64,
+    pub(crate) c: f64,
+    pub(crate) z1: f64,
+    pub(crate) z2: f64,
+    pub(crate) ref_sc: f64,
+    pub(crate) opt: f64,
+    pub(crate) opt_sc: f64,
+    pub(crate) opt3: f64,
+    pub(crate) transp: f64,
+    pub(crate) dist: f64,
+    pub(crate) wagsc: f64,
+    pub(crate) crvsc: f64,
+    pub(crate) f: f64,
+    pub(crate) wigsc: f64,
+    pub(crate) offset: f64,
+    pub(crate) cycle: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct CheckerboardWf {
+    pub(crate) position: f64,
+    pub(crate) size: f64,
+    pub(crate) axis: i32,
+    pub(crate) displ_amount: f64,
+    pub(crate) checker_color1: f64,
+    pub(crate) checker_color2: f64,
+    pub(crate) side_color: f64,
+    pub(crate) checker_size: f64,
+    pub(crate) with_sides: i32,
+    pub(crate) side_prob: f64,
+    pub(crate) max_checks: i32,
+}
+
+#[derive(Clone, Copy)]
+pub struct JuliaScope3Db {
+    pub(crate) power: f64,
+    pub(crate) abs_power: i32,
+    pub(crate) c_power: f64,
+    pub(crate) r_type: i32,
+    pub(crate) warp: f64,
+    pub(crate) za: f64,
+    pub(crate) zb: f64,
+    pub(crate) zamount: f64,
+    pub(crate) zdist: f64,
+    pub(crate) mode: i32,
+    pub(crate) wave1: f64,
+    pub(crate) wave2: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Vibration2 {
+    pub(crate) dir: f64,
+    pub(crate) angle: f64,
+    pub(crate) freq: f64,
+    pub(crate) amp: f64,
+    pub(crate) phase: f64,
+    pub(crate) dir2: f64,
+    pub(crate) angle2: f64,
+    pub(crate) freq2: f64,
+    pub(crate) amp2: f64,
+    pub(crate) phase2: f64,
+    pub(crate) dm: f64,
+    pub(crate) dmfreq: f64,
+    pub(crate) tm: f64,
+    pub(crate) tmfreq: f64,
+    pub(crate) fm: f64,
+    pub(crate) fmfreq: f64,
+    pub(crate) am: f64,
+    pub(crate) amfreq: f64,
+    pub(crate) d2m: f64,
+    pub(crate) d2mfreq: f64,
+    pub(crate) t2m: f64,
+    pub(crate) t2mfreq: f64,
+    pub(crate) f2m: f64,
+    pub(crate) f2mfreq: f64,
+    pub(crate) a2m: f64,
+    pub(crate) a2mfreq: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct DcGnarly {
+    pub(crate) mode: i32,
+    pub(crate) scalex: f64,
+    pub(crate) scaley: f64,
+    pub(crate) freqx1: f64,
+    pub(crate) freqy1: f64,
+    pub(crate) freqx2: f64,
+    pub(crate) freqy2: f64,
+    pub(crate) freqx3: f64,
+    pub(crate) freqy3: f64,
+    pub(crate) dc: i32,
+    pub(crate) color1: f64,
+    pub(crate) color2: f64,
+    pub(crate) fmag: f64,
+    pub(crate) distort: f64,
+    pub(crate) blur: f64,
+    pub(crate) scale_z: f64,
+    pub(crate) offset_z: f64,
+    pub(crate) reset_z: i32,
+}
+
+#[derive(Clone, Copy)]
+pub struct DcKaleidotile {
+    pub(crate) q: f64,
+    pub(crate) w: f64,
+    pub(crate) e: f64,
+    pub(crate) r: f64,
+    pub(crate) t: f64,
+    pub(crate) c11: f64,
+    pub(crate) c12: f64,
+    pub(crate) c21: f64,
+    pub(crate) c22: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct NgonVar {
+    pub(crate) circle: f64,
+    pub(crate) corners: f64,
+    pub(crate) power: f64,
+    pub(crate) sides: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Gridout3D {
+    pub(crate) xx: f64,
+    pub(crate) yy: f64,
+    pub(crate) xa: f64,
+    pub(crate) xb: f64,
+    pub(crate) xc: f64,
+    pub(crate) xd: f64,
+    pub(crate) xe: f64,
+    pub(crate) xf: f64,
+    pub(crate) xg: f64,
+    pub(crate) xh: f64,
+    pub(crate) ya: f64,
+    pub(crate) yb: f64,
+    pub(crate) yc: f64,
+    pub(crate) yd: f64,
+    pub(crate) ye: f64,
+    pub(crate) yf: f64,
+    pub(crate) yg: f64,
+    pub(crate) yh: f64,
+    pub(crate) za: f64,
+    pub(crate) zb: f64,
+    pub(crate) zc: f64,
+    pub(crate) zd: f64,
+    pub(crate) ze: f64,
+    pub(crate) zf: f64,
+    pub(crate) zg: f64,
+    pub(crate) zh: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Rhodonea {
+    pub(crate) k: f64,
+    pub(crate) radial_offset: f64,
+    pub(crate) inner_mode: i32,
+    pub(crate) outer_mode: i32,
+    pub(crate) inner_spread: f64,
+    pub(crate) outer_spread: f64,
+    pub(crate) inner_spread_ratio: f64,
+    pub(crate) outer_spread_ratio: f64,
+    pub(crate) spread_split: f64,
+    pub(crate) cycles: f64,
+    pub(crate) cycles_to_close: f64,
+    pub(crate) cycle_offset: f64,
+    pub(crate) metacycle_expansion: f64,
+    pub(crate) fill: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Hourglass3D {
+    pub(crate) kx: f64,
+    pub(crate) ky: f64,
+    pub(crate) kz: f64,
+    pub(crate) h: f64,
+    pub(crate) hb: f64,
+    pub(crate) limit: i32,
+    pub(crate) zero: i32,
+}
+
+#[derive(Clone, Copy)]
+pub struct JubiQ {
+    pub(crate) power: i32,
+    pub(crate) abs_n: i32,
+    pub(crate) c_n: f64,
+    pub(crate) abs_power: f64,
+    pub(crate) c_power: f64,
+    pub(crate) a: f64,
+    pub(crate) b: f64,
+    pub(crate) c: f64,
+    pub(crate) d: f64,
+    pub(crate) e: f64,
+    pub(crate) f: f64,
+    pub(crate) qa: [f64; 4],
+    pub(crate) qb: [f64; 4],
+    pub(crate) qc: [f64; 4],
+    pub(crate) qd: [f64; 4],
+    pub(crate) zmode: i32,
+}
+
+#[derive(Clone, Copy)]
+pub struct ExpMulti {
+    pub(crate) re: f64,
+    pub(crate) im: f64,
+    pub(crate) re_add: f64,
+    pub(crate) im_add: f64,
+    pub(crate) sqr: f64,
+    pub(crate) asech: f64,
+    pub(crate) acosech: f64,
+    pub(crate) acoth: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct NPolar {
+    pub(crate) parity: i32,
+    pub(crate) nnz: i32,
+    pub(crate) is_odd: i32,
+    pub(crate) abs_n: i32,
+    pub(crate) cn: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct STwin {
+    pub(crate) distort: f64,
+    pub(crate) offset_xy: f64,
+    pub(crate) offset_x2: f64,
+    pub(crate) offset_y2: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct PostBWraps2 {
+    pub(crate) cellsize: f64,
+    pub(crate) inner_twist: f64,
+    pub(crate) outer_twist: f64,
+    pub(crate) g2: f64,
+    pub(crate) r2: f64,
+    pub(crate) rfactor: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct ConeVar {
+    pub(crate) radius1: f64,
+    pub(crate) radius2: f64,
+    pub(crate) size1: f64,
+    pub(crate) size2: f64,
+    pub(crate) ywave: f64,
+    pub(crate) xwave: f64,
+    pub(crate) height: f64,
+    pub(crate) warp: f64,
+    pub(crate) weight: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Disc3 {
+    pub(crate) a: f64,
+    pub(crate) b: f64,
+    pub(crate) c: f64,
+    pub(crate) d: f64,
+    pub(crate) e: f64,
+    pub(crate) f: f64,
+    pub(crate) g: f64,
+    pub(crate) h: f64,
+}
+
+#[derive(Clone, Copy)]
 pub enum VariationKind {
     StrangeAttractor,
     Linear3D,
@@ -1225,6 +1602,7 @@ pub enum VariationKind {
         shape: u8,
     },
     PreSpherical,
+    PreSphericalEnforced,
     PreZScale,
     PreZTranslate,
     ZCone,
@@ -1647,7 +2025,7 @@ pub enum VariationKind {
         sina: f64,
         offset: [f64; 3],
         colorscale_z: f64,
-        direct_color: bool,
+        color_mode: i8,
     },
     Linear,
     Crackle {
@@ -1723,7 +2101,12 @@ pub enum VariationKind {
     },
     DcCarpet3D(DcCarpet3D),
     Mobiq(Mobiq),
+    PreMobiq(Mobiq),
+    PostMobiq(Mobiq),
     Mobius3DWithInverse(Mobius3DWithInverse),
+    PreMobius3DWithInverse(Mobius3DWithInverse),
+    PostMobius3DWithInverse(Mobius3DWithInverse),
+    NormalMandelbox3dCrop(PostMandelbox3dCrop),
     MobiusN(MobiusN),
     PostMobiusN(MobiusN),
     Square3D,
@@ -2056,6 +2439,93 @@ pub enum VariationKind {
         mp: f64,
     },
     Rational3(Rational3),
+    // Wave v3 PR 3 deterministic variations
+    Mandelbrot(MandelbrotVar),
+    PrimitivesWf(PrimitivesWf),
+    PixelFlow(PixelFlow),
+    Hypertile3Db(Hypertile3Db),
+    Hypertile3D2b(Hypertile3D2b),
+    Glitchy1(Glitchy1),
+    Glitchy2 { index: usize },
+    PRose3D(PRose3D),
+    CheckerboardWf(CheckerboardWf),
+    JuliaScope3Db(JuliaScope3Db),
+    Vibration2(Vibration2),
+    DcGnarly(DcGnarly),
+    DcKaleidotile(DcKaleidotile),
+    Ngon(NgonVar),
+    Gridout3D(Gridout3D),
+    Rhodonea(Rhodonea),
+    Hourglass3D(Hourglass3D),
+    JubiQ(JubiQ),
+    ExpMulti(ExpMulti),
+    SqrtAcosh,
+    SqrtAsinh,
+    SqrtAsech,
+    Sec2Bs([f64; 4]),
+    Twintrian,
+    Curliecue2 { seed: i32 },
+    WhitneyUmbrella,
+    Cosq,
+    NPolar(NPolar),
+    Cylinder2,
+    Apollony,
+    Panorama2,
+    Coth,
+    BiLinear,
+    DcLinear { offset: f64, angle: f64, ldcs: f64 },
+    Julia3Dq {
+        inv_power: f64,
+        abs_inv_power: f64,
+        half_inv_power: f64,
+        inv_power_2pi: f64,
+    },
+    Rings2 { dx: f64 },
+    JacSn { k: f64 },
+    Fibonacci2 { sc: f64, sc2: f64 },
+    STwin(STwin),
+    PostBWraps2(PostBWraps2),
+    Tangent3D,
+    Rays3,
+    SinhVar,
+    ColorScaleWf(PostColorScaleWf),
+    Ennepers,
+    LogApo { denom: f64 },
+    RoseWf { amp: f64, waves: i32, filled: f64 },
+    Csch,
+    AtanVar { mode: i32, stretch: f64 },
+    Bent2 { x: f64, y: f64 },
+    Blade,
+    Bulge { n: f64 },
+    Cone(ConeVar),
+    Cosine,
+    Cot,
+    Coshq,
+    EDisc,
+    Ex,
+    ExpVar,
+    Exponential,
+    Fan,
+    FlipY,
+    IDisc,
+    Ovoid { x: f64, y: f64 },
+    Popcorn2 { x: f64, y: f64, c: f64 },
+    Popcorn23D([f64; 4]),
+    PreRotateX,
+    PreRotateY,
+    Hypertile { re: f64, im: f64 },
+    Hypertile1 { pa: f64, r: f64 },
+    Hypertile2 { pa: f64, r: f64 },
+    Hypertile3D(Hypertile3Db),
+    MCarpet { x: f64, y: f64, twist: f64, tilt: f64 },
+    BSplit { x: f64, y: f64 },
+    Arcsinh,
+    Arcsech2,
+    Coth2Bs([f64; 4]),
+    Exp2Bs([f64; 3]),
+    Disc3(Disc3),
+    Disc3D { pi: f64 },
+    PreDisc3D { pi: f64 },
 }
 
 impl VariationKind {
@@ -2070,6 +2540,11 @@ impl VariationKind {
                 | Self::PreWave3DWf { .. }
                 | Self::PreCurl { .. }
                 | Self::PreSpherical
+                | Self::PreSphericalEnforced
+                | Self::PreMobiq(_)
+                | Self::PreMobius3DWithInverse(_)
+                | Self::PostMobiq(_)
+                | Self::PostMobius3DWithInverse(_)
                 | Self::PreZScale
                 | Self::PreZTranslate
                 | Self::PreCircleCrop { .. }
@@ -2081,6 +2556,10 @@ impl VariationKind {
                 | Self::PreMirror { .. }
                 | Self::PreSpinZ
                 | Self::PreSinusoidal3D
+                | Self::PreRotateX
+                | Self::PreRotateY
+                | Self::PreDisc3D { .. }
+                | Self::PostBWraps2(_)
                 | Self::PrePostAffine(_)
                 | Self::PostDcPerlin(_)
                 | Self::PostAxisSymmetryWf(_)
@@ -2133,6 +2612,54 @@ impl VariationKind {
             Self::Spherical
             | Self::Linear
             | Self::JuliaScope { .. }
+            | Self::PixelFlow(_)
+            | Self::Vibration2(_)
+            | Self::DcKaleidotile(_)
+            | Self::Ngon(_)
+            | Self::Rhodonea(_)
+            | Self::ExpMulti(_)
+            | Self::SqrtAcosh
+            | Self::SqrtAsinh
+            | Self::SqrtAsech
+            | Self::Twintrian
+            | Self::Curliecue2 { .. }
+            | Self::NPolar(_)
+            | Self::Cylinder2
+            | Self::Apollony
+            | Self::Panorama2
+            | Self::BiLinear
+            | Self::DcLinear { .. }
+            | Self::JacSn { .. }
+            | Self::Fibonacci2 { .. }
+            | Self::STwin(_)
+            | Self::Rays3
+            | Self::SinhVar
+            | Self::Ennepers
+            | Self::LogApo { .. }
+            | Self::RoseWf { .. }
+            | Self::AtanVar { .. }
+            | Self::Bent2 { .. }
+            | Self::Blade
+            | Self::Bulge { .. }
+            | Self::Cosine
+            | Self::Cot
+            | Self::EDisc
+            | Self::Ex
+            | Self::ExpVar
+            | Self::Exponential
+            | Self::Fan
+            | Self::FlipY
+            | Self::IDisc
+            | Self::Ovoid { .. }
+            | Self::Popcorn2 { .. }
+            | Self::Hypertile { .. }
+            | Self::Hypertile1 { .. }
+            | Self::Hypertile2 { .. }
+            | Self::MCarpet { .. }
+            | Self::Arcsinh
+            | Self::Arcsech2
+            | Self::Exp2Bs(_)
+            | Self::Disc3(_) => true,
             | Self::Voron { .. }
             | Self::Split { .. }
             | Self::MobiusN(_)
@@ -2401,7 +2928,13 @@ impl VariationKind {
             | Self::ZScaleWf { .. }
             | Self::DcCarpet3D(_)
             | Self::Mobiq(_)
+            | Self::PreMobiq(_)
+            | Self::PostMobiq(_)
             | Self::Mobius3DWithInverse(_)
+            | Self::PreMobius3DWithInverse(_)
+            | Self::PostMobius3DWithInverse(_)
+            | Self::NormalMandelbox3dCrop(_)
+            | Self::PreSphericalEnforced
             | Self::Square3D
             | Self::MobiusDragon { .. }
             | Self::Spherical3D
@@ -2438,6 +2971,39 @@ impl VariationKind {
             | Self::Blur3D
             | Self::Julia3D { .. }
             | Self::Epispiral { .. }
+            | Self::Mandelbrot(_)
+            | Self::PrimitivesWf(_)
+            | Self::Glitchy2 { .. }
+            | Self::Sec2Bs(_)
+            | Self::Coth
+            | Self::Coth2Bs(_)
+            | Self::Csch
+            | Self::Rings2 { .. }
+            | Self::BSplit { .. }
+            | Self::Hypertile3Db(_)
+            | Self::Hypertile3D2b(_)
+            | Self::Glitchy1(_)
+            | Self::PRose3D(_)
+            | Self::CheckerboardWf(_)
+            | Self::JuliaScope3Db(_)
+            | Self::DcGnarly(_)
+            | Self::Gridout3D(_)
+            | Self::Hourglass3D(_)
+            | Self::JubiQ(_)
+            | Self::WhitneyUmbrella
+            | Self::Cosq
+            | Self::Julia3Dq { .. }
+            | Self::PostBWraps2(_)
+            | Self::Tangent3D
+            | Self::ColorScaleWf(_)
+            | Self::Cone(_)
+            | Self::Coshq
+            | Self::Popcorn23D(_)
+            | Self::PreRotateX
+            | Self::PreRotateY
+            | Self::Hypertile3D(_)
+            | Self::Disc3D { .. }
+            | Self::PreDisc3D { .. }
             | Self::Foci => false,
         }
     }
@@ -2458,8 +3024,10 @@ impl VariationKind {
             Self::CurlSp { .. } => "curl_sp",
             Self::ZScaleWf { .. } | Self::PostZScaleWf { .. } => "post_zscale_wf",
             Self::DcCarpet3D(_) => "dc_carpet3D",
-            Self::Mobiq(_) => "mobiq",
-            Self::Mobius3DWithInverse(_) => "mobius3D_with_inverse",
+            Self::Mobiq(_) | Self::PreMobiq(_) | Self::PostMobiq(_) => "mobiq",
+            Self::Mobius3DWithInverse(_)
+            | Self::PreMobius3DWithInverse(_)
+            | Self::PostMobius3DWithInverse(_) => "mobius3D_with_inverse",
             Self::MobiusN(_) | Self::PostMobiusN(_) => "mobiusN",
             Self::Square3D => "square3D",
             Self::TruchetAE(_) => "truchet_ae",
@@ -2468,7 +3036,7 @@ impl VariationKind {
             Self::Epispiral { .. } => "epispiral",
             Self::Affine3D(_) => "affine3D",
             Self::Spherical3D => "spherical3D",
-            Self::Spherical => "spherical",
+            Self::Spherical | Self::PreSphericalEnforced => "spherical",
             Self::Cylinder => "cylinder",
             Self::NBlur { .. } => "nBlur",
             Self::RadialBlur { .. } => "radial_blur",
@@ -2735,7 +3303,9 @@ impl VariationKind {
             Self::Cell2(_) => "cell2",
             Self::Trade(_) => "trade",
             Self::YinYang(_) => "yin_yang",
-            Self::PostMandelbox3dCrop(_) => "post_mandelbox3d_crop",
+            Self::PostMandelbox3dCrop(_) | Self::NormalMandelbox3dCrop(_) => {
+                "post_mandelbox3d_crop"
+            }
             Self::Splits3D { .. } => "splits3D",
             Self::WDisc => "wdisc",
             Self::Hole { .. } => "hole",
@@ -2745,6 +3315,87 @@ impl VariationKind {
             Self::Panorama1 => "panorama1",
             Self::BlockY { .. } => "blocky",
             Self::Rational3(_) => "rational3",
+            Self::Mandelbrot(_) => "mandelbrot",
+            Self::PrimitivesWf(_) => "primitives_wf",
+            Self::PixelFlow(_) => "pixel_flow",
+            Self::Hypertile3Db(_) => "hypertile3Db",
+            Self::Hypertile3D2b(_) => "hypertile3D2b",
+            Self::Glitchy1(_) => "glitchy1",
+            Self::Glitchy2 { .. } => "glitchy2",
+            Self::PRose3D(_) => "pRose3D",
+            Self::CheckerboardWf(_) => "checkerboard_wf",
+            Self::JuliaScope3Db(_) => "juliascope3Db",
+            Self::Vibration2(_) => "vibration2",
+            Self::DcGnarly(_) => "dc_gnarly",
+            Self::DcKaleidotile(_) => "dc_kaleidotile",
+            Self::Ngon(_) => "ngon",
+            Self::Gridout3D(_) => "gridout3D",
+            Self::Rhodonea(_) => "rhodonea",
+            Self::Hourglass3D(_) => "hourglass3D",
+            Self::JubiQ(_) => "jubiQ",
+            Self::ExpMulti(_) => "exp_multi",
+            Self::SqrtAcosh => "sqrt_acosh",
+            Self::SqrtAsinh => "sqrt_asinh",
+            Self::SqrtAsech => "sqrt_asech",
+            Self::Sec2Bs(_) => "sec2_bs",
+            Self::Twintrian => "twintrian",
+            Self::Curliecue2 { .. } => "curliecue2",
+            Self::WhitneyUmbrella => "whitney_umbrella",
+            Self::Cosq => "cosq",
+            Self::NPolar(_) => "npolar",
+            Self::Cylinder2 => "cylinder2",
+            Self::Apollony => "apollony",
+            Self::Panorama2 => "panorama2",
+            Self::Coth => "coth",
+            Self::BiLinear => "bi_linear",
+            Self::DcLinear { .. } => "dc_linear",
+            Self::Julia3Dq { .. } => "julia3Dq",
+            Self::Rings2 { .. } => "rings2",
+            Self::JacSn { .. } => "jac_sn",
+            Self::Fibonacci2 { .. } => "fibonacci2",
+            Self::STwin(_) => "stwin",
+            Self::PostBWraps2(_) => "post_bwraps2",
+            Self::Tangent3D => "tangent3D",
+            Self::Rays3 => "rays3",
+            Self::SinhVar => "sinh",
+            Self::ColorScaleWf(_) => "colorscale_wf",
+            Self::Ennepers => "ennepers",
+            Self::LogApo { .. } => "log_apo",
+            Self::RoseWf { .. } => "rose_wf",
+            Self::Csch => "csch",
+            Self::AtanVar { .. } => "atan",
+            Self::Bent2 { .. } => "bent2",
+            Self::Blade => "blade",
+            Self::Bulge { .. } => "bulge",
+            Self::Cone(_) => "cone",
+            Self::Cosine => "cosine",
+            Self::Cot => "cot",
+            Self::Coshq => "coshq",
+            Self::EDisc => "edisc",
+            Self::Ex => "ex",
+            Self::ExpVar => "exp",
+            Self::Exponential => "exponential",
+            Self::Fan => "fan",
+            Self::FlipY => "flipy",
+            Self::IDisc => "idisc",
+            Self::Ovoid { .. } => "ovoid",
+            Self::Popcorn2 { .. } => "popcorn2",
+            Self::Popcorn23D(_) => "popcorn2_3D",
+            Self::PreRotateX => "pre_rotate_x",
+            Self::PreRotateY => "pre_rotate_y",
+            Self::Hypertile { .. } => "hypertile",
+            Self::Hypertile1 { .. } => "hypertile1",
+            Self::Hypertile2 { .. } => "hypertile2",
+            Self::Hypertile3D(_) => "hypertile3D",
+            Self::MCarpet { .. } => "mcarpet",
+            Self::BSplit { .. } => "bsplit",
+            Self::Arcsinh => "arcsinh",
+            Self::Arcsech2 => "arcsech2",
+            Self::Coth2Bs(_) => "coth2_bs",
+            Self::Exp2Bs(_) => "exp2_bs",
+            Self::Disc3(_) => "disc3",
+            Self::Disc3D { .. } => "disc3d",
+            Self::PreDisc3D { .. } => "pre_disc3d",
         }
     }
 }

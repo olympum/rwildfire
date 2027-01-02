@@ -843,6 +843,17 @@ impl JavaComplex {
         self.im += zz.im;
     }
 
+    pub(super) fn mul(&mut self, zz: Self) {
+        if zz.im == 0.0 {
+            self.scale(zz.re);
+            return;
+        }
+        let r2 = self.re * zz.re - self.im * zz.im;
+        let i2 = self.re * zz.im + self.im * zz.re;
+        self.re = r2;
+        self.im = i2;
+    }
+
     pub(super) fn recip(&mut self) {
         let mi = complex_mag_inv(self.re, self.im);
         self.re *= mi;

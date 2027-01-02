@@ -57,6 +57,7 @@ fn extrude_pins_strict_root_face_boundary_signed_zero_and_preserve_z() {
         plot_formulas: Vec::new(),
         color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
+            glitchy2: Vec::new(),
     };
     let extrude_draw = |rng: &mut Marsaglia| {
         let r1 = ((rng.next() * 0x0fff_ffff_u32 as f64) as u32).min(0x0fff_ffff - 1);
@@ -82,6 +83,8 @@ fn extrude_pins_strict_root_face_boundary_signed_zero_and_preserve_z() {
         color: 0.5,
         palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -101,6 +104,8 @@ fn extrude_pins_strict_root_face_boundary_signed_zero_and_preserve_z() {
         color: 0.5,
         palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -124,6 +129,8 @@ fn extrude_pins_strict_root_face_boundary_signed_zero_and_preserve_z() {
             color: 0.5,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -152,6 +159,7 @@ fn flower_db_pins_fold_radius_stem_clamp_and_preserve_z() {
         plot_formulas: Vec::new(),
         color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
+            glitchy2: Vec::new(),
     };
     let run = |variations, input: [f64; 3], preserve_z| {
         let mut rng = Marsaglia::seeded(741103597);
@@ -164,6 +172,8 @@ fn flower_db_pins_fold_radius_stem_clamp_and_preserve_z() {
             color: 0.5,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -369,6 +379,7 @@ fn glynn_sim2_pins_radius_threshold_rng_draws_and_preserve_z() {
         plot_formulas: Vec::new(),
         color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
+            glitchy2: Vec::new(),
     };
     let run = |seed, amount, kind, input: [f64; 3], preserve_z| {
         let mut rng = Marsaglia::seeded(seed);
@@ -381,6 +392,8 @@ fn glynn_sim2_pins_radius_threshold_rng_draws_and_preserve_z() {
             color: 0.5,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -500,6 +513,7 @@ fn lazy_jess_pins_n2_polygon_corner_flip_and_preserve_z() {
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
+            glitchy2: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -510,6 +524,8 @@ fn lazy_jess_pins_n2_polygon_corner_flip_and_preserve_z() {
             color: 0.5,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -630,6 +646,7 @@ fn fract_julia_pins_iterate_clip_z_fill_direct_color_and_powers() {
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
+            glitchy2: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(seed);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -640,6 +657,8 @@ fn fract_julia_pins_iterate_clip_z_fill_direct_color_and_powers() {
             color: start_color,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -785,6 +804,7 @@ fn fract_dragon_pins_iterate_z_logscale_clip_and_direct_color() {
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
+            glitchy2: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(seed);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -795,6 +815,8 @@ fn fract_dragon_pins_iterate_z_logscale_clip_and_direct_color() {
             color: 0.0,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -869,6 +891,7 @@ fn fract_pearls_and_post_curl3d_pin_iterate_singular_origin_and_additive_post() 
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
+            glitchy2: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -879,6 +902,8 @@ fn fract_pearls_and_post_curl3d_pin_iterate_singular_origin_and_additive_post() 
             color: 0.0,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -1007,6 +1032,7 @@ fn hypertile3d2_poincare3d_ovoid3d_taurus_pin_formulas_rng_and_preserve_z() {
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
+            glitchy2: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(seed);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -1017,6 +1043,8 @@ fn hypertile3d2_poincare3d_ovoid3d_taurus_pin_formulas_rng_and_preserve_z() {
             color: 0.5,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -1166,6 +1194,7 @@ fn bubble_t3d_pins_stripes_holes_blur_exponent_and_preserve_z() {
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
+            glitchy2: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -1173,6 +1202,8 @@ fn bubble_t3d_pins_stripes_holes_blur_exponent_and_preserve_z() {
             hidden: false,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             x: input[0],
             y: input[1],
             z: input[2],
@@ -1319,6 +1350,7 @@ fn brownian_js_pins_canvas_cycling_line_dot_rng_and_preserve_z() {
         plot_formulas: Vec::new(),
         color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
+            glitchy2: Vec::new(),
     };
 
     // Level 1 produces 2 segments; canvas cycles 0 -> 1 -> 0 across successive calls.
@@ -1351,6 +1383,8 @@ fn brownian_js_pins_canvas_cycling_line_dot_rng_and_preserve_z() {
         color: 0.5,
         palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -1366,6 +1400,8 @@ fn brownian_js_pins_canvas_cycling_line_dot_rng_and_preserve_z() {
         color: 0.5,
         palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -1403,6 +1439,8 @@ fn brownian_js_pins_canvas_cycling_line_dot_rng_and_preserve_z() {
         color: 0.5,
         palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -1442,6 +1480,8 @@ fn brownian_js_pins_canvas_cycling_line_dot_rng_and_preserve_z() {
         color: 0.5,
         palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -1479,6 +1519,8 @@ fn brownian_js_pins_canvas_cycling_line_dot_rng_and_preserve_z() {
         color: 0.5,
         palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -1513,6 +1555,7 @@ fn obj_mesh_wf_default_cube_pins_scale_offset_rng_and_ignores_preserve_z() {
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
+            glitchy2: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut state = VariationState::new(&xform, &mut rng);
@@ -1523,6 +1566,8 @@ fn obj_mesh_wf_default_cube_pins_scale_offset_rng_and_ignores_preserve_z() {
             color: 0.5,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -1589,6 +1634,7 @@ fn obj_mesh_primitive_wf_propagates_errors_cancellation_and_selector_bounds() {
         plot_formulas: Vec::new(),
         color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
+            glitchy2: Vec::new(),
     };
     let mut rng = Marsaglia::seeded(741103597);
     // Direct Rust scene initialization propagates mandelbulb and budget errors instead of cube fallback.
@@ -1703,6 +1749,7 @@ fn parplot2d_wf_pins_solid_modes_color_modes_preserve_z_and_error_bounds() {
         plot_formulas: formulas.clone(),
         color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
+            glitchy2: Vec::new(),
     };
     let mut rng = Marsaglia::seeded(741103597);
     assert!(VariationState::try_new(&make_xform(1, 1, 3, true), &mut rng, &|| false).is_err());
@@ -1719,6 +1766,8 @@ fn parplot2d_wf_pins_solid_modes_color_modes_preserve_z_and_error_bounds() {
             color: 0.25,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -1779,6 +1828,8 @@ fn parplot2d_wf_pins_solid_modes_color_modes_preserve_z_and_error_bounds() {
         color: 0.25,
         palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -1826,6 +1877,7 @@ fn polarplot3d_and_yplot3d_pin_empty_formula_modes_and_bounds() {
         plot_formulas: formulas,
         color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
+            glitchy2: Vec::new(),
     };
     let mut rng = Marsaglia::seeded(741103597);
     // Out-of-bounds formula indices propagate errors from VariationState::try_new.
@@ -1909,6 +1961,8 @@ fn polarplot3d_and_yplot3d_pin_empty_formula_modes_and_bounds() {
             color: 0.25,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -1947,6 +2001,8 @@ fn polarplot3d_and_yplot3d_pin_empty_formula_modes_and_bounds() {
         color: 0.3,
         palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -1981,6 +2037,8 @@ fn polarplot3d_and_yplot3d_pin_empty_formula_modes_and_bounds() {
             color: 0.3,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -2053,6 +2111,7 @@ fn waves2b_pins_normal_post_safediv_sgn_and_preserve_z() {
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
+            glitchy2: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut st = VariationState::new(&xform, &mut rng);
@@ -2063,6 +2122,8 @@ fn waves2b_pins_normal_post_safediv_sgn_and_preserve_z() {
             color: 0.5,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -2164,6 +2225,7 @@ fn small_solid_batch_pins_java_reference_bits() {
         plot_formulas: Vec::new(),
         color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
+            glitchy2: Vec::new(),
     };
     let run_once = |variations, input: [f64; 3], preserve_z| {
         let xform = make_xform(variations);
@@ -2176,6 +2238,8 @@ fn small_solid_batch_pins_java_reference_bits() {
             color: 0.5,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -2310,6 +2374,8 @@ fn small_solid_batch_pins_java_reference_bits() {
         color: 0.5,
         palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -2475,6 +2541,8 @@ fn subflame_wf_pins_java_bits_nested_color_modes_refuse_and_guards() {
             color: 0.25,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -2520,6 +2588,8 @@ fn subflame_wf_pins_java_bits_nested_color_modes_refuse_and_guards() {
         color: 0.25,
         palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: true,
@@ -2574,6 +2644,8 @@ fn subflame_wf_pins_java_bits_nested_color_modes_refuse_and_guards() {
             color: 0.5,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -2621,6 +2693,8 @@ fn subflame_wf_pins_java_bits_nested_color_modes_refuse_and_guards() {
         color: 0.25,
         palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -2647,6 +2721,8 @@ fn subflame_wf_pins_java_bits_nested_color_modes_refuse_and_guards() {
         color: 0.5,
         palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -2717,7 +2793,7 @@ fn subflame_wf_pins_java_bits_nested_color_modes_refuse_and_guards() {
         "<flame name=\"b\">\n  <xform weight=\"1\" color=\"0\" symmetry=\"0\" linear3D=\"1\" coefs=\"1 0 0 1 0 0\" />\n  <palette count=\"256\" format=\"RGB\">{entity_pal}</palette>\n</flame>"
     ));
     let bad_color_tag = hex_encode(
-        "<flame name=\"b\">\n  <xform weight=\"1\" color=\"0\" symmetry=\"0\" linear3D=\"1\" coefs=\"1 0 0 1 0 0\" />\n  <color index=\"0\" rgb=\"0 0 0\" />\n</flame>",
+        "<flame name=\"b\">\n  <xform weight=\"1\" color=\"0\" symmetry=\"0\" linear3D=\"1\" coefs=\"1 0 0 1 0 0\" />\n  <color index=\"256\" rgb=\"0 0 0\" />\n</flame>",
     );
     // Out-of-range primitive fallback cube (12 faces) at subdiv_level 5 (12,288 faces) * 41 = 503,808 > 500,000.
     let mut fallback_prims = String::from("<flame name=\"fb\">\n");
@@ -2823,19 +2899,11 @@ fn subflame_wf_pins_java_bits_nested_color_modes_refuse_and_guards() {
         ),
         single_xml.replace(
             "subflame_wf_color_mode=\"0\"",
-            "subflame_wf_color_mode=\"-2\"",
+            "subflame_wf_color_mode=\"NaN\"",
         ),
         single_xml.replace(
             "subflame_wf_color_mode=\"0\"",
-            "subflame_wf_color_mode=\"1\"",
-        ),
-        single_xml.replace(
-            "subflame_wf_color_mode=\"0\"",
-            "subflame_wf_color_mode=\"-99\"",
-        ),
-        single_xml.replace(
-            "subflame_wf_color_mode=\"0\"",
-            "subflame_wf_color_mode=\"99\"",
+            "subflame_wf_color_mode=\"inf\"",
         ),
         single_xml.replace(
             "subflame_wf_color_mode=\"0\"",
@@ -2879,6 +2947,7 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
+            glitchy2: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut st = VariationState::new(&xf, &mut rng);
@@ -2889,6 +2958,8 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
             color: 0.25,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -3001,6 +3072,7 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
+            glitchy2: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut st = VariationState::new(&xf, &mut rng);
@@ -3011,6 +3083,8 @@ fn mod_color_and_enforced_post_priorities_pin_java_bits_and_guards() {
             color: 0.25,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -3364,6 +3438,7 @@ fn nblur_full_and_indexed_multi_instance_pin_java_bits_and_guards() {
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
+            glitchy2: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut st = VariationState::new(&xf, &mut rng);
@@ -3376,6 +3451,8 @@ fn nblur_full_and_indexed_multi_instance_pin_java_bits_and_guards() {
                 color: 0.5,
                 palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
                 material: 0.0,
                 color_mods: [0.0; 4],
                 hidden: false,
@@ -3624,6 +3701,7 @@ fn off_dof_crackle_and_linear_pin_java_bits_and_guards() {
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
+            glitchy2: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut st = VariationState::new(&xf, &mut rng);
@@ -3634,6 +3712,8 @@ fn off_dof_crackle_and_linear_pin_java_bits_and_guards() {
             color: 0.25,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -3844,6 +3924,7 @@ fn ordinary_dof_and_ecollide_wedge_epispiral_pin_java_bits_and_guards() {
             plot_formulas: Vec::new(),
             color_mods: [[0.5, 0.0]; 4],
             subflames: Vec::new(),
+            glitchy2: Vec::new(),
         };
         let mut rng = Marsaglia::seeded(741103597);
         let mut st = VariationState::new(&xf, &mut rng);
@@ -3862,6 +3943,8 @@ fn ordinary_dof_and_ecollide_wedge_epispiral_pin_java_bits_and_guards() {
                 color: 0.5,
                 palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
                 material: 0.0,
                 color_mods: [0.0; 4],
                 hidden: false,
@@ -4208,6 +4291,8 @@ fn pr3_legacy_attrs_post_smartcrop_and_ztrio_pin_java_bits_and_guards() {
         color,
         palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -4436,6 +4521,8 @@ fn pr4_compact_deterministic_vars_pin_java_bits_and_guards() {
             color: 0.0,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -4806,6 +4893,8 @@ fn pr5_post_pre_julia_complex_pin_java_bits_and_guards() {
                 color: 0.0,
                 palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
                 material: 0.0,
                 color_mods: [0.0; 4],
                 hidden: false,
@@ -5198,6 +5287,8 @@ fn longtail_solid_batch_pins_java_bits_and_guards() {
             color: 0.25,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -5570,6 +5661,8 @@ fn shadowed_3d_cluster_pins_java_bits_and_guards() {
                 hidden: false,
                 palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
                 x: 0.3,
                 y: -0.4,
                 z: 0.5,
@@ -5718,6 +5811,8 @@ fn shadowed_3d_cluster_pins_java_bits_and_guards() {
             hidden: false,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             x: 0.0,
             y: 0.0,
             z: 0.0,
@@ -5928,6 +6023,8 @@ fn pr2_quick_wins_pin_java_bits_and_guards() {
             color_mods: [0.0; 4],
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             hidden: false,
         };
         pt.apply(xf, &mut rng, &mut vs, true);
@@ -6018,6 +6115,8 @@ fn pr3_cluster_a_pins_java_bits_and_guards() {
             color_mods: [0.0; 4],
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             hidden: false,
         };
         pt.apply(xf, &mut rng, &mut vs, true);
@@ -6164,6 +6263,8 @@ fn pr4_cluster_b_pins_java_bits_and_guards() {
             color: c_in,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -6780,6 +6881,8 @@ fn o4_pr1_falloff2_and_falloff3_pin_java_bits_and_guards() {
         color: 0.4,
         palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -6805,6 +6908,8 @@ fn o4_pr1_falloff2_and_falloff3_pin_java_bits_and_guards() {
         color: 0.4,
         palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
         material: 0.0,
         color_mods: [0.0; 4],
         hidden: false,
@@ -6894,6 +6999,8 @@ fn o4_pr2_procedural_3d_and_wave_cluster_pins_java_bits_and_guards() {
             color: c_in,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             material: 0.0,
             color_mods: [0.0; 4],
             hidden: false,
@@ -7664,6 +7771,8 @@ fn o4_pr3_weighting_fields_pin_java_bits_and_guards() {
             hidden: false,
             palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             x: 0.37,
             y: -1.25,
             z: 0.81,
@@ -7710,6 +7819,8 @@ fn o4_pr3_weighting_fields_pin_java_bits_and_guards() {
         hidden: false,
         palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
         x: 0.37,
         y: -1.25,
         z: 0.81,
@@ -8215,6 +8326,7 @@ fn o3_pr3_variations_and_modes_match_pinned_java_bits() {
         plot_formulas: Vec::new(),
         color_mods: [[0.5, 0.0]; 4],
         subflames: Vec::new(),
+            glitchy2: Vec::new(),
     };
     {
         let t_clamp = make_transform(
@@ -8234,6 +8346,8 @@ fn o3_pr3_variations_and_modes_match_pinned_java_bits() {
             hidden: false,
             palette_color: None,
             direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             x: 0.85,
             y: -0.65,
             z: 0.25,
@@ -8313,6 +8427,8 @@ fn o3_pr3_variations_and_modes_match_pinned_java_bits() {
             hidden: false,
             palette_color: None,
             direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             x: 0.85,
             y: -0.65,
             z: 0.25,
@@ -8348,6 +8464,8 @@ fn o3_pr3_variations_and_modes_match_pinned_java_bits() {
             hidden: false,
             palette_color: None,
             direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             x: 0.45,
             y: -0.65,
             z: 0.25,
@@ -8413,6 +8531,8 @@ fn o3_pr3_variations_and_modes_match_pinned_java_bits() {
             hidden: false,
             palette_color: None,
             direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
             x: 0.4,
             y: -0.3,
             z: 0.5,
@@ -9711,6 +9831,8 @@ fn v2_pr3_variations_match_pinned_java_920_bits_and_enforce_guards() {
         hidden: false,
         palette_color: None,
         direct_palette_index: None,
+                direct_rgb: None,
+            rgb_color: false,
         x: 0.3,
         y: -0.4,
         z: 1.0,
@@ -9736,5 +9858,472 @@ fn v2_pr3_variations_match_pinned_java_920_bits_and_enforce_guards() {
         pt.z.to_bits(),
         expected_z.to_bits(),
         "post dc_perlin must use unmodulated v.amount"
+    );
+}
+
+#[test]
+fn v3_pr3_parity_2300_pins_java_bits_and_guards() {
+    let base = include_str!("../../../../fixtures/translation-only.flame");
+    let run_case = |attrs: &str, input: [f64; 3], preserve_z: bool, seed: i64| -> ([u64; 3], u64, u64) {
+        let xml = base.replacen("linear3D=\"0.75\" bubble=\"0.25\"", attrs, 1);
+        let mut sc = crate::scene::parse(&xml).unwrap_or_else(|e| panic!("parse {attrs}: {e}"));
+        let mut xf = sc.layers.remove(0).transforms.remove(0);
+        let id = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        xf.affine = id;
+        xf.affine_yz_zx = [id, id];
+        xf.post = [id, id, id];
+        xf.color = 0.0;
+        xf.symmetry = 1.0;
+        let mut rng = Marsaglia::seeded(seed);
+        let mut st = VariationState::new(&xf, &mut rng);
+        let mut p = Point {
+            x: input[0],
+            y: input[1],
+            z: input[2],
+            color: 0.25,
+            palette_color: None,
+            direct_palette_index: None,
+            direct_rgb: None,
+            rgb_color: false,
+            material: 0.0,
+            color_mods: [0.0; 4],
+            hidden: false,
+        };
+        p.apply(&xf, &mut rng, &mut st, preserve_z);
+        assert_eq!(st.abort_error, None);
+        (
+            [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()],
+            p.color.to_bits(),
+            rng.next().to_bits(),
+        )
+    };
+
+    // Pinned Temurin 8u512-b09 JWildfire 9.20 reference bits across Wave A priorities & Wave B/C/D variations.
+    type V3Case<'a> = (&'a str, &'a str, [f64; 3], bool, i64, [u64; 3], u64, u64);
+    let cases: &[V3Case<'_>] = &[
+        ("mandelbrot", "mandelbrot=\"0.7\" mandelbrot_iter=\"50\" mandelbrot_xmin=\"-1.5\" mandelbrot_xmax=\"1.0\" mandelbrot_ymin=\"-1.2\" mandelbrot_ymax=\"1.2\" mandelbrot_invert=\"0\" mandelbrot_skin=\"0.2\" mandelbrot_cx=\"0.1\" mandelbrot_cy=\"-0.1\" mandelbrot_max_points=\"1000\" mandelbrot_seed=\"42\" mandelbrot_rnd_z_range=\"0.3\"", [0.35, -0.45, 0.2], true, 3001, [0x3fd94cbabc840395_u64, 0x3fcf28155531ac8c_u64, 0x3fd13dbc832f4845_u64], 0x3fd0000000000000_u64, 0x3fd08f7a23a11ef4_u64),
+        ("primitives_wf", "primitives_wf=\"0.8\" primitives_wf_shape=\"2\" primitives_wf_a=\"1.1\" primitives_wf_b=\"0.9\" primitives_wf_filled=\"1\"", [0.4, -0.3, 0.25], true, 3002, [0x3fd7f84549fcbd58_u64, 0x3fd42e3c22c1f612_u64, 0x3fd48b8d1c5c4a4d_u64], 0x3fd0000000000000_u64, 0x3fee897382bd12e7_u64),
+        ("pixel_flow", "pixel_flow=\"0.75\" pixel_flow_angle=\"35\" pixel_flow_len=\"0.4\" pixel_flow_width=\"150\" pixel_flow_seed=\"7\" pixel_flow_enable_dc=\"1\"", [0.5, -0.6, 0.15], true, 3003, [0x3d949be0f7c31daa_u64, 0x3d8cdc6b90912a15_u64, 0x3fbccccccccccccc_u64], 0x3f633d1140267a22_u64, 0x3fe96fcce432df9a_u64),
+        ("hypertile3Db", "hypertile3Db=\"0.8\" hypertile3Db_p=\"5\" hypertile3Db_q=\"4\" hypertile3Db_n=\"2\"", [0.3, 0.4, -0.2], true, 3004, [0xbfc8903c565ba023_u64, 0x3fa4e2304b9a6163_u64, 0xbfc957ec3a6750cd_u64], 0x3fd0000000000000_u64, 0x3febf8fd1137f1fa_u64),
+        ("hypertile3D2b", "hypertile3D2b=\"0.8\" hypertile3D2b_p=\"5\" hypertile3D2b_q=\"4\"", [-0.35, 0.55, 0.25], true, 3005, [0x3fd8ca9e59c5548c_u64, 0x3fd98d366792d64a_u64, 0x3fc73a8e92aadd75_u64], 0x3fd0000000000000_u64, 0x3fd832ac88306559_u64),
+        ("glitchy1", "glitchy1=\"0.7\"", [0.45, -0.5, 0.2], true, 3006, [0x3fd3f3d0b9ddaa31_u64, 0xbfd62b59b212bd19_u64, 0x3fc1bc47c1a89747_u64], 0x3fd0000000000000_u64, 0x3fe3c47d10a788fa_u64),
+        ("glitchy2", "glitchy2=\"0.7\"", [0.45, -0.5, 0.2], true, 3007, [0x3fcf5c28f5c28f5b_u64, 0x3fcc395810624dd1_u64, 0x3fc1eb851eb851eb_u64], 0x3fd0000000000000_u64, 0x3fe055c2efe0ab86_u64),
+        ("pRose3D", "pRose3D=\"0.8\" pRose3D_l=\"1.1\" pRose3D_k=\"4\" pRose3D_c=\"0.2\" pRose3D_z1=\"0.8\" pRose3D_z2=\"0.6\" pRose3D_refSc=\"0.9\" pRose3D_opt=\"0.5\" pRose3D_optSc=\"0.4\" pRose3D_opt3=\"0.2\" pRose3D_transp=\"0.3\" pRose3D_dist=\"1.0\" pRose3D_wagsc=\"0.2\" pRose3D_f=\"3\" pRose3D_wigsc=\"0.1\" pRose3D_offset=\"0.05\"", [0.5, -0.4, 0.3], true, 3008, [0xbfd19a588b78a029_u64, 0x3fcc2a27458dcd0f_u64, 0x3fe31a08df459599_u64], 0x3fd0000000000000_u64, 0x3fe9f1f0ceb3e3e2_u64),
+        ("checkerboard_wf", "checkerboard_wf=\"0.9\" checkerboard_wf_position=\"0.2\" checkerboard_wf_size=\"1.5\" checkerboard_wf_axis=\"2\" checkerboard_wf_displ_amount=\"0.15\" checkerboard_wf_checker_color1=\"0.1\" checkerboard_wf_checker_color2=\"0.8\" checkerboard_wf_side_color=\"0.5\" checkerboard_wf_checker_size=\"0.25\" checkerboard_wf_with_sides=\"1\"", [0.4, -0.35, 0.2], true, 3009, [0xbfd131f0257263e1_u64, 0x3fc70a3d70a3d70b_u64, 0x3fd35acd29b04f34_u64], 0x3fe999999999999a_u64, 0x3fd30c993da61932_u64),
+        ("juliascope3Db", "juliascope3Db=\"0.85\" juliascope3Db_power=\"3\" juliascope3Db_dist=\"1.2\"", [0.5, -0.6, 0.3], true, 3010, [0x3fe798b69553ddab_u64, 0xbfcc5facb7baae66_u64, 0x3fb3c6a448276b1d_u64], 0x3fd0000000000000_u64, 0x3fe61091d82c2124_u64),
+        ("vibration2", "vibration2=\"0.75\" vibration2_dir=\"0.5\" vibration2_angle=\"0.8\" vibration2_freq=\"2.0\" vibration2_amp=\"0.6\" vibration2_phase=\"0.3\" vibration2_dir2=\"1.2\" vibration2_angle2=\"0.4\" vibration2_freq2=\"1.5\" vibration2_amp2=\"0.5\" vibration2_phase2=\"0.7\"", [0.6, -0.4, 0.2], true, 3011, [0x3fd51f84a67a0520_u64, 0xbfd47ae62ea63464_u64, 0x3fc3333333333334_u64], 0x3fd0000000000000_u64, 0x3fef413d0f7e827a_u64),
+        ("dc_gnarly", "dc_gnarly=\"0.8\" dc_gnarly_mode=\"2\" dc_gnarly_scalex=\"0.15\" dc_gnarly_scaley=\"0.15\" dc_gnarly_freqx1=\"3.2\" dc_gnarly_freqy1=\"3.1\" dc_gnarly_freqx2=\"2.1\" dc_gnarly_freqy2=\"2.2\" dc_gnarly_blur=\"1.5\" dc_gnarly_color1=\"0.2\" dc_gnarly_color2=\"0.7\"", [0.45, -0.55, 0.25], true, 3012, [0xbfcd48816f6fc270_u64, 0xbfd2a0e749bcd2ba_u64, 0x0000000000000000_u64], 0x3fd0bfd3bb49f294_u64, 0x3fe2bad345a575a7_u64),
+        ("dc_kaleidotile", "dc_kaleidotile=\"0.8\" dc_kaleidotile_pull=\"0.2\" dc_kaleidotile_rotate=\"1.1\" dc_kaleidotile_line_up=\"0.9\" dc_kaleidotile_x=\"0.15\" dc_kaleidotile_y=\"-0.1\" dc_kaleidotile_color1=\"0.2\" dc_kaleidotile_speed1=\"0.4\" dc_kaleidotile_color2=\"0.8\" dc_kaleidotile_speed2=\"0.6\"", [0.5, -0.4, 0.2], true, 3013, [0xbff01dbaa6efb0dd_u64, 0x3ffa547f3a548a42_u64, 0x3fc47ae147ae147c_u64], 0x3fe1eb851eb851ec_u64, 0x3fedc31d1c3b863a_u64),
+        ("ngon", "ngon=\"0.8\" ngon_circle=\"1.2\" ngon_corners=\"1.5\" ngon_power=\"2.5\" ngon_sides=\"5\"", [0.6, -0.5, 0.3], true, 3014, [0x3ff4fa60fb5cde19_u64, 0xbff17b50d1780e6b_u64, 0x3fceb851eb851eb8_u64], 0x3fd0000000000000_u64, 0x3fda1b05e334360c_u64),
+        ("gridout3D", "gridout3D=\"0.8\"", [-0.6, 0.4, 0.35], true, 3015, [0xbfdeb851eb851eb8_u64, 0xbfdeb851eb851eb8_u64, 0x3fd1eb851eb851eb_u64], 0x3fd0000000000000_u64, 0x3fddb07a1cbb60f4_u64),
+        ("rhodonea", "rhodonea=\"0.85\" rhodonea_knumer=\"5\" rhodonea_kdenom=\"3\" rhodonea_inner_mode=\"2\" rhodonea_outer_mode=\"1\" rhodonea_fill=\"0.3\"", [0.4, -0.5, 0.2], true, 3016, [0xbfbbefe19e896614_u64, 0x3fde46e644bd38d9_u64, 0x3fc5c28f5c28f5c3_u64], 0x3fd0000000000000_u64, 0x3fea8a57a03514af_u64),
+        ("hourglass3D", "hourglass3D=\"0.8\" hourglass3D_maxheight=\"1.2\"", [0.5, -0.4, 0.3], true, 3017, [0x3fda896115ccbc3c_u64, 0xbfd507d019373f0f_u64, 0x3fe8499940a89254_u64], 0x3fd0000000000000_u64, 0x3fca8ef437351de8_u64),
+        ("jubiQ", "jubiQ=\"0.85\" jubiQ_power=\"3\" jubiQ_dist=\"1.1\" jubiQ_a=\"0.9\" jubiQ_b=\"0.1\" jubiQ_c=\"-0.1\" jubiQ_d=\"1.1\" jubiQ_e=\"0.05\" jubiQ_f=\"-0.05\"", [0.45, -0.55, 0.25], true, 3018, [0xbfe347300f32acad_u64, 0xbfe020a5be5c7c6a_u64, 0x3fc6307b2127bf52_u64], 0x3fd0000000000000_u64, 0x3f633ac800267590_u64),
+        ("exp_multi", "exp_multi=\"0.75\" exp_multi_re=\"0.8\" exp_multi_im=\"0.4\"", [0.5, -0.4, 0.3], true, 3019, [0x3fd433c008d0871f_u64, 0x3fcc7dec85c09663_u64, 0x3fcccccccccccccc_u64], 0x3fd0000000000000_u64, 0x3fe2d7cc5c25af99_u64),
+        ("curliecue2", "curliecue2=\"0.8\" curliecue2_seed=\"17\"", [0.4, -0.3, 0.2], true, 3020, [0x3f4a36e2eb1c432d_u64, 0x0000000000000000_u64, 0x3fc47ae147ae147c_u64], 0x3fd0000000000000_u64, 0x3fea54fd0d34a9fa_u64),
+        ("cosq_npolar_apollony", "cosq=\"0.3\" npolar=\"0.3\" npolar_parity=\"1\" npolar_n=\"3\" apollony=\"0.3\"", [0.45, -0.5, 0.25], true, 3021, [0x3fe7216575a33284_u64, 0xbfb6130634e76594_u64, 0x3fbd9b5a7633b113_u64], 0x3fd0000000000000_u64, 0x3fe122f20f6245e4_u64),
+        ("jac_sn", "jac_sn=\"0.3\" jac_sn_k=\"0.6\"", [0.5, -0.35, 0.2], true, 3022, [0x3fc371019a3448bc_u64, 0xbfb6e04b5475d1b8_u64, 0x3faeb851eb851eb8_u64], 0x3fd0000000000000_u64, 0x3fe2207d0ca440fa_u64),
+        ("fibonacci2", "fibonacci2=\"0.3\" fibonacci2_sc=\"0.9\" fibonacci2_sc2=\"1.1\"", [0.5, -0.35, 0.2], true, 3022, [0x3fc342b381e1c601_u64, 0x3f4ce8f51dfdc426_u64, 0x3faeb851eb851eb8_u64], 0x3fd0000000000000_u64, 0x3fe2207d0ca440fa_u64),
+        ("stwin", "stwin=\"0.3\" stwin_distort=\"0.8\" stwin_offset_xy=\"0.2\"", [0.5, -0.35, 0.2], true, 3022, [0x3fc816fad688449c_u64, 0xbfb119b8676a580e_u64, 0x3faeb851eb851eb8_u64], 0x3fd0000000000000_u64, 0x3fe2207d0ca440fa_u64),
+        ("jac_sn_fibo_stwin", "jac_sn=\"0.3\" jac_sn_k=\"0.6\" fibonacci2=\"0.3\" fibonacci2_sc=\"0.9\" fibonacci2_sc2=\"1.1\" stwin=\"0.3\" stwin_distort=\"0.8\" stwin_offset_xy=\"0.2\"", [0.5, -0.35, 0.2], true, 3022, [0x3fdf6557f94f29ac_u64, 0xbfc3e018e8d2171f_u64, 0x3fc70a3d70a3d70a_u64], 0x3fd0000000000000_u64, 0x3fe2207d0ca440fa_u64),
+        ("atan_alias_rose_csch", "atan=\"0.4\" atanMode=\"1\" atanStretch=\"1.4\" rose_wf=\"0.3\" rose_wf_amp=\"0.8\" rose_wf_waves=\"5\" rose_wf_filled=\"0.4\" csch=\"0.25\"", [0.4, -0.55, 0.25], true, 3023, [0x3fde0847604ed422_u64, 0xbfb82cb59ca27fcc_u64, 0x3fce666666666666_u64], 0x3fd0000000000000_u64, 0x3fede992ac3bd325_u64),
+        ("pre_spherical_enforced", "spherical=\"0.4\" spherical_fx_priority=\"-1\" linear3D=\"1.0\"", [0.5, -0.4, 0.3], true, 3024, [0x3fef9c18f9c18f9c_u64, 0xbfe949ad949ad94a_u64, 0x3fdae147ae147ae1_u64], 0x3fd0000000000000_u64, 0x3fd3d7fa1827aff4_u64),
+        ("post_mobiq_enforced", "linear3D=\"0.9\" mobiq=\"0.5\" mobiq_fx_priority=\"1\"", [0.5, -0.4, 0.3], true, 3025, [0x3fe599999999999a_u64, 0xbfe147ae147ae148_u64, 0x3fd9eb851eb851ec_u64], 0x3fd0000000000000_u64, 0x3fea2e42f4745c86_u64),
+        ("normal_mandelbox3d_crop", "linear3D=\"0.8\" post_mandelbox3d_crop=\"1.0\" post_mandelbox3d_crop_fx_priority=\"0\" post_mandelbox3d_crop_iterations=\"4\" post_mandelbox3d_crop_scale=\"2.0\"", [0.5, -0.4, 0.3], true, 3026, [0x3fd999999999999a_u64, 0xbfd47ae147ae147c_u64, 0x3fceb851eb851eb8_u64], 0x3fd0000000000000_u64, 0x3fab77d0b836efa1_u64),
+    ];
+    for &(label, attrs, input, pz, seed, exp_xyz, exp_color, exp_next) in cases {
+        let (xyz, color, next) = run_case(attrs, input, pz, seed);
+        assert_eq!(xyz, exp_xyz, "{label}: xyz mismatch");
+        assert_eq!(color, exp_color, "{label}: color mismatch");
+        assert_eq!(next, exp_next, "{label}: rng mismatch");
+    }
+
+    // Wave A: color_type="CYCLIC" wraps positively and negatively into [0, 1).
+    let cyc_xml = base.replacen(
+        "color=\"0.1\"",
+        "color=\"0.2\" symmetry=\"0.85\" color_type=\"CYCLIC\"",
+        1,
+    );
+    let cyc_sc = crate::scene::parse(&cyc_xml).expect("CYCLIC parses");
+    let xf_cyc = &cyc_sc.layers[0].transforms[0];
+    let mut rng = Marsaglia::seeded(99);
+    let mut st = VariationState::new(xf_cyc, &mut rng);
+    let mut pt = Point {
+        x: 0.2,
+        y: -0.3,
+        z: 0.1,
+        color: 0.4,
+        palette_color: None,
+        direct_palette_index: None,
+        direct_rgb: None,
+            rgb_color: false,
+        material: 0.0,
+        color_mods: [0.0; 4],
+        hidden: false,
+    };
+    pt.apply(xf_cyc, &mut rng, &mut st, false);
+    assert_eq!(pt.color.to_bits(), ((0.4_f64 + 0.85) % 1.0).to_bits());
+
+    // Wave A: Apophysis <color> children populate exact indices and leave unset entries black (RGBPalette.transformColors).
+    let color_xml = base.replace(
+        &base[base.find("<palette ").unwrap()..base.find("</palette>").unwrap() + "</palette>".len()],
+        "<color index=\"0\" rgb=\"10 20 30\" />\n  <color index=\"2\" rgb=\"255 128 64\" />\n  <color index=\"255\" rgb=\"255 255 255\" />",
+    );
+    let color_sc = crate::scene::parse(&color_xml).expect("<color> palette parses");
+    assert_eq!(color_sc.layers[0].palette[0], [10, 20, 30]);
+    assert_eq!(color_sc.layers[0].palette[1], [0, 0, 0]);
+    assert_eq!(color_sc.layers[0].palette[2], [255, 128, 64]);
+    assert_eq!(color_sc.layers[0].palette[255], [255, 255, 255]);
+
+    // Wave A: X_AXIS / Y_AXIS defaults and inert root attrs parse cleanly.
+    let axis_xml = base.replace(
+        r#"scale="50""#,
+        r#"scale="50" post_symmetry_type="X_AXIS" gradient_mod_shift="0.2" shading_blurRadius="3" shading_ambient="0.4" image_mix_value="0.5""#,
+    );
+    let axis_sc = crate::scene::parse(&axis_xml).expect("X_AXIS + inert root attrs parse");
+    match axis_sc.post_symmetry {
+        Some(crate::scene::PostSymmetry::Axis {
+            y_axis: false,
+            distance,
+            rotation,
+            ..
+        }) => {
+            assert_eq!(distance, 1.25);
+            assert_eq!(rotation, 6.0);
+        }
+        other => panic!("expected XAxis default, got {other:?}"),
+    }
+
+    // Wave A: solid Tone::pixel_at uses GRADIENT_2X2 background.
+    let tone_grad = crate::solid_pixels::Tone {
+        gamma: 4.0,
+        opacity: 1.0,
+        saturation: 1.0,
+        background: [0, 0, 0],
+        gradient: Some(crate::solid_pixels::SolidGradient {
+            corners: [[10, 20, 30], [200, 100, 50], [40, 80, 120], [250, 240, 230]],
+            center: None,
+        }),
+    };
+    assert_eq!(tone_grad.pixel_at(None, 0, 0, [16, 16]), [10, 20, 30]);
+    assert_eq!(tone_grad.pixel_at(None, 15, 15, [16, 16]), [250, 240, 230]);
+
+    // Fail-closed parser guards for PR 3.
+    for (label, xml, needle) in [
+        ("pRose3D_missing_k", base.replace(r#"linear3D="0.75""#, r#"pRose3D="0.5""#), "pRose3D_k"),
+        ("checkerboard_missing_colors", base.replace(r#"linear3D="0.75""#, r#"checkerboard_wf="0.5""#), "checkerboard_wf"),
+        ("juliascope3Db_missing_power", base.replace(r#"linear3D="0.75""#, r#"juliascope3Db="0.5""#), "juliascope3Db_power"),
+        ("hourglass3D_missing_maxheight", base.replace(r#"linear3D="0.75""#, r#"hourglass3D="0.5""#), "hourglass3D_maxheight"),
+        ("jubiQ_missing_power", base.replace(r#"linear3D="0.75""#, r#"jubiQ="0.5""#), "jubiQ_power"),
+        ("julia3Dq_missing_power", base.replace(r#"linear3D="0.75""#, r#"julia3Dq="0.5""#), "julia3Dq_power"),
+        ("mandelbrot_iter_cap", base.replace(r#"linear3D="0.75""#, r#"mandelbrot="0.5" mandelbrot_iter="10001""#), "mandelbrot_iter"),
+        ("mandelbrot_max_points_cap", base.replace(r#"linear3D="0.75""#, r#"mandelbrot="0.5" mandelbrot_max_points="100001""#), "mandelbrot_max_points"),
+        ("orphan_atan_alias", base.replace(r#"linear3D="0.75""#, r#"linear3D="0.75" atanMode="1""#), "atan parameters require an atan variation"),
+        ("ngon_bad_priority", base.replace(r#"linear3D="0.75""#, r#"ngon="0.5" ngon_fx_priority="1""#), "unsupported ngon priority override"),
+        ("post_bwraps2_bad_priority", base.replace(r#"linear3D="0.75""#, r#"linear3D="0.75" post_bwraps2="0.5" post_bwraps2_fx_priority="0""#), "unsupported post_bwraps2 priority override"),
+        ("pre_rotate_x_bad_priority", base.replace(r#"linear3D="0.75""#, r#"linear3D="0.75" pre_rotate_x="0.5" pre_rotate_x_fx_priority="0""#), "unsupported pre_rotate_x priority override"),
+        ("color_index_oob", color_xml.replace(r#"index="255""#, r#"index="256""#), "color index out of range"),
+        ("inert_noncanonical", base.replace(r#"scale="50""#, "scale='50' gradient_mod_shift='0.2'"), "gradient_mod_shift requires canonical double-quoted attributes"),
+    ] {
+        assert_ne!(xml, base, "{label}: anchor did not match");
+        let err = crate::scene::parse(&xml).err().unwrap_or_default();
+        assert!(err.contains(needle), "{label}: expected `{needle}`, got `{err}`");
+    }
+}
+
+#[test]
+fn v3_pr3_codex_regression_tests() {
+    let pal = "000000".repeat(128) + &"ffffff".repeat(128);
+    let make_scene = |root_extra: &str, xform_attrs: &str| {
+        format!(
+            r#"<flame name="t" size="64 64" center="0 0" scale="20" oversample="1" filter="0.0" quality="1" background="0 0 0" brightness="4" gamma="4" gamma_threshold="0.01" {root_extra}>
+  <xform weight="1" color="0.5" symmetry="0" coefs="1 0 0 1 0 0" {xform_attrs} />
+  <palette count="256" format="RGB">{pal}</palette>
+</flame>"#
+        )
+    };
+    let eval_one = |xform_attrs: &str, pt_in: [f64; 3], preserve_z: bool| -> Point {
+        let xml = make_scene(if preserve_z { r#"preserve_z="1""# } else { "" }, xform_attrs);
+        let sc = crate::scene::parse(&xml).unwrap();
+        let tf = &sc.layers[0].transforms[0];
+        let mut rng = Marsaglia::seeded(12345);
+        let mut st = VariationState::new(tf, &mut rng);
+        let mut p = Point {
+            hidden: false,
+            palette_color: None,
+            direct_palette_index: None,
+            direct_rgb: None,
+            rgb_color: false,
+            x: pt_in[0],
+            y: pt_in[1],
+            z: pt_in[2],
+            color: 0.0,
+            material: 0.0,
+            color_mods: [0.0; 4],
+        };
+        p.apply(tf, &mut rng, &mut st, preserve_z);
+        p
+    };
+
+    // 1. Pinned Temurin 8u512-b09 Java 9.20 reference bits for dc_gnarly mode 8, rings2 wrapping, glitchy1 deg-to-rad, bulge FastMath.sqrt.
+    let g8 = eval_one(
+        r#"dc_gnarly="1" dc_gnarly_mode="8" dc_gnarly_blur="0""#,
+        [0.0, 1.0, 0.0],
+        false,
+    );
+    assert_eq!(g8.x.to_bits(), 0xbf8f_fbf3_e6b3_43a7);
+    assert_eq!(g8.y.to_bits(), 0x3fdf_8bb2_7984_8b12);
+    assert_eq!(g8.color.to_bits(), 0x3fe9_3e57_8ef6_b05c);
+
+    let r2 = eval_one(r#"rings2="1" rings2_val="0""#, [30.0, 0.0, 0.0], false);
+    assert_eq!(r2.x.to_bits(), 0x4052_3cc7_6fd6_26be);
+    assert_eq!(r2.y.to_bits(), 0x0000_0000_0000_0000);
+
+    let g1 = eval_one(
+        r#"glitchy1="0.85" glitchy1_angle="3.0""#,
+        [0.37, -0.61, 0.23],
+        false,
+    );
+    assert_eq!(g1.x.to_bits(), 0x3fd3_ebb5_2b59_3fdd);
+    assert_eq!(g1.y.to_bits(), 0xbfe0_6bd0_2731_5ab2);
+    assert_eq!(g1.z.to_bits(), 0x3fc8_c42d_587c_cbf0);
+
+    let bulge = eval_one(
+        r#"bulge="0.1""#,
+        [
+            f64::from_bits(0xbfb6_b252_1bec_a380),
+            f64::from_bits(0x3fc5_a307_d93a_0a2f),
+            0.0,
+        ],
+        false,
+    );
+    assert_eq!(bulge.x.to_bits(), 0xbf5b_b9f8_18bd_ccda);
+    assert_eq!(bulge.y.to_bits(), 0x3f6a_6e8e_afba_b8ff);
+
+    // 2. Mandelbrot aggregate budgets (instances, max_points, iter) + inner-loop cancellation.
+    assert!(crate::scene::parse(&make_scene(
+        "",
+        r#"mandelbrot="0.5" mandelbrot_max_points="60000" mandelbrot#1#="0.5" mandelbrot#1#_max_points="60000""#,
+    ))
+    .is_err());
+    assert!(crate::scene::parse(&make_scene(
+        "",
+        r#"mandelbrot="0.5" mandelbrot_iter="6000" mandelbrot#1#="0.5" mandelbrot#1#_iter="6000""#,
+    ))
+    .is_err());
+    let nine_mb = (0..9)
+        .map(|i| {
+            if i == 0 {
+                r#"mandelbrot="0.1" mandelbrot_iter="10""#.to_owned()
+            } else {
+                format!(r#"mandelbrot#{i}#="0.1" mandelbrot#{i}#_iter="10""#)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(crate::scene::parse(&make_scene("", &nine_mb)).is_err());
+    let mb_sc = crate::scene::parse(&make_scene(
+        "",
+        r#"mandelbrot="1" mandelbrot_iter="10000" mandelbrot_invert="1""#,
+    ))
+    .unwrap();
+    let mb_tf = &mb_sc.layers[0].transforms[0];
+    let mut rng = Marsaglia::seeded(1);
+    let mut st = VariationState::new(mb_tf, &mut rng);
+    let mut pt = Point {
+        hidden: false,
+        palette_color: None,
+        direct_palette_index: None,
+        direct_rgb: None,
+        rgb_color: false,
+        x: 0.1,
+        y: 0.2,
+        z: 0.0,
+        color: 0.5,
+        material: 0.0,
+        color_mods: [0.0; 4],
+    };
+    let checks = std::cell::Cell::new(0usize);
+    pt.apply_inner(mb_tf, &mut rng, &mut st, false, &|| {
+        checks.set(checks.get() + 1);
+        true
+    });
+    assert!(checks.get() >= 1);
+
+    // 3. checkerboard_wf tiny/non-positive checker_size rejected before overflow.
+    for bad_sz in ["1e-12", "0", "-0.2"] {
+        assert!(crate::scene::parse(&make_scene(
+            "",
+            &format!(
+                r#"checkerboard_wf="0.5" checkerboard_wf_checker_color1="0.1" checkerboard_wf_checker_color2="0.2" checkerboard_wf_side_color="0.3" checkerboard_wf_checker_size="{bad_sz}""#
+            ),
+        ))
+        .is_err());
+    }
+
+    // 4. Nested subflames: ColorType::None clears rgb_color while preserving inherited RGB channels.
+    let leaf_xml = format!(
+        r#"<flame name="leaf" size="64 64" center="0 0" scale="20" oversample="1" filter="0.4" quality="1" background="0 0 0" brightness="4" gamma="4" gamma_threshold="0.01">
+  <xform weight="1" color="1" symmetry="0" linear3D="1" coefs="1 0 0 1 0 0" />
+  <palette count="256" format="RGB">{pal}</palette>
+</flame>"#
+    );
+    let leaf_hex = leaf_xml.as_bytes().iter().map(|b| format!("{b:02X}")).collect::<String>();
+    let mid_xml = format!(
+        r#"<flame name="mid" size="64 64" center="0 0" scale="20" oversample="1" filter="0.4" quality="1" background="0 0 0" brightness="4" gamma="4" gamma_threshold="0.01">
+  <xform weight="1" color="0" symmetry="0" subflame_wf="1" subflame_wf_color_mode="-2" subflame_wf_flame="{leaf_hex}" coefs="1 0 0 1 0 0" />
+  <finalxform color_type="NONE" linear3D="1" coefs="1 0 0 1 0 0" />
+  <palette count="256" format="RGB">{pal}</palette>
+</flame>"#
+    );
+    let mid_hex = mid_xml.as_bytes().iter().map(|b| format!("{b:02X}")).collect::<String>();
+    let outer_m0 = eval_one(
+        &format!(r#"subflame_wf="1" subflame_wf_color_mode="0" subflame_wf_flame="{mid_hex}""#),
+        [0.1, 0.2, 0.0],
+        false,
+    );
+    assert!(
+        !outer_m0.rgb_color && outer_m0.direct_rgb.is_none(),
+        "outer CM_DIRECT must NOT inherit rgb_color after middle ColorType::None finalxform"
+    );
+    let outer_m1 = eval_one(
+        &format!(r#"subflame_wf="1" subflame_wf_color_mode="1" subflame_wf_flame="{mid_hex}""#),
+        [0.1, 0.2, 0.0],
+        false,
+    );
+    assert!(
+        (outer_m1.color - (200.0 / 256.0)).abs() < 1e-12,
+        "outer CM_RED must still read inherited white RGB through middle ColorType::None finalxform, got {}",
+        outer_m1.color
+    );
+
+    // 5. Subflame smooth_gradient="1" interpolates midpoint between black(0) and white(1) as gray.
+    let bw_pal = format!("000000ffffff{}", "000000".repeat(254));
+    let smooth_leaf_xml = format!(
+        r#"<flame name="sl" size="64 64" center="0 0" scale="20" smooth_gradient="1" oversample="1" filter="0.4" quality="1" background="0 0 0" brightness="4" gamma="4" gamma_threshold="0.01">
+  <xform weight="1" color="{:.17}" symmetry="-1" linear3D="1" coefs="1 0 0 1 0 0" />
+  <palette count="256" format="RGB">{bw_pal}</palette>
+</flame>"#,
+        0.5 / 254.0
+    );
+    let sl_hex = smooth_leaf_xml
+        .as_bytes()
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<String>();
+    let sl_pt = eval_one(
+        &format!(r#"subflame_wf="1" subflame_wf_color_mode="-2" subflame_wf_flame="{sl_hex}""#),
+        [0.1, 0.2, 0.0],
+        false,
+    );
+    let rgb = sl_pt.direct_rgb.expect("CM_FLAME sets direct_rgb");
+    let expected_mid = 0.5 * raster_channel(255);
+    assert!(
+        (rgb[0] - expected_mid).abs() < 1e-6,
+        "expected interpolated gray ~{expected_mid}, got {rgb:?}"
+    );
+
+    // 6. Weighting field + init-cached coefficients (hourglass3D, idisc, npolar even) and priority-0 post_mandelbox3d_crop.
+    let wf_attrs = r#"wfield_type="VALUE_NOISE" wfield_input="AFFINE" wfield_var_amount_intensity="2.5""#;
+    let hg_plain = eval_one(
+        r#"hourglass3D="0.7" hourglass3D_maxheight="2.0""#,
+        [0.3, 0.4, 0.5],
+        false,
+    );
+    let hg_wf = eval_one(
+        &format!(r#"hourglass3D="0.7" hourglass3D_maxheight="2.0" {wf_attrs}"#),
+        [0.3, 0.4, 0.5],
+        false,
+    );
+    assert_eq!(
+        (hg_plain.x.to_bits(), hg_plain.y.to_bits(), hg_plain.z.to_bits()),
+        (hg_wf.x.to_bits(), hg_wf.y.to_bits(), hg_wf.z.to_bits())
+    );
+
+    let id_plain = eval_one(r#"idisc="0.7""#, [0.3, 0.4, 0.5], true);
+    let id_wf = eval_one(&format!(r#"idisc="0.7" {wf_attrs}"#), [0.3, 0.4, 0.5], true);
+    assert_eq!(
+        (id_plain.x.to_bits(), id_plain.y.to_bits()),
+        (id_wf.x.to_bits(), id_wf.y.to_bits()),
+        "idisc XY uses init-cached base amount"
+    );
+    assert_ne!(
+        id_plain.z.to_bits(),
+        id_wf.z.to_bits(),
+        "idisc preserve_z uses weighted effective amount"
+    );
+
+    let pm_plain = eval_one(
+        r#"linear3D="1" post_mandelbox3d_crop="0.9" post_mandelbox3d_crop_fx_priority="0" post_mandelbox3d_crop_iterations="2""#,
+        [0.3, 0.4, 0.5],
+        false,
+    );
+    let pm_wf = eval_one(
+        &format!(
+            r#"linear3D="1" post_mandelbox3d_crop="0.9" post_mandelbox3d_crop_fx_priority="0" post_mandelbox3d_crop_iterations="2" {wf_attrs}"#
+        ),
+        [0.3, 0.4, 0.5],
+        false,
+    );
+    assert_ne!(pm_plain.x.to_bits(), pm_wf.x.to_bits()); // linear3D was weighted, crop runs with base amount
+
+    // 7. Adjacent <color> elements without separator rejected; pixel_flow bare aliases match prefixed.
+    let adj_color = r#"<flame name="c" size="64 64" center="0 0" scale="20" oversample="1" filter="0.4" quality="1" background="0 0 0" brightness="4" gamma="4" gamma_threshold="0.01">
+  <xform weight="1" color="0.5" coefs="1 0 0 1 0 0" linear3D="1" />
+  <color index="0" rgb="10 20 30"/><color index="1" rgb="40 50 60"/>
+</flame>"#;
+    assert!(crate::scene::parse(adj_color).is_err());
+
+    let pf_pref = eval_one(
+        r#"pixel_flow="0.5" pixel_flow_angle="35" pixel_flow_len="0.2" pixel_flow_width="120" pixel_flow_seed="9" pixel_flow_enable_dc="1""#,
+        [0.3, -0.4, 0.1],
+        false,
+    );
+    let pf_bare = eval_one(
+        r#"pixel_flow="0.5" angle="35" len="0.2" width="120" seed="9" enable_dc="1""#,
+        [0.3, -0.4, 0.1],
+        false,
+    );
+    assert_eq!(
+        (pf_pref.x.to_bits(), pf_pref.y.to_bits(), pf_pref.color.to_bits()),
+        (pf_bare.x.to_bits(), pf_bare.y.to_bits(), pf_bare.color.to_bits())
+    );
+    assert!(crate::scene::parse(&make_scene("", r#"linear3D="1" angle="35""#)).is_err());
+
+    // 8. Solid pixel_xml canonical quoting & literal-space split + small-dim gradient zero-divisor parity.
+    let solid_base = format!(
+        r#"<flame name="s" size="64 64" center="0 0" scale="20" oversample="2" filter="1.0" quality="1" sld_render_enabled="1" background_type="GRADIENT_2X2" background_ul="0.1 0.2 0.3" background_ur="0.4 0.5 0.6" background_ll="0.2 0.3 0.4" background_lr="0.5 0.6 0.7" brightness="4" gamma="4" gamma_threshold="0.01">
+  <xform weight="1" color="0.5" coefs="1 0 0 1 0 0" linear3D="1" />
+  <palette count="256" format="RGB">{pal}</palette>
+</flame>"#
+    );
+    assert!(crate::pixel_xml::resolve(&solid_base, false).is_ok());
+    assert!(crate::pixel_xml::resolve(
+        &solid_base.replace(r#"background_ul="0.1 0.2 0.3""#, "background_ul='0.1 0.2 0.3'"),
+        false,
+    )
+    .is_err());
+    assert!(crate::pixel_xml::resolve(
+        &solid_base.replace(r#"background_ul="0.1 0.2 0.3""#, r#"background_ul="0.1  0.2 0.3""#),
+        false,
+    )
+    .is_err());
+    let g2x2_corners = [[25, 51, 76], [102, 128, 153], [51, 76, 102], [128, 153, 178]];
+    assert_eq!(
+        crate::solid_pixels::gradient_color_at(g2x2_corners, None, 0, 0, 1, 1),
+        [0, 0, 0]
+    );
+    let g2x2c_corners = [[20, 40, 60], [80, 100, 120], [140, 160, 180], [200, 220, 240]];
+    assert_eq!(
+        crate::solid_pixels::gradient_color_at(g2x2c_corners, Some([110, 120, 130]), 0, 0, 2, 2),
+        [0, 0, 0]
+    );
+    assert_eq!(
+        crate::solid_pixels::gradient_color_at(g2x2c_corners, Some([110, 120, 130]), 0, 0, 3, 3),
+        [0, 0, 0]
+    );
+    assert_eq!(
+        crate::solid_pixels::gradient_color_at(g2x2c_corners, Some([110, 120, 130]), 1, 1, 4, 4),
+        [110, 120, 130]
     );
 }
